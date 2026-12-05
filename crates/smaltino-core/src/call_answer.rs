@@ -1,4 +1,4 @@
-//! Choose the membership format for the answer to an identified incoming ring.
+//! Choose a stable call membership for a referenced answer or a restricted caller.
 
 use std::time::Duration;
 
@@ -7,7 +7,10 @@ use matrix_sdk::{
     ruma::{
         EventId, UserId,
         api::{FeatureFlag, client::state::get_state_event_for_key, error::ErrorKind},
-        events::StateEventType,
+        events::{
+            MessageLikeEventType, StateEventType,
+            room::power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent},
+        },
     },
 };
 use serde_json::Value;
@@ -62,8 +65,60 @@ pub(crate) async fn can_answer_stably(
         return Ok(false);
     }
 
-    // Local state may still be partial after waking for a notification. A slot
-    // the room closed while the phone rang must not be rejoined in either format.
+    Ok(stable_room(room).await? && active())
+}
+
+/// Start in the existing format unless current room authorization makes it
+/// impossible. The homeserver still authorizes each individual event.
+pub(crate) async fn must_start_stably(room: &Room) -> Result<bool> {
+    let Some(levels) = current_power_levels(room).await else {
+        return Ok(false);
+    };
+    let own = room.own_user_id();
+    if levels.user_can_send_state(own, StateEventType::CallMember) {
+        return Ok(false);
+    }
+    if levels.user_can_send_message(own, MessageLikeEventType::from(sticky::STABLE_EVENT_TYPE))
+        && stable_room(room).await?
+    {
+        return Ok(true);
+    }
+    Err(Error::Call(
+        "You don’t have permission to start a call in this room.".to_owned(),
+    ))
+}
+
+/// Resolve the server's current power-level event using the room version and
+/// creators. A partial room or an unavailable event gives no evidence that
+/// this member cannot send the existing state membership.
+async fn current_power_levels(room: &Room) -> Option<RoomPowerLevels> {
+    let rules = room.version()?.rules()?;
+    let creators = room.creators()?;
+    let request = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomPowerLevels,
+        String::new(),
+    );
+    let levels: RoomPowerLevelsEventContent = matrix_sdk::timeout::timeout(
+        async { room.client().send(request).await },
+        Duration::from_secs(3),
+    )
+    .await
+    .ok()?
+    .ok()?
+    .into_content()
+    .deserialize_as_unchecked()
+    .ok()?;
+    Some(RoomPowerLevels::new(
+        levels.into(),
+        &rules.authorization,
+        creators,
+    ))
+}
+
+async fn stable_room(room: &Room) -> Result<bool> {
+    // The local state can be partial or stale immediately after waking. Read
+    // the current canonical slot before setting the stable wire format.
     let request = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::from(vermiculatum::STABLE_SLOT_EVENT_TYPE),
@@ -87,7 +142,6 @@ pub(crate) async fn can_answer_stably(
         flags.contains(&FeatureFlag::from("org.matrix.msc4143.stable")),
         flags.contains(&FeatureFlag::from("org.matrix.msc4195.stable")),
     )
-    .map(|eligible| eligible && active())
 }
 
 fn eligible_room(

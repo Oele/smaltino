@@ -244,10 +244,17 @@ impl App {
             other => other,
         };
         let (notify, company) = beginning(room, answering.as_ref()).await;
-        if let Some(rung) = &answering
+        let stable = if let Some(rung) = &answering
             && let (Some(caller), Some(membership)) = (&rung.caller, &rung.membership)
-            && crate::call_answer::can_answer_stably(room, caller, membership).await?
         {
+            crate::call_answer::can_answer_stably(room, caller, membership).await?
+        } else {
+            answering.is_none()
+                && notify.is_some()
+                && matches!(config.membership, vermiculatum::Format::RoomState)
+                && crate::call_answer::must_start_stably(room).await?
+        };
+        if stable {
             config.membership = vermiculatum::Format::Sticky;
             config.sticky_event_type = vermiculatum_matrix_sdk::StickyEventType::Stable;
         }

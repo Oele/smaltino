@@ -33,6 +33,15 @@ of messages in both directions, answering and declining calls, hanging up, and
 cancelling while the receiver is in the background. The headless core verifies
 Matrix signalling. The graphical clients exercise their own call screens.
 
+To test an outgoing call with stable `m.rtc.member`, use an unencrypted room
+where an ordinary caller can send that event but cannot write
+`org.matrix.msc3401.call.member` state. Open the canonical `m.call#room` slot
+and check that the homeserver advertises both `org.matrix.msc4143.stable` and
+`org.matrix.msc4195.stable` in `/_matrix/client/versions`.
+Repeat the call in the same room after both parties hang up. Look for an incoming
+ring in Element X, wait 15 seconds before answering, and check audio in both
+directions. A “Call started” timeline entry alone only confirms the room event.
+
 ## iOS
 
 `scripts/ex-peer-ios.py` coordinates Element X on Android with the Smaltino iOS

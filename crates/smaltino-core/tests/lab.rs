@@ -15657,38 +15657,7 @@ async fn an_invitee_can_answer_a_modern_ring_without_state_write_permission() {
         .client()
         .get_room(&matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap())
         .unwrap();
-    let http = reqwest::Client::new();
-    let state = format!("{lab}/_matrix/client/v3/rooms/{}/state", writer.room);
-    let permissions = format!("{state}/m.room.power_levels/");
-    let access = token(&writer.app);
-    let mut levels: serde_json::Value = http
-        .get(&permissions)
-        .bearer_auth(&access)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    levels["events"][vermiculatum::room_state::EVENT_TYPE] = serde_json::json!(50);
-    http.put(&permissions)
-        .bearer_auth(&access)
-        .json(&levels)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    http.put(format!("{state}/m.rtc.slot/m.call%23room"))
-        .bearer_auth(&access)
-        .json(&serde_json::json!({"status":"open", "application":{"type":"m.call"}}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+    configure_call_memberships(&lab, &writer, 50, 0, true).await;
     let (on_rings, mut rings) = collecting::<Vec<smaltino_core::Ring>>();
     let _ringer = invitee.subscribe_rings(on_rings);
     let mut config = vermiculatum_matrix_sdk::default_config(&room)
@@ -15974,4 +15943,173 @@ async fn an_answering_app_sees_the_modern_caller_in_the_active_call() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_calling_app_sees_the_modern_answerer_in_the_active_call() {
     Box::pin(mixed_call_members(false)).await;
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum OutgoingCallPermission {
+    Both,
+    OnlySticky,
+    Neither,
+    ClosedSlot,
+}
+
+async fn configure_call_memberships(
+    lab: &str,
+    writer: &Writer,
+    legacy_level: u32,
+    sticky_level: u32,
+    slot_open: bool,
+) {
+    let state = format!("{lab}/_matrix/client/v3/rooms/{}/state", writer.room);
+    let access = token(&writer.app);
+    let http = reqwest::Client::new();
+    let permissions = format!("{state}/m.room.power_levels/");
+    let mut levels: serde_json::Value = http
+        .get(&permissions)
+        .bearer_auth(&access)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    levels["events"][vermiculatum::room_state::EVENT_TYPE] = legacy_level.into();
+    levels["events"][vermiculatum::sticky::STABLE_EVENT_TYPE] = sticky_level.into();
+    http.put(&permissions)
+        .bearer_auth(&access)
+        .json(&levels)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    http.put(format!("{state}/m.rtc.slot/m.call%23room"))
+        .bearer_auth(&access)
+        .json(&serde_json::json!({"status":if slot_open {"open"} else {"closed"}, "application":{"type":"m.call"}}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+async fn outgoing_call_with_levels(policy: OutgoingCallPermission) {
+    use smaltino_core::{CallStatus, CallUpdate, Ring};
+    let Some(lab) = lab_url() else { return };
+    for flag in ["org.matrix.msc4143.stable", "org.matrix.msc4195.stable"] {
+        if !common::advertises(&lab, flag).await {
+            eprintln!("SKIPPED: server does not advertise {flag}");
+            return;
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (names, legacy_level, sticky_level) = match policy {
+        OutgoingCallPermission::Both => (("eitheradmin", "eithercaller"), 0, 0),
+        OutgoingCallPermission::OnlySticky => (("stickyadmin", "stickycaller"), 50, 0),
+        OutgoingCallPermission::ClosedSlot => (("closedadmin", "closedcaller"), 50, 0),
+        OutgoingCallPermission::Neither => (("neitheradmin", "neithercaller"), 50, 50),
+    };
+    let (writer, caller, _rooms, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        names,
+        "Outgoing permission",
+        false,
+    ))
+    .await;
+    let room = writer
+        .app
+        .client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap())
+        .unwrap();
+    configure_call_memberships(
+        &lab,
+        &writer,
+        legacy_level,
+        sticky_level,
+        policy != OutgoingCallPermission::ClosedSlot,
+    )
+    .await;
+    let (on_rings, mut rings) = channel::<Vec<Ring>>();
+    let _ringer = writer.app.subscribe_rings(on_rings);
+    let (on_call, mut updates) = collecting::<CallUpdate>();
+    let joined = caller.join_call(&writer.room, on_call).await;
+    if matches!(
+        policy,
+        OutgoingCallPermission::Neither | OutgoingCallPermission::ClosedSlot
+    ) {
+        assert!(matches!(joined, Err(smaltino_core::Error::Call(_))));
+        assert!(rings.borrow().is_empty());
+        return;
+    }
+    let call = joined.unwrap();
+    wait_for(&mut updates, "caller joined or was refused", |list| {
+        list.iter().find_map(|update| match update {
+            CallUpdate::Status {
+                status: CallStatus::Joined,
+            } => Some(Ok(())),
+            CallUpdate::Ended { problem } => Some(Err(problem.clone())),
+            _ => None,
+        })
+    })
+    .await
+    .expect("ordinary member can start this call");
+    wait_for(&mut rings, "a real outgoing ring", |list| {
+        list.iter()
+            .any(|r| r.rings && r.room_id == writer.room && r.caller.user_id == caller.user_id())
+            .then_some(())
+    })
+    .await;
+    call.own_sfu()
+        .await
+        .expect("caller can access the SFU using the selected membership");
+    let sticky = room.sticky_events().live().iter().any(|e| {
+        e.key.sender.as_str() == caller.user_id()
+            && e.key.event_type.to_string() == vermiculatum::sticky::STABLE_EVENT_TYPE
+    });
+    let legacy = vermiculatum_matrix_sdk::member_events(&room)
+        .await
+        .unwrap()
+        .iter()
+        .any(|e| e.sender == caller.user_id() && e.content["application"] == "m.call");
+    assert_eq!(
+        (legacy, sticky),
+        (
+            policy == OutgoingCallPermission::Both,
+            policy == OutgoingCallPermission::OnlySticky
+        )
+    );
+    call.leave();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_members_ring_with_sticky_when_call_state_is_restricted() {
+    Box::pin(outgoing_call_with_levels(
+        OutgoingCallPermission::OnlySticky,
+    ))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_members_keep_state_membership_when_both_forms_are_permitted() {
+    Box::pin(outgoing_call_with_levels(OutgoingCallPermission::Both)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outgoing_call_is_refused_when_neither_membership_is_permitted() {
+    Box::pin(outgoing_call_with_levels(OutgoingCallPermission::Neither)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outgoing_call_in_a_restricted_room_respects_a_closed_slot() {
+    Box::pin(outgoing_call_with_levels(
+        OutgoingCallPermission::ClosedSlot,
+    ))
+    .await;
 }
