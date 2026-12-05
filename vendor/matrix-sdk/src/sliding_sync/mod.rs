@@ -17,6 +17,8 @@
 // `v4`, which speaks sliding sync as MSC4186 was accepted to a server that does. See
 // vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
+// The sync request start is passed to notification handlers. See vendor/README.md.
+
 #![doc = include_str!("README.md")]
 
 mod builder;
@@ -315,13 +317,30 @@ impl SlidingSync {
         self.add_list(list_builder).await
     }
 
+    #[cfg(test)]
+    async fn handle_response(
+        &self,
+        response: http::Response,
+        position: &mut SlidingSyncPositionMarkers,
+        requested_required_states: RequestedRequiredStates,
+    ) -> Result<UpdateSummary, crate::Error> {
+        self.handle_response_from(
+            response,
+            position,
+            requested_required_states,
+            ruma::time::Instant::now(),
+        )
+        .await
+    }
+
     /// Handle the HTTP response.
     #[instrument(skip_all)]
-    async fn handle_response(
+    async fn handle_response_from(
         &self,
         mut sliding_sync_response: http::Response,
         position: &mut SlidingSyncPositionMarkers,
         requested_required_states: RequestedRequiredStates,
+        request_started: ruma::time::Instant,
     ) -> Result<UpdateSummary, crate::Error> {
         let pos = Some(sliding_sync_response.pos.clone());
 
@@ -392,7 +411,7 @@ impl SlidingSync {
             };
 
             // Release the lock before calling event handlers
-            response_processor.process_and_take_response().await?
+            response_processor.process_and_take_response(request_started).await?
         };
 
         debug!("Sliding Sync response has been handled by the client");
@@ -611,6 +630,7 @@ impl SlidingSync {
         mut position_guard: OwnedMutexGuard<SlidingSyncPositionMarkers>,
     ) -> Result<UpdateSummary> {
         debug!("Sending request");
+        let request_started = ruma::time::Instant::now();
 
         // Prepare the request.
         let requested_required_states = RequestedRequiredStates::from(&request);
@@ -711,7 +731,12 @@ impl SlidingSync {
 
             // Handle the response.
             let updates = this
-                .handle_response(response, &mut position_guard, requested_required_states)
+                .handle_response_from(
+                    response,
+                    &mut position_guard,
+                    requested_required_states,
+                    request_started,
+                )
                 .await?;
 
             this.cache_to_storage(&position_guard).await?;

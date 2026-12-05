@@ -1,3 +1,6 @@
+// Changed for Smaltino to pass the sync request time to notification handlers.
+// See vendor/README.md.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
@@ -405,8 +408,14 @@ impl SlidingSyncResponseProcessor {
         Ok(())
     }
 
-    pub async fn process_and_take_response(mut self) -> Result<SyncResponse> {
+    pub async fn process_and_take_response(
+        mut self,
+        request_started: ruma::time::Instant,
+    ) -> Result<SyncResponse> {
         let mut response = self.response.take().unwrap_or_default();
+        for notification in response.notifications.values_mut().flatten() {
+            notification.request_started = Some(request_started);
+        }
 
         response.to_device.extend(self.to_device_events);
 
@@ -968,7 +977,10 @@ mod tests {
                 .await
                 .expect("Failed to process sync");
         }
-        processor.process_and_take_response().await.expect("Failed to finish processing sync");
+        processor
+            .process_and_take_response(ruma::time::Instant::now())
+            .await
+            .expect("Failed to finish processing sync");
 
         // Then room info notable updates are received.
         assert_matches!(
@@ -1013,7 +1025,10 @@ mod tests {
                 .await
                 .expect("Failed to process sync");
         }
-        processor.process_and_take_response().await.expect("Failed to finish processing sync");
+        processor
+            .process_and_take_response(ruma::time::Instant::now())
+            .await
+            .expect("Failed to finish processing sync");
 
         // Then room info notable updates are received.
         //

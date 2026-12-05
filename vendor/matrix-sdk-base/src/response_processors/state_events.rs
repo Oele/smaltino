@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for Smaltino to carry sliding sync notification timing. See vendor/README.md.
 
 use std::collections::BTreeSet;
 
@@ -346,6 +348,7 @@ pub mod stripped {
                     .push_notification_from_event_if(
                         &push_condition_room_ctx,
                         event,
+                        None,
                         Action::should_notify,
                     )
                     .await;

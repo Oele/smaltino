@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for Smaltino to carry sliding sync notification timing. See vendor/README.md.
 
 //! The SDK's representation of the result of a `/sync` request.
 
@@ -412,6 +414,13 @@ pub struct Notification {
 
     /// The event that triggered the notification.
     pub event: RawAnySyncOrStrippedTimelineEvent,
+
+    /// Whether this event belongs to the live tail reported by sliding sync.
+    /// Absent for stripped state and responses without a valid `num_live`.
+    pub is_live: Option<bool>,
+
+    /// When the sliding sync request went out, before the server determined event ages.
+    pub request_started: Option<ruma::time::Instant>,
 }
 
 #[cfg(not(tarpaulin_include))]

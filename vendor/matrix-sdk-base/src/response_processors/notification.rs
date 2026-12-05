@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for Smaltino to carry sliding sync notification timing. See vendor/README.md.
 
 use std::collections::BTreeMap;
 
@@ -46,8 +48,14 @@ impl<'a> Notification<'a> {
         room_id: OwnedRoomId,
         actions: Vec<Action>,
         event: RawAnySyncOrStrippedTimelineEvent,
+        is_live: Option<bool>,
     ) {
-        self.notifications.entry(room_id).or_default().push(sync::Notification { actions, event });
+        self.notifications.entry(room_id).or_default().push(sync::Notification {
+            actions,
+            event,
+            is_live,
+            request_started: None,
+        });
     }
 
     /// Push a new [`sync::Notification`] in [`Self::notifications`] from
@@ -60,6 +68,7 @@ impl<'a> Notification<'a> {
         &mut self,
         push_condition_room_ctx: &PushConditionRoomCtx,
         event: &Raw<E>,
+        is_live: Option<bool>,
         predicate: P,
     ) -> &[Action]
     where
@@ -73,6 +82,7 @@ impl<'a> Notification<'a> {
                 push_condition_room_ctx.room_id.clone(),
                 actions.to_owned(),
                 event.clone().into(),
+                is_live,
             );
         }
 

@@ -15,11 +15,12 @@ use matrix_sdk::{
         html::{HtmlSanitizerMode, RemoveReplyFallback},
         push::Action,
         serde::Raw,
+        time::Instant,
     },
     sleep::sleep,
     sync::Notification as SdkNotification,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::{
@@ -176,7 +177,10 @@ pub(crate) struct Announcer {
 impl Announcer {
     pub(crate) async fn new(client: &Client) -> Self {
         let (sender, _) = broadcast::channel(WAITING);
-        let started = MilliSecondsSinceUnixEpoch::now();
+        let started = SessionStart {
+            wall: MilliSecondsSinceUnixEpoch::now(),
+            monotonic: Instant::now(),
+        };
         let waiting = client.invited_rooms();
         let told = Arc::new(Mutex::new(Told {
             invitations: waiting
@@ -252,12 +256,53 @@ enum News {
     },
 }
 
+#[derive(Clone, Copy)]
+struct SessionStart {
+    wall: MilliSecondsSinceUnixEpoch,
+    monotonic: Instant,
+}
+
+impl SessionStart {
+    fn includes(
+        self,
+        raw: &Raw<AnySyncTimelineEvent>,
+        timestamp: MilliSecondsSinceUnixEpoch,
+        is_live: Option<bool>,
+        request_started: Option<Instant>,
+    ) -> bool {
+        // Each App starts sliding sync without a saved position. Events the server marks
+        // live arrived since a position this App has already seen, even on a slow poll.
+        if is_live == Some(true) {
+            return true;
+        }
+
+        // A new connection can bring messages from a pause as history. The server measured
+        // their age when it made the response, after our request went out. Comparing this
+        // age with the session's duration at *request* time gives a conservative boundary:
+        // time in transit, in a long poll or decrypting cannot turn old history into news.
+        #[derive(Deserialize)]
+        struct Unsigned {
+            age: u64,
+        }
+        if let Some(sent) = request_started
+            && let Ok(Some(unsigned)) = raw.get_field::<Unsigned>("unsigned")
+        {
+            return u128::from(unsigned.age)
+                < sent.saturating_duration_since(self.monotonic).as_millis();
+        }
+
+        // No usable age (including a negative one). Keep explicit history quiet. With
+        // neither server signal, older servers retain the original timestamp check.
+        is_live.is_none() && timestamp >= self.wall
+    }
+}
+
 /// Drops what is not news: what the user sent themselves, what was sent before this device
 /// started, what was announced before, and invitations the device already had.
 fn sift(
     reported: SdkNotification,
     room: &Room,
-    started: MilliSecondsSinceUnixEpoch,
+    started: SessionStart,
     told: &Arc<Mutex<Told>>,
 ) -> Option<News> {
     let own_user = room.own_user_id();
@@ -265,10 +310,14 @@ fn sift(
     match reported.event {
         RawAnySyncOrStrippedTimelineEvent::Sync(raw) => {
             let event = raw.deserialize().ok()?;
-            // The first responses after starting carry the latest events of every room,
-            // however old. The clocks of server and device differ a little; an event from
-            // the very first moments of a session is one the user is looking at anyway.
-            if event.origin_server_ts() < started || never_announced(&event, own_user) {
+            if never_announced(&event, own_user)
+                || !started.includes(
+                    &raw,
+                    event.origin_server_ts(),
+                    reported.is_live,
+                    reported.request_started,
+                )
+            {
                 return None;
             }
             // A ring is said by itself (`rings.rs`). Announced as a message too ("Call"),
@@ -594,5 +643,71 @@ impl App {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::uint;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_live_message_does_not_depend_on_the_device_clock() {
+        let start = SessionStart {
+            wall: MilliSecondsSinceUnixEpoch(uint!(120_000)),
+            monotonic: Instant::now(),
+        };
+        let sent = start.monotonic + Duration::from_millis(10);
+        let event = Raw::from_json_string(json!({"unsigned": {"age": 200}}).to_string()).unwrap();
+
+        // The server grouped the event in a live tail of a long poll. Its timestamp is
+        // earlier than the fast device's session start, and its age exceeds the time the
+        // app had run when this request went out.
+        assert!(start.includes(
+            &event,
+            MilliSecondsSinceUnixEpoch(uint!(118_362)),
+            Some(true),
+            Some(sent)
+        ));
+    }
+
+    #[test]
+    fn history_uses_age_at_request_time_even_if_the_response_is_slow() {
+        let start = SessionStart {
+            wall: MilliSecondsSinceUnixEpoch(uint!(1_000)),
+            monotonic: Instant::now(),
+        };
+        let sent = start.monotonic + Duration::from_micros(30_500);
+        let stamp = MilliSecondsSinceUnixEpoch(uint!(2_838)); // the phone is behind
+        let event =
+            |age| Raw::from_json_string(json!({"unsigned": {"age": age}}).to_string()).unwrap();
+
+        for live in [Some(false), None] {
+            // Before the initial sync. A late reply or a decryption delay must not make
+            // this old event look new when the notification handler eventually runs.
+            assert!(!start.includes(&event(31), stamp, live, Some(sent)));
+            assert!(!start.includes(&event(30), stamp, live, Some(sent)));
+            // A reconnect or an expanded timeline can bring recent messages as history.
+            assert!(start.includes(&event(29), stamp, live, Some(sent)));
+        }
+    }
+
+    #[test]
+    fn missing_server_timing_falls_back_only_for_unclassified_events() {
+        let start = SessionStart {
+            wall: MilliSecondsSinceUnixEpoch(uint!(10)),
+            monotonic: Instant::now(),
+        };
+        let before = MilliSecondsSinceUnixEpoch(uint!(9));
+        let after = MilliSecondsSinceUnixEpoch(uint!(11));
+        for json in [json!({}), json!({"unsigned": {"age": -1}})] {
+            let raw = Raw::from_json_string(json.to_string()).unwrap();
+            assert!(start.includes(&raw, before, Some(true), Some(start.monotonic)));
+            assert!(!start.includes(&raw, after, Some(false), Some(start.monotonic)));
+            assert!(!start.includes(&raw, before, None, None));
+            assert!(start.includes(&raw, after, None, None));
+        }
     }
 }

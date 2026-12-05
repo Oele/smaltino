@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for Smaltino to carry sliding sync notification timing. See vendor/README.md.
 
 use matrix_sdk_common::{deserialized_responses::TimelineEvent, timer};
 #[cfg(feature = "e2e-encryption")]
@@ -53,7 +55,10 @@ pub async fn build<'notification, 'e2ee>(
     let mut push_condition_room_ctx = get_push_room_context(context, room, room_info).await?;
     let room_id = room.room_id();
 
-    for raw_event in timeline_inputs.raw_events {
+    let first_live = timeline_inputs
+        .num_live
+        .and_then(|n| timeline_inputs.raw_events.len().checked_sub(n));
+    for (index, raw_event) in timeline_inputs.raw_events.into_iter().enumerate() {
         // Start by assuming we have a plaintext event. We'll replace it with a
         // decrypted or UTD event below if necessary.
         let mut timeline_event = TimelineEvent::from_plaintext_with_max_timestamp(raw_event, now);
@@ -139,6 +144,7 @@ pub async fn build<'notification, 'e2ee>(
                         .push_notification_from_event_if(
                             push_condition_room_ctx,
                             timeline_event.raw(),
+                            first_live.map(|first| index >= first),
                             Action::should_notify,
                         )
                         .await;
@@ -171,11 +177,17 @@ pub mod builder {
         pub limited: bool,
         pub raw_events: Vec<Raw<AnySyncTimelineEvent>>,
         pub prev_batch: Option<String>,
+        pub num_live: Option<usize>,
     }
 
     impl From<v3::Timeline> for Timeline {
         fn from(value: v3::Timeline) -> Self {
-            Self { limited: value.limited, raw_events: value.events, prev_batch: value.prev_batch }
+            Self {
+                limited: value.limited,
+                raw_events: value.events,
+                prev_batch: value.prev_batch,
+                num_live: None,
+            }
         }
     }
 
@@ -184,6 +196,7 @@ pub mod builder {
             Self {
                 limited: value.limited,
                 raw_events: value.timeline.clone(),
+                num_live: value.num_live.and_then(|n| usize::try_from(u64::from(n)).ok()),
                 prev_batch: value.prev_batch.clone(),
             }
         }

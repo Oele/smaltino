@@ -12,7 +12,7 @@ where they must be.
 | Folder | Version | Licence | Changed by us |
 | - | - | - | - |
 | `matrix-sdk/` | 0.20.0 | Apache-2.0 | yes, below |
-| `matrix-sdk-base/` | 0.20.0 | Apache-2.0 | no |
+| `matrix-sdk-base/` | 0.20.0 | Apache-2.0 | yes, below |
 | `matrix-sdk-common/` | 0.20.0 | Apache-2.0 | yes, below |
 | `matrix-sdk-crypto/` | 0.20.0 | Apache-2.0 | yes, below |
 | `matrix-sdk-indexeddb/` | 0.20.0 | Apache-2.0 | no |
@@ -1015,3 +1015,18 @@ On 2026-12-01 these changes went, as 0.20.0 has what they did:
   (`tests/fixtures/stores-sdk-0.19.1-sqlite-3.53.2/`).
 - ruma-client-api 0.25.2 + `sync_events::v4`: ruma-client-api 0.26.0 has it (see the entry on
   sliding sync above).
+
+## matrix-sdk-base and matrix-sdk 0.20.0 notification timing
+
+Sliding sync can send a room's recent history and new messages in the same response.
+The server marks the last `num_live` timeline events as live. The published SDK evaluates
+push rules for each event, then discards that distinction. Our copy carries it through to
+the notification handler together with the monotonic start of the sync request. This lets
+the app announce a live message even if the device clock is ahead. For a history event,
+the server's `unsigned.age` and the session duration when the request went out can establish
+that it was sent during the session, including after a pause. A delayed response cannot
+make pre-session history eligible.
+
+Remove these changes when a released SDK exposes the same information or equivalent
+notification filtering. The session-boundary tests in `crates/smaltino-core/src/announcements.rs`
+and the `announcements` lab test cover the behavior.

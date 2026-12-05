@@ -2207,10 +2207,60 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
              now,
              user_id!("@bob:matrix.org"),
              "m.room.message",
+diff -ruN a/src/sliding_sync/client.rs b/src/sliding_sync/client.rs
+--- a/src/sliding_sync/client.rs
++++ b/src/sliding_sync/client.rs
+@@ -1,3 +1,6 @@
++// Changed for Smaltino to pass the sync request time to notification handlers.
++// See vendor/README.md.
++
+ use std::{
+     collections::{BTreeMap, BTreeSet},
+     time::Duration,
+@@ -405,8 +408,14 @@
+         Ok(())
+     }
+ 
+-    pub async fn process_and_take_response(mut self) -> Result<SyncResponse> {
++    pub async fn process_and_take_response(
++        mut self,
++        request_started: ruma::time::Instant,
++    ) -> Result<SyncResponse> {
+         let mut response = self.response.take().unwrap_or_default();
++        for notification in response.notifications.values_mut().flatten() {
++            notification.request_started = Some(request_started);
++        }
+ 
+         response.to_device.extend(self.to_device_events);
+ 
+@@ -968,7 +977,10 @@
+                 .await
+                 .expect("Failed to process sync");
+         }
+-        processor.process_and_take_response().await.expect("Failed to finish processing sync");
++        processor
++            .process_and_take_response(ruma::time::Instant::now())
++            .await
++            .expect("Failed to finish processing sync");
+ 
+         // Then room info notable updates are received.
+         assert_matches!(
+@@ -1013,7 +1025,10 @@
+                 .await
+                 .expect("Failed to process sync");
+         }
+-        processor.process_and_take_response().await.expect("Failed to finish processing sync");
++        processor
++            .process_and_take_response(ruma::time::Instant::now())
++            .await
++            .expect("Failed to finish processing sync");
+ 
+         // Then room info notable updates are received.
+         //
 diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
 --- a/src/sliding_sync/mod.rs
 +++ b/src/sliding_sync/mod.rs
-@@ -12,6 +12,10 @@
+@@ -12,6 +12,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for that specific language governing permissions and
  // limitations under the License.
@@ -2218,10 +2268,12 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
 +// Changed for smaltino on 2026-11-22: a request goes out, and its answer comes in, through
 +// `v4`, which speaks sliding sync as MSC4186 was accepted to a server that does. See
 +// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
++
++// The sync request start is passed to notification handlers. See vendor/README.md.
  
  #![doc = include_str!("README.md")]
  
-@@ -20,6 +24,7 @@
+@@ -20,6 +26,7 @@
  mod client;
  mod error;
  mod list;
@@ -2229,7 +2281,52 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
  
  use std::{
      collections::{BTreeMap, btree_map::Entry},
-@@ -609,7 +614,9 @@
+@@ -310,13 +317,30 @@
+         self.add_list(list_builder).await
+     }
+ 
++    #[cfg(test)]
++    async fn handle_response(
++        &self,
++        response: http::Response,
++        position: &mut SlidingSyncPositionMarkers,
++        requested_required_states: RequestedRequiredStates,
++    ) -> Result<UpdateSummary, crate::Error> {
++        self.handle_response_from(
++            response,
++            position,
++            requested_required_states,
++            ruma::time::Instant::now(),
++        )
++        .await
++    }
++
+     /// Handle the HTTP response.
+     #[instrument(skip_all)]
+-    async fn handle_response(
++    async fn handle_response_from(
+         &self,
+         mut sliding_sync_response: http::Response,
+         position: &mut SlidingSyncPositionMarkers,
+         requested_required_states: RequestedRequiredStates,
++        request_started: ruma::time::Instant,
+     ) -> Result<UpdateSummary, crate::Error> {
+         let pos = Some(sliding_sync_response.pos.clone());
+ 
+@@ -387,7 +411,7 @@
+             };
+ 
+             // Release the lock before calling event handlers
+-            response_processor.process_and_take_response().await?
++            response_processor.process_and_take_response(request_started).await?
+         };
+ 
+         debug!("Sliding Sync response has been handled by the client");
+@@ -606,10 +630,13 @@
+         mut position_guard: OwnedMutexGuard<SlidingSyncPositionMarkers>,
+     ) -> Result<UpdateSummary> {
+         debug!("Sending request");
++        let request_started = ruma::time::Instant::now();
  
          // Prepare the request.
          let requested_required_states = RequestedRequiredStates::from(&request);
@@ -2240,7 +2337,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
  
          // Send the request and get a response with end-to-end encryption
          // support.
-@@ -698,6 +705,10 @@
+@@ -698,9 +725,18 @@
              // responses are handled one at a time. At this point we still own
              // `position_guard`, so we're fine.
  
@@ -2250,8 +2347,17 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
 +
              // Handle the response.
              let updates = this
-                 .handle_response(response, &mut position_guard, requested_required_states)
-@@ -709,6 +720,8 @@
+-                .handle_response(response, &mut position_guard, requested_required_states)
++                .handle_response_from(
++                    response,
++                    &mut position_guard,
++                    requested_required_states,
++                    request_started,
++                )
+                 .await?;
+ 
+             this.cache_to_storage(&position_guard).await?;
+@@ -709,6 +745,8 @@
              // can be generated and then handled later.
              drop(position_guard);
  

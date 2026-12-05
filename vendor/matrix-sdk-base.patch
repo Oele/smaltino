@@ -1,0 +1,149 @@
+diff -ruN a/src/response_processors/notification.rs b/src/response_processors/notification.rs
+--- a/src/response_processors/notification.rs
++++ b/src/response_processors/notification.rs
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for Smaltino to carry sliding sync notification timing. See vendor/README.md.
+ 
+ use std::collections::BTreeMap;
+ 
+@@ -46,8 +48,14 @@
+         room_id: OwnedRoomId,
+         actions: Vec<Action>,
+         event: RawAnySyncOrStrippedTimelineEvent,
++        is_live: Option<bool>,
+     ) {
+-        self.notifications.entry(room_id).or_default().push(sync::Notification { actions, event });
++        self.notifications.entry(room_id).or_default().push(sync::Notification {
++            actions,
++            event,
++            is_live,
++            request_started: None,
++        });
+     }
+ 
+     /// Push a new [`sync::Notification`] in [`Self::notifications`] from
+@@ -60,6 +68,7 @@
+         &mut self,
+         push_condition_room_ctx: &PushConditionRoomCtx,
+         event: &Raw<E>,
++        is_live: Option<bool>,
+         predicate: P,
+     ) -> &[Action]
+     where
+@@ -73,6 +82,7 @@
+                 push_condition_room_ctx.room_id.clone(),
+                 actions.to_owned(),
+                 event.clone().into(),
++                is_live,
+             );
+         }
+ 
+diff -ruN a/src/response_processors/state_events.rs b/src/response_processors/state_events.rs
+--- a/src/response_processors/state_events.rs
++++ b/src/response_processors/state_events.rs
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for Smaltino to carry sliding sync notification timing. See vendor/README.md.
+ 
+ use std::collections::BTreeSet;
+ 
+@@ -346,6 +348,7 @@
+                     .push_notification_from_event_if(
+                         &push_condition_room_ctx,
+                         event,
++                        None,
+                         Action::should_notify,
+                     )
+                     .await;
+diff -ruN a/src/response_processors/timeline.rs b/src/response_processors/timeline.rs
+--- a/src/response_processors/timeline.rs
++++ b/src/response_processors/timeline.rs
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for Smaltino to carry sliding sync notification timing. See vendor/README.md.
+ 
+ use matrix_sdk_common::{deserialized_responses::TimelineEvent, timer};
+ #[cfg(feature = "e2e-encryption")]
+@@ -53,7 +55,10 @@
+     let mut push_condition_room_ctx = get_push_room_context(context, room, room_info).await?;
+     let room_id = room.room_id();
+ 
+-    for raw_event in timeline_inputs.raw_events {
++    let first_live = timeline_inputs
++        .num_live
++        .and_then(|n| timeline_inputs.raw_events.len().checked_sub(n));
++    for (index, raw_event) in timeline_inputs.raw_events.into_iter().enumerate() {
+         // Start by assuming we have a plaintext event. We'll replace it with a
+         // decrypted or UTD event below if necessary.
+         let mut timeline_event = TimelineEvent::from_plaintext_with_max_timestamp(raw_event, now);
+@@ -139,6 +144,7 @@
+                         .push_notification_from_event_if(
+                             push_condition_room_ctx,
+                             timeline_event.raw(),
++                            first_live.map(|first| index >= first),
+                             Action::should_notify,
+                         )
+                         .await;
+@@ -171,11 +177,17 @@
+         pub limited: bool,
+         pub raw_events: Vec<Raw<AnySyncTimelineEvent>>,
+         pub prev_batch: Option<String>,
++        pub num_live: Option<usize>,
+     }
+ 
+     impl From<v3::Timeline> for Timeline {
+         fn from(value: v3::Timeline) -> Self {
+-            Self { limited: value.limited, raw_events: value.events, prev_batch: value.prev_batch }
++            Self {
++                limited: value.limited,
++                raw_events: value.events,
++                prev_batch: value.prev_batch,
++                num_live: None,
++            }
+         }
+     }
+ 
+@@ -184,6 +196,7 @@
+             Self {
+                 limited: value.limited,
+                 raw_events: value.timeline.clone(),
++                num_live: value.num_live.and_then(|n| usize::try_from(u64::from(n)).ok()),
+                 prev_batch: value.prev_batch.clone(),
+             }
+         }
+diff -ruN a/src/sync.rs b/src/sync.rs
+--- a/src/sync.rs
++++ b/src/sync.rs
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for Smaltino to carry sliding sync notification timing. See vendor/README.md.
+ 
+ //! The SDK's representation of the result of a `/sync` request.
+ 
+@@ -412,6 +414,13 @@
+ 
+     /// The event that triggered the notification.
+     pub event: RawAnySyncOrStrippedTimelineEvent,
++
++    /// Whether this event belongs to the live tail reported by sliding sync.
++    /// Absent for stripped state and responses without a valid `num_live`.
++    pub is_live: Option<bool>,
++
++    /// When the sliding sync request went out, before the server determined event ages.
++    pub request_started: Option<ruma::time::Instant>,
+ }
+ 
+ #[cfg(not(tarpaulin_include))]
