@@ -15676,3 +15676,163 @@ async fn a_stable_room_call_membership_reaches_the_room_list() {
         .await;
     }
 }
+
+/// One participant sends stable sticky events, the other enters through the
+/// public app API. Both must see each other in their active call.
+async fn mixed_call_members(modern_first: bool) {
+    use futures_util::StreamExt;
+    use smaltino_core::{CallStatus, CallUpdate};
+    use vermiculatum::{Slot, call::Event, notification::Kind, upkeep::Status};
+    let Some(lab) = lab_url() else { return };
+    if !common::advertises(&lab, "org.matrix.msc4143.stable").await {
+        eprintln!("SKIPPED: this homeserver does not advertise stable MatrixRTC");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let names = if modern_first {
+        ("rtcfirstmodern", "rtcnextapp")
+    } else {
+        ("rtcnextmodern", "rtcfirstapp")
+    };
+    let (writer, app, _sub, rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        names,
+        "Mixed room call",
+        false,
+    ))
+    .await;
+    reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/rooms/{}/state/m.rtc.slot/m.call%23room",
+            writer.room
+        ))
+        .bearer_auth(token(&writer.app))
+        .json(&serde_json::json!({"status":"open", "application":{"type":"m.call"}}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let room = writer
+        .app
+        .client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap())
+        .unwrap();
+    let app_id = app.user_id();
+    let peer_id = writer.id.as_str();
+    let begin_modern = async || {
+        let mut config = vermiculatum_matrix_sdk::default_config(&room)
+            .await
+            .unwrap();
+        config.membership = vermiculatum::Format::Sticky;
+        config.sticky_event_type = vermiculatum_matrix_sdk::StickyEventType::Stable;
+        config.notify = modern_first.then_some(Kind::Ring);
+        vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config))
+            .await
+            .unwrap()
+    };
+    let (on_rings, mut rings) = channel::<Vec<smaltino_core::Ring>>();
+    let _ring_subscription = app.subscribe_rings(on_rings);
+    let caller = if modern_first {
+        let mut session = begin_modern().await;
+        tokio::time::timeout(TIMEOUT, async {
+            while let Some(event) = session.events().next().await {
+                if matches!(event, Event::Status(Status::Joined)) {
+                    return;
+                }
+            }
+            panic!("modern caller left before joining");
+        })
+        .await
+        .expect("modern caller joined");
+        let ringing = wait_for(&mut rings, "modern caller ringing", |list| {
+            list.iter()
+                .find(|r| r.room_id == writer.room && r.caller.user_id == peer_id && r.rings)
+                .cloned()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        let has_caller = find(&rooms.borrow(), &writer.room)
+            .is_some_and(|room| room.in_call.iter().any(|p| p.user_id == peer_id));
+        let can_answer = rings
+            .borrow()
+            .iter()
+            .any(|r| r.event_id == ringing.event_id);
+        eprintln!(
+            "modern ring after 16 s: caller in room list={has_caller}, same ring answerable={can_answer}"
+        );
+        assert!(
+            has_caller && can_answer,
+            "modern caller should remain answerable"
+        );
+        Some(session)
+    } else {
+        None
+    };
+    let (updates, mut heard) = collecting::<CallUpdate>();
+    let ordinary = app.join_call(&writer.room, updates).await.unwrap();
+    wait_for(&mut heard, "ordinary participant joined", |all| {
+        all.iter()
+            .any(|update| {
+                matches!(
+                    update,
+                    CallUpdate::Status {
+                        status: CallStatus::Joined
+                    }
+                )
+            })
+            .then_some(())
+    })
+    .await;
+    let mut modern = match caller {
+        Some(session) => session,
+        None => begin_modern().await,
+    };
+    wait_for(
+        &mut heard,
+        "ordinary participant sees both members in the active call",
+        |all| {
+            all.iter()
+                .rev()
+                .find_map(|update| match update {
+                    CallUpdate::Members { members, .. } => Some(members),
+                    _ => None,
+                })
+                .filter(|members| {
+                    members.iter().any(|m| m.user_id == app_id && m.own)
+                        && members.iter().any(|m| m.user_id == peer_id && !m.own)
+                })
+                .map(|_| ())
+        },
+    )
+    .await;
+    tokio::time::timeout(TIMEOUT, async {
+        while let Some(event) = modern.events().next().await {
+            if let Event::Members(members) = event
+                && members.iter().any(|m| m.user_id == app_id)
+                && members.iter().any(|m| m.user_id == peer_id)
+            {
+                return;
+            }
+        }
+        panic!("modern participant left before seeing both members");
+    })
+    .await
+    .expect("modern participant sees the ordinary participant");
+    ordinary.leave();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answering_app_sees_the_modern_caller_in_the_active_call() {
+    Box::pin(mixed_call_members(true)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_calling_app_sees_the_modern_answerer_in_the_active_call() {
+    Box::pin(mixed_call_members(false)).await;
+}

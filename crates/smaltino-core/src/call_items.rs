@@ -58,7 +58,7 @@ use vermiculatum::{
 use crate::{
     Subscription,
     rings::now_ms,
-    rooms::{ROOM_CALL_SLOT_IDS, in_call_as_read, sticky_memberships},
+    rooms::{in_call_as_read, sticky_memberships},
 };
 
 /// How the call that a word of a call started stands, as its item says it.
@@ -476,7 +476,7 @@ impl Read {
         };
         let joined = match sticky::Membership::from_event(event) {
             sticky::Membership::Joined(content)
-                if ROOM_CALL_SLOT_IDS.contains(&content.slot_id.as_str()) =>
+                if Slot::room_call().matches_slot_id(&content.slot_id) =>
             {
                 Some((event.origin_server_ts, event.sticky_until))
             }

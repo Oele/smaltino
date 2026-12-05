@@ -229,12 +229,7 @@ async fn sticky_members(
 ) -> Vec<vermiculatum::Member> {
     let mut roster = vermiculatum::sticky::Roster::default();
     roster.extend(sticky_memberships(room, now));
-    // This SDK names the default room call m.call#ROOM. Query the canonical
-    // slot as well so either spelling contributes to the same room roster.
-    let mut canonical = slot.clone();
-    canonical.id = "room".to_owned();
-    let mut members = roster.members(slot, now);
-    members.extend(roster.members(&canonical, now));
+    let members = roster.members(slot, now);
     if members.is_empty() || slot_state(room, slot).await == vermiculatum::SlotState::Closed {
         return Vec::new();
     }
