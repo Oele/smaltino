@@ -44,6 +44,27 @@ browser response and the logs. It requires nginx, OpenSSL, curl and jq.
   `aapt2 dump badging RELEASE.apk`. Android 15 and later can apply the site's dynamic
   rule for the exact path `/oauth`. The app's verified intent filter must also restrict
   the host and exact path for older devices. [Android website associations](https://developer.android.com/training/app-links/configure-assetlinks)
+  For the distributed Android build (`smaltino.home=https://chat.cluephone.org/`),
+  the App Link and `https://smaltino.org/` are its OAuth redirect and public client URI.
+  The public client URI identifies Smaltino on the server's consent screen.
+  Debug builds and releases configured with another home use their private scheme and
+  client URI. Existing OAuth sessions keep their original client registrations after an update.
+  Android chooses the route once, when a new browser sign-in starts. On Android 12+
+  the host must be verified, link handling enabled, and this app the default handler.
+  On Android 7–11 the app checks the system’s default handler for the exact URL.
+  If the link cannot be used, the distributed app still accepts
+  `org.cluephone.chat:/oauth` for attempts started on that route. As in earlier builds,
+  the pending attempt lives in the app process. Start sign-in again if Android stops
+  the process or installs an update while the browser is open.
+  Test a signed APK with real host verification, and test again with “Open supported
+  links” disabled. Complete both browser sign-in methods on the device. Also update
+  an installation already signed in with the private scheme and check session renewal.
+  On Android 12+ the following command shows the domain and user state.
+  [Android verification checks](https://developer.android.com/training/app-links/verify-applinks)
+
+  ```sh
+  adb shell pm get-app-links --user cur net.oele.smaltino
+  ```
 - **iOS.** The signed main application has the application identifier
   `Y5U8QWXW6P.net.oele.smaltino`.
   Check the `application-identifier` entitlement of
@@ -56,7 +77,7 @@ browser response and the logs. It requires nginx, OpenSSL, curl and jq.
 - **Switching sign-in.** Verify the hosted files and reciprocal links on signed builds
   before choosing the new callback for new sign-in attempts. Use the same exact redirect
   URI throughout each OAuth attempt and a public Matrix client URI whose host is a common
-  base for the callback host. Keep existing installations, debug builds and iOS 17.0–17.3
-  on their existing callback. The web client uses its own `/oauth.html`.
+  base for the callback host. Debug builds and iOS 17.0–17.3 retain their existing callback.
+  The web client uses its own `/oauth.html`.
   [Matrix redirect validation](https://spec.matrix.org/latest/client-server-api/#redirect-uri-validation) ·
   [Apple HTTPS callback availability](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession/callback/https%28host%3Apath%3A%29.md)

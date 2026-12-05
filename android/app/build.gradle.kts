@@ -3,6 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val home = providers.gradleProperty("smaltino.home").orNull ?: "https://smaltino.invalid/"
 val abis = providers.gradleProperty("smaltino.abis").get().split(",")
 
 // The version of the crate rustls-platform-verifier-android in Cargo.lock. Its Kotlin half,
@@ -55,11 +56,9 @@ android {
             buildConfigField("String", name, "\"${firebase?.get(name) ?: ""}\"")
         }
         buildConfigField("String", "PUSH_GATEWAY", "\"${providers.gradleProperty("smaltino.push").orNull.orEmpty()}\"")
-        // Signing in at a server's own page (Account.kt): where the app is at home on the
-        // web, which the server shows the user, and the address the browser comes back
-        // to, which only this app opens. Servers want that address to carry the home's
-        // name backwards (chat.example.org: org.example.chat), so it is made from it.
-        val home = providers.gradleProperty("smaltino.home").orNull ?: "https://smaltino.invalid/"
+        // A private redirect scheme for this build's home (chat.example.org: org.example.chat).
+        // Debug and self-hosted builds use it, as does a device where the release App Link
+        // does not resolve to Smaltino.
         val comesBack = home.substringAfter("://").substringBefore("/").substringBefore(":").split(".").reversed().joinToString(".")
         buildConfigField("String", "HOME", "\"$home\"")
         buildConfigField("String", "OAUTH_SCHEME", "\"$comesBack\"")
@@ -105,6 +104,11 @@ android {
     // Where scripts/build-android.sh leaves the core: the bindings as Kotlin source, and
     // one libsmaltino_ffi.so for each processor.
     sourceSets {
+        // Only the distributed app claims the project's domain. Other release homes and
+        // development builds retain the private scheme derived from their own home.
+        if (home == "https://chat.cluephone.org/") {
+            getByName("release").manifest.srcFile("src/official/AndroidManifest.xml")
+        }
         getByName("main") {
             kotlin.directories += "generated/kotlin"
             jniLibs.directories += "generated/jniLibs"

@@ -268,24 +268,29 @@ class Account(context: Context, private val notifier: Notifier) {
         onScreen { show(client.userId()) }
     }
 
-    /** A sign-in at a server's own page that has begun, with the key of its store: the user is in the browser. */
-    private var inBrowser: Pair<OAuthSignIn, ByteArray?>? = null
+    /** Keep the chosen redirect with the attempt, even if Android's link settings change meanwhile. */
+    private data class BrowserAttempt(val signIn: OAuthSignIn, val storeKey: ByteArray?, val callback: BrowserCallback)
+
+    private var inBrowser: BrowserAttempt? = null
 
     /**
      * Begins signing in at the server's own page, as a new device, and gives the page's
      * address, for a browser. The browser comes back to an address that only this app
      * opens ([cameBack]). Throws [ClientException] with what the server or the core said.
      */
-    suspend fun signInInBrowser(server: String, sso: Boolean = false): String {
-        val comesBack = "${BuildConfig.OAUTH_SCHEME}:/oauth"
+    internal suspend fun signInInBrowser(
+        server: String,
+        sso: Boolean = false,
+        callback: BrowserCallback = BrowserCallback.forDevice(context),
+    ): String {
         val storeKey = withContext(Dispatchers.IO) { Vault.newStoreKey() }
         // The newer way where the server has it; the older one ("single sign-on") where that is all there is.
         val begun = if (sso) {
-            beginSso(stores.path, storeKey, server, comesBack, deviceName())
+            beginSso(stores.path, storeKey, server, callback.redirect, deviceName())
         } else {
-            beginOauth(stores.path, storeKey, server, comesBack, BuildConfig.HOME)
+            beginOauth(stores.path, storeKey, server, callback.redirect, callback.clientUri)
         }
-        inBrowser = begun to storeKey
+        inBrowser = BrowserAttempt(begun, storeKey, callback)
         settings.edit().putString(LAST_SERVER, server).apply()
         return begun.url()
     }
@@ -297,8 +302,8 @@ class Account(context: Context, private val notifier: Notifier) {
      * that), or an answer to no sign-in (which ended the one going on). Those are let be.
      */
     fun cameBack(with: String) {
-        val (begun, storeKey) = inBrowser ?: return
-        if (!begun.answers(with)) return
+        val (begun, storeKey, callback) = inBrowser ?: return
+        if (!callback.matches(with) || !begun.answers(with)) return
         inBrowser = null
         val back = (current.value as? Stage.SignedOut)?.back
         scope.launch {

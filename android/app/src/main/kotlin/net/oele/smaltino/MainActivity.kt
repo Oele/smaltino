@@ -241,7 +241,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         // What another app put in that cannot be unpacked is let go of, before anything is read.
         intent?.extrasReadable()
         // The browser, back from a server's sign-in page with what finishes the sign-in.
-        if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == BuildConfig.OAUTH_SCHEME) {
+        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
             (application as SmaltinoApplication).account.cameBack(intent.data.toString())
             intent.action = Intent.ACTION_MAIN
             intent.data = null

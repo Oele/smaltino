@@ -8,7 +8,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -41,10 +45,114 @@ class SignInTest : AppTest() {
         val page = android.net.Uri.parse(runBlocking { account.signInInBrowser(mas) })
         assertEquals("${BuildConfig.OAUTH_SCHEME}:/oauth", page.getQueryParameter("redirect_uri"))
         assertEquals("code", page.getQueryParameter("response_type"))
+        val verified = Uri.parse(runBlocking { account.signInInBrowser(mas, callback = BrowserCallback.appLink) })
+        assertEquals(BrowserCallback.appLink.redirect, verified.getQueryParameter("redirect_uri"))
 
         // And back to a server that takes a password, the fields are there again.
         app.onNodeWithTag("server").performTextReplacement(lab)
         waitFor("the field for the password again", hasTestTag("password"))
+    }
+
+    @Test
+    fun onlyTheExactCallbackOfThisAttemptIsAccepted() {
+        val link = BrowserCallback.appLink
+        assertEquals("https://smaltino.org/", link.clientUri)
+        assertEquals("https://links.smaltino.org/oauth", link.redirect)
+        assertTrue(link.matches(link.redirect + "?code=fixture&state=state"))
+        for (different in listOf(
+            "https://links.smaltino.org/oauth/", "https://links.smaltino.org:443/oauth",
+            "http://links.smaltino.org/oauth", "https://smaltino.org/oauth",
+            "https://links.smaltino.org/%6fauth", link.redirect + "?code=fixture#fragment",
+            BrowserCallback.privateScheme.redirect,
+        )) assertFalse(link.matches(different + "?state=state"))
+        assertEquals(BrowserCallback.privateScheme, BrowserCallback.forDevice(instrumentation.targetContext))
+    }
+
+    /** Exercise registration, PKCE exchange and the session saved by the official Android flow
+     * against the local OAuth homeserver. The lab browser returns the Location without opening it. */
+    @Test
+    fun bothCallbackTypesCompleteTheirOwnOAuthAttempt() {
+        val server = InstrumentationRegistry.getArguments().getString("smaltinoOauthLab")
+        assumeTrue("no local OAuth server", server != null)
+        val name = "browser$run"
+        val password = "browser-secret-1"
+        val user = register(name, password, server!!)
+        for ((callback, other) in listOf(
+            BrowserCallback.appLink to BrowserCallback.privateScheme,
+            BrowserCallback.privateScheme to BrowserCallback.appLink,
+        )) {
+            val page = Uri.parse(runBlocking { account.signInInBrowser(server, callback = callback) })
+            assertEquals(callback.redirect, page.getQueryParameter("redirect_uri"))
+            assertEquals("S256", page.getQueryParameter("code_challenge_method"))
+            assertTrue(page.getQueryParameter("code_challenge")!!.isNotEmpty())
+            val response = approveInBrowser(page.toString(), name, password, callback)
+            val state = Uri.parse(response).getQueryParameter("state")!!
+            assertEquals(page.getQueryParameter("state"), state)
+
+            // A response delivered to the other route must leave the real attempt pending.
+            comeBack(other.redirect + "?error=access_denied&state=" + Uri.encode(state))
+            instrumentation.waitForIdleSync()
+            comeBack(response)
+            waitUntil("signed in through the expected callback") { account.stage.value is Stage.SignedIn }
+            val saved = JSONObject(runBlocking { account.clientOf(user) }!!.session())
+            assertEquals(page.getQueryParameter("client_id"), saved.getString("oauth_client"))
+            runBlocking { account.signOut() }
+        }
+    }
+
+    @Test
+    fun restoredSessionsRenewWithTheirOriginalClientRegistration() {
+        val server = InstrumentationRegistry.getArguments().getString("smaltinoOauthLab")
+        assumeTrue("no local OAuth server", server != null)
+        val name = "renew$run"
+        val password = "renew-secret-1"
+        register(name, password, server!!)
+        val stores = File(instrumentation.targetContext.cacheDir, "browser-$run").apply { mkdirs() }
+        for (callback in listOf(BrowserCallback.privateScheme, BrowserCallback.appLink)) {
+            val begun = runBlocking { beginOauth(stores.path, null, server, callback.redirect, callback.clientUri) }
+            val page = begun.url()
+            val id = Uri.parse(page).getQueryParameter("client_id")!!
+            val back = approveInBrowser(page, name, password, callback)
+            val saved = runBlocking { begun.finish(back) }.use { JSONObject(it.session()) }
+            assertEquals(id, saved.getString("oauth_client"))
+
+            // After restart the stored access token has expired. The authenticated request
+            // can only succeed if the core uses the original registration to renew it.
+            saved.put("access_token", "expired-test-token")
+            runBlocking { Client.restore(saved.toString(), null, stores.path) }.use { restored ->
+                val renewed = AtomicReference<JSONObject>()
+                val watch = restored.subscribeSession(object : SessionListener {
+                    override fun onChange(session: String) = renewed.set(JSONObject(session))
+                })
+                try {
+                    runBlocking { restored.setDisplayName(name) }
+                    waitUntil("renewed session saved") { renewed.get() != null }
+                    assertEquals(id, renewed.get().getString("oauth_client"))
+                    assertTrue(renewed.get().getString("refresh_token") != saved.getString("refresh_token"))
+                } finally {
+                    watch.cancel()
+                }
+                runBlocking { restored.logout() }
+            }
+        }
+    }
+
+    @Test
+    fun singleSignOnUsesTheHttpsCallbackAndItsOwnNonce() {
+        val link = BrowserCallback.appLink
+        val page = Uri.parse(runBlocking { account.signInInBrowser(lab, sso = true, callback = link) })
+        val back = page.getQueryParameter("redirectUrl")!!
+        assertEquals(link.redirect, back.substringBefore('?'))
+        assertTrue(Uri.parse(back).getQueryParameter("smaltino_sso")!!.isNotEmpty())
+        val before = said()
+        comeBack(link.redirect + "?loginToken=no-nonce")
+        comeBack(BrowserCallback.privateScheme.redirect + "?" + back.substringAfter('?') + "&loginToken=wrong-route")
+        instrumentation.waitForIdleSync()
+        assertEquals(before, said())
+        comeBack(back)
+        waitUntil("the expected return reached SSO token validation") {
+            said()?.contains("the server sent no token back") == true
+        }
     }
 
     /** Opens `address` as the browser does, coming back to the app: any app or page can. */
@@ -74,6 +182,7 @@ class SignInTest : AppTest() {
         val before = said()
         // From elsewhere: a token, but not this sign-in's word.
         comeBack("${BuildConfig.OAUTH_SCHEME}:/oauth?loginToken=someone-elses")
+        comeBack(BrowserCallback.appLink.redirect + "?" + comesBack.substringAfter('?') + "&loginToken=wrong-route")
         Thread.sleep(3_000)
         instrumentation.waitForIdleSync()
         assertEquals("nothing done with an answer from elsewhere", before, said())
