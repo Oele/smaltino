@@ -30,9 +30,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.core.EventBody
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import android.os.Bundle
 import net.oele.smaltino.core.Notifying
@@ -93,7 +96,8 @@ class NotifyTest : AppTest() {
         val ole = register("ole$run", "ole-secret-1")
         register("pam$run", "pam-secret-1")
         val pam = peer("pam$run", "pam-secret-1")
-        signIn("ole$run", "ole-secret-1")
+        val proxy = InstrumentationRegistry.getArguments().getString("smaltinoProxy")
+        signIn("ole$run", "ole-secret-1", proxy ?: lab)
         waitFor("an empty room list", hasText("No conversations yet."))
         val room = runBlocking { pam.createRoom("Wheel", listOf(ole), true, null) }
         waitFor("the invitation in the list", hasText("Wheel"))
@@ -201,21 +205,57 @@ class NotifyTest : AppTest() {
         val reply = action("Reply")
         val filled = Intent()
         android.app.RemoteInput.addResultsToIntent(reply.remoteInputs, filled, Bundle().apply { putCharSequence("words", "yes, please") })
-        reply.actionIntent.send(context, 0, filled)
-        waitUntil("the answer at pam") {
-            atPam.get().any { (it as? TimelineItem.Event)?.let { event -> (event.body as? EventBody.Text)?.text } == "yes, please" }
+        val previousRead = action("Mark as read").actionIntent
+        val client = account.everyone().single()
+        // The server accepts the reply, and sync delivers it, while the HTTP response is
+        // still on its way back to Android. A new message can arrive in that interval.
+        val hold = proxy?.let {
+            val rule = JSONObject().put("action", "hold").put("method", "PUT").put("path", "/send/m[.]room[.](encrypted|message)/")
+                .put("token", JSONObject(client.session()).getString("access_token"))
+            JSONObject(send("POST", "/_proxy/rules", rule, null, it)).getInt("id")
         }
-        waitUntil("the fourth announcement gone") { shown().isEmpty() }
+        val replied = CountDownLatch(1)
+        try {
+            reply.actionIntent.send(context, 0, filled, { _, _, _, _, _ -> replied.countDown() }, null)
+            waitUntil("the answer at pam") {
+                atPam.get().any { (it as? TimelineItem.Event)?.let { event -> (event.body as? EventBody.Text)?.text } == "yes, please" }
+            }
+            if (proxy != null && hold != null) {
+                waitUntil("the reply accepted and its HTTP response held") {
+                    val rules = JSONArray(send("GET", "/_proxy/rules", "", null, proxy))
+                    (0 until rules.length()).map(rules::getJSONObject).any { it.getInt("id") == hold && it.getInt("holding") > 0 }
+                }
+            }
+            waitUntil("the fourth announcement gone") { shown().isEmpty() }
+            runBlocking { pams.sendText("milk?") }
+            waitUntil("the fifth announcement") { holds("Wheel", "pam$run", "milk?") }
+        } finally {
+            if (proxy != null && hold != null) send("DELETE", "/_proxy/rules/$hold", "", null, proxy)
+        }
+        // The next message must join the one that arrived while the reply was completing.
+        fun checkConversation(vararg expected: String) {
+            val messages = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(of(room)!!)!!.messages
+            assertEquals(expected.toList(), messages.map { it.text.toString() })
+            assertEquals(expected.toList(), runBlocking { client.unreadMessages(room, 10u).map { it.text } })
+        }
+        assertTrue("the reply action finished", replied.await(10, TimeUnit.SECONDS))
+        checkConversation("milk?")
+        // Reading the same room as a different account must leave Ole's notification alone.
+        instrumentation.runOnMainSync { (context.applicationContext as SmaltinoApplication).notifier.seen(room, pam.userId()) }
+        runBlocking { pams.sendText("and sugar?") }
+        waitUntil("the next announcement") { holds("Wheel", "pam$run", "and sugar?") }
+        checkConversation("milk?", "and sugar?")
 
-        // And one marked as read from it; what follows starts a conversation of its own.
-        runBlocking { pams.sendText("milk?") }
-        waitUntil("the fifth announcement") { holds("Wheel", "pam$run", "milk?") }
-        val after = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(
-            manager.activeNotifications.first { it.id == room.hashCode() }.notification,
-        )!!
-        assertEquals(listOf("milk?"), after.messages.map { it.text.toString() })
+        // An action kept from a preceding notification (for example by a watch) marks only
+        // what was shown then. The new messages stay unread and in the conversation.
+        val read = CountDownLatch(1)
+        previousRead.send(context, 0, null, { _, _, _, _, _ -> read.countDown() }, null)
+        assertTrue("the preceding read action finished", read.await(10, TimeUnit.SECONDS))
+        runBlocking { pams.sendText("two lumps?") }
+        waitUntil("the last announcement") { holds("Wheel", "pam$run", "two lumps?") }
+        checkConversation("milk?", "and sugar?", "two lumps?")
         action("Mark as read").actionIntent.send()
-        waitUntil("the fifth announcement gone, read") { shown().isEmpty() }
+        waitUntil("the last announcement gone, read") { shown().isEmpty() && runBlocking { client.unreadMessages(room, 10u).isEmpty() } }
         pamsView.close()
         pams.close()
     }

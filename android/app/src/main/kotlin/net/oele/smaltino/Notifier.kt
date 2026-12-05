@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
@@ -198,8 +199,9 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
 
     /** The room of this account is on screen: what was said about it is seen, the calls missed there too. */
     fun seen(roomId: String, account: String) {
-        take(roomId.hashCode())
+        if (shownOf(roomId, account) != null) take(roomId.hashCode())
         take(missedId(account, roomId))
+        take(replyErrorId(account, roomId))
         recount()
     }
 
@@ -327,6 +329,9 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
     /** A notification of its own for the calls missed in a room, for each account, beside that of its messages. */
     private fun missedId(account: String, roomId: String) = "missed $account $roomId".hashCode()
 
+    /** Delivery errors have their own notification so a failed reply cannot replace a new message. */
+    private fun replyErrorId(account: String, roomId: String) = "reply error $account $roomId".hashCode()
+
     /**
      * The notification with this ID that stands now, as Android lists it; or one put up a
      * moment ago, which it may not list yet. Not one taken away a moment ago, which it may
@@ -340,7 +345,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         } catch (_: RuntimeException) {
             null
         }
-        return listed ?: posted[id]?.takeIf { now - it.second <= JUST_PUT }?.first
+        return posted[id]?.takeIf { now - it.second <= JUST_PUT }?.first ?: listed
     }
 
     /**
@@ -433,13 +438,16 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             // A message is answered, or marked as read, from here, as in Element X; not one
             // that does not say who wrote it, where an answer would go to someone unseen.
             .apply {
-                if (!announcement.isInvitation && shows != NotificationShows.NOTHING) {
-                    actionsFor(announcement.roomId, account).forEach(::addAction)
+                if (shows != NotificationShows.NOTHING) {
+                    announcement.eventId?.let { actionsFor(announcement.roomId, account, it).forEach(::addAction) }
                 }
             }
             // The room counts one on the icon, however many messages are in it (see [recount]).
             .setNumber(1)
-            .addExtras(about(announcement.roomId))
+            .addExtras(about(announcement.roomId).apply {
+                putString(ACCOUNT, account)
+                putString(EVENT, announcement.eventId)
+            })
             .build()
         // One for each room: a newer one takes the place of the older.
         put(announcement.roomId.hashCode(), notification)
@@ -462,7 +470,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         val style = NotificationCompat.MessagingStyle(Person.Builder().setName(t("You")).setKey(account).build())
         val wordless = shows != NotificationShows.ALL
         // What is still shown of the room goes before it: all of it is new to the user.
-        shownOf(announcement.roomId)
+        shownOf(announcement.roomId, account)
             ?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
             ?.messages
             ?.takeLast(KEPT - 1)
@@ -475,28 +483,32 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         return style
     }
 
-    /** The notification Android shows for `room` now, if any. */
-    private fun shownOf(room: String): android.app.Notification? = try {
-        context.getSystemService(NotificationManager::class.java).activeNotifications.firstOrNull { it.id == room.hashCode() }?.notification
-    } catch (_: RuntimeException) {
-        null
-    }
+    /** A room has one message notification; another account may also be in that room. */
+    private fun shownOf(room: String, account: String): android.app.Notification? =
+        standing(room.hashCode())?.takeIf {
+            // Before the account was put in the extras it was the user in MessagingStyle.
+            val owner = it.extras.getString(ACCOUNT)
+                ?: NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it)?.user?.key
+            it.extras.getString(ROOM) == room && (owner == null || owner == account)
+        }
 
     /** "Reply", with a field in the notification, and "Mark as read": for a message in `room`. */
-    private fun actionsFor(room: String, account: String): List<NotificationCompat.Action> {
-        fun intent(to: Class<*>) = Intent(context, to).putExtra(ROOM, room).putExtra(ACCOUNT, account)
-        // (Each room and account its own: the extras are not part of what tells them apart.)
-        val code = "$account $room".hashCode()
+    private fun actionsFor(room: String, account: String, event: String): List<NotificationCompat.Action> {
+        // Android shares PendingIntents with the same component and data, regardless of
+        // their extras. A watch can still be holding the action for an earlier message.
+        val message = Uri.Builder().scheme("smaltino").authority("notification")
+            .appendPath(account).appendPath(room).appendPath(event).build()
+        fun intent(to: Class<*>) = Intent(context, to).setData(message).putExtra(ROOM, room).putExtra(ACCOUNT, account)
         val answer = PendingIntent.getBroadcast(
             context,
-            code,
+            0,
             intent(Answered::class.java),
             // The field's words are put into it: so it may not be immutable.
             PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0),
         )
         val read = PendingIntent.getBroadcast(
             context,
-            code,
+            0,
             intent(Read::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -514,19 +526,26 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         )
     }
 
+    /** Whether the action belongs to the message shown now, including one posted before an app update. */
+    private fun stillShowing(room: String, account: String, event: String?): Boolean {
+        val extras = shownOf(room, account)?.extras ?: return false
+        if (event == null) return !extras.containsKey(EVENT)
+        return extras.getString(EVENT) == event
+    }
+
     /**
      * What came of an answer from a notification: the notification goes, as the room was
      * read; one that did not go out says so, with the way into the room.
      */
-    private fun answered(room: String, account: String, problem: String?) {
-        take(room.hashCode())
+    private fun answered(room: String, account: String, event: String?, problem: String?) {
+        if (stillShowing(room, account, event)) take(room.hashCode())
         if (problem == null || !allowed()) {
             recount()
             return
         }
         val open = PendingIntent.getActivity(
             context,
-            room.hashCode(),
+            replyErrorId(account, room),
             opening(context)
                 .putExtra(ROOM, room)
                 .putExtra(ACCOUNT, account)
@@ -544,7 +563,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             .setNumber(1)
             .addExtras(about(room))
             .build()
-        put(room.hashCode(), notification)
+        put(replyErrorId(account, room), notification)
         recount()
     }
 
@@ -567,7 +586,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
                         e.message ?: t("That did not work.")
                     }
                 }
-                onMain { app.notifier.answered(room, account, problem) }
+                backOnMain { app.notifier.answered(room, account, intent.data?.lastPathSegment, problem) }
             }
         }
     }
@@ -578,12 +597,21 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             val room = intent.getStringExtra(ROOM) ?: return
             val account = intent.getStringExtra(ACCOUNT) ?: return
             act(context) { app ->
+                val client = app.account.clientOf(account) ?: return@act
+                val event = intent.data?.lastPathSegment
                 try {
-                    app.account.clientOf(account)?.markRoomUnread(room, false)
+                    if (event != null) {
+                        client.markNotificationRead(room, event)
+                    } else if (backOnMain { app.notifier.stillShowing(room, account, null) }) {
+                        // An action Android kept across an update has no event ID.
+                        client.markRoomUnread(room, false)
+                    }
                 } catch (_: ClientException) {
-                    // Then it stays unread, as it was.
+                    return@act
                 }
-                onMain { app.notifier.seen(room, account) }
+                backOnMain {
+                    if (app.notifier.stillShowing(room, account, event)) app.notifier.seen(room, account)
+                }
             }
         }
     }
@@ -648,6 +676,9 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
 
         /** The extra of a notification of missed calls that says how many calls it counts. */
         private const val MISSED = "net.oele.smaltino.missed"
+
+        /** The most recent event in a conversation notification, for actions that complete later. */
+        private const val EVENT = "net.oele.smaltino.event"
 
         /** The key of the words typed into a notification's field. */
         private const val WORDS = "words"

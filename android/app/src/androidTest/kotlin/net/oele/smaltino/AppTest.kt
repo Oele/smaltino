@@ -211,8 +211,8 @@ abstract class AppTest {
     }
 
     /** Signs in through the form, as a person would. */
-    protected fun signIn(name: String, password: String) {
-        app.onNodeWithTag("server").performTextReplacement(lab)
+    protected fun signIn(name: String, password: String, server: String = lab) {
+        app.onNodeWithTag("server").performTextReplacement(server)
         app.onNodeWithTag("username").performTextReplacement(name)
         app.onNodeWithTag("password").performTextReplacement(password)
         app.onNodeWithText("Sign in").performClick()
