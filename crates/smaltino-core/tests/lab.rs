@@ -15626,6 +15626,7 @@ async fn wait_for_within_a_minute<T: Clone + std::fmt::Debug, R>(
 /// A regular invitee can answer a stable caller in a room that reserves legacy
 /// membership state for moderators. Both active calls must list both devices.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn an_invitee_can_answer_a_modern_ring_without_state_write_permission() {
     use futures_util::StreamExt;
     use smaltino_core::CallUpdate;
@@ -15816,6 +15817,7 @@ async fn a_stable_room_call_membership_reaches_the_room_list() {
 
 /// One participant sends stable sticky events, the other enters through the
 /// public app API. Both must see each other in their active call.
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn mixed_call_members(modern_first: bool) {
     use futures_util::StreamExt;
     use smaltino_core::{CallStatus, CallUpdate};

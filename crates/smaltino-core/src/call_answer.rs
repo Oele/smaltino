@@ -79,11 +79,11 @@ pub(crate) async fn can_answer_stably(
     let slot = response
         .into_content()
         .deserialize_as_unchecked::<Value>()?;
-    let encrypted = room.latest_encryption_state().await?;
+    let encryption = room.latest_encryption_state().await?;
     let flags = room.client().unstable_features().await?;
     eligible_room(
         &slot,
-        encrypted,
+        &encryption,
         flags.contains(&FeatureFlag::from("org.matrix.msc4143.stable")),
         flags.contains(&FeatureFlag::from("org.matrix.msc4195.stable")),
     )
@@ -92,7 +92,7 @@ pub(crate) async fn can_answer_stably(
 
 fn eligible_room(
     slot: &Value,
-    encryption: EncryptionState,
+    encryption: &EncryptionState,
     stable_members: bool,
     stable_transport: bool,
 ) -> Result<bool> {
@@ -237,15 +237,15 @@ mod tests {
     #[test]
     fn a_stable_answer_requires_an_open_slot_plain_room_and_both_stable_server_features() {
         let open = json!({"status":"open", "application":{"type":"m.call"}});
-        assert!(eligible_room(&open, EncryptionState::NotEncrypted, true, true).unwrap());
+        assert!(eligible_room(&open, &EncryptionState::NotEncrypted, true, true).unwrap());
         for encryption in [EncryptionState::Encrypted, EncryptionState::Unknown] {
-            assert!(!eligible_room(&open, encryption, true, true).unwrap());
+            assert!(!eligible_room(&open, &encryption, true, true).unwrap());
         }
         for capabilities in [(true, false), (false, true), (false, false)] {
             assert!(
                 !eligible_room(
                     &open,
-                    EncryptionState::NotEncrypted,
+                    &EncryptionState::NotEncrypted,
                     capabilities.0,
                     capabilities.1
                 )
@@ -253,6 +253,6 @@ mod tests {
             );
         }
         let closed = json!({"status":"closed", "application":{"type":"m.call"}});
-        assert!(eligible_room(&closed, EncryptionState::NotEncrypted, true, true).is_err());
+        assert!(eligible_room(&closed, &EncryptionState::NotEncrypted, true, true).is_err());
     }
 }
