@@ -6,10 +6,11 @@
 //! the SFU. The media itself (the SFU's client, the microphone, what is heard) belongs to
 //! each client: the browser's is JavaScript, Android's is native.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use futures_util::StreamExt;
 use matrix_sdk::{
+    room::MessagesOptions,
     ruma::{OwnedUserId, time::Instant},
     sleep::sleep,
 };
@@ -22,7 +23,7 @@ use vermiculatum_matrix_sdk::SfuAccess;
 use crate::{
     App, Callback, Error, Result, Subscription,
     rings::{Rung, heard_of, now_ms},
-    rooms::{in_call, membership_since},
+    rooms::{call_members_as_read, in_call, membership_since},
 };
 
 /// How long before the call was joined its ring may have gone out, by the homeserver's
@@ -381,6 +382,8 @@ impl App {
 /// Whether the other one of a call of two is in it, as it looks every
 /// [`LOOK_FOR_COMPANY_EVERY`].
 struct Company {
+    /// Only members whose events follow the start of a new outgoing call can answer it.
+    waiting: Option<Outgoing>,
     /// Whether someone else was in the call while this device was, or as it joined.
     had: bool,
     /// How many looks in a row found nobody else since.
@@ -426,7 +429,14 @@ impl Company {
     async fn look(&mut self, members: &[Member], room: &matrix_sdk::Room) -> bool {
         self.next_look = Instant::now() + LOOK_FOR_COMPANY_EVERY;
         let own = room.own_user_id().as_str();
-        if members.iter().any(|m| m.user_id != own) || someone_else_in_call(room).await {
+        let in_room = someone_else_in_call(room).await;
+        if let Some(waiting) = &self.waiting {
+            if !in_room && waiting.confirmed(room, members.iter()).await != Some(true) {
+                return false;
+            }
+            self.waiting = None;
+        }
+        if members.iter().any(|m| m.user_id != own) || in_room {
             self.had = true;
             self.gone_for = 0;
             self.presumed = None;
@@ -441,6 +451,97 @@ impl Company {
             self.gone_for += 1;
         }
         self.had && self.gone_for >= GONE_FOR_LOOKS
+    }
+}
+
+/// The room history before a new outgoing call. Sliding Sync can replay the previous
+/// call's join and leave while opening a room. Both can arrive after this call started.
+struct Outgoing {
+    start: Option<String>,
+}
+
+impl Outgoing {
+    // Limit both the dial-time checkpoint and a lookup in the live call.
+    const LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
+
+    async fn starting(room: &matrix_sdk::Room) -> Self {
+        let mut options = MessagesOptions::backward();
+        options.limit = 1u32.into();
+        let start = matrix_sdk::timeout::timeout(room.messages(options), Self::LOOKUP_TIMEOUT)
+            .await
+            .ok()
+            .and_then(std::result::Result::ok)
+            .map(|page| page.start);
+        Self { start }
+    }
+
+    /// Check the exact event IDs in room order. This also handles a real answer and
+    /// immediate hang-up from the same user and device as the previous call. An unavailable
+    /// history or a capped search cannot prove a departure and must not interrupt media.
+    async fn confirmed<'a>(
+        &self,
+        room: &matrix_sdk::Room,
+        members: impl Iterator<Item = &'a Member>,
+    ) -> Option<bool> {
+        let ids: HashSet<&str> = members
+            .filter(|m| m.user_id != room.own_user_id().as_str())
+            .map(|m| m.event_id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return Some(false);
+        }
+        // A state or sticky membership still active in the room store is sufficient.
+        // Old timeline events can also be replayed to the call as if they were new.
+        if call_members_as_read(room)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .any(|active| ids.contains(active.event_id.as_str()))
+        {
+            return Some(true);
+        }
+        let start = self.start.as_ref()?;
+        matrix_sdk::timeout::timeout(
+            async {
+                let mut cursor = Some(start.clone());
+                for _ in 0..3 {
+                    let mut options = MessagesOptions::forward();
+                    options.from.clone_from(&cursor);
+                    options.limit = 50u32.into();
+                    options.filter.not_senders = vec![room.own_user_id().to_owned()];
+                    options.filter.types = Some(
+                        [
+                            vermiculatum::room_state::EVENT_TYPE,
+                            vermiculatum::sticky::EVENT_TYPE,
+                            vermiculatum::sticky::STABLE_EVENT_TYPE,
+                            "m.room.encrypted",
+                        ]
+                        .map(str::to_owned)
+                        .to_vec(),
+                    );
+                    let page = room.messages(options).await.ok()?;
+                    if page
+                        .chunk
+                        .iter()
+                        .filter_map(|event| {
+                            event.raw().get_field::<String>("event_id").ok().flatten()
+                        })
+                        .any(|id| ids.contains(id.as_str()))
+                    {
+                        return Some(true);
+                    }
+                    if page.end.is_none() || page.end == cursor {
+                        return Some(false);
+                    }
+                    cursor = page.end;
+                }
+                None
+            },
+            Self::LOOKUP_TIMEOUT,
+        )
+        .await
+        .ok()
+        .flatten()
     }
 }
 
@@ -480,7 +581,13 @@ async fn beginning(
     });
     let direct = room.is_direct().await.unwrap_or(false);
     let phoned = answering.is_some() || notify == Some(Kind::Ring);
+    let waiting = if notify == Some(Kind::Ring) {
+        Some(Outgoing::starting(room).await)
+    } else {
+        None
+    };
     let company = (two && (direct || phoned)).then(|| Company {
+        waiting,
         had: going,
         gone_for: 0,
         next_look: Instant::now() + LOOK_FOR_COMPANY_EVERY,
@@ -556,14 +663,26 @@ impl Seen {
     /// the apps ([`hold`]).
     async fn change(
         &mut self,
-        now: Vec<Member>,
+        mut now: Vec<Member>,
         room: &matrix_sdk::Room,
         own: &(Option<String>, Option<String>),
-        company: Option<&mut Company>,
+        mut company: Option<&mut Company>,
         held: &mut Option<Held>,
     ) {
         let own_user = own.0.as_deref().unwrap_or_default();
-        if let Some(gone) = gone_from(&self.members, &now, own_user) {
+        if let Some(company) = company.as_deref_mut()
+            && let Some(waiting) = &mut company.waiting
+        {
+            match waiting.confirmed(room, now.iter()).await {
+                Some(true) => company.waiting = None,
+                Some(false) => now.retain(|member| member.user_id == own_user),
+                None => {} // Media remains usable while the room history is unavailable.
+            }
+        }
+        let confirmed = company
+            .as_ref()
+            .is_none_or(|company| company.waiting.is_none());
+        if let Some(gone) = gone_from(&self.members, &now, own_user).filter(|_| confirmed) {
             let name = room
                 .get_member_no_sync(&gone)
                 .await
@@ -576,6 +695,7 @@ impl Seen {
             });
         }
         if let Some(company) = company
+            && confirmed
             && self.members.iter().any(|m| m.user_id != own_user)
             && !now.iter().any(|m| m.user_id != own_user)
         {
@@ -667,3 +787,7 @@ fn report(event: Event, held: &mut Option<Held>, on_update: &Callback<CallUpdate
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "calls_replay_tests.rs"]
+mod replay_tests;

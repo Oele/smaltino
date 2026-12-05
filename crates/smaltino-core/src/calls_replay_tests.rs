@@ -1,0 +1,199 @@
+//! Redial a room that replays the previous call while opening its full timeline.
+use std::time::Duration;
+
+use matrix_sdk::{
+    Client, Room, SessionMeta, SessionTokens,
+    authentication::matrix::MatrixSession,
+    config::SyncSettings,
+    ruma::{api::MatrixVersion, owned_user_id, room_id},
+};
+use serde_json::{Value, json};
+use vermiculatum::{Member, Slot, sticky};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{method, path, path_regex, query_param},
+};
+
+use super::{Held, Seen, beginning};
+
+const OTHER: &str = "@other:example.org";
+const ROOM: &str = "!talk:example.org";
+
+async fn old_room() -> (MockServer, Room) {
+    let server = MockServer::start().await;
+    let client = Client::builder()
+        .homeserver_url(server.uri())
+        .server_versions([MatrixVersion::V1_11])
+        .build()
+        .await
+        .unwrap();
+    client
+        .restore_session(MatrixSession {
+            meta: SessionMeta {
+                user_id: owned_user_id!("@me:example.org"),
+                device_id: "MINE".into(),
+            },
+            tokens: SessionTokens {
+                access_token: "fixture".into(),
+                refresh_token: None,
+            },
+        })
+        .await
+        .unwrap();
+    let joined = |user: &str| {
+        json!({"type":"m.room.member","sender":user,"state_key":user,
+        "event_id":format!("$joined{user}"),"origin_server_ts":10,"content":{"membership":"join"}})
+    };
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/sync"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"next_batch":"sync","rooms":{"join":{
+                ROOM:{"state":{"events":[joined("@me:example.org"),joined(OTHER)]},
+                    "timeline":{"events":[],"limited":false,"prev_batch":"old"},
+                    "summary":{"m.joined_member_count":2}}
+            }}}),
+        ))
+        .mount(&server)
+        .await;
+    client
+        .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+        .await
+        .unwrap();
+    Mock::given(method("GET"))
+        .and(path_regex(r"/messages$"))
+        .and(query_param("dir", "b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"start":"dial","chunk":[]})))
+        .mount(&server)
+        .await;
+    let room = client.get_room(room_id!("!talk:example.org")).unwrap();
+    (server, room)
+}
+
+fn remote(event_id: &str, member_id: &str, ts: u64) -> (Member, Value) {
+    let slot = Slot::room_call();
+    let content =
+        sticky::join_content(OTHER, "SAME-DEVICE", member_id, &slot, &[], Some("m.audio"));
+    let event = sticky::StickyEvent {
+        event_id: event_id.to_owned(),
+        sender: OTHER.to_owned(),
+        origin_server_ts: ts,
+        sticky_duration_ms: 60_000,
+        sticky_until: ts + 60_000,
+        content: content.clone(),
+    };
+    let mut roster = sticky::Roster::default();
+    roster.extend([event]);
+    let member = roster.members(&slot, ts).pop().unwrap();
+    (
+        member,
+        json!({"type":sticky::STABLE_EVENT_TYPE,"content":content,"sender":OTHER,
+        "origin_server_ts":ts,"event_id":event_id,"room_id":ROOM}),
+    )
+}
+
+#[tokio::test]
+async fn replaying_the_previous_call_does_not_hang_up_a_redial() {
+    let (server, room) = old_room().await;
+    let (old, _) = remote("$old", "previous", 900_000);
+    // The remote homeserver's clock went backwards before the real answer.
+    let (answer, event) = remote("$answer", "new", 600_000);
+    let response = |chunk: Vec<Value>| {
+        ResponseTemplate::new(200).set_body_json(json!({"start":"dial","chunk":chunk}))
+    };
+    let answered = || {
+        Mock::given(method("GET"))
+            .and(path_regex(r"/messages$"))
+            .and(query_param("dir", "f"))
+            .and(query_param("from", "dial"))
+    };
+    let before = answered()
+        .respond_with(response(vec![]))
+        .mount_as_scoped(&server)
+        .await;
+    let (_, mut company) = beginning(&room, None).await;
+    let company = company.as_mut().expect("a new call of two");
+    let own = (
+        Some(room.own_user_id().to_string()),
+        Some("MINE".to_owned()),
+    );
+    let mut seen = Seen::default();
+    let mut held: Option<Held> = None;
+    seen.change(vec![old], &room, &own, Some(company), &mut held)
+        .await;
+    seen.change(vec![], &room, &own, Some(company), &mut held)
+        .await;
+    assert!(
+        seen.left.is_none(),
+        "the previous call is shown as having just ended"
+    );
+    for _ in 0..2 {
+        assert!(
+            !company.look(&seen.members, &room).await,
+            "the caller hung up before pickup"
+        );
+    }
+    drop(before);
+    answered()
+        .respond_with(response(vec![event]))
+        .mount(&server)
+        .await;
+    // The same person and device answers and leaves before the next periodic look.
+    seen.change(vec![answer], &room, &own, Some(company), &mut held)
+        .await;
+    seen.change(vec![], &room, &own, Some(company), &mut held)
+        .await;
+    assert_eq!(
+        seen.left.as_ref().map(|left| left.user_id.as_str()),
+        Some(OTHER)
+    );
+    assert!(!company.look(&seen.members, &room).await);
+    assert!(
+        company.look(&seen.members, &room).await,
+        "a real departure should hang up"
+    );
+}
+
+/// A current room-state member remains a valid peer even if the historical checkpoint request
+/// failed. A client entering that ongoing conversation also leaves it unannounced.
+#[tokio::test]
+async fn current_room_state_confirms_a_peer_without_a_history_cursor() {
+    let (server, room) = old_room().await;
+    let (_, mut company) = beginning(&room, None).await;
+    let company = company.as_mut().unwrap();
+    company.waiting.as_mut().unwrap().start = None;
+
+    let event = json!({
+        "type":"org.matrix.msc3401.call.member", "sender":OTHER,
+        "state_key":"_@other:example.org_SAME-DEVICE_m.call","event_id":"$current",
+        "origin_server_ts":crate::rings::now_ms().saturating_sub(20_000),
+        "content":{"application":"m.call","call_id":"","scope":"m.room","device_id":"SAME-DEVICE",
+            "expires":3_600_000,"focus_active":{"type":"livekit","focus_selection":"oldest_membership"},
+            "foci_preferred":[]}
+    });
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/sync"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"next_batch":"updated","rooms":{"join":{ROOM:{"state":{"events":[event]}}}}}),
+        ))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    room.client()
+        .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+        .await
+        .unwrap();
+    let members = crate::rooms::call_members_as_read(&room).await.unwrap();
+    assert_eq!(members.len(), 1);
+    let own = (
+        Some(room.own_user_id().to_string()),
+        Some("MINE".to_owned()),
+    );
+    let mut seen = Seen::default();
+    let mut held = None;
+    seen.change(members, &room, &own, Some(company), &mut held)
+        .await;
+    assert!(company.waiting.is_none());
+    assert_eq!(seen.members.len(), 1);
+    // A genuinely ongoing remote membership predating our own start is preserved.
+    assert!(beginning(&room, None).await.0.is_none());
+}

@@ -169,16 +169,7 @@ pub(crate) async fn in_call(room: &Room) -> Vec<Person> {
 /// As [`in_call`], or nothing where the room's state could not be read: while the app is
 /// paused its stores are closed (`pause.rs`), and say nobody is in any call.
 pub(crate) async fn in_call_as_read(room: &Room) -> Option<Vec<Person>> {
-    let events = vermiculatum_matrix_sdk::member_events(room).await.ok()?;
-    let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
-    let slot = vermiculatum::Slot::room_call();
-    let mut members: Vec<vermiculatum::Member> =
-        vermiculatum::room_state::memberships(&events, &slot, now)
-            .into_iter()
-            .map(Into::into)
-            .collect();
-    members.extend(sticky_members(room, &slot, now).await);
-    members.sort_by(|a, b| (a.created_ts, &a.event_id).cmp(&(b.created_ts, &b.event_id)));
+    let members = call_members_as_read(room).await?;
     let mut people: Vec<Person> = Vec::new();
     for membership in members {
         let Ok(user) = UserId::parse(&membership.user_id) else {
@@ -207,6 +198,21 @@ pub(crate) async fn in_call_as_read(room: &Room) -> Option<Vec<Person>> {
         });
     }
     Some(people)
+}
+
+/// Keep the event identity of each device for distinguishing an answer from replayed history.
+pub(crate) async fn call_members_as_read(room: &Room) -> Option<Vec<vermiculatum::Member>> {
+    let events = vermiculatum_matrix_sdk::member_events(room).await.ok()?;
+    let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+    let slot = vermiculatum::Slot::room_call();
+    let mut members: Vec<vermiculatum::Member> =
+        vermiculatum::room_state::memberships(&events, &slot, now)
+            .into_iter()
+            .map(Into::into)
+            .collect();
+    members.extend(sticky_members(room, &slot, now).await);
+    members.sort_by(|a, b| (a.created_ts, &a.event_id).cmp(&(b.created_ts, &b.event_id)));
+    Some(members)
 }
 
 /// The devices in the room's call by their memberships in sticky events, longest in it
