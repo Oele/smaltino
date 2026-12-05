@@ -4014,6 +4014,169 @@ fn latest_is(rooms: &[RoomSummary], room: &str, text: &str) -> Option<()> {
         .map(|_| ())
 }
 
+/// Wait for the homeserver's explicit receipt in the local store and the updated
+/// room count. An own event can already count as read without an explicit receipt.
+async fn notification_receipt_at(
+    room: &matrix_sdk::Room,
+    kind: matrix_sdk::ruma::events::receipt::ReceiptType,
+    event: &str,
+) {
+    use matrix_sdk::ruma::events::receipt::ReceiptThread;
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let receipt = room
+                .load_user_receipt(kind.clone(), &ReceiptThread::Unthreaded, room.own_user_id())
+                .await
+                .unwrap();
+            if receipt.is_some_and(|(id, _)| id.as_str() == event)
+                && room
+                    .read_receipts()
+                    .latest_active
+                    .is_some_and(|r| r.event_id.as_str() == event)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the explicit receipt and read position on this device");
+}
+
+/// A second message reaches the device after its reply was accepted, while the
+/// HTTP response confirming the reply is still on its way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notification_reply_leaves_the_following_message_unread() {
+    if let Some(lab) = lab_url() {
+        notification_reply(&lab, false).await;
+    }
+}
+
+/// A later notification is explicitly read while the earlier reply is still
+/// waiting for its HTTP response. That receipt must keep its position and privacy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notification_reply_preserves_a_later_private_receipt() {
+    if let Some(lab) = lab_url() {
+        notification_reply(&lab, true).await;
+    }
+}
+
+async fn notification_reply(lab: &str, read_later_while_sending: bool) {
+    use matrix_sdk::ruma::events::receipt::ReceiptType;
+    let proxy = Proxy::start(lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let order = if read_later_while_sending {
+        "read"
+    } else {
+        "unread"
+    };
+    let run = common::run();
+    let (ina_name, leo_name) = (format!("ina{order}{run}"), format!("leo{order}{run}"));
+    register(lab, &ina_name, "ina-secret-1").await;
+    register(lab, &leo_name, "leo-secret-1").await;
+    let (ina, _ina_sub, mut ina_rooms) =
+        syncing(&store, proxy.url(), &ina_name, "ina-secret-1").await;
+    let (leo, _leo_sub, mut leo_rooms) = syncing(&store, lab, &leo_name, "leo-secret-1").await;
+    let room = shared_room(lab, (&leo, &mut leo_rooms), (&ina, &mut ina_rooms)).await;
+    let sdk_room = ina
+        .client()
+        .get_room(room.as_str().try_into().unwrap())
+        .unwrap();
+    let (on_items, mut leo_items) = channel::<Vec<TimelineItem>>();
+    let _timeline = leo.open_timeline(&room, on_items).await.unwrap();
+    let kind = if read_later_while_sending {
+        ina.set_privacy(smaltino_core::Privacy {
+            read_receipts: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        ReceiptType::ReadPrivate
+    } else {
+        ReceiptType::Read
+    };
+    say(&leo, &room, "bread?").await;
+    let bread = wait_for(&mut leo_items, "the first message sent", |items| {
+        event_id_of(items, "bread?")
+    })
+    .await;
+    wait_for(&mut ina_rooms, "the first message at Ina", |r| {
+        latest_is(r, &room, "bread?")
+    })
+    .await;
+
+    let receipts = json!({ "method": "POST", "path": "/receipt/", "token": token(&ina) });
+    let sends = json!({ "method": "PUT", "path": "/send/m.room.encrypted/", "token": token(&ina) });
+    let held = proxy
+        .add(&with(&sends, json!({ "action": "hold", "times": 1 })))
+        .await;
+    let (answered, (reply, milk, before_release)) = tokio::join!(ina.answer(&room, "yes"), async {
+        proxy
+            .wait_for("the reply accepted and its response held", &sends, one_held)
+            .await;
+        let reply = wait_for(&mut leo_items, "the reply at Leo", |items| {
+            event_id_of(items, "yes")
+        })
+        .await;
+        say(&leo, &room, "milk?").await;
+        let milk = wait_for(&mut leo_items, "the next message sent", |items| {
+            event_id_of(items, "milk?")
+        })
+        .await;
+        wait_for(&mut ina_rooms, "the next message already at Ina", |r| {
+            latest_is(r, &room, "milk?")
+        })
+        .await;
+        if read_later_while_sending {
+            ina.mark_notification_read(&room, &milk).await.unwrap();
+            notification_receipt_at(&sdk_room, kind.clone(), &milk).await;
+        }
+        let count = proxy.log(&receipts).await.len();
+        proxy.remove(held).await;
+        (reply, milk, count)
+    });
+    answered.unwrap();
+
+    if read_later_while_sending {
+        assert_eq!(
+            proxy.log(&receipts).await.len(),
+            before_release,
+            "no backward receipt for the delayed reply"
+        );
+    } else {
+        notification_receipt_at(&sdk_room, kind.clone(), &reply).await;
+        wait_for(&mut ina_rooms, "only milk remains unread", |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.unread_messages == 1)
+                .map(|_| ())
+        })
+        .await;
+        ina.mark_notification_read(&room, &milk).await.unwrap();
+        notification_receipt_at(&sdk_room, kind.clone(), &milk).await;
+    }
+
+    // A saved older action cannot move the receipt backwards, including one
+    // whose event is no longer in the local timeline.
+    let requests = proxy.log(&receipts).await;
+    assert!(!requests.is_empty());
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.path.contains(&format!("/receipt/{kind}/")))
+    );
+    ina.mark_notification_read(&room, &bread).await.unwrap();
+    ina.mark_notification_read(&room, "$outside-the-retained-timeline")
+        .await
+        .unwrap();
+    assert_eq!(
+        proxy.log(&receipts).await.len(),
+        requests.len(),
+        "a stale action sent a receipt"
+    );
+    notification_receipt_at(&sdk_room, kind, &milk).await;
+}
+
 /// The list shows a room's latest message also while the room is not open: before it was
 /// ever opened, and after it was open and was left.
 #[tokio::test(flavor = "multi_thread")]

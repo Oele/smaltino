@@ -6,9 +6,12 @@ use std::time::Duration;
 use matrix_sdk::{
     Room,
     notification_settings::RoomNotificationMode,
-    ruma::events::{
-        push_rules::PushRulesEventContent, receipt::ReceiptThread,
-        room::message::RoomMessageEventContent,
+    ruma::{
+        OwnedEventId,
+        events::{
+            push_rules::PushRulesEventContent, receipt::ReceiptThread,
+            room::message::RoomMessageEventContent,
+        },
     },
     timeout::timeout,
 };
@@ -162,12 +165,8 @@ impl App {
     /// Marks the room read through the message shown on a notification.
     pub async fn mark_notification_read(&self, room_id: &str, event_id: &str) -> Result<()> {
         let room = self.room(room_id)?;
-        let receipt = crate::privacy::read_receipt(&self.client).await;
-        room.timeline()
-            .await?
-            .send_single_receipt(receipt, event_id.try_into()?)
-            .await?;
-        Ok(())
+        self.mark_read_through(&room, event_id.try_into()?, &[])
+            .await
     }
 
     /// Sends words to a room without its conversation open (an answer typed into a
@@ -179,12 +178,61 @@ impl App {
         let emoticons = crate::timeline::emoticons_for(text, &room).await;
         let people = crate::timeline::nameable_for(text, &room).await;
         let content = crate::timeline::compose(text.trim(), &[], &emoticons, &people)?;
+        // These receipts necessarily precede an event we have not sent yet, even if
+        // the reply is accepted before sync shows where it sits in the room.
+        let read = room.read_receipts();
+        let before: Vec<_> = read
+            .pending
+            .iter()
+            .cloned()
+            .chain(read.latest_active.map(|r| r.event_id))
+            .collect();
         let sent = room.send(RoomMessageEventContent::from(content)).await?;
-        // Sync can deliver another message while the send response is on its way.
-        // The reply itself can also still be missing from the local timeline.
+        self.mark_read_through(&room, sent.response.event_id, &before)
+            .await
+    }
+
+    /// Marks just this event read if that can advance the room's read position.
+    async fn mark_read_through(
+        &self,
+        room: &Room,
+        event: OwnedEventId,
+        before: &[OwnedEventId],
+    ) -> Result<()> {
         let receipt = crate::privacy::read_receipt(&self.client).await;
-        room.send_single_receipt(receipt, ReceiptThread::Unthreaded, sent.response.event_id)
-            .await?;
+        let read = room.read_receipts();
+        let known_before = |id: &OwnedEventId| id == &event || before.contains(id);
+        // An unmatched receipt arriving during the action might already be further.
+        // For a known active receipt the in-memory tail gives the order, newest first.
+        let can_advance = if read.pending.iter().any(|id| !known_before(id)) {
+            false
+        } else if let Some(active) = read.latest_active.filter(|r| !known_before(&r.event_id)) {
+            let (cache, _handles) = crate::rooms::event_cache(room)
+                .await
+                .map_err(matrix_sdk::Error::from)?;
+            cache
+                .rfind_map_event_in_memory_by(|item| {
+                    let id = item.event_id()?;
+                    if id == event {
+                        Some(true)
+                    } else if id == active.event_id {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                })
+                .await
+                .map_err(matrix_sdk::Error::from)?
+                .unwrap_or(false)
+        } else {
+            true
+        };
+        if can_advance {
+            room.send_single_receipt(receipt, ReceiptThread::Unthreaded, event)
+                .await?;
+        } else {
+            room.set_unread_flag(false).await?;
+        }
         Ok(())
     }
 
