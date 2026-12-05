@@ -106,17 +106,17 @@ fn index(at: usize) -> u32 {
 /// changes come in the order they are to be made: those at the start, then those in
 /// between (what goes, from the front, then what comes, from the front), then those at the
 /// end. An `id` twice in a list does not make them wrong, only more.
-pub(crate) fn changes(before: &[TimelineItem], now: &[TimelineItem]) -> Vec<TimelineChange> {
+fn changes(before: &[Arc<TimelineItem>], now: &[Arc<TimelineItem>]) -> Vec<TimelineChange> {
     let start = before
         .iter()
         .zip(now)
-        .take_while(|(was, is)| was.id() == is.id())
+        .take_while(|(was, is)| Arc::ptr_eq(was, is) || was.id() == is.id())
         .count();
     let end = before[start..]
         .iter()
         .rev()
         .zip(now[start..].iter().rev())
-        .take_while(|(was, is)| was.id() == is.id())
+        .take_while(|(was, is)| Arc::ptr_eq(was, is) || was.id() == is.id())
         .count();
     let (old, new) = (
         &before[start..before.len() - end],
@@ -175,7 +175,7 @@ pub(crate) fn changes(before: &[TimelineItem], now: &[TimelineItem]) -> Vec<Time
             weight += at - from;
             out.push(TimelineChange::Insert {
                 at: index(start + from),
-                items: new[from..at].to_vec(),
+                items: owned(&new[from..at]),
             });
         }
         weight += set(&mut out, &old[was], is, start + at);
@@ -184,7 +184,7 @@ pub(crate) fn changes(before: &[TimelineItem], now: &[TimelineItem]) -> Vec<Time
         weight += new.len() - from;
         out.push(TimelineChange::Insert {
             at: index(start + from),
-            items: new[from..].to_vec(),
+            items: owned(&new[from..]),
         });
     }
 
@@ -194,24 +194,32 @@ pub(crate) fn changes(before: &[TimelineItem], now: &[TimelineItem]) -> Vec<Time
     }
 
     if weight * 2 > before.len().max(now.len()) {
-        return vec![TimelineChange::Reset {
-            items: now.to_vec(),
-        }];
+        return vec![TimelineChange::Reset { items: owned(now) }];
     }
     out
 }
 
 /// Adds a `Set` of `is` at `at` to `out` where it differs from what `was` there. Gives how
 /// many items that names: one or none.
-fn set(out: &mut Vec<TimelineChange>, was: &TimelineItem, is: &TimelineItem, at: usize) -> usize {
-    if was == is {
+fn set(
+    out: &mut Vec<TimelineChange>,
+    was: &Arc<TimelineItem>,
+    is: &Arc<TimelineItem>,
+    at: usize,
+) -> usize {
+    if Arc::ptr_eq(was, is) || **was == **is {
         return 0;
     }
     out.push(TimelineChange::Set {
         at: index(at),
-        item: is.clone(),
+        item: (**is).clone(),
     });
     1
+}
+
+/// Public callbacks own the records they receive. Unchanged rows stay shared inside the core.
+fn owned(items: &[Arc<TimelineItem>]) -> Vec<TimelineItem> {
+    items.iter().map(|item| (**item).clone()).collect()
 }
 
 /// The longest run of `pairs` whose second halves increase, as the pairs; `pairs` are in
@@ -268,7 +276,7 @@ pub(crate) struct Delivery {
     sink: Sink,
     /// The list the interface has: the last one sent, once one was. Kept for a sink of
     /// changes; in debug builds for both, where every update is checked.
-    sent: Option<Vec<TimelineItem>>,
+    sent: Option<Vec<Arc<TimelineItem>>>,
     /// Whether the next update goes whole, whatever changed: after the timeline was built
     /// again.
     whole: bool,
@@ -298,7 +306,7 @@ impl Delivery {
 
     /// Sends what the timeline shows now: the list itself, or what changed since the list
     /// sent last, if anything did (nothing is sent where nothing changed).
-    pub(crate) fn send(&mut self, shown: Vec<TimelineItem>) {
+    pub(crate) fn send(&mut self, shown: Vec<Arc<TimelineItem>>) {
         // (Both looked at, and so put back: not `||`.)
         let whole = std::mem::take(&mut self.whole) | self.resend.taken();
         match &self.sink {
@@ -312,7 +320,7 @@ impl Delivery {
                     );
                     self.sent = Some(shown.clone());
                 }
-                on_update(shown);
+                on_update(owned(&shown));
             }
             Sink::Changes(on_changes) => {
                 let changes = changes_since(self.sent.as_deref(), &shown, whole);
@@ -330,15 +338,13 @@ impl Delivery {
 /// The changes from what was `sent` to what is shown `now`: all of it the first time, and
 /// where it is to go `whole`.
 fn changes_since(
-    sent: Option<&[TimelineItem]>,
-    now: &[TimelineItem],
+    sent: Option<&[Arc<TimelineItem>]>,
+    now: &[Arc<TimelineItem>],
     whole: bool,
 ) -> Vec<TimelineChange> {
     match sent {
         Some(sent) if !whole => changes(sent, now),
-        _ => vec![TimelineChange::Reset {
-            items: now.to_vec(),
-        }],
+        _ => vec![TimelineChange::Reset { items: owned(now) }],
     }
 }
 
@@ -346,8 +352,12 @@ fn changes_since(
 /// interface would show a wrong list without anyone knowing. Only in debug builds, which
 /// every test runs.
 #[cfg(debug_assertions)]
-fn check(sent: Option<&[TimelineItem]>, changes: &[TimelineChange], shown: &[TimelineItem]) {
-    let mut list = sent.map_or_else(Vec::new, <[TimelineItem]>::to_vec);
+fn check(
+    sent: Option<&[Arc<TimelineItem>]>,
+    changes: &[TimelineChange],
+    shown: &[Arc<TimelineItem>],
+) {
+    let mut list = sent.map_or_else(Vec::new, owned);
     for change in changes {
         assert!(
             change.clone().apply_to(&mut list),
@@ -356,7 +366,7 @@ fn check(sent: Option<&[TimelineItem]>, changes: &[TimelineChange], shown: &[Tim
         );
     }
     assert!(
-        list == shown,
+        list.iter().eq(shown.iter().map(AsRef::as_ref)),
         "TIMELINE CHANGES WRONG: {changes:?} do not give what the timeline shows"
     );
 }
@@ -384,7 +394,7 @@ impl Resend {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use super::{Delivery, Sink, TimelineChange, changes};
     use crate::{EventBody, Person, Reaction, Reader, SendState, TimelineItem};
@@ -451,6 +461,10 @@ mod tests {
         item
     }
 
+    fn shared(items: &[TimelineItem]) -> Vec<Arc<TimelineItem>> {
+        items.iter().cloned().map(Arc::new).collect()
+    }
+
     /// The changes made to `before`, checked to give `now`.
     fn applied(before: &[TimelineItem], changes: &[TimelineChange]) -> Vec<TimelineItem> {
         let mut list = before.to_vec();
@@ -465,7 +479,7 @@ mod tests {
 
     /// Changes from `before` to `now`, which must give `now`.
     fn checked(before: &[TimelineItem], now: &[TimelineItem]) -> Vec<TimelineChange> {
-        let changes = changes(before, now);
+        let changes = changes(&shared(before), &shared(now));
         assert_eq!(applied(before, &changes), now, "{changes:?}");
         changes
     }
@@ -714,12 +728,12 @@ mod tests {
             let got = got.clone();
             move |changes| got.lock().unwrap().push(short(&changes))
         })));
-        delivery.send(messages(&["a", "b"]));
-        delivery.send(messages(&["a", "b", "c"]));
-        delivery.send(messages(&["a", "b", "c"]));
+        delivery.send(shared(&messages(&["a", "b"])));
+        delivery.send(shared(&messages(&["a", "b", "c"])));
+        delivery.send(shared(&messages(&["a", "b", "c"])));
         delivery.whole_next();
-        delivery.send(messages(&["a", "b", "c"]));
-        delivery.send(messages(&["a", "c"]));
+        delivery.send(shared(&messages(&["a", "b", "c"])));
+        delivery.send(shared(&messages(&["a", "c"])));
         assert_eq!(
             *got.lock().unwrap(),
             [vec!["*2"], vec!["+2:1"], vec!["*3"], vec!["-1:1"]]
@@ -751,13 +765,13 @@ mod tests {
             {
                 read_by.push(reader(n));
             }
-            item
+            Arc::new(item)
         };
         let median = |mut times: Vec<f64>| {
             times.sort_by(f64::total_cmp);
             times[times.len() / 2]
         };
-        let time = |what: &str, before: &[TimelineItem], now: &[TimelineItem]| {
+        let time = |what: &str, before: &[Arc<TimelineItem>], now: &[Arc<TimelineItem>]| {
             let mut times = Vec::new();
             let mut sent = 0;
             for _ in 0..300 {
@@ -771,35 +785,41 @@ mod tests {
             median
         };
         for length in [800, 1000] {
-            let before: Vec<TimelineItem> = (0..length).map(item).collect();
+            let before: Vec<_> = (0..length).map(item).collect();
             // A live update: three items changed (a reaction, receipts moved), one came in.
             let mut now = before.clone();
             for at in [length - 1, length - 4, length - 30] {
-                now[at] = reacted(now[at].clone(), person("@new:example.org", None));
+                now[at] = Arc::new(reacted(
+                    (*now[at]).clone(),
+                    person("@new:example.org", None),
+                ));
             }
             now.push(item(length));
             let live = time(&format!("{length} items, 3 set + 1 in"), &before, &now);
             assert!(live < 0.3, "{live} ms");
             let mut sets = before.clone();
             for at in [length - 1, length - 4, length - 30] {
-                sets[at] = reacted(sets[at].clone(), person("@new:example.org", None));
+                sets[at] = Arc::new(reacted(
+                    (*sets[at]).clone(),
+                    person("@new:example.org", None),
+                ));
             }
             time(&format!("{length} items, 3 set"), &before, &sets);
             // The new line moves down.
             let mut lined = before.clone();
-            lined.insert(length / 2, new_line());
+            lined.insert(length / 2, Arc::new(new_line()));
             let mut moved = before.clone();
-            moved.insert(length - 10, new_line());
+            moved.insert(length - 10, Arc::new(new_line()));
             time(&format!("{length} items, the line moved"), &lined, &moved);
             // A page of older messages loaded at the top.
-            let mut paged: Vec<TimelineItem> = (0..100).map(|n| item(length + 1000 + n)).collect();
+            let mut paged: Vec<_> = (0..100).map(|n| item(length + 1000 + n)).collect();
             paged.extend(before.clone());
             time(&format!("{length} items, 100 older"), &before, &paged);
-            // For comparison: a copy of the whole list, what `snapshot` makes anew.
+            // For comparison: all the owned records a whole-list listener receives.
             let mut times = Vec::new();
             for _ in 0..300 {
                 let started = Instant::now();
-                let copy = before.clone();
+                let copy = super::owned(&before);
                 times.push(started.elapsed().as_secs_f64() * 1000.0);
                 drop(copy);
             }

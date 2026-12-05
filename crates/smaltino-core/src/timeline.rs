@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fmt::Write as _,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -377,8 +377,8 @@ impl Shield {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-// Items are built to be serialised straight away, never stored in bulk; boxing the common
-// variant would only complicate the generated bindings.
+// The core shares these rows by Arc and hands owned records to the bindings. Boxing the event
+// variant would complicate the generated bindings.
 #[allow(clippy::large_enum_variant)]
 pub enum TimelineItem {
     Event {
@@ -1343,11 +1343,74 @@ pub(crate) struct Known {
     calls: CallItems,
 }
 
-impl Known {
-    async fn learn(&mut self, room: &Room, items: &Vector<Arc<SdkItem>>, own_user: &UserId) {
-        learn_readers(room, items, own_user, &mut self.people).await;
-        self.origins.learn(room, items).await;
-        self.calls.learn(room, items).await;
+/// The rendered rows of one open timeline. The SDK replaces an item's `Arc` on every edit,
+/// including changes to receipts, profiles and encryption. Its ID can survive a replacement.
+struct Views {
+    own_user: OwnedUserId,
+    known: Known,
+    rows: HashMap<usize, CachedView>,
+}
+
+struct CachedView {
+    // Keeps the allocation's address unique even if the SDK drops the item between snapshots.
+    source: Weak<SdkItem>,
+    shown: Arc<TimelineItem>,
+    seen: bool,
+}
+
+impl Views {
+    fn new(own_user: OwnedUserId) -> Self {
+        Self {
+            own_user,
+            known: Known::default(),
+            rows: HashMap::new(),
+        }
+    }
+
+    async fn learn(&mut self, room: &Room, items: &Vector<Arc<SdkItem>>) {
+        let known = &mut self.known;
+        let previous_people = known.people.len();
+        learn_readers(room, items, &self.own_user, &mut known.people).await;
+        let origins_changed = known.origins.learn(room, items).await;
+        if known.people.len() != previous_people || origins_changed {
+            self.rows.clear();
+        }
+        known.calls.learn(room, items).await;
+    }
+
+    fn render(&mut self, kept: Vec<&Arc<SdkItem>>) -> Vec<Arc<TimelineItem>> {
+        let mut shown = Vec::with_capacity(kept.len());
+        for item in kept {
+            let address = Arc::as_ptr(item).addr();
+            if let Some(row) = self.rows.get_mut(&address) {
+                debug_assert_eq!(row.source.as_ptr(), Arc::as_ptr(item));
+                row.seen = true;
+                shown.push(row.shown.clone());
+                continue;
+            }
+            let row = Arc::new(view(item, &self.own_user, &self.known));
+            // A call can end and a live location can expire without any SDK item changing.
+            // Re-read both even when a resend brings exactly the same items.
+            if !matches!(
+                row.as_ref(),
+                TimelineItem::Event {
+                    body: EventBody::Call { .. } | EventBody::LiveLocation { .. },
+                    ..
+                }
+            ) {
+                self.rows.insert(
+                    address,
+                    CachedView {
+                        source: Arc::downgrade(item),
+                        shown: row.clone(),
+                        seen: true,
+                    },
+                );
+            }
+            shown.push(row);
+        }
+        self.rows.retain(|_, row| std::mem::take(&mut row.seen));
+        shown
     }
 }
 
@@ -1405,12 +1468,11 @@ fn sent_under(event: &EventTimelineItem) -> Option<OwnedTransactionId> {
 /// sent, whatever the SDK has made of it for the moment (see [`SentOrder`]).
 fn snapshot(
     items: &Vector<Arc<SdkItem>>,
-    own_user: &UserId,
-    known: &Known,
+    views: &mut Views,
     hidden: &mut HashSet<OwnedTransactionId>,
     sent_order: &SentOrder,
     left_at: Option<&EventId>,
-) -> Vec<TimelineItem> {
+) -> Vec<Arc<TimelineItem>> {
     let sent: HashSet<OwnedTransactionId> = items
         .iter()
         .filter_map(|item| item.as_event().filter(|e| e.is_remote_event()))
@@ -1432,10 +1494,7 @@ fn snapshot(
         })
         .collect();
     sent_order.restore(&mut kept);
-    kept.into_iter()
-        .map(|item| view(item, own_user, known))
-        .collect::<Vec<_>>()
-        .pipe(|shown| with_new_line(shown, left_at))
+    with_new_line(views.render(kept), left_at)
 }
 
 /// The order in which the server took what this device sent in a room, for as long as its
@@ -1520,14 +1579,6 @@ impl SentOrder {
     }
 }
 
-/// A value handed to a function, so that a chain of calls reads from top to bottom.
-trait Pipe: Sized {
-    fn pipe<R>(self, then: impl FnOnce(Self) -> R) -> R {
-        then(self)
-    }
-}
-impl<T> Pipe for T {}
-
 /// The ID of the line that this core draws above what is new.
 const NEW_LINE: &str = "new-line";
 
@@ -1543,19 +1594,22 @@ const NEW_LINE: &str = "new-line";
 /// SDK's goes under the reader's own messages too. This one did not: a message of their
 /// own, sent with the conversation open, came in under a line, and two pictures pushed
 /// that line out of sight, where "Jump to first unread" led to it, 2 December 2026.)
-fn with_new_line(mut shown: Vec<TimelineItem>, left_at: Option<&EventId>) -> Vec<TimelineItem> {
+fn with_new_line(
+    mut shown: Vec<Arc<TimelineItem>>,
+    left_at: Option<&EventId>,
+) -> Vec<Arc<TimelineItem>> {
     let Some(left_at) = left_at else {
         return shown;
     };
-    shown.retain(|item| !matches!(item, TimelineItem::ReadMarker { .. }));
+    shown.retain(|item| !matches!(item.as_ref(), TimelineItem::ReadMarker { .. }));
     if let Some(at) = read_up_to(&shown, left_at)
         && at + 1 < shown.len()
     {
         shown.insert(
             at + 1,
-            TimelineItem::ReadMarker {
+            Arc::new(TimelineItem::ReadMarker {
                 id: NEW_LINE.to_owned(),
-            },
+            }),
         );
     }
     shown
@@ -1564,13 +1618,13 @@ fn with_new_line(mut shown: Vec<TimelineItem>, left_at: Option<&EventId>) -> Vec
 /// Where among `shown` the reader has read up to, as one of them: the event they left the
 /// conversation at, or the last of their own messages that follow it with nothing of
 /// anyone else's in between. None where that event is not among them.
-fn read_up_to(shown: &[TimelineItem], left_at: &EventId) -> Option<usize> {
+fn read_up_to(shown: &[Arc<TimelineItem>], left_at: &EventId) -> Option<usize> {
     let at = shown.iter().position(|item| {
-        matches!(item, TimelineItem::Event { event_id: Some(id), .. } if id == left_at.as_str())
+        matches!(item.as_ref(), TimelineItem::Event { event_id: Some(id), .. } if id == left_at.as_str())
     })?;
     let mut read = at;
     for (index, item) in shown.iter().enumerate().skip(at + 1) {
-        match item {
+        match item.as_ref() {
             TimelineItem::Event { is_own: true, .. } => read = index,
             TimelineItem::Event { .. } => break,
             _ => {}
@@ -2585,11 +2639,11 @@ impl App {
         let shared = Arc::new(Mutex::new(timeline.clone()));
         let recipients = Arc::new(Recipients::new());
         let mut seen_joins = HashSet::new();
-        let (mut asked_for, mut known) = (HashSet::new(), Known::default());
+        let (mut asked_for, mut views) = (HashSet::new(), Views::new(own_user.clone()));
         recipients.note_joins(&items, &mut seen_joins, &own_user);
         load_answered_messages(&timeline, &items, &mut asked_for);
-        known.learn(&room, &items, &own_user).await;
-        let calls = known.calls.changes();
+        views.learn(&room, &items).await;
+        let calls = views.known.calls.changes();
         let (mut hidden, mut sent_order) = (HashSet::new(), SentOrder::default());
         sent_order.note(&items);
         let mut delivery = Delivery::new(sink);
@@ -2597,14 +2651,7 @@ impl App {
         // Where the reader left this conversation the last time: the line above what is
         // new is drawn there for as long as it is open. A thread has no such place.
         let left = first_look(&room, matches!(focus, Focus::Thread(_)), |left| {
-            delivery.send(snapshot(
-                &items,
-                &own_user,
-                &known,
-                &mut hidden,
-                &sent_order,
-                left,
-            ));
+            delivery.send(snapshot(&items, &mut views, &mut hidden, &sent_order, left));
         })
         .await;
         let left = Left::opened(left, &room, &focus, &self.pausing);
@@ -2659,11 +2706,10 @@ impl App {
                     }
                     recipients.note_joins(&items, &mut seen_joins, &own_user);
                     load_answered_messages(&timeline, &items, &mut asked_for);
-                    known.learn(&room, &items, &own_user).await;
+                    views.learn(&room, &items).await;
                     let shown = snapshot(
                         &items,
-                        &own_user,
-                        &known,
+                        &mut views,
                         &mut hidden,
                         &sent_order,
                         left.line().as_deref(),
@@ -2841,7 +2887,7 @@ impl Left {
     /// one answer, December 2026). A room left for another is delivered in full for a while
     /// now, but not for good. The line above what is new stays where it is: it is drawn
     /// under the reader's own messages anyway (`with_new_line`).
-    fn own_read(&self, shown: &[TimelineItem]) -> Option<OwnedEventId> {
+    fn own_read(&self, shown: &[Arc<TimelineItem>]) -> Option<OwnedEventId> {
         if !self.live {
             return None;
         }
@@ -2852,7 +2898,7 @@ impl Left {
             .unwrap_or_else(PoisonError::into_inner);
         let at = |event: &EventId| {
             shown.iter().position(|item| {
-                matches!(item, TimelineItem::Event { event_id: Some(id), .. } if id == event.as_str())
+                matches!(item.as_ref(), TimelineItem::Event { event_id: Some(id), .. } if id == event.as_str())
             })
         };
         let from = at(&line).max(noted.1.as_deref().and_then(at))?;
@@ -2863,7 +2909,7 @@ impl Left {
                 is_own,
                 send_state,
                 ..
-            } = item
+            } = item.as_ref()
             else {
                 continue;
             };
@@ -2890,7 +2936,7 @@ impl Left {
     /// it. Several sent at once are told one at a time, and only the last of those not told
     /// yet. A place further down than that, which an app of theirs elsewhere noted, stays:
     /// the SDK does not move it back.
-    fn note_own_read(self: &Arc<Self>, shown: &[TimelineItem], timeline: &Arc<Timeline>) {
+    fn note_own_read(self: &Arc<Self>, shown: &[Arc<TimelineItem>], timeline: &Arc<Timeline>) {
         let Some(event) = self.own_read(shown) else {
             return;
         };
@@ -3784,6 +3830,9 @@ impl TimelineHandle {
     }
 }
 
+#[cfg(all(test, not(target_family = "wasm")))]
+mod cache_tests;
+
 #[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::{EventId, events::room::message::FormattedBody};
@@ -3835,14 +3884,17 @@ mod tests {
     /// at `$left`.
     fn lined(items: Vec<TimelineItem>, left: &str) -> Vec<String> {
         let left = <&EventId>::try_from(left).unwrap();
-        with_new_line(items, Some(left))
-            .iter()
-            .map(|item| match item {
-                TimelineItem::ReadMarker { .. } => "(new)".to_owned(),
-                TimelineItem::Event { id, .. } => id.trim_start_matches("item-").to_owned(),
-                _ => "(other)".to_owned(),
-            })
-            .collect()
+        with_new_line(
+            items.into_iter().map(std::sync::Arc::new).collect(),
+            Some(left),
+        )
+        .iter()
+        .map(|item| match item.as_ref() {
+            TimelineItem::ReadMarker { .. } => "(new)".to_owned(),
+            TimelineItem::Event { id, .. } => id.trim_start_matches("item-").to_owned(),
+            _ => "(other)".to_owned(),
+        })
+        .collect()
     }
 
     /// What the reader wrote after where they left is not new to them: the line goes under

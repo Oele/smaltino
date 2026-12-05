@@ -173,25 +173,27 @@ pub(crate) struct Origins {
 impl Origins {
     /// Learns what it needs of the forwarded messages in `items`, which are of `room`.
     /// Whether the user is in their rooms is looked at anew each time; a name once found
-    /// is kept, and one not found is looked for again the next time.
+    /// is kept, and one not found is looked for again the next time. Returns whether the
+    /// names or joined rooms used to draw an origin changed.
     pub(crate) async fn learn(
         &mut self,
         room: &Room,
         items: &matrix_sdk_ui::eyeball_im::Vector<std::sync::Arc<TimelineItem>>,
-    ) {
+    ) -> bool {
         let origins: Vec<Forwarded> = items
             .iter()
             .filter_map(|item| item.as_event())
             .filter_map(origin_of)
             .collect();
-        self.joined.clear();
+        let previous_names = self.names.len();
+        let mut joined = HashSet::new();
         for origin in origins {
             if room
                 .client()
                 .get_room(&origin.room_id)
                 .is_some_and(|known| known.state() == RoomState::Joined)
             {
-                self.joined.insert(origin.room_id.clone());
+                joined.insert(origin.room_id.clone());
             }
             if !self.names.contains_key(&origin.sender)
                 && let Some(name) = name_of(room, &origin.sender, &origin.room_id).await
@@ -199,6 +201,9 @@ impl Origins {
                 self.names.insert(origin.sender.clone(), name);
             }
         }
+        let changed = self.names.len() != previous_names || joined != self.joined;
+        self.joined = joined;
+        changed
     }
 
     /// Where `event` was first written, for an interface, if it is a forwarded message.
