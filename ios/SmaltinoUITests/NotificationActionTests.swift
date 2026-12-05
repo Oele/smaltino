@@ -170,6 +170,69 @@ final class NotificationActionTests: AppTest {
         XCTAssertFalse(sent, "an answer from someone who is no longer in the room")
     }
 
+    /// The server has accepted the reply, but its response is still on the way when a
+    /// second message is announced. Only the earlier delivery and its unread count go.
+    func testANotificationDeliveredWhileAnAnswerIsFinishingStaysUnread() async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy from scripts/ios.sh test")
+        let run = Lab.run
+        let ivy = try await lab.register("ivy\(run)", "ivy-secret-1", signedIn: true)
+        let tom = try await lab.register("tom\(run)", "tom-secret-1", signedIn: true)
+        let room = "Pottery \(run)"
+        let roomId = try await tom.createRoom(named: room, invite: [ivy.userId])
+        try await ivy.join(roomId)
+        app.launchArguments += ["--announce-arrivals", "--tell-notifications"]
+        signInToBeNotified(Lab(through: proxy), "ivy\(run)", "ivy-secret-1", announcing: roomId)
+        XCTAssertTrue(app.buttons["room \(room)"].waitForExistence(timeout: 60))
+
+        let first = "The glaze is ready."
+        let next = "Bring the red glaze too."
+        let reply = "I will bring it \(run)"
+        let told = element("notifications-told")
+        try await tom.send(first, to: roomId)
+        try await eventually("the first message among the delivered notifications") {
+            told.exists && told.label.contains(first)
+        }
+
+        // Only this test's reply, after the server accepted it. The room is unencrypted.
+        let rule = try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "hold", "method": "PUT", "path": "/send/m[.]room[.]message/", "body": reply,
+            "times": 1, "seconds": 90,
+        ]) as? [String: Any]
+        let id = try XCTUnwrap(rule?["id"] as? Int)
+        let rulePath = "/_proxy/rules/\(id)"
+        addTeardownBlock { _ = try await askProxy(proxy, "DELETE", rulePath) }
+        func replyIsHeld() async throws -> Bool {
+            let rules = try await askProxy(proxy, "GET", "/_proxy/rules") as? [[String: Any]]
+            return rules?.contains { $0["id"] as? Int == id && $0["holding"] as? Int == 1 } == true
+        }
+        replyOnTheNotification(reply)
+        try await atTheLab("the reply accepted, with its response still held", replyIsHeld)
+        let events = try await tom.events(in: roomId)
+        let answer = try XCTUnwrap(events.first {
+            $0["sender"] as? String == ivy.userId && ($0["content"] as? [String: Any])?["body"] as? String == reply
+        }?["event_id"] as? String)
+
+        try await tom.send(next, to: roomId)
+        XCTAssertTrue(notified(next).waitForExistence(timeout: 20), "the new notification while the reply is held")
+        app.activate()
+        try await eventually("both deliveries before the reply completes") {
+            told.exists && told.label.contains(first) && told.label.contains(next)
+        }
+        let stillHeld = try await replyIsHeld()
+        XCTAssertTrue(stillHeld, "the newer delivery preceded the release of the reply")
+        _ = try await askProxy(proxy, "DELETE", rulePath)
+        try await eventually("the old notification cleared with the new one still delivered") {
+            told.exists && !told.label.contains(first) && told.label.contains(next)
+        }
+        try await atTheLab("the read receipt stops at the answer") {
+            try await tom.receipts(in: roomId).contains {
+                $0.user == ivy.userId && $0.type == "m.read" && $0.event == answer
+            }
+        }
+        shot("notification-after-late-reply")
+    }
+
     /// Where the app is not running, iOS starts it out of sight for an answer: the account
     /// comes back, the words go out, and the app stays out of sight.
     func testAnAnswerFromItsNotificationStartsTheAppOutOfSight() async throws {

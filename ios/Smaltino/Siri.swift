@@ -354,6 +354,7 @@ enum Siri {
         guard !words.isEmpty else { return .failure }
         guard let rooms = await rooms("send") else { return .failureRequiringAppLaunch }
         guard let roomId = room(for: intent, among: rooms) else { return .failure }
+        let shown = await NotificationActions.Delivered(in: roomId)
         let sent = await Background.shared.awake("Siri: send", in: roomId, as: nil, lingering: lingering) { session -> String? in
             do {
                 try await session.client.answer(roomId: roomId, text: words)
@@ -364,7 +365,7 @@ enum Siri {
             }
         }
         guard let sent, let userId = sent else { return .failure }
-        await NotificationActions.clear(roomId, of: userId)
+        await shown.clear(for: userId)
         return .success
     }
 
@@ -500,6 +501,7 @@ enum Siri {
         guard !rooms.isEmpty else { return .failure }
         var marked = true
         for roomId in rooms.sorted() {
+            let shown = read ? await NotificationActions.Delivered(in: roomId) : nil
             let done = await Background.shared.awake("Siri: mark", in: roomId, as: nil, lingering: lingering) { session -> String? in
                 do {
                     try await session.client.markRoomUnread(roomId: roomId, unread: !read)
@@ -513,7 +515,7 @@ enum Siri {
                 marked = false
                 continue
             }
-            if read { await NotificationActions.clear(roomId, of: userId) }
+            await shown?.clear(for: userId)
         }
         return marked ? .success : .failure
     }

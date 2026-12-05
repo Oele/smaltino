@@ -13,8 +13,8 @@ import UserNotifications
 /// `Account.actAside`): it resumes, waits until it has what the notification was about,
 /// answers or marks the room read, waits until the server has it, and pauses again. The
 /// words go out through the core's `answer`, as on Android: sent straight to the room, then
-/// the room is read up to there. Then what was announced of the room to that account goes;
-/// an answer that did not go out says so in a notification of its own, which leads into the
+/// the room is read up to there. The app clears the room's earlier message notifications for that account.
+/// An answer that did not go out says so in a notification of its own, which leads into the
 /// room.
 ///
 /// Which notifications have the two: those the extension for notifications worded as a
@@ -73,6 +73,7 @@ enum NotificationActions {
             let words = (response as? UNTextInputNotificationResponse)?.userText
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !words.isEmpty else { return true }
+            let shown = await Delivered(in: roomId)
             let outcome = await Background.shared.awake("answer", in: roomId, as: account) { session -> AnswerOutcome in
                 await caughtUp(session, roomId, written: written)
                 do {
@@ -83,9 +84,11 @@ enum NotificationActions {
                     return AnswerOutcome(account: session.userId, problem: problem.isEmpty ? t("That did not work.") : problem)
                 }
             } ?? AnswerOutcome(account: account, problem: t("This account is not signed in here."))
-            await answered(roomId, as: outcome.account, problem: outcome.problem)
+            await shown.clear(for: outcome.account)
+            if let problem = outcome.problem { await answerFailed(roomId, as: outcome.account, problem: problem) }
             return true
         case MessageNotification.markRead:
+            let shown = await Delivered(in: roomId)
             let marked = await Background.shared.awake("mark as read", in: roomId, as: account) { session -> String in
                 await caughtUp(session, roomId, written: written)
                 do {
@@ -96,7 +99,7 @@ enum NotificationActions {
                 }
                 return session.userId
             }
-            await clear(roomId, of: marked ?? account)
+            await shown.clear(for: marked ?? account)
             return true
         case CallNotification.answer:
             // iOS brings the app to the front for it: the conversation opens, and its call is
@@ -160,12 +163,8 @@ enum NotificationActions {
         }
     }
 
-    /// What came of an answer as `userId`: what was announced of the room to that account
-    /// goes, as the room was read; one that did not go out says so, and a touch on that
-    /// leads into the room, in that account.
-    private static func answered(_ roomId: String, as userId: String?, problem: String?) async {
-        await clear(roomId, of: userId)
-        guard let problem else { return }
+    /// Shows why the answer did not go out. Touching the notification opens this account's room.
+    private static func answerFailed(_ roomId: String, as userId: String?, problem: String) async {
         let content = UNMutableNotificationContent()
         content.title = t("Your answer was not sent")
         content.body = problem
@@ -180,21 +179,58 @@ enum NotificationActions {
         }
     }
 
-    /// Takes away what was announced of `roomId` to the account `userId`, and waits until it
-    /// is gone: not what another account here was told of the same room, which it has not
-    /// read. (What names no account is anyone's.) Also once Siri has answered in the room or
-    /// marked it read (Siri.swift).
-    static func clear(_ roomId: String, of userId: String?) async {
-        let center = UNUserNotificationCenter.current()
-        let done = await center.deliveredNotifications()
-            .filter { notification in
-                let told = notification.request.content
-                guard told.threadIdentifier == roomId || told.threadIdentifier == CallNotification.thread(of: roomId)
-                    || told.userInfo["room_id"] as? String == roomId else { return false }
-                let whose = told.userInfo["account"] as? String
-                return userId == nil || whose == nil || whose == userId
+    /// The room's deliveries at the start of an action. A new message may already be on the
+    /// lock screen when the homeserver acknowledges the answer or read receipt.
+    struct Delivered {
+        private struct Delivery: Hashable {
+            let identifier: String
+            let date: Date
+            let account: String?
+            let event: String?
+
+            init(_ notification: UNNotification) {
+                let request = notification.request
+                identifier = request.identifier
+                date = notification.date
+                account = request.content.userInfo["account"] as? String
+                event = request.content.userInfo["event_id"] as? String
             }
-            .map(\.request.identifier)
-        if !done.isEmpty { center.removeDeliveredNotifications(withIdentifiers: done) }
+        }
+
+        private let before: Set<Delivery>
+
+        init(in roomId: String) async {
+            let ringThread = CallNotification.thread(of: roomId)
+            let shown = await UNUserNotificationCenter.current().deliveredNotifications()
+            before = Set(shown.compactMap { notification in
+                let content = notification.request.content
+                guard content.threadIdentifier == roomId || content.threadIdentifier == ringThread
+                        || content.userInfo["room_id"] as? String == roomId else { return nil }
+                // A ring can become a missed call under the same identifier. The room's
+                // missed-call counter also reuses its identifier. Leave these to the call
+                // handlers and to opening the room, which can clear the current delivery.
+                guard content.categoryIdentifier != CallNotification.category else { return nil }
+                if content.userInfo[CallNotification.missed] != nil, let account = content.userInfo["account"] as? String,
+                   notification.request.identifier == CallNotification.missedIdentifier(roomId, of: account) {
+                    return nil
+                }
+                return Delivery(notification)
+            })
+        }
+
+        func clear(for userId: String?) async {
+            guard !before.isEmpty else { return }
+            let center = UNUserNotificationCenter.current()
+            // A push gateway can reuse an identifier. Match the delivery iOS still has
+            // immediately before asking it to remove by identifier.
+            let shown = await center.deliveredNotifications()
+            let done = shown.compactMap { notification -> String? in
+                let delivery = Delivery(notification)
+                guard delivery.account == nil || delivery.account == userId,
+                      before.contains(delivery) else { return nil }
+                return delivery.identifier
+            }
+            if !done.isEmpty { center.removeDeliveredNotifications(withIdentifiers: done) }
+        }
     }
 }
