@@ -812,8 +812,8 @@ mod tests {
             |now| seen.borrow_mut().push(now),
         ));
         assert_eq!(*seen.borrow(), [true]);
-        let wakes = Arc::new(WakeCount::default());
-        let waker = waker_ref(&wakes);
+        let counter = Arc::new(WakeCount::default());
+        let waker = waker_ref(&counter);
         let mut cx = Context::from_waker(&waker);
         assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
         for _ in 0..600 {
@@ -824,9 +824,9 @@ mod tests {
 
         listing.set(ListState::Recovering);
         assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
-        wakes.0.store(0, Relaxed);
+        counter.0.store(0, Relaxed);
         syncing.set(State::Offline);
-        assert_eq!(wakes.0.load(Relaxed), 1);
+        assert_eq!(counter.0.load(Relaxed), 1);
         assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
         syncing.set(State::Running);
         assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);

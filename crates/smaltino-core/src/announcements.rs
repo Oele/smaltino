@@ -270,6 +270,11 @@ impl SessionStart {
         is_live: Option<bool>,
         request_started: Option<Instant>,
     ) -> bool {
+        #[derive(Deserialize)]
+        struct Unsigned {
+            age: u64,
+        }
+
         // Each App starts sliding sync without a saved position. Events the server marks
         // live arrived since a position this App has already seen, even on a slow poll.
         if is_live == Some(true) {
@@ -280,10 +285,6 @@ impl SessionStart {
         // their age when it made the response, after our request went out. Comparing this
         // age with the session's duration at *request* time gives a conservative boundary:
         // time in transit, in a long poll or decrypting cannot turn old history into news.
-        #[derive(Deserialize)]
-        struct Unsigned {
-            age: u64,
-        }
         if let Some(sent) = request_started
             && let Ok(Some(unsigned)) = raw.get_field::<Unsigned>("unsigned")
         {
