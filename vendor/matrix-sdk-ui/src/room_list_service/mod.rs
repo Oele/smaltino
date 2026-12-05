@@ -11,6 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for that specific language governing permissions and
 // limitations under the License.
+//
+// Smaltino requests MatrixRTC room-call slots in cold room lists and subscriptions.
+// See vendor/README.md.
 
 //! `RoomListService` API.
 //!
@@ -111,6 +114,19 @@ const DEFAULT_REQUIRED_STATE: &[(StateEventType, &str)] = &[
 /// subscriptions that must be added to `DEFAULT_REQUIRED_STATE`.
 const DEFAULT_ROOM_SUBSCRIPTION_EXTRA_REQUIRED_STATE: &[(StateEventType, &str)] =
     &[(StateEventType::RoomPinnedEvents, "")];
+
+fn default_required_state() -> impl Iterator<Item = (StateEventType, String)> {
+    let room_call_slots = ["m.rtc.slot", "org.matrix.msc4143.rtc.slot"]
+        .into_iter()
+        .flat_map(|event_type| {
+            ["m.call#room", "m.call#ROOM"]
+                .map(|key| (StateEventType::from(event_type), key.to_owned()))
+        });
+    DEFAULT_REQUIRED_STATE
+        .iter()
+        .map(|(event_type, key)| (event_type.clone(), (*key).to_owned()))
+        .chain(room_call_slots)
+}
 
 /// The default Sliding Sync connection ID for the room list service.
 pub(crate) const DEFAULT_CONNECTION_ID: &str = "room-list";
@@ -235,12 +251,7 @@ impl RoomListService {
                             .add_range(ALL_ROOMS_DEFAULT_SELECTIVE_RANGE),
                     )
                     .timeline_limit(timeline_limit)
-                    .required_state(
-                        DEFAULT_REQUIRED_STATE
-                            .iter()
-                            .map(|(state_event, value)| (state_event.clone(), (*value).to_owned()))
-                            .collect(),
-                    )
+                    .required_state(default_required_state().collect())
                     .filters(Some(assign!(http::request::ListFilters::default(), {
                         // As defined in the [SlidingSync MSC] If unset, both
                         // invited and joined rooms are returned. If false, no
@@ -561,15 +572,11 @@ impl RoomListService {
 
 fn room_subscription_settings() -> http::request::RoomSubscription {
     assign!(http::request::RoomSubscription::default(), {
-        required_state: DEFAULT_REQUIRED_STATE.iter().map(|(state_event, value)| {
-            (state_event.clone(), (*value).to_owned())
-        })
-        .chain(
-            DEFAULT_ROOM_SUBSCRIPTION_EXTRA_REQUIRED_STATE.iter().map(|(state_event, value)| {
+        required_state: default_required_state()
+            .chain(DEFAULT_ROOM_SUBSCRIPTION_EXTRA_REQUIRED_STATE.iter().map(|(state_event, value)| {
                 (state_event.clone(), (*value).to_owned())
-            })
-        )
-        .collect(),
+            }))
+            .collect(),
         timeline_limit: UInt::from(DEFAULT_ROOM_SUBSCRIPTION_TIMELINE_LIMIT),
     })
 }

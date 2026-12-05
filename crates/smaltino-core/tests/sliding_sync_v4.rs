@@ -451,6 +451,15 @@ async fn the_sticky_events_extension_goes_and_comes_in_either_form() {
             } else {
                 unstable_answer("1")
             };
+            // Lattice sends the stable event in the timeline. Its remaining duration
+            // keeps the membership live even when the device's clock is ahead.
+            let mut stable = event("m.rtc.member", None, FRIEND, "$stable-timeline", json!({
+                "sticky_key": "handset", "slot_id": "m.call#room",
+                "member": {"id": "handset", "membership": "join"}, "application": {"type":"m.call"}
+            }));
+            stable["sticky"] = json!({"duration_ms": 60_000});
+            stable["unsigned"] = json!({"sticky_duration_remaining_ms": 30_000});
+            answer["rooms"][joined_room().as_str()]["timeline"] = json!([stable]);
             answer["extensions"][STICKY] = extension.clone();
             answer
         })
@@ -489,10 +498,13 @@ async fn the_sticky_events_extension_goes_and_comes_in_either_form() {
         eventually(
             &format!("the sticky event taken in, from {at}"),
             async || {
-                room.sticky_events()
-                    .live()
-                    .iter()
-                    .any(|sticky| sticky.event_id == "$sticky")
+                let live = room.sticky_events().live();
+                live.iter().any(|e| e.event_id == "$sticky")
+                    && live.iter().any(|e| {
+                        e.event_id == "$stable-timeline"
+                            && e.key.event_type.to_string() == "m.rtc.member"
+                            && e.key.sticky_key == "handset"
+                    })
             },
         )
         .await;
@@ -1062,5 +1074,76 @@ async fn sign_in_finds_a_server_with_v4() {
     assert!(
         sign_in(&without).await.is_err(),
         "a server without sliding sync was taken"
+    );
+}
+
+/// A cold room list and a full room subscription must both fetch an existing
+/// room-call slot, including a closed slot that is no longer in the timeline.
+#[tokio::test]
+async fn cold_room_list_and_subscription_request_room_call_slots() {
+    use futures_util::StreamExt;
+    use matrix_sdk_ui::room_list_service::RoomListService;
+
+    let server = server(&[STABLE_FLAG]).await;
+    answering(&server, V4, |_| {
+        json!({
+            "pos": "1",
+            "lists": { "all_rooms": { "count": 1 } },
+            "rooms": { joined_room(): {
+                "initial": true,
+                "membership": "join",
+                "lists": ["all_rooms"],
+                "required_state": [
+                    event("m.room.create", Some(""), FRIEND, "$create", json!({ "room_version": "11" })),
+                    event("m.room.member", Some(ME), ME, "$me", json!({ "membership": "join" })),
+                    event("m.rtc.slot", Some("m.call#room"), FRIEND, "$closed", json!({})),
+                ],
+            } },
+        })
+    })
+    .await;
+
+    let client = client(&server).await;
+    let service = RoomListService::new(client.clone()).await.unwrap();
+    let room_id = joined_room();
+    service.set_room_subscriptions(&[&room_id]).await;
+    std::pin::pin!(service.sync())
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+
+    let requests = asked(&server, V4).await;
+    let first = &requests[0].1;
+    for settings in [
+        &first["lists"]["all_rooms"],
+        &first["room_subscriptions"][room_id.as_str()],
+    ] {
+        let selectors = settings["required_state"]["include"].as_array().unwrap();
+        for event_type in ["m.rtc.slot", "org.matrix.msc4143.rtc.slot"] {
+            let matching: Vec<_> = selectors
+                .iter()
+                .filter(|s| s["type"] == event_type)
+                .collect();
+            assert_eq!(
+                matching.len(),
+                2,
+                "expected two precise selectors for {event_type}"
+            );
+            for key in ["m.call#room", "m.call#ROOM"] {
+                assert!(
+                    matching.iter().any(|s| s["state_key"] == key),
+                    "missing {event_type} {key}"
+                );
+            }
+        }
+    }
+
+    let room = client.get_room(&room_id).unwrap();
+    assert!(
+        room.get_state_event(StateEventType::from("m.rtc.slot"), "m.call#room")
+            .await
+            .unwrap()
+            .is_some()
     );
 }

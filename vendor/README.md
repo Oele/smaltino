@@ -33,6 +33,20 @@ Our changes to a crate are also kept as a diff beside it, `NAME.patch`, to be ap
 `patch -p1` in `NAME/`. A file with a change of our own says so at its top and points here;
 an upstream commit taken over as it is does not.
 
+## MatrixRTC membership on Lattice
+
+In the room timeline Lattice v0.2.40 marks a retained membership with
+`sticky.duration_ms` and reports its remaining lifetime in
+`unsigned.sticky_duration_remaining_ms`. The matrix-sdk-base patch reads these
+fields as well as their MSC4354 names so the room's sticky map includes the
+participant until expiry. This patch can go once the upstream SDK reads both spellings.
+
+The matrix-sdk-ui room list and full room subscriptions request `m.rtc.slot` and
+`org.matrix.msc4143.rtc.slot` with both room-call keys, `m.call#room` and
+`m.call#ROOM`. This lets a client with an empty cache recognize an explicitly
+closed call slot even when its state event is older than the timeline it receives.
+The local change can go once the SDK requests these states by default.
+
 ## Moving to a new release
 
 `scripts/vendor-sdk.sh VERSION` does the copying: it takes the SDK's crates at `VERSION`

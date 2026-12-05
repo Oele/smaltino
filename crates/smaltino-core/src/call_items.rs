@@ -4,7 +4,7 @@
 //!
 //! Matrix has no event that says a call is over. A call of a room (`MatrixRTC`) is over when
 //! nobody is in it any more: when no device's membership of it is left, in the room's state
-//! (MSC3401, as smaltino's own calls keep it) or in a sticky event (MSC4354), taken back by a
+//! (MSC3401) or in a sticky event (MSC4354), taken back by a
 //! leave or run out. Before, the word that started a call said so for ever, and nothing said
 //! that it had stopped.
 //!
@@ -58,7 +58,7 @@ use vermiculatum::{
 use crate::{
     Subscription,
     rings::now_ms,
-    rooms::{in_call_as_read, sticky_memberships},
+    rooms::{ROOM_CALL_SLOT_IDS, in_call_as_read, sticky_memberships},
 };
 
 /// How the call that a word of a call started stands, as its item says it.
@@ -476,7 +476,7 @@ impl Read {
         };
         let joined = match sticky::Membership::from_event(event) {
             sticky::Membership::Joined(content)
-                if content.slot_id == Slot::room_call().slot_id() =>
+                if ROOM_CALL_SLOT_IDS.contains(&content.slot_id.as_str()) =>
             {
                 Some((event.origin_server_ts, event.sticky_until))
             }
@@ -915,29 +915,35 @@ mod tests {
 
     #[test]
     fn a_sticky_membership_is_read_and_its_leave_ends_it() {
-        let mut read = Read {
-            oldest: Some(999_000),
-            ..Read::default()
-        };
-        let slot = Slot::room_call();
-        read.sticky(&StickyEvent {
-            event_id: "$join".to_owned(),
-            sender: ANN.to_owned(),
-            origin_server_ts: 1_000_000,
-            sticky_duration_ms: 3_600_000,
-            sticky_until: 4_600_000,
-            content: sticky::join_content(ANN, "D", "m1", &slot, &[], Some("audio")),
-        });
-        let id = word(&mut read, ANN, 1_000_050, false);
-        read.sticky(&StickyEvent {
-            event_id: "$leave".to_owned(),
-            sender: ANN.to_owned(),
-            origin_server_ts: 1_007_000,
-            sticky_duration_ms: 3_600_000,
-            sticky_until: 4_607_000,
-            content: sticky::leave_content(&slot, "m1"),
-        });
-        assert_eq!(standing_of(read, BO, false, &id), ended(7_000));
+        for slot_id in ["m.call#room", "m.call#ROOM"] {
+            let mut read = Read {
+                oldest: Some(999_000),
+                ..Read::default()
+            };
+            let slot = Slot::room_call();
+            let mut join = sticky::join_content(ANN, "D", "m1", &slot, &[], Some("audio"));
+            join["slot_id"] = serde_json::json!(slot_id);
+            let mut leave = sticky::leave_content(&slot, "m1");
+            leave["slot_id"] = serde_json::json!(slot_id);
+            read.sticky(&StickyEvent {
+                event_id: "$join".to_owned(),
+                sender: ANN.to_owned(),
+                origin_server_ts: 1_000_000,
+                sticky_duration_ms: 3_600_000,
+                sticky_until: 4_600_000,
+                content: join,
+            });
+            let id = word(&mut read, ANN, 1_000_050, false);
+            read.sticky(&StickyEvent {
+                event_id: "$leave".to_owned(),
+                sender: ANN.to_owned(),
+                origin_server_ts: 1_007_000,
+                sticky_duration_ms: 3_600_000,
+                sticky_until: 4_607_000,
+                content: leave,
+            });
+            assert_eq!(standing_of(read, BO, false, &id), ended(7_000));
+        }
     }
 
     #[test]

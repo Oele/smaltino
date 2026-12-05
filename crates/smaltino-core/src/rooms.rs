@@ -229,7 +229,12 @@ async fn sticky_members(
 ) -> Vec<vermiculatum::Member> {
     let mut roster = vermiculatum::sticky::Roster::default();
     roster.extend(sticky_memberships(room, now));
-    let members = roster.members(slot, now);
+    // This SDK names the default room call m.call#ROOM. Query the canonical
+    // slot as well so either spelling contributes to the same room roster.
+    let mut canonical = slot.clone();
+    canonical.id = "room".to_owned();
+    let mut members = roster.members(slot, now);
+    members.extend(roster.members(&canonical, now));
     if members.is_empty() || slot_state(room, slot).await == vermiculatum::SlotState::Closed {
         return Vec::new();
     }
@@ -254,7 +259,7 @@ pub(crate) fn sticky_memberships(room: &Room, now: u64) -> Vec<vermiculatum::sti
                 origin_server_ts: read.origin_server_ts,
                 // An event that was decrypted no longer says how long it asked for: what
                 // was left of it when it came says nearly as much.
-                sticky_duration_ms: read.sticky.map_or_else(
+                sticky_duration_ms: read.sticky.or(read.msc4354_sticky).map_or_else(
                     || sticky_until.saturating_sub(started),
                     |sticky| sticky.duration_ms,
                 ),
@@ -287,18 +292,23 @@ pub(crate) async fn membership_since(room: &Room, user: &UserId, since: u64) -> 
     Some(in_state || sticky)
 }
 
-/// What the room's state says of a slot, as this device has it.
+/// The room-wide call in MSC4196 and its earlier spelling.
+pub(crate) const ROOM_CALL_SLOT_IDS: [&str; 2] = ["m.call#room", "m.call#ROOM"];
+
+/// Read the current room-call slot, including rooms created before MSC4196.
 async fn slot_state(room: &Room, slot: &vermiculatum::Slot) -> vermiculatum::SlotState {
     for event_type in [
-        vermiculatum::SLOT_EVENT_TYPE,
         vermiculatum::STABLE_SLOT_EVENT_TYPE,
+        vermiculatum::SLOT_EVENT_TYPE,
     ] {
-        let event = room
-            .get_state_event(StateEventType::from(event_type), &slot.slot_id())
-            .await;
-        if let Ok(Some(RawAnySyncOrStrippedState::Sync(raw))) = event {
-            let content: Option<serde_json::Value> = raw.get_field("content").ok().flatten();
-            return slot.state(content.as_ref());
+        for state_key in ROOM_CALL_SLOT_IDS {
+            let event = room
+                .get_state_event(StateEventType::from(event_type), state_key)
+                .await;
+            if let Ok(Some(RawAnySyncOrStrippedState::Sync(raw))) = event {
+                let content: Option<serde_json::Value> = raw.get_field("content").ok().flatten();
+                return slot.state(content.as_ref());
+            }
         }
     }
     vermiculatum::SlotState::Missing
@@ -315,8 +325,8 @@ fn is_call_membership(kind: &TimelineEventType) -> bool {
 struct StickyMembership {
     origin_server_ts: u64,
     content: serde_json::Value,
-    #[serde(default, alias = "msc4354_sticky")]
     sticky: Option<StickyFor>,
+    msc4354_sticky: Option<StickyFor>,
 }
 
 #[derive(Deserialize)]

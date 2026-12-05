@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! Reading the sticky metadata out of raw sync events.
+//! Smaltino also accepts the unprefixed wire fields. See vendor/README.md.
 //!
 //! Sticky events reach us both through the dedicated sliding sync extension
 //! and, deduplicated out of it, through room timelines. Either way they are
@@ -96,8 +97,8 @@ struct EventProbe<'a> {
     origin_server_ts: MilliSecondsSinceUnixEpoch,
     #[serde(rename = "type")]
     event_type: TimelineEventType,
-    #[serde(rename = "msc4354_sticky")]
     sticky: Option<StickyObject>,
+    msc4354_sticky: Option<StickyObject>,
     #[serde(default)]
     unsigned: UnsignedProbe,
     #[serde(borrow)]
@@ -106,8 +107,8 @@ struct EventProbe<'a> {
 
 #[derive(Default, Deserialize)]
 struct UnsignedProbe {
-    #[serde(rename = "msc4354_sticky_duration_ttl_ms")]
-    sticky_duration_ttl_ms: Option<u64>,
+    sticky_duration_remaining_ms: Option<u64>,
+    msc4354_sticky_duration_ttl_ms: Option<u64>,
 }
 
 /// The unstable name of `content.sticky_key`, as defined by MSC4354.
@@ -126,7 +127,8 @@ pub(crate) fn classify(now: u64, raw: &Raw<AnySyncTimelineEvent>) -> Option<Stic
     let probe: EventProbe<'_> = serde_json::from_str(raw.json().get()).ok()?;
 
     // Ruma guarantees this is within the range MSC4354 allows.
-    let duration_ms = u64::from(probe.sticky?.duration_ms.get());
+    let sticky = probe.sticky.or(probe.msc4354_sticky)?;
+    let duration_ms = u64::from(sticky.duration_ms.get());
     let origin_server_ts = u64::from(probe.origin_server_ts.0);
 
     // MSC4354: the start time is `min(received_ts, origin_server_ts)`, so that
@@ -134,7 +136,9 @@ pub(crate) fn classify(now: u64, raw: &Raw<AnySyncTimelineEvent>) -> Option<Stic
     // time is `start + duration`. When the server tells us how long the event
     // has left, use that instead, as it removes the clock skew between us and
     // the server.
-    let expires_at = match probe.unsigned.sticky_duration_ttl_ms {
+    let remaining_ms = probe.unsigned.sticky_duration_remaining_ms
+        .or(probe.unsigned.msc4354_sticky_duration_ttl_ms);
+    let expires_at = match remaining_ms {
         Some(ttl_ms) => now + u64::min(ttl_ms, u64::from(StickyDurationMs::MAX)),
         None => u64::min(origin_server_ts, now) + duration_ms,
     };
@@ -305,6 +309,27 @@ mod tests {
         let meta = classify(NOW, &event).unwrap();
         assert_eq!(meta.expires_at, NOW + 300);
         assert_eq!(meta.order_ts, 1500);
+    }
+
+    #[test]
+    fn stable_sticky_membership_uses_the_servers_remaining_duration() {
+        let mut event = json!({
+            "type": "m.rtc.member",
+            "sender": "@alice:localhost",
+            "event_id": "$member:localhost",
+            "origin_server_ts": 1000,
+            "content": { "sticky_key": "alice-call", "slot_id": "m.call#room" },
+            "sticky": { "duration_ms": 500 },
+            "unsigned": { "sticky_duration_remaining_ms": 250 },
+        });
+        let meta = classify(NOW, &raw(event.clone())).unwrap();
+        assert_eq!((meta.order_ts, meta.expires_at), (1500, NOW + 250));
+
+        event["msc4354_sticky"] = json!({ "duration_ms": 400 });
+        event["unsigned"]["msc4354_sticky_duration_ttl_ms"] = json!(200);
+        assert_eq!(classify(NOW, &raw(event.clone())), Some(meta));
+        event["unsigned"]["sticky_duration_remaining_ms"] = json!(0);
+        assert!(classify(NOW, &raw(event)).is_none());
     }
 
     #[test]

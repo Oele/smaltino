@@ -15622,3 +15622,57 @@ async fn wait_for_within_a_minute<T: Clone + std::fmt::Debug, R>(
 ) -> R {
     common::wait_within(Duration::from_secs(75), rx, what, check).await
 }
+
+/// A stable-only caller is visible in the list until their sticky leave arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stable_room_call_membership_reaches_the_room_list() {
+    let Some(lab) = lab_url() else { return };
+    if !common::advertises(&lab, "org.matrix.msc4143.stable").await {
+        eprintln!("SKIPPED: this homeserver does not advertise stable MatrixRTC");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (writer, _reader, _sub, mut rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("rosterwriter", "rosterreader"),
+        "Room call",
+        false,
+    ))
+    .await;
+    let device = writer.app.session().matrix.meta.device_id.to_string();
+    let slot = vermiculatum::Slot::room_call();
+    let member = vermiculatum::sticky::new_member_id();
+    let join = vermiculatum::sticky::join_content(
+        writer.id.as_str(),
+        &device,
+        &member,
+        &slot,
+        &[],
+        Some("m.audio"),
+    );
+    let leave = vermiculatum::sticky::leave_content(&slot, &member);
+    for (mut content, joined, action) in [(join, true, "join"), (leave, false, "leave")] {
+        content["sticky_key"] = serde_json::json!(member);
+        content
+            .as_object_mut()
+            .unwrap()
+            .remove("msc4354_sticky_key");
+        content["slot_id"] = serde_json::json!("m.call#room");
+        let answer = reqwest::Client::new()
+            .put(format!("{lab}/_matrix/client/v3/rooms/{}/send/m.rtc.member/{action}-{member}?sticky_duration_ms=60000",writer.room))
+            .bearer_auth(token(&writer.app))
+            .json(&content).send().await.unwrap();
+        assert!(answer.status().is_success(), "{}", answer.status());
+        wait_for(&mut rooms, action, |list| {
+            find(list, &writer.room)
+                .filter(|r| r.in_call.iter().any(|p| p.user_id == writer.id.as_str()) == joined)
+                .map(|_| ())
+        })
+        .await;
+    }
+}
