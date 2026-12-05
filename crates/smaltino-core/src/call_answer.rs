@@ -1,0 +1,258 @@
+//! Choose the membership format for the answer to an identified incoming ring.
+
+use std::time::Duration;
+
+use matrix_sdk::{
+    EncryptionState, Room,
+    ruma::{
+        EventId, UserId,
+        api::{FeatureFlag, client::state::get_state_event_for_key, error::ErrorKind},
+        events::StateEventType,
+    },
+};
+use serde_json::Value;
+use vermiculatum::sticky::{self, StickyEvent};
+
+use crate::{
+    Error, Result, ring_end::sticky_event, rings::now_ms, rooms::typed_sticky_memberships,
+};
+
+const ROOM_SLOT: &str = "m.call#room";
+
+/// Only an active canonical membership from the sender of this particular ring
+/// establishes that the caller can see a stable answer. Older clients also send
+/// references, but theirs point to state events.
+pub(crate) async fn can_answer_stably(
+    room: &Room,
+    caller: &UserId,
+    reference: &EventId,
+) -> Result<bool> {
+    let now = now_ms();
+    let mut live = active_joins(room, caller, now).peekable();
+    if live.peek().is_none() {
+        return Ok(false);
+    }
+    let origin = if let Some(join) = live.find(|join| join.event_id == reference.as_str()) {
+        join
+    } else {
+        // A legitimate refresh replaces the original event under its sticky key.
+        // Look up that exact event in the same room and compare the membership
+        // identity, including the particular device and call member ID.
+        let fetched =
+            matrix_sdk::timeout::timeout(room.event(reference, None), Duration::from_secs(3)).await;
+        let Ok(Ok(event)) = fetched else {
+            return Ok(false);
+        };
+        let raw: Value = event.raw().deserialize_as_unchecked()?;
+        if raw["type"] != sticky::STABLE_EVENT_TYPE
+            || raw["event_id"] != reference.as_str()
+            || raw
+                .get("room_id")
+                .is_some_and(|id| id != room.room_id().as_str())
+        {
+            return Ok(false);
+        }
+        let Some(join) = sticky_event(&raw).and_then(|event| Join::read(&event, caller)) else {
+            return Ok(false);
+        };
+        join
+    };
+    let active = || active_joins(room, caller, now_ms()).any(|join| join.continues(&origin));
+    if !active() {
+        return Ok(false);
+    }
+
+    // Local state may still be partial after waking for a notification. A slot
+    // the room closed while the phone rang must not be rejoined in either format.
+    let request = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::from(vermiculatum::STABLE_SLOT_EVENT_TYPE),
+        ROOM_SLOT.to_owned(),
+    );
+    let response = match room.client().send(request).await {
+        Ok(response) => response,
+        Err(error) if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let slot = response
+        .into_content()
+        .deserialize_as_unchecked::<Value>()?;
+    let encrypted = room.latest_encryption_state().await?;
+    let flags = room.client().unstable_features().await?;
+    eligible_room(
+        &slot,
+        encrypted,
+        flags.contains(&FeatureFlag::from("org.matrix.msc4143.stable")),
+        flags.contains(&FeatureFlag::from("org.matrix.msc4195.stable")),
+    )
+    .map(|eligible| eligible && active())
+}
+
+fn eligible_room(
+    slot: &Value,
+    encryption: EncryptionState,
+    stable_members: bool,
+    stable_transport: bool,
+) -> Result<bool> {
+    if slot["status"] != "open" || slot["application"]["type"] != "m.call" {
+        return Err(Error::Call("Calls are disabled in this room.".to_owned()));
+    }
+    Ok(matches!(encryption, EncryptionState::NotEncrypted) && stable_members && stable_transport)
+}
+
+fn active_joins(room: &Room, caller: &UserId, now: u64) -> impl Iterator<Item = Join> {
+    typed_sticky_memberships(room, now)
+        .filter_map(move |(kind, event)| Join::live(&kind.to_string(), &event, caller, now))
+}
+
+struct Join {
+    event_id: String,
+    sent: u64,
+    key: String,
+    device: String,
+    member: String,
+}
+
+impl Join {
+    fn live(kind: &str, event: &StickyEvent, caller: &UserId, now: u64) -> Option<Self> {
+        if kind != sticky::STABLE_EVENT_TYPE || event.sticky_until <= now {
+            return None;
+        }
+        Self::read(event, caller)
+    }
+
+    fn read(event: &StickyEvent, caller: &UserId) -> Option<Self> {
+        if event.sender != caller.as_str() || event.content["slot_id"] != ROOM_SLOT {
+            return None;
+        }
+        let key = event.sticky_key()?.to_owned();
+        let mut roster = sticky::Roster::default();
+        roster.extend([event.clone()]);
+        let member = roster
+            .members(&vermiculatum::Slot::room_call(), event.origin_server_ts)
+            .into_iter()
+            .next()?;
+        if key.is_empty()
+            || member.user_id != caller.as_str()
+            || member.device_id.is_empty()
+            || member.member_id.is_empty()
+        {
+            return None;
+        }
+        Some(Self {
+            event_id: event.event_id.clone(),
+            sent: event.origin_server_ts,
+            key,
+            device: member.device_id,
+            member: member.member_id,
+        })
+    }
+
+    fn continues(&self, origin: &Self) -> bool {
+        self.sent >= origin.sent
+            && self.key == origin.key
+            && self.device == origin.device
+            && self.member == origin.member
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const CALLER: &str = "@alice:example.org";
+
+    fn caller() -> &'static UserId {
+        <&UserId>::try_from(CALLER).unwrap()
+    }
+
+    fn joined(device: &str, member: &str) -> StickyEvent {
+        let mut content = sticky::join_content(
+            CALLER,
+            device,
+            member,
+            &vermiculatum::Slot::room_call(),
+            &[],
+            Some("m.audio"),
+        );
+        content["slot_id"] = json!(ROOM_SLOT);
+        content["sticky_key"] = json!(member);
+        content
+            .as_object_mut()
+            .unwrap()
+            .remove("msc4354_sticky_key");
+        StickyEvent {
+            event_id: "$join".to_owned(),
+            sender: CALLER.to_owned(),
+            origin_server_ts: 100,
+            sticky_duration_ms: 60_000,
+            sticky_until: 60_100,
+            content,
+        }
+    }
+
+    #[test]
+    fn only_a_current_canonical_join_from_the_caller_can_select_a_stable_answer() {
+        let mut evt = joined("PHONE", "one");
+        assert!(Join::live(sticky::STABLE_EVENT_TYPE, &evt, caller(), 60_099).is_some());
+        assert!(Join::live(sticky::STABLE_EVENT_TYPE, &evt, caller(), 60_100).is_none());
+        assert!(Join::live(sticky::EVENT_TYPE, &evt, caller(), 100).is_none());
+        assert!(Join::live(vermiculatum::room_state::EVENT_TYPE, &evt, caller(), 100).is_none());
+        assert!(
+            Join::live(
+                sticky::STABLE_EVENT_TYPE,
+                &evt,
+                <&UserId>::try_from("@eve:example.org").unwrap(),
+                100
+            )
+            .is_none()
+        );
+        evt.content["slot_id"] = json!("m.call#ROOM");
+        assert!(Join::read(&evt, caller()).is_none());
+        evt.content["slot_id"] = json!(ROOM_SLOT);
+        evt.content["member"]["membership"] = json!("leave");
+        assert!(Join::read(&evt, caller()).is_none());
+        evt.content = json!({});
+        assert!(Join::read(&evt, caller()).is_none());
+    }
+
+    #[test]
+    fn a_renewal_must_identify_the_same_device_and_membership_as_the_referenced_join() {
+        let origin = Join::read(&joined("PHONE", "one"), caller()).unwrap();
+        let mut renewed = joined("PHONE", "one");
+        renewed.event_id = "$refresh".to_owned();
+        renewed.origin_server_ts += 1;
+        assert!(Join::read(&renewed, caller()).unwrap().continues(&origin));
+        renewed.origin_server_ts -= 2;
+        assert!(!Join::read(&renewed, caller()).unwrap().continues(&origin));
+        for other in [joined("PHONE", "other"), joined("LAPTOP", "one")] {
+            assert!(!Join::read(&other, caller()).unwrap().continues(&origin));
+        }
+    }
+
+    #[test]
+    fn a_stable_answer_requires_an_open_slot_plain_room_and_both_stable_server_features() {
+        let open = json!({"status":"open", "application":{"type":"m.call"}});
+        assert!(eligible_room(&open, EncryptionState::NotEncrypted, true, true).unwrap());
+        for encryption in [EncryptionState::Encrypted, EncryptionState::Unknown] {
+            assert!(!eligible_room(&open, encryption, true, true).unwrap());
+        }
+        for capabilities in [(true, false), (false, true), (false, false)] {
+            assert!(
+                !eligible_room(
+                    &open,
+                    EncryptionState::NotEncrypted,
+                    capabilities.0,
+                    capabilities.1
+                )
+                .unwrap()
+            );
+        }
+        let closed = json!({"status":"closed", "application":{"type":"m.call"}});
+        assert!(eligible_room(&closed, EncryptionState::NotEncrypted, true, true).is_err());
+    }
+}

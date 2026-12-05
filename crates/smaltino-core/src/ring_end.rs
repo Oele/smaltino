@@ -234,7 +234,7 @@ fn member_event(event: &Value) -> Option<MemberEvent> {
 /// A call membership that is a sticky event and can be read (not encrypted), as vermiculatum
 /// reads them. How long it stays sticky does not matter here: only what it says, of someone
 /// who sent it since the ring.
-fn sticky_event(event: &Value) -> Option<StickyEvent> {
+pub(crate) fn sticky_event(event: &Value) -> Option<StickyEvent> {
     let kind = event["type"].as_str()?;
     if kind != sticky::EVENT_TYPE && kind != sticky::STABLE_EVENT_TYPE {
         return None;

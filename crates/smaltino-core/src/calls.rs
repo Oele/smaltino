@@ -231,7 +231,11 @@ impl App {
     /// Whether a call joined in `room` now rings the others, and whether it ends when the
     /// other leaves (see [`beginning`]). A call joined where a ring is on, or was answered a
     /// moment ago, answers it.
-    async fn beginning(&self, room: &matrix_sdk::Room) -> (Option<Kind>, Option<Company>) {
+    async fn beginning(
+        &self,
+        room: &matrix_sdk::Room,
+        config: &mut vermiculatum::call::Config,
+    ) -> Result<Option<Company>> {
         let answering = match self.answered_ring(room.room_id()) {
             Some(rung) if rung.caller.is_none() || rung.sent.is_none() => {
                 Some(who_rang(room, rung).await)
@@ -239,13 +243,21 @@ impl App {
             other => other,
         };
         let (notify, company) = beginning(room, answering.as_ref()).await;
+        if let Some(rung) = &answering
+            && let (Some(caller), Some(membership)) = (&rung.caller, &rung.membership)
+            && crate::call_answer::can_answer_stably(room, caller, membership).await?
+        {
+            config.membership = vermiculatum::Format::Sticky;
+            config.sticky_event_type = vermiculatum_matrix_sdk::StickyEventType::Stable;
+        }
+        config.notify = notify;
         tracing::info!(
             room_id = %room.room_id(),
             ?notify,
             answering = answering.as_ref().map(|rung| rung.event_id.as_str()),
             "joining a call"
         );
-        (notify, company)
+        Ok(company)
     }
 
     /// Joins the call of a room, or starts it if nobody is in one, and calls `on_update`
@@ -266,8 +278,7 @@ impl App {
         let mut config = vermiculatum_matrix_sdk::default_config(&room)
             .await
             .map_err(|e| Error::Call(e.to_string()))?;
-        let (notify, mut company) = self.beginning(&room).await;
-        config.notify = notify;
+        let mut company = self.beginning(&room, &mut config).await?;
         // (Listening before the ring goes out, so that no decline of it is missed.)
         let mut declines = self.ringer.declines.subscribe();
         // Every event of the room reaches the call from here on, also while the room is not
@@ -488,7 +499,15 @@ async fn who_rang(room: &matrix_sdk::Room, mut rung: Rung) -> Rung {
             .await;
     if let Ok(Ok(event)) = fetched
         && let Some(heard) = heard_of(event.raw(), room.own_user_id())
+        && heard.event_id == rung.event_id
+        && rung
+            .caller
+            .as_ref()
+            .is_none_or(|caller| caller == &heard.caller)
     {
+        if now_ms() < heard.until {
+            rung.membership = heard.membership;
+        }
         rung.caller.get_or_insert(heard.caller);
         rung.sent.get_or_insert(heard.sent);
     }

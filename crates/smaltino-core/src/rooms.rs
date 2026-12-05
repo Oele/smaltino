@@ -239,16 +239,26 @@ async fn sticky_members(
 /// The memberships of calls in sticky events that the SDK keeps of the room, as vermiculatum
 /// reads them: of each sender's under one key the one that counts (MSC4354), decrypted once
 /// its key is there, until it runs out; whatever each says, a leave as well.
-pub(crate) fn sticky_memberships(room: &Room, now: u64) -> Vec<vermiculatum::sticky::StickyEvent> {
+pub(crate) fn sticky_memberships(
+    room: &Room,
+    now: u64,
+) -> impl Iterator<Item = vermiculatum::sticky::StickyEvent> {
+    typed_sticky_memberships(room, now).map(|(_, event)| event)
+}
+
+pub(crate) fn typed_sticky_memberships(
+    room: &Room,
+    now: u64,
+) -> impl Iterator<Item = (TimelineEventType, vermiculatum::sticky::StickyEvent)> {
     room.sticky_events()
         .live()
-        .iter()
+        .into_iter()
         .filter(|event| is_call_membership(&event.key.event_type))
-        .filter_map(|event| {
+        .filter_map(move |event| {
             let read: StickyMembership = event.raw().deserialize_as_unchecked().ok()?;
             let sticky_until = u64::from(event.expires_at.get());
             let started = read.origin_server_ts.min(now);
-            Some(vermiculatum::sticky::StickyEvent {
+            let membership = vermiculatum::sticky::StickyEvent {
                 event_id: event.event_id.to_string(),
                 sender: event.key.sender.to_string(),
                 origin_server_ts: read.origin_server_ts,
@@ -260,9 +270,9 @@ pub(crate) fn sticky_memberships(room: &Room, now: u64) -> Vec<vermiculatum::sti
                 ),
                 sticky_until,
                 content: read.content,
-            })
+            };
+            Some((event.key.event_type, membership))
         })
-        .collect()
 }
 
 /// Whether `user` sent anything of the room's call that this device can read at `since` or

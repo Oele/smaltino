@@ -158,6 +158,8 @@ type Taken = Arc<Mutex<VecDeque<OwnedEventId>>>;
 #[derive(Clone, Debug)]
 pub(crate) struct Rung {
     pub(crate) event_id: OwnedEventId,
+    /// The membership this ring references, if the notification names one.
+    pub(crate) membership: Option<OwnedEventId>,
     /// Who called, where it is known: a ring answered from its notification may not have
     /// been heard here yet.
     pub(crate) caller: Option<OwnedUserId>,
@@ -359,6 +361,7 @@ impl Ears {
 /// What an event said, once it is known to ask for this user.
 pub(crate) struct Heard {
     pub(crate) event_id: OwnedEventId,
+    pub(crate) membership: Option<OwnedEventId>,
     pub(crate) caller: OwnedUserId,
     /// When it went out, by the homeserver's clock: milliseconds since 1970.
     pub(crate) sent: u64,
@@ -568,11 +571,22 @@ pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId) -> Option<
     }
     Some(Heard {
         event_id,
+        membership: ring_membership(&content, said.kind()),
         caller,
         sent,
         kind: said.kind().unwrap_or(Kind::Notification),
         until: said.expires_ts(sent, now_ms()),
     })
+}
+
+/// A ring can identify the exact membership the caller published. Replies, other
+/// relations, and notifications that merely announce a group call do not select it.
+fn ring_membership(content: &serde_json::Value, kind: Option<Kind>) -> Option<OwnedEventId> {
+    let relation = &content["m.relates_to"];
+    if kind != Some(Kind::Ring) || relation["rel_type"] != "m.reference" {
+        return None;
+    }
+    OwnedEventId::try_from(relation["event_id"].as_str()?).ok()
 }
 
 /// Puts a ring on, and takes it off again when it is no longer wanted. One that ran out
@@ -651,6 +665,7 @@ async fn keep_over(room: &Room, event_id: &EventId) {
 /// [`ring`], once it is known not to have been over before.
 async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
     let (event_id, caller_id, sent) = (heard.event_id.clone(), heard.caller.clone(), heard.sent);
+    let membership = heard.membership.clone();
     let caller = Person::in_room(&room, &heard.caller).await;
     let ring = heard.ring(
         room.room_id(),
@@ -688,6 +703,7 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
             room.room_id().to_owned(),
             Rung {
                 event_id,
+                membership,
                 caller: Some(caller_id.clone()),
                 sent: Some(sent),
                 until: ring.until,
@@ -987,6 +1003,7 @@ impl App {
         lately.insert(
             room_id,
             Rung {
+                membership: before.as_ref().and_then(|rung| rung.membership.clone()),
                 caller: before
                     .as_ref()
                     .and_then(|rung| rung.caller.clone())
@@ -1049,6 +1066,7 @@ impl App {
             .cloned()?;
         Some(Rung {
             event_id: OwnedEventId::try_from(on.event_id).ok()?,
+            membership: None,
             caller: OwnedUserId::try_from(on.caller.user_id).ok(),
             sent: None,
             until: on.until,
@@ -1103,14 +1121,14 @@ impl App {
                 .lately
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let sent = lately
-                .get(room)
-                .filter(|rung| rung.event_id == event_id)
-                .and_then(|rung| rung.sent);
+            let before = lately.get(room).filter(|rung| rung.event_id == event_id);
+            let membership = before.and_then(|rung| rung.membership.clone());
+            let sent = before.and_then(|rung| rung.sent);
             lately.insert(
                 room.to_owned(),
                 Rung {
                     event_id,
+                    membership,
                     caller: OwnedUserId::try_from(on.caller.user_id).ok(),
                     sent,
                     until: on.until.max(now_ms() + ANSWER_JOINS_WITHIN_MS),
@@ -1127,5 +1145,27 @@ impl App {
             all.retain(|ring| ring.room_id != room_id);
             all.len() != before
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_ringing_reference_identifies_which_membership_to_answer() {
+        let mut content =
+            serde_json::json!({"m.relates_to":{"rel_type":"m.reference","event_id":"$join"}});
+        assert_eq!(
+            ring_membership(&content, Some(Kind::Ring))
+                .unwrap()
+                .as_str(),
+            "$join"
+        );
+        assert_eq!(ring_membership(&content, Some(Kind::Notification)), None);
+        content["m.relates_to"]["rel_type"] = serde_json::json!("m.replace");
+        assert_eq!(ring_membership(&content, Some(Kind::Ring)), None);
+        content["m.relates_to"] = serde_json::json!({"rel_type":"m.reference"});
+        assert_eq!(ring_membership(&content, Some(Kind::Ring)), None);
     }
 }

@@ -19,6 +19,7 @@ pub mod android_tls;
 mod announcements;
 mod app;
 mod bidi;
+mod call_answer;
 mod call_items;
 mod calls;
 mod commands;

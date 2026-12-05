@@ -15623,6 +15623,143 @@ async fn wait_for_within_a_minute<T: Clone + std::fmt::Debug, R>(
     common::wait_within(Duration::from_secs(75), rx, what, check).await
 }
 
+/// A regular invitee can answer a stable caller in a room that reserves legacy
+/// membership state for moderators. Both active calls must list both devices.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitee_can_answer_a_modern_ring_without_state_write_permission() {
+    use futures_util::StreamExt;
+    use smaltino_core::CallUpdate;
+    use vermiculatum::{Slot, call::Event, notification::Kind};
+
+    let Some(lab) = lab_url() else { return };
+    for flag in ["org.matrix.msc4143.stable", "org.matrix.msc4195.stable"] {
+        if !common::advertises(&lab, flag).await {
+            eprintln!("SKIPPED: server does not advertise {flag}");
+            return;
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (writer, invitee, _sub, _rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("stablecaller", "stableanswerer"),
+        "Normal invitee answers",
+        false,
+    ))
+    .await;
+    let room = writer
+        .app
+        .client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap())
+        .unwrap();
+    let http = reqwest::Client::new();
+    let state = format!("{lab}/_matrix/client/v3/rooms/{}/state", writer.room);
+    let permissions = format!("{state}/m.room.power_levels/");
+    let access = token(&writer.app);
+    let mut levels: serde_json::Value = http
+        .get(&permissions)
+        .bearer_auth(&access)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    levels["events"][vermiculatum::room_state::EVENT_TYPE] = serde_json::json!(50);
+    http.put(&permissions)
+        .bearer_auth(&access)
+        .json(&levels)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    http.put(format!("{state}/m.rtc.slot/m.call%23room"))
+        .bearer_auth(&access)
+        .json(&serde_json::json!({"status":"open", "application":{"type":"m.call"}}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let (on_rings, mut rings) = collecting::<Vec<smaltino_core::Ring>>();
+    let _ringer = invitee.subscribe_rings(on_rings);
+    let mut config = vermiculatum_matrix_sdk::default_config(&room)
+        .await
+        .unwrap();
+    config.membership = vermiculatum::Format::Sticky;
+    config.sticky_event_type = vermiculatum_matrix_sdk::StickyEventType::Stable;
+    config.notify = Some(Kind::Ring);
+    let mut caller = vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config))
+        .await
+        .unwrap();
+    let ring = wait_for(&mut rings, "incoming ring", |updates| {
+        updates
+            .last()?
+            .iter()
+            .find(|r| r.rings && r.caller.user_id == writer.id.as_str())
+            .cloned()
+    })
+    .await;
+    invitee
+        .dismiss_ring_event(&writer.room, &ring.event_id)
+        .unwrap();
+    let (on_call, mut updates) = collecting::<CallUpdate>();
+    let answer = invitee.join_call(&writer.room, on_call).await.unwrap();
+    wait_for(
+        &mut updates,
+        "both participants on the answering device",
+        |updates| {
+            updates
+                .iter()
+                .rev()
+                .find_map(|update| match update {
+                    CallUpdate::Members { members, .. } => Some(members),
+                    _ => None,
+                })
+                .filter(|members| {
+                    members
+                        .iter()
+                        .any(|m| m.own && m.user_id == invitee.user_id())
+                        && members
+                            .iter()
+                            .any(|m| !m.own && m.user_id == writer.id.as_str())
+                })
+                .map(|_| ())
+        },
+    )
+    .await;
+    tokio::time::timeout(TIMEOUT, async {
+        while let Some(event) = caller.events().next().await {
+            if let Event::Members(members) = event
+                && members.iter().any(|m| m.user_id == invitee.user_id())
+                && members.iter().any(|m| m.user_id == writer.id.as_str())
+            {
+                return;
+            }
+        }
+        panic!("caller left before seeing the answering device");
+    })
+    .await
+    .expect("both participants on the calling device");
+    assert!(
+        room.sticky_events()
+            .live()
+            .iter()
+            .any(|event| event.key.event_type.to_string() == "m.rtc.member"
+                && event.key.sender.as_str() == invitee.user_id()),
+        "the invitee's membership on the wire is stable"
+    );
+    answer.leave();
+    caller.leave().await.unwrap();
+}
+
 /// A stable-only caller is visible in the list until their sticky leave arrives.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stable_room_call_membership_reaches_the_room_list() {
