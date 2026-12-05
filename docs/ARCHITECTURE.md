@@ -27,7 +27,7 @@
   core against a real homeserver in under a second. Behaviour is fixed there once instead of
   three times in three interface languages.
 - **Native interfaces.** The web client is real HTML (accessible, selectable, small), the
-  mobile clients will use the platforms' own toolkits. Only the logic is shared.
+  mobile clients use Jetpack Compose and SwiftUI. Only the logic is shared.
 
 ## Rules
 
@@ -53,10 +53,10 @@
    `Callback`/`Subscription` and store set-up in `app.rs`.
 6. **Every feature lands with a core test and, if visible, a browser test**, and both pass
    against both lab homeservers.
-7. **The SDK comes from crates.io, as released.** A bug in it is worked around in the core
-   with a comment saying why, and written up under `docs/upstream/`. Only when no
-   workaround exists does a copy of one crate with the upstream fix go into `vendor/`,
-   with a note on when to remove it (`vendor/README.md`).
+7. **Cargo uses the SDK copies in `vendor/`.** The workspace overrides eight Matrix
+   Rust SDK crates and `ruma-client-api` with local copies of their published sources.
+   The [vendor notes](../vendor/README.md) list their versions, explain each local
+   patch and describe when it can be removed.
 
 ## Testing
 

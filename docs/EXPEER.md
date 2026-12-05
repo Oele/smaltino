@@ -8,10 +8,11 @@ separately and their checksums verified by `scripts/ex-peer.py`.
 
 ## Set-up
 
-Start a disposable test homeserver with `scripts/lab.sh start`. The Android
-emulator helpers expect an Android SDK and a working user systemd instance.
-`scripts/ex-peer.py setup` starts the dedicated emulator and the local ntfy
-server. `scripts/ex-peer.py install` installs the apps on the emulator.
+Start a disposable test homeserver with `scripts/lab.sh start` and create
+the [base Android virtual device named `ex`](../README.md#lab-emulators).
+`scripts/ex-peer.py setup` starts the dedicated emulator (`ex2`, created
+from the base device definition) and the local ntfy server.
+`scripts/ex-peer.py install` installs the apps on that emulator.
 The wrapper performs both steps before running the suite.
 
 Use test accounts. The login step resets the previous client state and signs

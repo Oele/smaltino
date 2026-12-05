@@ -35,9 +35,12 @@ Read `latest/digest.md` and manage findings with `findings.py list`, `show KEY` 
 ## Running it
 
     scripts/watch/watch.sh                   # a full run
-    scripts/watch/watch.sh --dry-run         # analyse and print the digest; keep nothing
+    scripts/watch/watch.sh --dry-run         # preview the digest
     scripts/watch/watch.sh --skip deps       # leave sources out (comma separated)
     scripts/watch/watch.sh --resume RUN_DIR  # analyse material already collected
+
+A dry run keeps the collected material, log and digest in the run directory.
+Only a full run updates the saved findings, the collection cursor and `latest`.
 
 Use `agents-sessions switch smaltino codex` or `agents-sessions switch smaltino claude`.
 The next analysis, including a retry with `--resume`, follows the session. A standalone

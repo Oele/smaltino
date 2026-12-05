@@ -24,13 +24,16 @@ web/public/bundled/stickers/openmoji
 
 android/app/src/main/res/font, web/public/fonts, ios/Smaltino/fonts (a link to the first)
   Inter, Roboto Flex, Roboto Serif, Roboto Mono and VT323: SIL Open Font License 1.1.
+  The web client also bundles Roboto from @fontsource-variable/roboto and a subset
+  of Noto Color Emoji (smaltino-emoji.woff2), both under the SIL Open Font License 1.1.
   Fixedsys Excelsior 3.02: public domain (CC0 where that is not possible).
   Their authors and full terms: android/app/src/main/assets/font-licences.txt and
   web/public/fonts/LICENCES.txt.
 
 android/app/src/main/assets/emoji.txt, web/src/emoji-data.ts
   The emoji, their names and their order are made (by scripts/make-emoji.py) from
-  Unicode's emoji-test.txt, version 15.1, under the Unicode License V3, below.
+  Unicode's emoji-test.txt, version 18.0, © 2026 Unicode®, Inc., under the Unicode
+  License V3, below. Source: https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt
 
 android/gradlew, android/gradlew.bat, android/gradle/wrapper
   Gradle's wrapper, Copyright © 2015 the original authors, under the Apache License,
@@ -56,7 +59,7 @@ UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE
 
-Copyright © 1991-2023 Unicode, Inc.
+Copyright © 1991-2026 Unicode, Inc.
 
 NOTICE TO USER: Carefully read the following legal agreement. BY
 DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR

@@ -19,18 +19,27 @@ tests run against [Asaroton](https://github.com/Oele/asaroton) and Synapse.
 
 ## Build and run
 
-Needed: Rust with the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` in the exact version
-pinned in `crates/smaltino-web/Cargo.toml`, Node with pnpm, and for the lab homeservers an
-`asaroton` binary with PostgreSQL, and Docker for Synapse. Cargo also needs access to
-the [Vermiculatum](https://github.com/Oele/vermiculatum) revision pinned in `Cargo.lock`.
+The web build uses Rust with the `wasm32-unknown-unknown` target, `wasm-bindgen-cli`
+at the exact version pinned in `crates/smaltino-web/Cargo.toml`, `rsync`, Node and pnpm.
+Cargo fetches the [Vermiculatum](https://github.com/Oele/vermiculatum) revision pinned in `Cargo.lock`.
+
+To run the Asaroton test homeserver, use Linux with a C compiler (`cc`). The
+launcher builds a network guard and checks that it is loaded via `/proc`.
+Install the Asaroton binary at `/usr/local/bin/asaroton` or set `ASAROTON_BIN`
+to its absolute path. Install `psql` and provide a local PostgreSQL role with
+login and `CREATEDB` privileges. Set `LAB_PG` to its connection URI without a
+database name or trailing slash (default `postgres://asaroton:asaroton@127.0.0.1`).
+The launcher creates the disposable `smaltino_lab` database. The Synapse and
+authentication-service tests also need Docker.
 
 ```sh
 scripts/lab.sh start        # throwaway asaroton on http://localhost:38008, open registration
 scripts/build-web.sh        # core → WebAssembly + TypeScript definitions (--dev: faster, bigger)
 (cd web && pnpm install && pnpm dev)   # development server on http://localhost:5173
-scripts/run-web.sh                     # the app as it would be published, on
-                                       # http://localhost:4780, for use with a real server
 ```
+
+To try a production build against an existing homeserver, run `scripts/run-web.sh`
+and open `http://localhost:4780`.
 
 Make yourself two users with `scripts/lab.sh user ada` and `scripts/lab.sh user grace`, and
 sign in with server `http://localhost:38008`. "New chat" starts a conversation with the
@@ -40,6 +49,9 @@ There is a second lab server, Synapse, on port 38009. Every `scripts/lab.sh` com
 `LAB_SERVER=synapse` to mean that one, and all tests run against whichever server
 `SMALTINO_LAB_URL` names. Running the same tests against both tells a server bug from a client
 bug: see "Testing" in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+Install the browsers once with `(cd web && pnpm install && pnpm exec playwright install chromium firefox)`.
+Run individual checks from the repository root.
 
 ```sh
 scripts/check.sh            # format, lint, type check, then all tests against both servers
@@ -51,9 +63,9 @@ LAB_SERVER=synapse scripts/lab.sh start
 SMALTINO_LAB_URL=http://localhost:38009 cargo test -p smaltino-core --test lab   # same, on Synapse
 SMALTINO_LAB_URL=http://localhost:38008 cargo test -p smaltino-core --test faults   # the core behind
                             # scripts/lab-proxy.py, which makes chosen requests go wrong
-cd web && pnpm exec playwright test                 # browser end-to-end tests
-cd web && SMALTINO_E2E_BROWSER=firefox pnpm exec playwright test   # the same in Firefox
-cd web && SHOTS=1 pnpm exec playwright test screens # screenshots into .lab/shots/
+(cd web && pnpm exec playwright test)                 # browser end-to-end tests
+(cd web && SMALTINO_E2E_BROWSER=firefox pnpm exec playwright test)   # the same in Firefox
+(cd web && SHOTS=1 pnpm exec playwright test screens) # screenshots into .lab/shots/
 ```
 
 ## Android
@@ -78,7 +90,7 @@ libraries through Gradle.
 scripts/build-android.sh                # → android/app/build/outputs/apk/debug/app-debug.apk
 scripts/build-android.sh --dev          # the core unoptimised: faster to build, bigger
 scripts/build-android.sh --dev --only x86_64   # for an emulator on this machine: a minute or two
-cd android && ./gradlew assembleDebug   # afterwards, when only Kotlin changed
+(cd android && ./gradlew assembleDebug) # afterwards, when only Kotlin changed
 scripts/test-android.sh                 # the app's tests on the one device or emulator adb shows
 ```
 
@@ -86,6 +98,22 @@ The versions belong together. Android Gradle plugin 9.5.1 (`android/build.gradle
 Gradle 9.6 or newer (the wrapper fetches 9.6.1), uses build-tools 36.0.0 and NDK
 28.2.13676358 unless told otherwise, and knows Android up to 17 (API level 37). Raise them
 together, with the plugin's release notes at hand.
+
+### Lab emulators
+
+The emulator scripts run on Linux with a working user systemd instance. On a
+new machine, set `ANDROID_HOME` to your SDK and use its command-line tools to
+create the base Android virtual device (AVD), named `ex`, once:
+
+```sh
+sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+avdmanager create avd --name ex --package "system-images;android-35;google_apis;x86_64" --device pixel_6
+```
+
+In the AVD settings, enable the hardware keyboard (`hw.keyboard=yes`) so the
+on-screen keyboard stays out of the UI tests. The helper uses this device
+definition to create `ex2` for the [Element X tests](docs/EXPEER.md) and
+`auto` for [Android Auto](docs/ANDROID-AUTO-LAB.md).
 
 ## iOS
 
@@ -124,4 +152,4 @@ SMALTINO_TEST_LOG="warn,matrix_sdk_crypto=debug,matrix_sdk::http_client=debug" \
 scripts/condense-log.py run.log
 ```
 
-Licence: Apache-2.0, see [LICENSE](LICENSE). The OpenMoji stickers (CC BY-SA 4.0), the fonts (SIL Open Font License 1.1) and the emoji data from Unicode keep their own terms: see [NOTICE](NOTICE).
+Smaltino's own code is licensed under [Apache-2.0](LICENSE). The OpenMoji stickers use CC BY-SA 4.0 and the emoji picker data uses the Unicode License V3. The bundled fonts use the SIL Open Font License 1.1, except for Fixedsys Excelsior, which its authors dedicated to the public domain (CC0 where that is not possible). See [NOTICE](NOTICE) for the attributions and terms.

@@ -7,7 +7,8 @@ a local Asaroton test homeserver.
 
 ## Setting it up
 
-1. Install the Android 35 Google Play emulator image and the head unit with
+1. Create the [base AVD named `ex`](../README.md#lab-emulators). Install the
+   matching Android 35 Google Play emulator image and the head unit with
    `sdkmanager "system-images;android-35;google_apis_playstore;x86_64" "extras;google;auto"`.
 2. Run `scripts/android-emulators.sh start auto`. The test harness uses the
    dedicated `auto` emulator and its adb serial `emulator-5558`. Use a separate
