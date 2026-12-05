@@ -59,6 +59,8 @@ class SignInTest : AppTest() {
         assertEquals("https://smaltino.org/", link.clientUri)
         assertEquals("https://links.smaltino.org/oauth", link.redirect)
         assertTrue(link.matches(link.redirect + "?code=fixture&state=state"))
+        assertTrue(link.matches(link.redirect + "?code=fixture&state=state#"))
+        assertFalse(link.matches(link.redirect + "?code=fixture&state=state##"))
         for (different in listOf(
             "https://links.smaltino.org/oauth/", "https://links.smaltino.org:443/oauth",
             "http://links.smaltino.org/oauth", "https://smaltino.org/oauth",
@@ -92,7 +94,8 @@ class SignInTest : AppTest() {
             // A response delivered to the other route must leave the real attempt pending.
             comeBack(other.redirect + "?error=access_denied&state=" + Uri.encode(state))
             instrumentation.waitForIdleSync()
-            comeBack(response)
+            // MAS appends an empty fragment even when the response values are in the query.
+            comeBack(response.removeSuffix("#") + "#")
             waitUntil("signed in through the expected callback") { account.stage.value is Stage.SignedIn }
             val saved = JSONObject(runBlocking { account.clientOf(user) }!!.session())
             assertEquals(page.getQueryParameter("client_id"), saved.getString("oauth_client"))

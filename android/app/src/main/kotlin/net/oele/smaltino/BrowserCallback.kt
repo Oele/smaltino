@@ -11,8 +11,8 @@ import androidx.annotation.ChecksSdkIntAtLeast
 
 /** The redirect and public client URI used together for one browser sign-in. */
 internal data class BrowserCallback(val redirect: String, val clientUri: String) {
-    // Match the exact registered URI before the response query. A fragment is never part of it.
-    fun matches(address: String) = address.startsWith("$redirect?") && '#' !in address
+    // MAS can end an OAuth response with an empty fragment delimiter.
+    fun matches(address: String) = address.startsWith("$redirect?") && address.substringAfter('#', "").isEmpty()
 
     companion object {
         private const val HOST = "links.smaltino.org"
