@@ -77,6 +77,7 @@ import net.oele.smaltino.ui.OpeningScreen
 import net.oele.smaltino.ui.RoomsScreen
 import net.oele.smaltino.ui.screenChange
 import net.oele.smaltino.ui.Search
+import net.oele.smaltino.ui.SearchPosition
 import net.oele.smaltino.ui.SearchScreen
 import net.oele.smaltino.ui.SignInScreen
 import net.oele.smaltino.ui.RingingBar
@@ -316,6 +317,11 @@ private fun Chat(signedIn: Account, client: Client) {
     // is open. Once that room is left, or another is opened, it is gone (as on the web).
     var searching by rememberSaveable(client) { mutableStateOf(false) }
     val search = remember(client) { Search() }
+    // Reading a hit covers the search. Keep its place until the search or its scope changes.
+    val searchPosition = remember(
+        search, searching, if (search.everywhere) null else open, search.tab,
+        search.text.trim(), search.sender?.first, search.period, search.kind,
+    ) { SearchPosition() }
     var found by remember(client) { mutableStateOf<Pair<String, String>?>(null) }
     // How many times a message was asked for from here (a find, a link, a file's message):
     // the same one again is gone to again, also where it is the one gone to last.
@@ -622,6 +628,7 @@ private fun Chat(signedIn: Account, client: Client) {
                 client,
                 showing.room,
                 search,
+                searchPosition,
                 rooms,
                 onOpenRoom = { roomId ->
                     searching = false

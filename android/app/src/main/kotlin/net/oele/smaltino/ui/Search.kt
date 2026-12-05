@@ -3,6 +3,8 @@ package net.oele.smaltino.ui
 import net.oele.smaltino.t
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,9 +41,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -83,6 +88,9 @@ class Search {
     var tab by mutableStateOf(SearchTab.MESSAGES)
     var text by mutableStateOf("")
     var results by mutableStateOf<SearchResults?>(null)
+
+    /** Keep the active filters effective while returning to the list from a message. */
+    var abilities by mutableStateOf<Pair<String?, SearchAbilities>?>(null)
 
     /** What [results] were found for: the place searched, the words and the filters. */
     var resultsFor by mutableStateOf<String?>(null)
@@ -186,6 +194,12 @@ private fun periodName(period: Period): String = when (period) {
     }
 }
 
+/** Where the reader was in this list of message results, kept while its conversation is open. */
+class SearchPosition {
+    val list = LazyListState()
+    var opened by mutableStateOf<Pair<String, String>?>(null)
+}
+
 /** The two sides of the search: conversations by name, and messages by what they say. */
 enum class SearchTab { CHATS, MESSAGES }
 
@@ -206,6 +220,7 @@ fun SearchScreen(
     client: Client,
     room: RoomSummary?,
     search: Search,
+    position: SearchPosition,
     rooms: Rooms,
     onBack: () -> Unit,
     onJump: (roomId: String, eventId: String) -> Unit,
@@ -226,14 +241,13 @@ fun SearchScreen(
     DisposableEffect(rooms) { onDispose { rooms.find("") } }
     // What can be asked beside the words where the search is: the core's to say.
     val searched = if (everywhere) null else room?.id
-    var abilities by remember { mutableStateOf<Pair<String?, SearchAbilities>?>(null) }
     LaunchedEffect(client, searched) {
         try {
-            abilities = searched to client.searchAbilities(searched)
+            search.abilities = searched to client.searchAbilities(searched)
         } catch (_: ClientException) {
         }
     }
-    val can = abilities?.takeIf { it.first == searched }?.second
+    val can = search.abilities?.takeIf { it.first == searched }?.second
     val key = (if (everywhere) "" else room?.id.orEmpty()) + "\n" + wanted + "\n" + search.filtersKey(can)
     // Enough to search for: some words, or a filter alone where that can be searched for
     // (the device always; a server that says it takes it).
@@ -340,17 +354,23 @@ fun SearchScreen(
                     }
                 }
             } else if (results != null) {
-                val mark = SpanStyle(background = MaterialTheme.colorScheme.primaryContainer)
+                val colors = MaterialTheme.colorScheme
+                val mark = SpanStyle(background = colors.primaryContainer, color = colors.onPrimaryContainer)
                 // A further page, or older messages searched too, come in among those found.
                 val settled = filled(results.hits.isNotEmpty())
                 LazyColumn(
                     Modifier.fillMaxWidth().weight(1f).testTag("results"),
+                    state = position.list,
                     contentPadding = PaddingValues(horizontal = Space.s, vertical = Space.s),
                 ) {
-                    items(results.hits, key = { it.eventId }) { hit ->
+                    items(results.hits, key = { it.roomId to it.eventId }) { hit ->
+                        val id = hit.roomId to hit.eventId
                         // What of it says what was searched for (the core's excerpt), marked.
                         Box(moving(settled)) {
-                            Hit(hit, everywhere, context, marked(hit.excerpt, results.marks, mark)) { onJump(hit.roomId, hit.eventId) }
+                            Hit(hit, everywhere, context, marked(hit.excerpt, results.marks, mark), position.opened == id) {
+                                position.opened = id
+                                onJump(hit.roomId, hit.eventId)
+                            }
                         }
                     }
                     results.more?.let { more ->
@@ -417,11 +437,24 @@ fun SearchScreen(
 }
 
 @Composable
-private fun Hit(hit: SearchHit, withRoom: Boolean, context: Context, text: AnnotatedString, onClick: () -> Unit) {
+private fun Hit(
+    hit: SearchHit,
+    withRoom: Boolean,
+    context: Context,
+    text: AnnotatedString,
+    opened: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = MaterialTheme.shapes.small
+    val colors = MaterialTheme.colorScheme
+    val ink = if (opened) colors.onTertiaryContainer else colors.onSurface
+    val details = if (opened) ink else colors.onSurfaceVariant
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
+            .clip(shape)
+            .then(if (opened) Modifier.background(foundColor()).border(2.dp, ink, shape) else Modifier)
+            .semantics { selected = opened }
             .clickable(onClick = onClick)
             .padding(horizontal = Space.s, vertical = Space.s),
     ) {
@@ -429,7 +462,7 @@ private fun Hit(hit: SearchHit, withRoom: Boolean, context: Context, text: Annot
             Text(
                 hit.roomName.ifEmpty { t("Unnamed room") },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = details,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -437,6 +470,7 @@ private fun Hit(hit: SearchHit, withRoom: Boolean, context: Context, text: Annot
         Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             Text(
                 hit.sender.displayName ?: localpart(hit.sender.userId),
+                color = ink,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -445,12 +479,12 @@ private fun Hit(hit: SearchHit, withRoom: Boolean, context: Context, text: Annot
             Text(
                 "${dayLabel(context, hit.timestamp.toLong())}, ${clockTime(context, hit.timestamp.toLong())}",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = details,
                 modifier = Modifier.alignByBaseline(),
             )
         }
         // Not cut short: the excerpt is short already, and shows each place that matches.
-        Text(text)
+        Text(text, color = ink)
     }
 }
 

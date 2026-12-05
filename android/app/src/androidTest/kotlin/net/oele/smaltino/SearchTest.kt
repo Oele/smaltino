@@ -9,6 +9,8 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.semantics.getOrNull
@@ -21,6 +23,7 @@ import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -146,13 +149,38 @@ class SearchTest : AppTest() {
         waitFor("the conversation again", hasTestTag("composer"))
         waitFor("its latest message", hasText("crate 120 is unpacked"))
 
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the search the room was opened from", hasTestTag("search"))
+        app.onNodeWithText("The cobalt arrived on Monday").assertIsSelected()
+        app.onNodeWithTag("search").performTextReplacement("crate")
+        val results = hasTestTag("results")
+        waitFor("a long list of results", hasText("crate 120 is unpacked") and hasAnyAncestor(results))
+
+        fun openAndReturn(words: String) {
+            app.onNode(results).performScrollToNode(hasText(words))
+            val hit = app.onNode(hasText(words) and hasAnyAncestor(results))
+            val position = app.onNode(results).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+            hit.performClick()
+            waitFor("the opened message in the conversation", hasText(words) and hasAnyAncestor(hasTestTag("messages")))
+            app.onNodeWithContentDescription("Back to rooms").performClick()
+            waitFor("the message in the results again", hasText(words) and hasAnyAncestor(results))
+            hit.assertIsSelected().assertIsDisplayed()
+            assertEquals(position, app.onNode(results).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0.001f)
+        }
+
+        openAndReturn("crate 99 is unpacked")
+        openAndReturn("crate 98 is unpacked")
+        app.onNode(results).performScrollToNode(hasText("crate 99 is unpacked"))
+        app.onNodeWithText("crate 99 is unpacked").assertIsNotSelected()
+        shot("search-last-opened")
+        app.onNodeWithTag("search").performTextReplacement("monday COBALT")
+        waitFor("the earlier query again", hasText("The cobalt arrived on Monday") and hasAnyAncestor(results))
+        app.onNodeWithText("The cobalt arrived on Monday").assertIsNotSelected()
+
         // From the room list, the search is of all conversations, and begins with them by
         // name: none is called that, and its messages are the other tab. This device finds
         // what it holds of the encrypted room, and the find leads into that room. The way
         // back from there leads to the search.
-        // (Back from the room the search led to is the search; back from that, the room.)
-        app.onNodeWithContentDescription("Back to rooms").performClick()
-        waitFor("the search the room was opened from", hasTestTag("search"))
         app.onNodeWithContentDescription("Back").performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         app.onNodeWithContentDescription("Back to rooms").performClick()
@@ -204,6 +232,7 @@ class SearchTest : AppTest() {
         app.onNodeWithContentDescription("Back to rooms").performClick()
         waitFor("the search again, as it was", hasTestTag("search"))
         waitFor("its find still there", hasText("The kiln is free on Friday"))
+        app.onNodeWithText("The kiln is free on Friday").assertIsSelected()
 
         // Chats: the conversations whose name has what is typed; a touch opens one.
         app.onNodeWithTag("search").performTextReplacement("stud")
@@ -287,9 +316,16 @@ class SearchTest : AppTest() {
         waitFor("the chip says it", hasTestTag("search-when") and hasText("Last 7 days"))
         waitFor("still kim's link", hasText("1 message"))
         shot("search-filters")
+        val linkHit = hasText("https://example.org/glaze", substring = true) and hasAnyAncestor(hasTestTag("results"))
+        app.onNode(linkHit).performClick()
+        waitFor("the linked message in the room", hasTestTag("messages"))
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the filtered result again", linkHit)
+        app.onNode(linkHit).assertIsSelected()
         app.onNodeWithTag("search-kind").performClick()
         app.onNodeWithText("Any kind").performClick()
         waitFor("both again", hasText("2 messages"))
+        app.onNode(linkHit).assertIsNotSelected()
 
         // A filter alone, without words: the device searches what it holds for it. (With
         // no filter at all, it says that one will do.)
