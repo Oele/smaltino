@@ -4,8 +4,13 @@
 use std::time::Duration;
 
 use matrix_sdk::{
-    Room, notification_settings::RoomNotificationMode,
-    ruma::events::push_rules::PushRulesEventContent, timeout::timeout,
+    Room,
+    notification_settings::RoomNotificationMode,
+    ruma::events::{
+        push_rules::PushRulesEventContent, receipt::ReceiptThread,
+        room::message::RoomMessageEventContent,
+    },
+    timeout::timeout,
 };
 use matrix_sdk_ui::timeline::RoomExt;
 use serde::{Deserialize, Serialize};
@@ -154,6 +159,17 @@ impl App {
         Ok(())
     }
 
+    /// Marks the room read through the message shown on a notification.
+    pub async fn mark_notification_read(&self, room_id: &str, event_id: &str) -> Result<()> {
+        let room = self.room(room_id)?;
+        let receipt = crate::privacy::read_receipt(&self.client).await;
+        room.timeline()
+            .await?
+            .send_single_receipt(receipt, event_id.try_into()?)
+            .await?;
+        Ok(())
+    }
+
     /// Sends words to a room without its conversation open (an answer typed into a
     /// notification), written as in the box, and waits until the server has them; then the
     /// room is read up to there.
@@ -163,9 +179,13 @@ impl App {
         let emoticons = crate::timeline::emoticons_for(text, &room).await;
         let people = crate::timeline::nameable_for(text, &room).await;
         let content = crate::timeline::compose(text.trim(), &[], &emoticons, &people)?;
-        room.send(matrix_sdk::ruma::events::room::message::RoomMessageEventContent::from(content))
+        let sent = room.send(RoomMessageEventContent::from(content)).await?;
+        // Sync can deliver another message while the send response is on its way.
+        // The reply itself can also still be missing from the local timeline.
+        let receipt = crate::privacy::read_receipt(&self.client).await;
+        room.send_single_receipt(receipt, ReceiptThread::Unthreaded, sent.response.event_id)
             .await?;
-        self.mark_room_unread(room_id, false).await
+        Ok(())
     }
 
     /// Chooses how much of a room the user is told about. Done once this device has the

@@ -1801,6 +1801,15 @@ impl Client {
         in_runtime(async { Ok(self.app.mark_room_unread(&room_id, unread).await?) }).await
     }
 
+    /// Marks a room read through the message shown on a notification.
+    pub async fn mark_notification_read(
+        &self,
+        room_id: String,
+        event_id: String,
+    ) -> Result<(), ClientError> {
+        in_runtime(async { Ok(self.app.mark_notification_read(&room_id, &event_id).await?) }).await
+    }
+
     /// What waits to be read in a room, oldest first, the newest `at_most`: see
     /// `App::unread_messages`.
     pub async fn unread_messages(
