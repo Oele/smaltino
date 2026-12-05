@@ -2,6 +2,7 @@ package net.oele.smaltino
 
 import android.content.Context
 import android.util.Log
+import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.messaging.FirebaseMessaging
@@ -82,13 +83,18 @@ object Push {
     }
 
     /** The token that stands for this phone, or null where Firebase gives none. */
-    private suspend fun token(): String? = asked().also { tokenless.value = it == null }
+    private suspend fun token(): String? = awaitToken { FirebaseMessaging.getInstance().token }
+        .also { tokenless.value = it == null }
 
-    private suspend fun asked(): String? = suspendCancellableCoroutine { waiting ->
+    internal suspend fun awaitToken(request: () -> Task<String>): String? = suspendCancellableCoroutine { waiting ->
         try {
-            FirebaseMessaging.getInstance().token.addOnCompleteListener { asked ->
-                if (!asked.isSuccessful) Log.w(TAG, "no token from Firebase: ${asked.exception?.message}")
-                waiting.resume(asked.result.takeIf { asked.isSuccessful })
+            request().addOnCompleteListener { asked ->
+                if (asked.isSuccessful) {
+                    waiting.resume(asked.result)
+                } else {
+                    Log.w(TAG, "no token from Firebase: ${asked.exception?.message}")
+                    waiting.resume(null)
+                }
             }
         } catch (e: Exception) {
             Log.w(TAG, "no token from Firebase: ${e.message}")
