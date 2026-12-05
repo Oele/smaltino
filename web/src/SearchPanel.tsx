@@ -36,8 +36,8 @@ export interface SearchState {
   text: string;
   /** What was found, and what for (see `keyOf`). */
   found?: { key: string; results: SearchResults };
-  /** How far down the list of results the panel was scrolled when it was last left. */
-  scroll?: number;
+  /** The result last opened in this search and the list position to return to. */
+  opened?: { roomId: string; eventId: string; scroll: number };
   /** What else the messages are to be: from whom, from when, of what kind. */
   filters?: Filters;
 }
@@ -195,7 +195,7 @@ export function SearchPanel({
   };
   const setFilters = (change: Partial<Filters>) => {
     setChoosing(undefined);
-    onState((s) => ({ ...s, filters: { ...s.filters, ...change } }));
+    onState((s) => ({ ...s, filters: { ...s.filters, ...change }, opened: undefined }));
   };
   /** A chip's menu, under it (from the keys, with its first entry marked). */
   const openMenu = (of: "period" | "kind") => (event: MouseEvent<HTMLButtonElement>) => {
@@ -234,7 +234,7 @@ export function SearchPanel({
     const timer = setTimeout(() => {
       search()
         .then(
-          (found) => current && onState((s) => ({ ...s, found: { key, results: found }, scroll: 0 })),
+          (found) => current && onState((s) => ({ ...s, found: { key, results: found } })),
           (e) => current && setProblem(e instanceof Error ? e.message : String(e)),
         )
         .finally(() => current && setBusy(false));
@@ -263,11 +263,20 @@ export function SearchPanel({
       .finally(() => setBusy(false));
   }
 
-  // Back where the list was, when the panel returns with its results.
+  // Restore once the matching results exist. A filtered search can get them back
+  // after mount, when the server's search abilities have arrived.
   const panel = useRef<HTMLElement>(null);
+  const listedKey = onMessages && results ? key : undefined;
   useLayoutEffect(() => {
-    if (panel.current && state.scroll) panel.current.scrollTop = state.scroll;
-  }, []);
+    if (!listedKey || !panel.current) return;
+    panel.current.scrollTop = state.opened?.scroll ?? 0;
+    const hit = panel.current.querySelector<HTMLButtonElement>('.hit[aria-current="true"]');
+    if (hit) {
+      hit.focus({ preventScroll: true });
+      // The panel may be a different width now, with excerpts wrapping differently.
+      hit.scrollIntoView({ block: "nearest" });
+    }
+  }, [listedKey]);
   // What is found goes to its new place as more is found, rather than jumping (motion.ts).
   useListMotion(panel);
 
@@ -276,7 +285,12 @@ export function SearchPanel({
   return (
     <aside className="side search" aria-label={t("Search")} ref={panel}>
       <IconButton icon="close" label={t("Close")} className="side-close" onClick={onClose} />
-      <SearchField placeholder={label} value={text} onChange={(text) => onState((s) => ({ ...s, text }))} autoFocus />
+      <SearchField
+        placeholder={label}
+        value={text}
+        onChange={(text) => onState((s) => ({ ...s, text, opened: text.trim() === s.text.trim() ? s.opened : undefined }))}
+        autoFocus={!state.opened}
+      />
       {/* Chats or messages, once something is typed: segmented, as on Android and iOS. */}
       {text !== "" && onChat && (
         <Segmented
@@ -286,7 +300,7 @@ export function SearchPanel({
             ["chats", t("Chats")],
             ["messages", t("Messages")],
           ]}
-          onChange={(tab) => onState((s) => ({ ...s, tab }))}
+          onChange={(tab) => onState((s) => ({ ...s, tab, opened: undefined }))}
         />
       )}
       {/* Filter chips: who said it opens the people picker under them; when and what kind a
@@ -401,13 +415,14 @@ export function SearchPanel({
       {results && (
         <ol aria-label={t("Results")}>
           {results.hits.map((hit) => (
-            <li key={hit.event_id} data-flip={hit.event_id}>
+            <li key={`${hit.room_id} ${hit.event_id}`} data-flip={`${hit.room_id} ${hit.event_id}`}>
               <button
                 type="button"
                 className="hit"
+                aria-current={(state.opened?.roomId === hit.room_id && state.opened.eventId === hit.event_id) || undefined}
                 onClick={() => {
                   const scroll = panel.current?.scrollTop ?? 0;
-                  onState((s) => ({ ...s, scroll }));
+                  onState((s) => ({ ...s, opened: { roomId: hit.room_id, eventId: hit.event_id, scroll } }));
                   onJump(hit.room_id, hit.event_id);
                 }}
               >

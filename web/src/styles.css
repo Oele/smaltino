@@ -965,9 +965,14 @@ audio.player { width: min(100%, 320px); }
 .search ol { list-style: none; display: grid; gap: var(--space-xs); margin: var(--space-xs) -0.5rem; }
 .search .hit { display: grid; gap: var(--space-xxs); width: 100%; padding: var(--space-s); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; text-align: left; }
 .search .hit:hover { background: var(--hover); }
+.search .hit[aria-current="true"] {
+  background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container);
+  border-inline-start: var(--space-xxs) solid currentColor; padding-inline-start: calc(var(--space-s) - var(--space-xxs));
+}
 .hit-from { display: flex; align-items: baseline; gap: var(--space-s); }
 .hit-from strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hit-from time { flex: none; font-size: 0.6875rem; color: var(--muted); }
+.hit[aria-current="true"] :is(.hit-room, time) { color: inherit; }
 /* Not cut short: the core's excerpt is short already, and shows each place that matches. */
 .hit-text { overflow-wrap: anywhere; }
 .hit-text mark { background: color-mix(in srgb, var(--accent) 25%, transparent); color: inherit; border-radius: var(--radius-xs); }

@@ -188,7 +188,7 @@ export function RoomView({
   found?: { eventId: string };
   /** Called to go to a found message in another room. */
   onFound: (roomId: string, eventId: string) => void;
-  onBack: () => void;
+  onBack: (toResults?: boolean) => void;
   /** Called to go to another room, such as the conversation with someone looked at here. */
   onOpenRoom: (roomId: string) => void;
 }) {
@@ -201,9 +201,12 @@ export function RoomView({
   // What is shown beside the conversation: someone, by Matrix ID, or the search. A search
   // across all conversations comes along from the room it was last looked at in, unless
   // the panel would cover the found message it has just led to.
-  const [side, setSide] = useState<{ person: string; ask?: { what: PersonAsk } } | { thread: string; sought?: string } | "search" | "pinned" | "info" | undefined>(() =>
-    searching?.everywhere && !(found && isNarrow()) ? "search" : undefined,
-  );
+  const [panel, setSide] = useState<{ person: string; ask?: { what: PersonAsk } } | { thread: string; sought?: string } | "search" | "search-result" | "pinned" | "info" | undefined>(() => {
+    if (!searching?.everywhere) return undefined;
+    return found && isNarrow() ? "search-result" : "search";
+  });
+  // On a narrow screen the message takes the panel's place until Back is pressed.
+  const side = panel === "search-result" ? undefined : panel;
   // Asked for from outside while this room is open ("Search messages" beside the room
   // list): the panel comes up here.
   const everywhere = searching?.everywhere === true;
@@ -283,11 +286,21 @@ export function RoomView({
   const warns = warnsUnencrypted(room);
   // The page of the room's info that the lock's panel leads to, rather than the info itself.
   const [infoAt, setInfoAt] = useState<{ page: InfoStart }>();
+  const backToSearch = searching?.opened?.roomId === room.id &&
+    (panel === "search-result" || (inThread !== undefined && inThread === searching.opened.eventId));
 
   return (
     <section className="room" aria-label={name}>
       <header>
-        <IconButton icon="back" label={t("Back to rooms")} className="back" onClick={onBack} />
+        <IconButton
+          icon="back"
+          label={backToSearch ? t("Back to search results") : t("Back to rooms")}
+          className="back"
+          onClick={() => {
+            if (backToSearch && !searching.everywhere) setSide("search");
+            else onBack(backToSearch);
+          }}
+        />
         {/* The picture, the name and the line under them lead to the room's info, for those in
             it, as in Element X, WhatsApp and Signal; its people are a
             row there. To the keyboard and to screen readers that is the name, a button; the
@@ -487,7 +500,7 @@ export function RoomView({
               setMissing(undefined);
               setSought({ eventId });
               // Where the panel covers the conversation, it makes way for the message.
-              if (isNarrow()) setSide(undefined);
+              if (isNarrow()) setSide("search-result");
             }}
           />
         ) : side === "info" ? (

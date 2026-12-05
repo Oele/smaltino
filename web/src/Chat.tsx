@@ -934,11 +934,11 @@ export function Chat({
             setFound({ roomId, eventId });
             setSelected(roomId);
           }}
-          onBack={() => {
+          onBack={(toResults) => {
             // From a find, the way back leads to the search and its other finds; from
             // anywhere else, to the list. (Only from this room: one that finishes leaving
             // after another was opened, as a declined invitation can, leaves that one be.)
-            if (found?.roomId !== room.id) setSearch(undefined);
+            if (!toResults) setSearch(undefined);
             setSelected((now) => (now === room.id ? undefined : now));
           }}
           onOpenRoom={setSelected}

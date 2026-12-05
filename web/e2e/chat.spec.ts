@@ -8514,6 +8514,9 @@ test("searching a conversation", async ({ browser }) => {
   await hits.getByRole("button").click();
   await expect(kiln).toBeInViewport();
   await expect(kiln).toHaveClass(/found/);
+  await expect(hits.getByRole("button")).toHaveAttribute("aria-current", "true");
+  const foundColor = await kiln.locator(".bubble").evaluate((bubble) => getComputedStyle(bubble).backgroundColor);
+  await expect(hits.getByRole("button")).toHaveCSS("background-color", foundColor);
 
   await search.getByRole("searchbox").fill("grout");
   await expect(search.getByText("No message says that.")).toBeVisible();
@@ -8571,6 +8574,7 @@ test("searching a conversation", async ({ browser }) => {
   await expect(kiln).toHaveClass(/found/);
   await expect(search.getByRole("searchbox")).toHaveValue("kiln");
   await expect(hits).toHaveCount(1);
+  await expect(hits.getByRole("button")).toHaveAttribute("aria-current", "true");
   // And the other way, to what the server found.
   await search.getByRole("searchbox").fill("cobalt");
   await expect(hits).toHaveCount(1);
@@ -8597,11 +8601,70 @@ test("searching a conversation", async ({ browser }) => {
   await expect(v.getByRole("heading", { name: una.name })).toBeVisible();
   await expect(kiln).toBeInViewport();
   await expect(search).toHaveCount(0);
-  await v.getByRole("button", { name: "Back to rooms" }).click();
+  await v.getByRole("button", { name: "Back to search results" }).click();
   await expect(search.getByRole("searchbox")).toHaveValue("friday");
   await expect(hits).toHaveCount(1);
+  await expect(hits.getByRole("button")).toHaveAttribute("aria-current", "true");
   await search.getByRole("button", { name: "Close" }).click();
   await expect(v.getByRole("button", { name: "New chat, room or space" })).toBeVisible();
+});
+
+test("returning to the last opened search result", async ({ browser }) => {
+  const reader = await register(`reader${runId()}`);
+  const token = await apiToken(reader);
+  const room = await createPlainRoom(token, "Workshop shelves");
+  for (let n = 1; n <= 18; n++) {
+    await sendRaw(token, room, { msgtype: "m.text", body: `Glazed pottery on shelf ${n}.` });
+  }
+  const page = await openPage(browser);
+  await signIn(page, reader);
+  await page.setViewportSize({ width: 420, height: 640 });
+  await row(page, "Workshop shelves").click();
+  await page.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();
+  const search = page.getByRole("complementary", { name: "Search" });
+  const field = search.getByRole("searchbox");
+  await field.fill("pottery");
+  const results = search.getByRole("list", { name: "Results" });
+  const current = results.locator('[aria-current="true"]');
+  const openAndReturn = async (n: number) => {
+    const text = `Glazed pottery on shelf ${n}.`;
+    const hit = results.getByRole("button").filter({ hasText: text });
+    await hit.scrollIntoViewIfNeeded();
+    const scroll = await search.evaluate((list) => list.scrollTop);
+    expect(scroll).toBeGreaterThan(0);
+    await hit.click();
+    await expect(search).toHaveCount(0);
+    await expect(messages(page).locator(".found")).toContainText(text);
+    await page.getByRole("button", { name: "Back to search results" }).click();
+    await expect(current).toHaveCount(1);
+    await expect(current).toContainText(text);
+    await expect(current).toBeInViewport();
+    await expect(current).toBeFocused();
+    expect(Math.abs((await search.evaluate((list) => list.scrollTop)) - scroll)).toBeLessThanOrEqual(1);
+  };
+  await openAndReturn(3);
+  await openAndReturn(5);
+  if (process.env.SHOTS) await page.screenshot({ path: test.info().outputPath("last-opened-search-result.png") });
+  // Both queries match the very same events. Opening one under the first query
+  // doesn't mark it as visited in a new search.
+  await field.fill("glazed");
+  await expect(results.getByRole("button")).toHaveCount(18);
+  await expect(current).toHaveCount(0);
+  await results.getByRole("button").first().click();
+  await page.getByRole("button", { name: "Back to search results" }).click();
+  await expect(current).toHaveCount(1);
+  // The magnifier can dismiss the panel. Back then goes to the room list.
+  await page.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();
+  await expect(search).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to rooms" }).click();
+  await expect(row(page, "Workshop shelves")).toBeInViewport();
+
+  await page.locator(".sidebar").getByRole("button", { name: "Search", exact: true }).click();
+  await field.fill("pottery");
+  await search.getByRole("radio", { name: "Messages" }).click();
+  await expect(results.getByRole("button")).toHaveCount(18);
+  await expect(current).toHaveCount(0);
+  await openAndReturn(5);
 });
 
 test("searching with filters, as the server reads it, and further back", async ({ browser }) => {
