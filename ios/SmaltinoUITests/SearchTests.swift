@@ -177,6 +177,51 @@ final class SearchTests: AppTest {
         XCTAssertTrue(app.buttons["room \(studio)"].exists, "the room list, whole")
     }
 
+    func testReturningToSearchMarksOnlyTheLastOpenedMessage() async throws {
+        let lab = try Lab()
+        let me = "clay" + Lab.run
+        let author = try await lab.register(me, "clay-secret-1", signedIn: true)
+        let room = "Firings " + Lab.run
+        let roomId = try await author.createRoom(named: room, invite: [])
+        for n in 1...32 {
+            let colour = n <= 2 ? "cobalt" : "ochre"
+            try await author.send("Firing \(n) is \(colour)", to: roomId)
+        }
+
+        signIn(lab, me, "clay-secret-1")
+        let roomRow = app.buttons["room \(room)"]
+        XCTAssertTrue(roomRow.waitForExistence(timeout: 60))
+        tap(roomRow, until: app.buttons["room-search"], "open the conversation")
+        tap(app.buttons["room-search"], until: element("search"), "open message search")
+        seek("firing")
+        says("32 messages", "all firing records")
+
+        let first = hit("Firing 1 is cobalt")
+        let second = hit("Firing 2 is cobalt")
+        XCTAssertFalse(first.isHittable, "the oldest result starts off screen")
+        for _ in 0..<12 where !first.isHittable { app.swipeUp() }
+        XCTAssertTrue(first.isHittable)
+        XCTAssertFalse(first.isSelected)
+        first.tap()
+        XCTAssertTrue(message("Firing 1 is cobalt").waitForExistence(timeout: 60))
+        back(to: first)
+        try await eventually("the opened result is marked and in view") { first.isHittable && first.isSelected }
+        shot("search-last-opened")
+        XCTAssertTrue(second.isHittable)
+        XCTAssertFalse(second.isSelected)
+
+        second.tap()
+        XCTAssertTrue(message("Firing 2 is cobalt").waitForExistence(timeout: 60))
+        back(to: second)
+        try await eventually("the mark moved to the next opened result") { second.isHittable && second.isSelected }
+        XCTAssertFalse(first.isSelected)
+
+        seek("cobalt")
+        says("2 messages", "the same two messages in a fresh search")
+        XCTAssertFalse(first.isSelected)
+        XCTAssertFalse(second.isSelected)
+    }
+
     func testFiltersWhatIsTypedAsTheServerReadsItAndFurtherBack() async throws {
         let lab = try Lab()
         let run = Lab.run + "sb"

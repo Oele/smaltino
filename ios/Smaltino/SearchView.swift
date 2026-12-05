@@ -212,6 +212,10 @@ private struct LookedAt: Hashable {
     let eventId: String?
 }
 
+private extension SearchHit {
+    var place: LookedAt { LookedAt(roomId: roomId, eventId: eventId) }
+}
+
 /// A choice of the search's filters that needs a form of its own.
 private enum Choosing: String, Identifiable {
     case sender, days
@@ -232,6 +236,7 @@ struct SearchView: View {
 
     @State private var search: Search
     @State private var looked: LookedAt?
+    @State private var lastOpened: LookedAt?
     @State private var choosing: Choosing?
     @FocusState private var typing: Bool
 
@@ -259,6 +264,7 @@ struct SearchView: View {
             }
         }
         .task { await search.open(session.client) }
+        .onChange(of: search.key) { lastOpened = nil }
         // A moment after the last key, and when a filter changes.
         .task(id: [search.key, "\(search.tab)", "\(search.enough)"]) { await search.look(session.client) }
         .onChange(of: [search.wanted, "\(search.tab)"], initial: true) {
@@ -384,49 +390,62 @@ struct SearchView: View {
 
     @ViewBuilder private var messages: some View {
         if let found = search.found {
-            List {
-                Group {
-                    ForEach(found.hits, id: \.eventId) { hit in
-                        Button { look(at: hit.roomId, hit.eventId) } label: {
-                            // What of it says what was searched for (the core's excerpt), marked.
-                            HitRow(hit: hit, withRoom: everywhere, marks: found.marks)
-                        }
-                        .accessibilityIdentifier("hit")
-                        .pressedRow(raised: false)
+            ScrollViewReader { reader in
+                hitList(found)
+                    .onAppear {
+                        if let lastOpened { reader.scrollTo(lastOpened) }
                     }
-                    if found.more != nil {
-                        Button(t("More results")) { Task { await search.more(session.client) } }
-                            .disabled(search.busy)
-                            .accessibilityIdentifier("search-more")
-                    }
-                    Text(everywhere ? searchedEverywhere(found) : searchedHere(found))
-                        .font(.bodySmall)
-                        .foregroundStyle(Theme.onSurfaceVariant)
-                        .listRowSeparator(.hidden)
-                        .accessibilityIdentifier("searched")
-                    // Older messages of what this device searches, loaded and searched too.
-                    if found.roomsHere > 0 && !found.wholeHistoryHere {
-                        Button(t("Search further back")) { Task { await search.further(session.client) } }
-                            .disabled(search.busy || search.reaching)
-                            .accessibilityIdentifier("search-further")
-                    }
-                }
-                // (Its rows on the page's own ground where the app draws it: Looks.swift.)
-                .flat()
             }
-            .listStyle(.plain)
-            // (More found, and further back, comes in as rows do: `listMotion`.)
-            .listMotion(found.hits.map(\.eventId))
-            .scrollDismissesKeyboard(.immediately)
         } else {
             Spacer(minLength: 0)
         }
     }
 
+    private func hitList(_ found: SearchResults) -> some View {
+        List {
+            Group {
+                ForEach(found.hits, id: \.place) { hit in
+                    let selected = lastOpened == hit.place
+                    Button { look(at: hit.roomId, hit.eventId) } label: {
+                        // What of it says what was searched for (the core's excerpt), marked.
+                        HitRow(hit: hit, withRoom: everywhere, marks: found.marks, selected: selected)
+                    }
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("hit")
+                    .pressedRow(raised: false)
+                }
+                if found.more != nil {
+                    Button(t("More results")) { Task { await search.more(session.client) } }
+                        .disabled(search.busy)
+                        .accessibilityIdentifier("search-more")
+                }
+                Text(everywhere ? searchedEverywhere(found) : searchedHere(found))
+                    .font(.bodySmall)
+                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .listRowSeparator(.hidden)
+                    .accessibilityIdentifier("searched")
+                // Older messages of what this device searches, loaded and searched too.
+                if found.roomsHere > 0 && !found.wholeHistoryHere {
+                    Button(t("Search further back")) { Task { await search.further(session.client) } }
+                        .disabled(search.busy || search.reaching)
+                        .accessibilityIdentifier("search-further")
+                }
+            }
+            // (Its rows on the page's own ground where the app draws it: Looks.swift.)
+            .flat()
+        }
+        .listStyle(.plain)
+        // (More found, and further back, comes in as rows do: `listMotion`.)
+        .listMotion(found.hits.map(\.place))
+        .scrollDismissesKeyboard(.immediately)
+    }
+
     /// Opens a conversation on top of the search, at a message in it if one is given.
     private func look(at roomId: String, _ eventId: String? = nil) {
         typing = false
-        looked = LookedAt(roomId: roomId, eventId: eventId)
+        let place = LookedAt(roomId: roomId, eventId: eventId)
+        if eventId != nil { lastOpened = place }
+        looked = place
     }
 
     /// Whose messages: someone found by name or address, or anyone's again.
@@ -557,13 +576,14 @@ private struct HitRow: View {
     let hit: SearchHit
     let withRoom: Bool
     let marks: [String]
+    let selected: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
             if withRoom {
                 Text(hit.roomName.isEmpty ? t("Unnamed room") : hit.roomName)
                     .font(.labelSmall)
-                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .foregroundStyle(selected ? Theme.onTertiaryContainer : Theme.onSurfaceVariant)
                     .lineLimit(1)
             }
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
@@ -572,14 +592,25 @@ private struct HitRow: View {
                     .lineLimit(1)
                 Text("\(dayLabel(hit.timestamp)), \(clockTime(hit.timestamp))")
                     .font(.labelSmall)
-                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .foregroundStyle(selected ? Theme.onTertiaryContainer : Theme.onSurfaceVariant)
                     .lineLimit(1)
             }
             // Not cut short: the excerpt is short already, and shows each place that matches.
             Text(marked(hit.excerpt, marks))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(selected ? Theme.onTertiaryContainer : Theme.onSurface)
         .padding(.vertical, Space.xxs)
+        .padding(.leading, Space.s)
+        .background(alignment: .leading) {
+            if selected {
+                Theme.tertiaryContainer
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(Theme.onTertiaryContainer).frame(width: Space.xxs)
+                    }
+                    .accessibilityHidden(true)
+            }
+        }
         .contentShape(Rectangle())
     }
 }
@@ -590,7 +621,10 @@ private func marked(_ text: String, _ marks: [String]) -> AttributedString {
     for mark in marks where !mark.isEmpty {
         var from = text.startIndex
         while let found = text.range(of: mark, options: .caseInsensitive, range: from..<text.endIndex) {
-            if let range = Range(found, in: shown) { shown[range].backgroundColor = Theme.primaryContainer }
+            if let range = Range(found, in: shown) {
+                shown[range].backgroundColor = Theme.primaryContainer
+                shown[range].foregroundColor = Theme.onPrimaryContainer
+            }
             from = found.upperBound
         }
     }
