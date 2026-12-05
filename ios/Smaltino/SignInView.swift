@@ -118,8 +118,7 @@ struct SignInView: View {
             defer { busy = false }
             do {
                 let page = try await account.signInInBrowser(server: server.trimmed, sso: known?.browser != true)
-                let back = try await webAuthenticationSession.authenticate(
-                    using: page, callbackURLScheme: Account.scheme)
+                let back = try await BrowserSignIn.authenticate(page, using: webAuthenticationSession)
                 try await account.cameBack(with: back)
             } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
                 // Left without signing in: the form is there to be used again.

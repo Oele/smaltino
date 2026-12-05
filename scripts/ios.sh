@@ -118,7 +118,8 @@ build() {
     sync
     local home=
     [ ! -s ~/.config/smaltino/home-url ] || home=$(tr -d '[:space:]' < ~/.config/smaltino/home-url)
-    on_mac env SMALTINO_HOME="$home" SMALTINO_TEAM="$team" SMALTINO_VERSION="$(git rev-parse --short HEAD)" scripts/build-ios.sh "$@"
+    on_mac env SMALTINO_HOME="$home" SMALTINO_TEAM="$team" SMALTINO_VERSION="$(git rev-parse --short HEAD)" \
+        SMALTINO_IOS_SIGN_IN_LINKS="${SMALTINO_IOS_SIGN_IN_LINKS:-0}" scripts/build-ios.sh "$@"
 }
 
 # Makes the simulator of that name if there is none yet, and starts it; waits until it has

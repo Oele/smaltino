@@ -63,6 +63,7 @@ fi
 
 generated=ios/generated
 mkdir -p "$generated"
+verified_sign_in=$(python3 scripts/ios-sign-in-entitlements.py "$configuration" "$generated/Smaltino.entitlements")
 rm -rf "$generated/include" "$generated/swift" "$generated/notify"
 
 targets=()
@@ -122,6 +123,7 @@ swift_string() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g
 cat > "$generated/swift/Build.swift" <<EOF
 // Written by scripts/build-ios.sh.
 enum Build {
+    static let verifiedSignIn = $verified_sign_in
     static let home = $(swift_string "${SMALTINO_HOME:-https://smaltino.invalid/}")
     static let version = $(swift_string "${SMALTINO_VERSION:-dev}")
     static let push = $(swift_string "${SMALTINO_PUSH:-}")

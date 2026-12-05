@@ -86,6 +86,29 @@ jq -e --arg id 'Y5U8QWXW6P.net.oele.smaltino' '
     .applinks.details == [{"appIDs": [$id], "components": [{"/": "/oauth"}]}] and
     .webcredentials.apps == [$id]' "$files/apple-app-site-association" > /dev/null
 
+# Only the opted-in, officially signed Release build requests the host's two capabilities.
+entitlements=(python3 scripts/ios-sign-in-entitlements.py)
+app="$fixture/app.entitlements"
+for configuration in Debug Release; do
+    [ "$(env -u SMALTINO_IOS_SIGN_IN_LINKS "${entitlements[@]}" "$configuration" "$app")" = false ]
+    cmp ios/Smaltino.entitlements "$app"
+done
+official=(env SMALTINO_IOS_SIGN_IN_LINKS=1 SMALTINO_TEAM=Y5U8QWXW6P)
+[ "$("${official[@]}" "${entitlements[@]}" Release "$app")" = true ]
+python3 - "$site" "$app" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+site, generated = sys.argv[1:]
+expected = plistlib.loads(Path("ios/Smaltino.entitlements").read_bytes())
+expected["com.apple.developer.associated-domains"] = [f"applinks:{site}", f"webcredentials:{site}"]
+assert plistlib.loads(Path(generated).read_bytes()) == expected
+PY
+if "${official[@]}" "${entitlements[@]}" Debug "$app" 2>/dev/null; then exit 1; fi
+if SMALTINO_TEAM=OTHER SMALTINO_IOS_SIGN_IN_LINKS=1 "${entitlements[@]}" Release "$app" 2>/dev/null; then exit 1; fi
+if SMALTINO_IOS_SIGN_IN_LINKS=yes "${entitlements[@]}" Release "$app" 2>/dev/null; then exit 1; fi
+
 # Another HTTP Host on the same connection cannot advertise these apps.
 [ "$(curl -sS --max-time 3 --noproxy '*' --unix-socket "$fixture/https.sock" --cacert "$fixture/cert.pem" \
     -H 'Host: other.smaltino.org' -o /dev/null -w '%{http_code}' "https://$site/.well-known/assetlinks.json")" = 404 ]

@@ -33,8 +33,8 @@ curl -i 'https://links.smaltino.org/oauth?code=example&state=example'
 
 For a local check, `scripts/test-sign-in-links.sh` runs nginx with its stream module,
 temporary Unix sockets and a test certificate. It checks TLS termination, PROXY forwarding,
-the HTTP challenge, JSON types and contents, host and path matching, the
-browser response and the logs. It requires nginx, OpenSSL, curl and jq.
+the HTTP challenge, JSON types and contents, host and path matching, the browser
+response, the logs and the iOS build entitlements. It requires nginx, OpenSSL, curl, jq and Python 3.
 
 ## App identities and rollout
 
@@ -74,6 +74,11 @@ browser response and the logs. It requires nginx, OpenSSL, curl and jq.
   The site lists the exact universal-link path under `applinks` and the same app under
   `webcredentials` for the HTTPS web authentication session. The matching app capability,
   signing profile and entitlements for this host are needed before switching iOS sign-in.
+  Set `SMALTINO_IOS_SIGN_IN_LINKS=1` for an opted-in Release build. Its main app requests
+  `applinks:links.smaltino.org` and `webcredentials:links.smaltino.org`. On iOS 17.4
+  and later, that build registers `https://smaltino.org/` as its public OAuth client URI.
+  Inspect the signed app's entitlements and its embedded profile before testing OAuth and
+  SSO browser returns on a device. Other builds and iOS 17.0–17.3 use `net.oele.smaltino:/oauth`.
   [Apple associated domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
 - **Switching sign-in.** Verify the hosted files and reciprocal links on signed builds
   before choosing the new callback for new sign-in attempts. Use the same exact redirect

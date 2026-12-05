@@ -242,10 +242,10 @@ final class Account {
         let storeKey = Self.newStoreKey()
         let begun = if sso {
             try await beginSso(storeDir: Self.stores.path, storeKey: storeKey, homeserver: server,
-                               comesBackTo: Self.comesBackTo, deviceName: Self.deviceName)
+                               comesBackTo: BrowserSignIn.redirect, deviceName: Self.deviceName)
         } else {
             try await beginOauth(storeDir: Self.stores.path, storeKey: storeKey, homeserver: server,
-                                 comesBackTo: Self.comesBackTo, home: Build.home)
+                                 comesBackTo: BrowserSignIn.redirect, home: BrowserSignIn.clientURI)
         }
         begun.shareRenewals(keeper: KeptSessions())
         inBrowser = (begun, storeKey)
@@ -254,10 +254,6 @@ final class Account {
         return url
     }
 
-    /// The scheme of the address the browser comes back to.
-    static let scheme = "net.oele.smaltino"
-    static let comesBackTo = "\(scheme):/oauth"
-
     /// The browser has come back from the server's page: finishes the sign-in with what it
     /// brought, where that is its answer (`OAuthSignIn.answers`). Any page the browser was
     /// sent on to can send it to this app's address, with an answer of another sign-in (one
@@ -265,7 +261,7 @@ final class Account {
     /// left waiting, and the user told (the security sweep of December 2026).
     func cameBack(with url: URL) async throws {
         guard let (begun, storeKey) = inBrowser else { return }
-        guard begun.answers(cameBackWith: url.absoluteString) else {
+        guard BrowserSignIn.matches(url), begun.answers(cameBackWith: url.absoluteString) else {
             NSLog("smaltino: the browser came back with an address that does not answer this sign-in")
             throw ClientError.Failed(message: t("The page came back with an answer that was not for this sign-in. Try again."))
         }

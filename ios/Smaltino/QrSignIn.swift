@@ -553,7 +553,7 @@ private struct QrStepView: View {
             approving = Task {
                 // (The page leads back to nothing: it is closed by the user, or put away once
                 // the sign-in goes on, neither of which is a failure.)
-                _ = try? await webAuthenticationSession.authenticate(using: url, callbackURLScheme: Account.scheme)
+                _ = try? await webAuthenticationSession.authenticate(using: url, callbackURLScheme: BrowserSignIn.customScheme)
             }
         }
         act { try await login.approvalOpened() }

@@ -8,7 +8,7 @@
 #      showing the screen in a call (ios/SmaltinoNotifications.entitlements,
 #      ios/SmaltinoShare.entitlements, ios/SmaltinoBroadcast.entitlements: the app group),
 #      then the app around it
-#      (ios/Smaltino.entitlements: Apple's push service, and the app group);
+#      (ios/generated/Smaltino.entitlements, made from ios/Smaltino.entitlements);
 #   3. exports it for the App Store, signed as the team by Apple's cloud signing, and uploads
 #      it to App Store Connect. Apple processes it (10 to 30 minutes), and TestFlight then
 #      offers it to the team's testers.
@@ -75,13 +75,19 @@ push=
 giphy=
 [ ! -s ~/.config/smaltino/giphy.key ] || giphy=$(tr -d '[:space:]' < ~/.config/smaltino/giphy.key)
 
+# The site and its Apple association are verified before opting a release in.
+sign_in_links=${SMALTINO_IOS_SIGN_IN_LINKS:-0}
+case "$sign_in_links" in
+    0|1) ;;
+    *) echo "publish-ios: SMALTINO_IOS_SIGN_IN_LINKS must be 0 or 1" >&2; exit 2 ;;
+esac
 scripts/ios.sh sync
 key="\$HOME/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8"
 # Everything on the Mac in one go: a dropped connection leaves nothing half-uploaded behind
 # that a second run would trip over (the archive and export are made anew each time).
 ssh -o BatchMode=yes "$mac" "set -e; cd $copy
     [ -s $key ] || { echo 'publish-ios: the API key is not on the Mac: $key' >&2; exit 1; }
-    env SMALTINO_HOME='$home' SMALTINO_PUSH='$push' SMALTINO_GIPHY='$giphy' SMALTINO_VERSION='$commit' scripts/build-ios.sh --release --device-only
+    env SMALTINO_TEAM='$TEAM_ID' SMALTINO_IOS_SIGN_IN_LINKS='$sign_in_links' SMALTINO_HOME='$home' SMALTINO_PUSH='$push' SMALTINO_GIPHY='$giphy' SMALTINO_VERSION='$commit' scripts/build-ios.sh --release --device-only
     auth=(-allowProvisioningUpdates -authenticationKeyPath $key
           -authenticationKeyID '$KEY_ID' -authenticationKeyIssuerID '$ISSUER_ID')
     rm -rf ios/build/Smaltino.xcarchive ios/build/export
@@ -106,7 +112,7 @@ ssh -o BatchMode=yes "$mac" "set -e; cd $copy
     # frameworks of the app around it: it has none of its own to sign.)
     [ ! -d \$app/PlugIns/SmaltinoBroadcast.appex ] || codesign --force --sign - \\
         --entitlements ios/SmaltinoBroadcast.entitlements --generate-entitlement-der \$app/PlugIns/SmaltinoBroadcast.appex
-    codesign --force --sign - --entitlements ios/Smaltino.entitlements --generate-entitlement-der \$app
+    codesign --force --sign - --entitlements ios/generated/Smaltino.entitlements --generate-entitlement-der \$app
     sed -e 's/TEAM_ID/$TEAM_ID/' ${only_export:+-e 's|<string>upload</string>|<string>export</string>|'} \\
         ios/ExportOptions.plist > ios/build/ExportOptions.plist
     xcodebuild -exportArchive -archivePath ios/build/Smaltino.xcarchive \\
