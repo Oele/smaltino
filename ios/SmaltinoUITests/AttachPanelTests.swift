@@ -1,0 +1,500 @@
+import XCTest
+
+#if targetEnvironment(simulator)
+
+/// The panel behind the plus beside the box (AttachPanel.swift), as on Android and the web: it
+/// comes up from below with the device's newest photos and videos at its top, the camera's
+/// tile first, and round buttons under them; two photos chosen there are added to the
+/// message at once, as iOS's picker adds them; drawn up, the photos are a grid; it goes when
+/// swiped down or touched beside. Each button does what its item in the menu did. Where the
+/// photos are not allowed, a tile in their place asks for them; where only some are, those
+/// show, with a tile to choose more. And how it looks, in light, dark and black.
+///
+/// The photos and the video of the test's own are put in the simulator's library by the app,
+/// started with `--test-photos` (taken on a day in 2024, older than those scripts/ios.sh puts
+/// there). scripts/ios.sh allows the app the whole library; each test here takes that back
+/// first (`resetAuthorizationStatus`), so that iOS asks as the panel first opens, and answers.
+final class AttachPanelTests: RoomTest {
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    /// Our two photos in the panel, and our video.
+    private var ourPhotos: XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "identifier == 'recent-photo' AND value CONTAINS '2024'"))
+    }
+
+    private var ourVideo: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == 'recent-video' AND value CONTAINS '2024'")).firstMatch
+    }
+
+    /// Someone for the app in a room of someone else's, with a message there, signed in and
+    /// in the conversation; the photos asked for again when the panel opens. Gives the other
+    /// one, the room and its ID.
+    private func conversation(_ me: String, with other: String, _ said: String,
+                              arguments: [String] = ["--test-photos"]) async throws -> (other: Someone, room: String, roomId: String) {
+        let lab = try Lab()
+        let run = Lab.run
+        try await lab.register("\(me)\(run)", "\(me)-secret-1")
+        let them = try await lab.register("\(other)\(run)", "\(other)-secret-1", signedIn: true)
+        let room = "Glazes \(run)"
+        let roomId = try await them.createRoom(named: room, invite: ["@\(me)\(run):\(them.server)"])
+        try await them.send(said, to: roomId)
+        // A question for the photos left open by a test that failed: answered, and the app
+        // ended, before they are taken back; else that answer comes after and stays.
+        let leftOpen = springboard.buttons.matching(identifier: "kTCCServicePhotos-deny-button").element(boundBy: 0)
+        if leftOpen.exists { leftOpen.tap() }
+        app.terminate()
+        app.resetAuthorizationStatus(for: .photos)
+        app.launchArguments += arguments
+        signIn(lab, "\(me)\(run)", "\(me)-secret-1")
+        accept(room, saying: said)
+        return (them, room, roomId)
+    }
+
+    /// Opens the panel behind the plus.
+    private func openPanel(_ what: String = "the panel behind the plus") {
+        tap(element("attach"), until: element("attach-panel"), what)
+    }
+
+    /// Answers iOS's question whether the app may see the photos: "Allow Full Access"
+    /// (`allow`), "Select Photos" (`limited`) or "Don't Allow" (`deny`), by the names iOS gives
+    /// them; a second question of the same kind the same way, where iOS asks one.
+    private func openPanel(answering answer: String, picture name: String) {
+        // SpringBoard presents this question over the sheet. Retrying a tap on the app
+        // while it is covered lets XCTest dismiss that interruption on our behalf.
+        let attach = element("attach")
+        XCTAssertTrue(attach.waitForExistence(timeout: 30))
+        attach.tap()
+        // (Each holds a button of the same name: the outer one is touched.)
+        let button = springboard.buttons.matching(identifier: "kTCCServicePhotos-\(answer)-button").element(boundBy: 0)
+        // All of them allowed already, where taking that back did not hold: nothing to answer.
+        if answer == "allow", !button.waitForExistence(timeout: 10), app.buttons.matching(identifier: "recent-photo").firstMatch.exists,
+           !element("photos-allow").exists, !element("photos-more").exists {
+            return
+        }
+        if !button.waitForExistence(timeout: 20) {
+            keepTree("\(name)-springboard", of: springboard)
+            keepTree("\(name)-app", of: app)
+            shot("\(name)-not-asked")
+            return XCTFail("iOS's question for the photos, with \(answer)")
+        }
+        shot(name)
+        button.tap()
+        _ = button.waitForNonExistence(timeout: 5)
+        if button.waitForExistence(timeout: 2) {
+            shot("\(name)-again")
+            button.tap()
+            _ = button.waitForNonExistence(timeout: 10)
+        }
+    }
+
+    /// All the photos allowed again, as scripts/ios.sh left them, for the tests after this one
+    /// in the same simulator: taken back, and allowed when iOS asks in the panel.
+    private func allowAllAgain(_ room: String) async throws {
+        app.resetAuthorizationStatus(for: .photos)
+        app.launchArguments = app.launchArguments.filter { $0 != "--forget-everything" }
+        app.launch()
+        try await backIn(room)
+        openPanel(answering: "allow", picture: "allowed-again")
+        swipeDown(element("attach-panel"))
+        _ = element("attach-panel").waitForNonExistence(timeout: 10)
+    }
+
+    /// Back in the conversation of `room` after the app was started again: it opens again the
+    /// conversation that was open, or the list, from which it is opened.
+    private func backIn(_ room: String) async throws {
+        let row = app.buttons["room \(room)"]
+        try await eventually("the conversation, or the list", seconds: 60) { element("attach").exists || row.exists }
+        if !element("attach").exists { tap(row, until: element("attach"), "the conversation of \(room)") }
+    }
+
+    /// Swipes the panel down from its top edge, as a hand puts it away.
+    private func swipeDown(_ panel: XCUIElement) {
+        let top = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 8))
+        top.press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)),
+                  withVelocity: .fast, thenHoldForDuration: 0)
+    }
+
+    /// Draws the panel up from its top edge: all the way up.
+    private func drawUp(_ panel: XCUIElement) {
+        let top = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 8))
+        top.press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)),
+                  withVelocity: .slow, thenHoldForDuration: 0.2)
+    }
+
+    func testTwoRecentPhotosAreAddedAtOnceAndThePanelGoes() async throws {
+        let (vic, _, roomId) = try await conversation("una", with: "vic", "which glaze did you use?")
+
+        // From below, iOS asking for the photos as it first opens: all of them allowed.
+        openPanel(answering: "allow", picture: "attach-asked-full")
+        let panel = element("attach-panel")
+        XCTAssertTrue(showing("Photos & videos").exists, "its heading")
+
+        // The buttons, four to a row, their names under them, in this order.
+        let ids = ["attach-pictures", "attach-photo", "attach-video", "attach-file", "attach-poll", "attach-location", "attach-formatting"]
+        XCTAssertEqual(ids.map { element($0).label }, ["Gallery", "Camera", "Video", "File", "Poll", "Location", "Formatting"])
+        let frames = ids.map { element($0).frame }
+        for at in 1..<4 {
+            XCTAssertEqual(frames[at].midY, frames[0].midY, accuracy: 1, "\(ids[at]) in the first row")
+            XCTAssertGreaterThan(frames[at].minX, frames[at - 1].maxX - 1, "\(ids[at]) after \(ids[at - 1])")
+        }
+        for at in 4..<7 {
+            XCTAssertGreaterThan(frames[at].minY, frames[0].maxY - 1, "\(ids[at]) in the second row")
+            XCTAssertEqual(frames[at].minX, frames[at - 4].minX, accuracy: 1, "\(ids[at]) under \(ids[at - 4])")
+        }
+
+        // The newest photos and videos in a row: the camera's tile first, ours among them, the
+        // video (taken after the photos) before them, saying how long it is.
+        XCTAssertTrue(element("recent-camera").exists, "the camera's tile")
+        try await eventually("our two photos and our video, in the row") { ourPhotos.count == 2 && ourVideo.exists }
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'recent-'"))
+        let order = (0..<row.count).map { row.element(boundBy: $0) }.map { "\($0.label) (\($0.value as? String ?? ""))" }
+        XCTAssertEqual(order.first, "Take a photo ()", "the camera's tile first: \(order)")
+        let video = order.firstIndex { $0.hasPrefix("Video") && $0.contains("2024") }
+        let photos = order.indices.filter { order[$0].hasPrefix("Photo") && order[$0].contains("2024") }
+        XCTAssertNotNil(video, "our video in the row: \(order)")
+        XCTAssertEqual(photos.count, 2, "our photos in the row: \(order)")
+        XCTAssertTrue(photos.allSatisfy { $0 > video ?? .max }, "newest first, the video before the photos: \(order)")
+        XCTAssertEqual(ourVideo.label, "Video, 0:02", "the video says how long it is")
+        XCTAssertEqual(ourPhotos.firstMatch.label, "Photo")
+        XCTAssertGreaterThan(element("recent-camera").frame.maxY, panel.frame.minY, "the row in the panel")
+        XCTAssertLessThan(element("recent-camera").frame.maxY, frames[0].minY, "the row over the buttons")
+        shot("attach-panel")
+
+        // Two chosen: each marked, and the way to add them says how many.
+        let first = ourPhotos.element(boundBy: 0)
+        let second = ourPhotos.element(boundBy: 1)
+        first.tap()
+        second.tap()
+        XCTAssertTrue(first.isSelected, "the first, chosen")
+        XCTAssertTrue(second.isSelected, "the second, chosen")
+        XCTAssertFalse(ourVideo.isSelected, "the video, not")
+        let add = element("attach-add")
+        XCTAssertTrue(add.waitForExistence(timeout: 10), "the way to add them")
+        XCTAssertEqual(add.label, "Add 2")
+        // Touched again, no longer chosen; and chosen again.
+        second.tap()
+        XCTAssertFalse(second.isSelected, "the second, no longer chosen")
+        XCTAssertEqual(add.label, "Add 1")
+        second.tap()
+        XCTAssertEqual(add.label, "Add 2")
+        shot("attach-chosen")
+
+        // Drawn up: a grid of them, those chosen still chosen.
+        drawUp(panel)
+        XCTAssertTrue(element("recent-grid").waitForExistence(timeout: 10), "the photos as a grid")
+        XCTAssertTrue(ourPhotos.element(boundBy: 0).isSelected && ourPhotos.element(boundBy: 1).isSelected, "both still chosen")
+        let tiles = app.buttons.matching(NSPredicate(format: "identifier == 'recent-photo' OR identifier == 'recent-video'"))
+        XCTAssertGreaterThanOrEqual(tiles.count, 3, "ours and the simulator's")
+        if tiles.count >= 2 {
+            let (a, b) = (tiles.element(boundBy: 0).frame, tiles.element(boundBy: 1).frame)
+            XCTAssertEqual(a.midY, b.midY, accuracy: 1, "side by side in the grid")
+            XCTAssertEqual(a.width, a.height, accuracy: 1, "square")
+        }
+        shot("attach-grid")
+
+        // Added: the panel goes, and both lie ready above the box, as iOS's picker's do.
+        add.tap()
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 10), "the panel gone")
+        try await eventually("both photos, ready above the box", seconds: 30) {
+            app.descendants(matching: .any).matching(identifier: "picked").count == 2
+        }
+        shot("attach-picked")
+        app.buttons["send"].tap()
+        try await eventually("both photos at Vic, as they are (1200 by 900)", seconds: 60) {
+            let sent = try await vic.events(in: roomId).filter { content($0)["msgtype"] as? String == "m.image" }
+            return sent.count == 2 && sent.allSatisfy {
+                let info = content($0)["info"] as? [String: Any]
+                return info?["w"] as? Int == 1200 && info?["h"] as? Int == 900 && info?["mimetype"] as? String == "image/jpeg"
+            }
+        }
+
+        // Swiped down, it goes; touched beside, too. Nothing is added then.
+        openPanel("the panel, again")
+        XCTAssertFalse(app.buttons["attach-add"].exists, "nothing chosen in a new panel")
+        swipeDown(panel)
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 10), "the panel swiped away")
+        openPanel("the panel, once more")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 10), "the panel gone, touched beside")
+        XCTAssertFalse(element("picked").exists, "nothing laid ready")
+    }
+
+    /// Each button does what its item in the menu did: the camera (and its tile in the row)
+    /// takes a photo, Video records one, Gallery is iOS's picker, File iOS's files, Poll and
+    /// Location their forms, Formatting the bar (lit while it is up). For an answer, Formatting
+    /// alone. (The camera made by the app: a simulator has none.)
+    func testEachButtonDoesWhatItsMenuItemDid() async throws {
+        _ = try await conversation("wim", with: "xan", "what will you send?", arguments: ["--camera-stand-in"])
+        openPanel(answering: "allow", picture: "buttons-asked-full")
+        let panel = element("attach-panel")
+
+        // Camera, and the camera's tile: a photo, laid ready by a name of its own.
+        for (id, what) in [("attach-photo", "Camera"), ("recent-camera", "the camera's tile")] {
+            if !panel.exists { openPanel("the panel, for \(what)") }
+            element(id).tap()
+            XCTAssertTrue(panel.waitForNonExistence(timeout: 10), "\(what): the panel gone")
+            XCTAssertTrue(element("picked").waitForExistence(timeout: 30), "\(what): the photo, ready above the box")
+            XCTAssertTrue(showing("photo-").exists, "\(what): by a name of its own")
+            app.buttons["send"].tap()
+            XCTAssertTrue(element("picked").waitForNonExistence(timeout: 30), "\(what): sent")
+        }
+
+        // Video: a video, the same way.
+        openPanel("the panel, for Video")
+        element("attach-video").tap()
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 60), "the video, ready above the box")
+        XCTAssertTrue(showing("video-").exists, "by a name of its own")
+        app.buttons["send"].tap()
+        XCTAssertTrue(element("picked").waitForNonExistence(timeout: 30), "the video, sent")
+
+        // Gallery: iOS's picker of photos and videos.
+        openPanel("the panel, for Gallery")
+        element("attach-pictures").tap()
+        let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 30), "iOS's picker")
+        shot("buttons-gallery")
+        cancel("iOS's picker", until: photo)
+
+        // File: iOS's files.
+        openPanel("the panel, for File")
+        element("attach-file").tap()
+        let files = app.navigationBars.matching(NSPredicate(format: "identifier IN {'Recents', 'Browse', 'On My iPhone'}")).firstMatch
+        let browsing = app.descendants(matching: .any).matching(NSPredicate(format: "label IN {'Recents', 'Browse', 'Shared'}")).firstMatch
+        try await eventually("iOS's files") { files.exists || browsing.exists }
+        shot("buttons-file")
+        cancel("iOS's files", until: browsing)
+
+        // Poll: its form.
+        openPanel("the panel, for Poll")
+        element("attach-poll").tap()
+        let ask = app.buttons["poll-ask"]
+        XCTAssertTrue(ask.waitForExistence(timeout: 10), "the poll's form")
+        cancel("the poll's form", until: ask)
+
+        // Location: its sheet with the map (iOS asks once whether the app may know where).
+        openPanel("the panel, for Location")
+        element("attach-location").tap()
+        XCTAssertTrue(element("map").waitForExistence(timeout: 30), "the map")
+        let allowWhere = springboard.buttons["Allow While Using App"]
+        if allowWhere.waitForExistence(timeout: 5) {
+            allowWhere.tap()
+            _ = allowWhere.waitForNonExistence(timeout: 10)
+        }
+        cancel("the place's sheet", until: element("map"))
+
+        // Formatting: the bar, and its button lit while it is up; touched again, the bar goes.
+        openPanel("the panel, for Formatting")
+        XCTAssertFalse(element("attach-formatting").isSelected, "not lit while the bar is away")
+        element("attach-formatting").tap()
+        XCTAssertTrue(element("format-bar").waitForExistence(timeout: 10), "the formatting bar")
+        openPanel("the panel, with the bar up")
+        XCTAssertTrue(element("attach-formatting").isSelected, "lit while the bar is up")
+        shot("buttons-formatting-lit")
+        element("attach-formatting").tap()
+        XCTAssertTrue(element("format-bar").waitForNonExistence(timeout: 10), "the bar gone")
+
+        // For an answer: Formatting alone, and no photos.
+        let composer = element("composer")
+        composer.tap()
+        composer.typeText("all sent")
+        app.buttons["send"].tap()
+        let sent = message("all sent")
+        XCTAssertTrue(sent.waitForExistence(timeout: 30), "the words sent")
+        press(sent, until: element("action-reply"), "what can be done with the message")
+        element("action-reply").tap()
+        XCTAssertTrue(element("drafting").waitForExistence(timeout: 10), "answering")
+        openPanel("the panel, while answering")
+        XCTAssertTrue(element("attach-formatting").exists, "Formatting")
+        for id in ["attach-pictures", "attach-photo", "attach-video", "attach-file", "attach-poll", "attach-location", "recent-camera"] {
+            XCTAssertFalse(element(id).exists, "no \(id) with an answer")
+        }
+        XCTAssertFalse(showing("Photos & videos").exists, "no photos with an answer")
+        shot("buttons-answering")
+    }
+
+    /// Where the photos are not allowed, a tile in their place says so; touched, it opens the
+    /// app's settings, as iOS asks no more. The buttons are there as ever.
+    func testDeniedPhotosLeaveATileThatOpensTheSettings() async throws {
+        let (_, room, _) = try await conversation("yan", with: "zia", "send me a picture")
+        openPanel(answering: "deny", picture: "denied-asked")
+        let tile = element("photos-allow")
+        XCTAssertTrue(tile.waitForExistence(timeout: 10), "the tile in the photos' place")
+        XCTAssertEqual(tile.label, "Show recent photos here")
+        XCTAssertFalse(app.buttons.matching(identifier: "recent-photo").firstMatch.exists, "no photos")
+        XCTAssertTrue(element("recent-camera").exists, "the camera's tile beside it")
+        XCTAssertTrue(element("attach-pictures").exists, "Gallery as ever")
+        XCTAssertGreaterThan(tile.frame.width, element("recent-camera").frame.width * 2, "the rest of the row")
+        shot("attach-denied")
+        tile.tap()
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 20), "the settings")
+        shot("denied-settings")
+        let photoSettings = settings.staticTexts.matching(identifier: "Photos").firstMatch
+        if photoSettings.waitForExistence(timeout: 3) {
+            photoSettings.tap()
+        } else {
+            // Some simulator versions open Settings at its top-level page.
+            Phone.settingsPage(["Privacy & Security", "Photos", "smaltino"])
+        }
+        let full = settings.staticTexts.matching(identifier: "Full Access").firstMatch
+        guard full.waitForExistence(timeout: 15) else {
+            keepTree("settings-photo-access", of: settings)
+            return XCTFail("the full-access option in Settings")
+        }
+        full.tap()
+        let confirmAccess = [settings, springboard].map {
+            $0.alerts.buttons.matching(NSPredicate(format: "label IN {'Allow Full Access', 'Allow', 'Full Access'}")).firstMatch
+        }
+        if let allow = firstThere(confirmAccess, seconds: 3) { allow.tap() }
+        let fullRow = settings.cells.containing(.staticText, identifier: "Full Access").firstMatch
+        XCTAssertTrue(fullRow.isSelected, "iOS granted full access")
+        // iOS may restart an app when its access changes. If it kept the app in the
+        // background, the very same sheet must reflect the change as soon as it returns.
+        if app.state == .notRunning {
+            app.launchArguments.removeAll { $0 == "--forget-everything" }
+            app.launch()
+            try await backIn(room)
+            openPanel()
+        } else {
+            app.activate()
+        }
+        let photos = app.buttons.matching(identifier: "recent-photo").firstMatch
+        try await eventually("photos allowed when returning from Settings", seconds: 30) {
+            element("attach-panel").exists && !tile.exists && photos.exists
+        }
+    }
+
+    /// Where only some photos are allowed, those show, after a tile that has iOS show which
+    /// to choose more of.
+    func testSomePhotosAllowedShowWithATileToChooseMore() async throws {
+        let (_, room, _) = try await conversation("abe", with: "bo", "only some of them", arguments: [])
+        // Meadow and Pond (2025) were imported by simctl, independently of this app.
+        // PhotoKit always lets an app read photos it created itself, including with limited access.
+        openPanel(answering: "limited", picture: "limited-asked")
+        let ours = NSPredicate(format: "label CONTAINS '2025' AND label BEGINSWITH 'Photo,'")
+        let mine = [app!, springboard].map { $0.images.matching(ours).firstMatch }
+        guard let chosen = firstThere(mine) else {
+            keepTree("limited-chooser-app", of: app)
+            keepTree("limited-chooser-springboard", of: springboard)
+            shot("limited-chooser-missing")
+            return XCTFail("ours, in iOS's sheet to choose from")
+        }
+        shot("limited-chooser")
+        chosen.tap()
+        XCTAssertTrue(chosen.isSelected, "Meadow selected in the system photo picker")
+        let done = [app!, springboard].map {
+            $0.buttons.matching(NSPredicate(format: "label IN {'Done', 'Continue', 'Allow', 'Add'}")).firstMatch
+        }
+        guard let confirm = firstThere(done, seconds: 10) else {
+            keepTree("limited-confirm-app", of: app)
+            keepTree("limited-confirm-springboard", of: springboard)
+            return XCTFail("the chooser's button to confirm the photo")
+        }
+        confirm.tap()
+
+        // Those allowed in the row, after the camera's tile and the one to choose more.
+        let more = element("photos-more")
+        XCTAssertTrue(more.waitForExistence(timeout: 20), "the tile to choose more")
+        XCTAssertEqual(more.label, "Choose more")
+        let imported = app.buttons.matching(NSPredicate(format: "identifier == 'recent-photo' AND value CONTAINS '2025'"))
+        if !imported.firstMatch.waitForExistence(timeout: 10) || imported.count != 1 {
+            keepTree("limited-result-tree", of: app)
+            shot("limited-result")
+            return XCTFail("one 2025 photo should be available after the selection; found \(imported.count)")
+        }
+        XCTAssertLessThan(element("recent-camera").frame.minX, more.frame.minX, "the camera's tile first")
+        XCTAssertLessThan(more.frame.minX, imported.element(boundBy: 0).frame.minX, "then the way to choose more")
+        shot("attach-limited")
+
+        // Add Pond using the same open sheet; both newly permitted photos should appear.
+        more.tap()
+        let pond = NSPredicate(format: "label CONTAINS '2025' AND label BEGINSWITH 'Live Photo,'")
+        let choices = [app!, springboard].map { $0.images.matching(pond).firstMatch }
+        guard let second = firstThere(choices) else { return XCTFail("Pond in the system photo picker") }
+        shot("limited-choose-more")
+        second.tap()
+        XCTAssertTrue(second.isSelected, "Pond selected")
+        guard let update = firstThere(done, seconds: 10) else { return XCTFail("the chooser's button to confirm both photos") }
+        update.tap()
+        try await eventually("both imported photos available after choosing more") { more.exists && imported.count == 2 }
+        try await allowAllAgain(room)
+    }
+
+    /// How it looks, in light, dark and black: on the sheet's ground (black's pure black), the
+    /// buttons' circles on the tonal colour, which differs from it; one of ours chosen, and
+    /// drawn up. Pictures: attach-look-LOOK, attach-look-grid-LOOK.
+    func testThePanelLooksInLightDarkAndBlack() async throws {
+        let (_, room, _) = try await conversation("cy", with: "di", "show the glazes")
+        openPanel(answering: "allow", picture: "look-asked-full")
+        try await eventually("our photos, in the library") { ourPhotos.count == 2 }
+        swipeDown(element("attach-panel"))
+        XCTAssertTrue(element("attach-panel").waitForNonExistence(timeout: 10), "the panel gone")
+        for look in ["light", "dark", "black"] {
+            startAgain(in: look)
+            tap(app.buttons["room \(room)"], until: element("attach"), "\(look): the conversation")
+            openPanel("\(look): the panel")
+            try await eventually("\(look): our photos") { ourPhotos.count == 2 }
+            ourPhotos.element(boundBy: 0).tap()
+            XCTAssertTrue(element("attach-add").waitForExistence(timeout: 10), "\(look): one chosen")
+            settle()
+            shot("attach-look-\(look)")
+            // The ground beside the buttons, and a button's circle beside its drawing.
+            let gallery = element("attach-pictures").frame
+            let ground = pixel(at: CGPoint(x: gallery.minX - 8, y: gallery.minY + 28))
+            let circle = pixel(at: CGPoint(x: gallery.midX - 20, y: gallery.minY + 28))
+            note("\(look): ground \(String(describing: ground)), circle \(String(describing: circle))")
+            if let ground, let circle {
+                XCTAssertTrue(circle.differs(ground), "\(look): the circle on the ground: \(circle) on \(ground)")
+                switch look {
+                case "black": XCTAssertTrue(ground.red + ground.green + ground.blue < 24, "black: pure black: \(ground)")
+                case "dark": XCTAssertFalse(ground.red + ground.green + ground.blue > 300, "dark: dark: \(ground)")
+                default: XCTAssertTrue(ground.red + ground.green + ground.blue > 600, "light: light: \(ground)")
+                }
+            }
+            drawUp(element("attach-panel"))
+            XCTAssertTrue(element("recent-grid").waitForExistence(timeout: 10), "\(look): the grid")
+            settle()
+            shot("attach-look-grid-\(look)")
+            swipeDown(element("attach-panel"))
+            if element("attach-panel").waitForExistence(timeout: 2) { swipeDown(element("attach-panel")) }
+            XCTAssertTrue(element("attach-panel").waitForNonExistence(timeout: 10), "\(look): the panel gone")
+        }
+    }
+
+    /// Something that comes up over the app put away: its Cancel or Close where it has one,
+    /// else swiped down; `until` gone then.
+    private func cancel(_ what: String, until gone: XCUIElement) {
+        let ways = app.buttons.matching(NSPredicate(format: "label IN {'Cancel', 'Close'} OR identifier IN {'Cancel', 'Close'}"))
+        if ways.firstMatch.waitForExistence(timeout: 5) {
+            ways.firstMatch.tap()
+        } else {
+            app.swipeDown(velocity: .fast)
+        }
+        if !gone.waitForNonExistence(timeout: 15) {
+            keepTree("cancel-\(what)", of: app)
+            XCTFail("\(what): gone")
+        }
+    }
+
+    /// The first of `elements` that is there, within `seconds`.
+    private func firstThere(_ elements: [XCUIElement], seconds: TimeInterval = 30) -> XCUIElement? {
+        let until = Date().addingTimeInterval(seconds)
+        repeat {
+            if let there = elements.first(where: { $0.exists }) { return there }
+            Thread.sleep(forTimeInterval: 0.5)
+        } while Date() < until
+        return nil
+    }
+
+    /// For a failure that a picture does not explain: the screen's elements, as a file beside
+    /// the pictures.
+    private func keepTree(_ name: String, of other: XCUIApplication) {
+        guard let folder = ProcessInfo.processInfo.environment["SMALTINO_SHOTS"], !folder.isEmpty else { return }
+        let url = URL(fileURLWithPath: folder, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try? other.debugDescription.write(to: url.appendingPathComponent("\(name).txt"), atomically: true, encoding: .utf8)
+    }
+}
+
+private func content(_ event: [String: Any]) -> [String: Any] { event["content"] as? [String: Any] ?? [:] }
+#endif

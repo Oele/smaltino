@@ -1,0 +1,657 @@
+import XCTest
+
+/// Banners (Banner.swift, design step 7), as Android's StatesTest has them: drawn without a
+/// server (StatesLab.swift, `--states-lab`), each tone on its own ground in light, dark and
+/// black, one line of words beside an action 56 high and a line without one 40, the words
+/// and the drawing one element with the actions apart, the way out first and the main one
+/// last, filled only in the box's place; and the connection's banner changing in place.
+///
+/// And where they stand: over the room list, the notices (not verified: amber; notifications
+/// offered: the info tone) and the connection (offline, then catching up); over and under a
+/// conversation, who ask to join and the messages chosen. Each kept as a picture in light,
+/// dark and black (`step7-…`).
+final class StatesLookTests: RoomTest {
+    /// Whether the banners' looks are asserted as well as noted (false only to take pictures
+    /// of the look before them, on the code before it).
+    private static let checked = true
+
+    /// The proxy's rules this test made, to be taken away again: these only, as other tests
+    /// beside it have rules of their own at the same proxy. And the app's access token, once
+    /// known, which each rule is then about: other tests' requests pass by it.
+    private let made = MadeRules()
+    private var token: String?
+
+    /// What a look found: asserted where the looks are checked, noted either way.
+    private func holds(_ holds: Bool, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        if !holds { note("not so: \(what)") }
+        if Self.checked { XCTAssertTrue(holds, what, file: file, line: line) }
+    }
+
+    /// The tones' grounds (the theme's roles; Theme.swift): info, warning, error.
+    private static let grounds: [(look: String, info: Colour, warning: Colour, error: Colour)] = [
+        ("light", Colour(red: 0xE8, green: 0xE8, blue: 0xE8), Colour(red: 0xFF, green: 0xDD, blue: 0xB1), Colour(red: 0xFF, green: 0xDA, blue: 0xD6)),
+        ("dark", Colour(red: 0x2A, green: 0x2A, blue: 0x2A), Colour(red: 0x61, green: 0x40, blue: 0x00), Colour(red: 0x93, green: 0x00, blue: 0x0A)),
+        // (Black keeps the dark tones; the info tone on its own raised surface.)
+        ("black", Colour(red: 0x1A, green: 0x1A, blue: 0x1A), Colour(red: 0x61, green: 0x40, blue: 0x00), Colour(red: 0x93, green: 0x00, blue: 0x0A)),
+    ]
+
+    func testBannersAreOneBandInThreeTones() async throws {
+        let base = app.launchArguments
+        for (look, info, warning, error) in Self.grounds {
+            app.launchArguments = base + ["--states-lab", "-brightness", look]
+            app.launch()
+            let card = element("lab-card-warning")
+            XCTAssertTrue(card.waitForExistence(timeout: 30), "the banners, drawn")
+            settle()
+            shot("step7-lab-\(look)")
+            // Each tone on its own ground, the theme's role.
+            tone(card, warning, "\(look): not verified, a card in amber")
+            tone(element("lab-card-info"), info, "\(look): notifications offered, a card in the info tone")
+            tone(element("catching-up"), info, "\(look): catching up, in the info tone")
+            tone(element("lab-offline"), warning, "\(look): offline, in amber")
+            tone(element("lab-failed"), error, "\(look): the sync failed, in the error tone")
+            tone(element("lab-two-line"), error, "\(look): an identity changed since it was verified, in the error tone")
+            tone(element("lab-foot"), info, "\(look): messages chosen, in the info tone")
+            guard look == "light" else { continue }
+
+            // One line of words beside an action: 56 high; without one, as high as the
+            // drawing and the words are, with 8 above and under: 40.
+            row(element("lab-one-line"), high: 56, "one line beside an action")
+            row(element("lab-offline"), high: 40, "one line without an action")
+            row(element("catching-up"), high: 40, "catching up, with its spinner")
+            // The words and the drawing one element, the action apart.
+            let oneLine = element("lab-one-line")
+            XCTAssertEqual(element("lab-one-line-words").label, "1 person asks to join", "its words, as one")
+            // (XCTest also sees what is inside an element that VoiceOver hears as one, as
+            // automation elements: the drawing and the words in it are not counted here.)
+            XCTAssertEqual(oneLine.buttons.count, 1, "its action, apart")
+            XCTAssertTrue(element("lab-one-line-words").frame.maxX <= app.buttons["lab-view"].frame.minX,
+                          "the words, then the action")
+            XCTAssertEqual(element("lab-two-line-words").label,
+                           "Jan's identity has changed since you verified them. Their messages carry a warning until you withdraw the verification or verify them again.",
+                           "its title and words, as one")
+            // Actions: words in the tone's ink, the way out first, the main one last at the
+            // end, 16 in; under the words where those do not fit beside them; filled only in
+            // the box's place.
+            let infoCard = element("lab-card-info")
+            answers(app.buttons["lab-not-now"], then: app.buttons["lab-turn-on"], endsAt: infoCard.frame.maxX - 16, "a notice's actions")
+            holds(ownGround(app.buttons["lab-turn-on"]) == nil, "what a notice offers: words")
+            holds(ownGround(app.buttons["lab-verify"]) == nil, "verifying, offered: words")
+            let twoLine = element("lab-two-line")
+            holds(app.buttons["lab-withdraw"].frame.minY >= element("lab-two-line-words").frame.maxY,
+                  "an action under words that do not fit beside it")
+            holds(abs(app.buttons["lab-withdraw"].frame.maxX - (twoLine.frame.maxX - 16)) < 2, "the action under the words, at the end")
+            answers(app.buttons["lab-cancel"], then: app.buttons["lab-forward"], "the box's place: its actions")
+            holds(ownGround(app.buttons["lab-forward"]) != nil, "the box's place: its main action filled")
+            holds(ownGround(app.buttons["lab-cancel"]) == nil, "the box's place: its way out in words")
+
+            // The connection's banner changes in place: tone and words, not one going and another coming.
+            let top = element("catching-up").frame.minY
+            app.buttons["lab-next"].tap()
+            XCTAssertTrue(element("offline").waitForExistence(timeout: 5), "catching up, then offline")
+            XCTAssertFalse(element("catching-up").exists, "the one banner, now offline")
+            settle()
+            tone(element("offline"), warning, "offline, in place: amber")
+            holds(abs(element("offline").frame.minY - top) < 1, "offline, where catching up was")
+            app.buttons["lab-next"].tap()
+            XCTAssertTrue(element("sync-failed").waitForExistence(timeout: 5), "then the sync failed")
+            settle()
+            tone(element("sync-failed"), error, "the sync failed, in place: the error tone")
+            shot("step7-lab-changed-\(look)")
+        }
+    }
+
+    /// That `banner` stands on `ground`, near enough (a picture's colours, within 6 each way):
+    /// looked at 6 points in from its start (a card's, or the band's at the screen's edge),
+    /// halfway down, where nothing is drawn on it.
+    private func tone(_ banner: XCUIElement, _ ground: Colour, _ what: String,
+                      file: StaticString = #filePath, line: UInt = #line) {
+        guard there(banner, what, file: file, line: line) else { return }
+        let seen = colour(at: CGPoint(x: banner.frame.minX + 6, y: banner.frame.midY))
+        note("\(what): \(seen.red),\(seen.green),\(seen.blue)")
+        let near = abs(seen.red - ground.red) <= 6 && abs(seen.green - ground.green) <= 6 && abs(seen.blue - ground.blue) <= 6
+        holds(near, "\(what): \(seen.red),\(seen.green),\(seen.blue), not \(ground.red),\(ground.green),\(ground.blue)",
+              file: file, line: line)
+    }
+
+    func testBannersOverTheListAndTheConversation() async throws {
+        guard let proxy = ProcessInfo.processInfo.environment["SMALTINO_PROXY"], !proxy.isEmpty else {
+            throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test")
+        }
+        addTeardownBlock { [made] in Self.noMoreRules(proxy, made.take()) }
+        let lab = try Lab()
+        let run = Lab.run
+        let name = "una\(run)"
+        let una = try await lab.register(name, "una-secret-1", signedIn: true)
+        let bo = try await lab.register("bo\(run)", "bo-secret-1", signedIn: true)
+        let room = "Kiln talk \(run)"
+        let roomId = try await una.createRoom(named: room, invite: [])
+        try await una.setState("m.room.join_rules", ["join_rule": "knock"], in: roomId)
+        for line in ["the kiln is warm", "glaze at four", "bring the tongs"] { _ = try await una.send(line, to: roomId) }
+        // (A room besides, to forward to: messages are chosen only where they can be forwarded.)
+        _ = try await una.createRoom(named: "Glaze notes \(run)", invite: [])
+        // Her first device, which vouches for itself: the app's is then not verified.
+        let first = try await Peer.signIn(lab, name, "una-secret-1")
+        try await eventually("the first device to vouch for itself", seconds: 60) { first.security?.device == .verified }
+
+        // (A build that can be woken offers notifications over the list: told where it would
+        // be woken, a place that wakes nobody.)
+        app.launchArguments += ["--push-gateway", "https://push.invalid/_matrix/push/v1/notify",
+                                "--push-token", String(repeating: "e5", count: 32)]
+        signIn(Lab(through: proxy), name, "una-secret-1")
+        try await learnToken(proxy, name)
+        let verify = app.buttons["notice Verify"]
+        let turnOn = app.buttons["notice Turn on"]
+        let notNow = app.buttons["dismiss Turn on"]
+        XCTAssertTrue(verify.waitForExistence(timeout: 60), "word that this device is not verified")
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 60), "the offer of notifications")
+        // (iOS's offer to keep the password dims the screen while it stands.)
+        notNowToSavingThePassword(seconds: 10)
+        settle()
+        // Words, not filled: the way out first, the main one last (step 7's Q1).
+        holds(ownGround(turnOn) == nil, "what the notice offers: words, without a ground of its own")
+        holds(ownGround(verify) == nil, "verifying: words, without a ground of its own")
+        answers(notNow, then: turnOn, "the notice's answers")
+        // Not verified: amber (primary-container); notifications offered: the info tone. Cards.
+        holds(ground(beside: verify, card: true).near(Colour(red: 0xFF, green: 0xDD, blue: 0xB1)), "not verified, on amber")
+        holds(ground(beside: turnOn, card: true).near(Colour(red: 0xE8, green: 0xE8, blue: 0xE8)), "notifications offered, on the info tone")
+        inEachLook("step7-rooms")
+
+        // Offline: nothing of the app's reaches the server. Then back, with a server slow to
+        // answer: catching up, the same banner in another tone.
+        let cut = try await rule(proxy, ["action": "fail"])
+        let offline = showing("Offline. Reconnecting…")
+        XCTAssertTrue(offline.waitForExistence(timeout: 60), "offline, said over the list")
+        settle()
+        holds(ground(beside: offline, card: true).near(Colour(red: 0xFF, green: 0xDD, blue: 0xB1)), "offline, on amber")
+        inEachLook("step7-rooms-offline")
+        _ = try await rule(proxy, ["action": "delay", "path": "/sync", "seconds": 5, "times": 6])
+        try await noMore(proxy, cut)
+        let catchingUp = element("catching-up")
+        XCTAssertTrue(catchingUp.waitForExistence(timeout: 60), "catching up, said over the list")
+        shot("step7-rooms-catching-up-light")
+        Self.noMoreRules(proxy, made.take())
+        XCTAssertTrue(catchingUp.waitForNonExistence(timeout: 60), "caught up")
+
+        // Over the conversation: who ask to join.
+        let row = app.buttons["room \(room)"]
+        let open = { self.touch(row, until: self.message("bring the tongs"), "the conversation of \(room)") }
+        open()
+        try await bo.knock(on: roomId, saying: "I bring my own clay")
+        let asking = element("join-requests")
+        XCTAssertTrue(asking.waitForExistence(timeout: 60), "who ask, over the conversation")
+        still(asking)
+        holds(ground(beside: app.buttons["join-requests-view"]).near(Colour(red: 0xE8, green: 0xE8, blue: 0xE8)),
+              "who ask, on the info tone")
+        inEachLook("step7-conversation-join-requests", away: { self.back() }, again: open)
+
+        // In the box's place: the messages chosen, the main action filled. (The conversation
+        // is open again, in light.)
+        let choose = {
+            self.press(self.message("glaze at four"), until: self.element("action-select"), "choosing offered")
+            self.tap(self.element("action-select"), until: self.element("choosing-bar"), "the bar of what is chosen")
+        }
+        choose()
+        XCTAssertTrue(app.buttons["forward-chosen"].waitForExistence(timeout: 15), "the way to forward them")
+        settle()
+        holds(ownGround(app.buttons["forward-chosen"]) != nil, "forwarding, in the box's place: filled")
+        holds(ownGround(app.buttons["choosing-cancel"]) == nil, "not forwarding, in the box's place: words")
+        answers(app.buttons["choosing-cancel"], then: app.buttons["forward-chosen"], "choosing's actions")
+        holds(ground(beside: app.buttons["forward-chosen"]).near(Colour(red: 0xE8, green: 0xE8, blue: 0xE8)),
+              "messages chosen, on the info tone")
+        inEachLook("step7-conversation-choosing", away: {
+            self.app.buttons["choosing-cancel"].tap()
+            self.back()
+        }, again: {
+            open()
+            choose()
+        })
+    }
+
+    // MARK: - Empty, loading and errors (step 7b)
+
+    /// Lists wait in placeholder rows of the height of the rows that come in their place, as
+    /// on Android (StatesLookTest): a room's threads, its files and the account's devices,
+    /// each held back at the lab proxy; a room's people while the full list is fetched. And
+    /// what has nothing says so: a new account's room list, and a room without threads or
+    /// files, each a page (`ContentUnavailableView`) with the words other tests wait for.
+    func testListsWaitInRowsOfTheirHeightAndEmptyPagesSaySo() async throws {
+        guard let proxy = ProcessInfo.processInfo.environment["SMALTINO_PROXY"], !proxy.isEmpty else {
+            throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test")
+        }
+        addTeardownBlock { [made] in Self.noMoreRules(proxy, made.take()) }
+        let lab = try Lab()
+        let run = Lab.run
+        let ivo = try await lab.register("ivo\(run)", "ivo-secret-1")
+        let pim = try await lab.register("pim\(run)", "pim-secret-1", signedIn: true)
+        signIn(Lab(through: proxy), "ivo\(run)", "ivo-secret-1")
+        try await learnToken(proxy, "ivo\(run)")
+
+        // A new account's list: a page that says it is empty, in the words the other tests
+        // wait for.
+        let empty = showing("No conversations yet.")
+        XCTAssertTrue(empty.waitForExistence(timeout: 60), "the empty room list")
+        holds(element("empty-state").exists, "no conversations: said as a page")
+        try await inEachLook(startingAgain: "step7b-rooms-empty") {
+            XCTAssertTrue(empty.waitForExistence(timeout: 60), "the empty room list, again")
+        }
+
+        // A room with a thread and a file in it, and one with neither.
+        let shelf = "Shelf \(run)"
+        let bare = "Bare \(run)"
+        let shelfId = try await pim.createRoom(named: shelf, invite: [ivo.userId])
+        let root = try await pim.send("Which shelf for the glazes?", to: shelfId)
+        try await pim.say("The top one.", inThreadOf: root, in: shelfId)
+        try await pim.sendFile(Data("top: glazes".utf8), named: "shelves.txt", mime: "text/plain", as: "m.file", to: shelfId)
+        let bareId = try await pim.createRoom(named: bare, invite: [ivo.userId])
+        try await pim.send("bare walls", to: bareId)
+        accept(shelf, saying: "Which shelf for the glazes?")
+        back()
+        accept(bare, saying: "bare walls")
+        back()
+
+        // The people, while the full list is fetched from the server (the first look at the
+        // room's info): placeholder rows, or the rows that are known with the rest said to be
+        // on its way at their end.
+        touch(app.buttons["room \(shelf)"], until: message("Which shelf for the glazes?"), "the conversation of \(shelf)")
+        var held = try await rule(proxy, ["action": "hold", "path": "/members"])
+        touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+        reach(element("people-row"), "the way to the people")
+        element("people-row").tap()
+        let people = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'member '"))
+        let waiting = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'loading-rows' OR identifier == 'loading-inline'")).firstMatch
+        _ = waiting.waitForExistence(timeout: 10)
+        settle()
+        shot("step7b-people-loading-light")
+        // (A room this small is known whole from the sync, on both lab servers: the request
+        // held is then the core's own look at who is in it, which the page does not wait for,
+        // and the page has no loader. Where it has one, it goes when the request is let go.)
+        let stillHeld = try await holding(proxy, held)
+        note("the people, while /members is held (\(stillHeld ? "held" : "not held")): "
+             + (waiting.exists ? "a loader" : "no loader") + ", \(people.count) rows")
+        for index in 0..<people.count {
+            let person = people.element(boundBy: index)
+            note("a person's row: \(person.frame.height) high")
+            holds(abs(person.frame.height - 72) <= 1, "a person's row, as high as a placeholder row")
+        }
+        try await noMore(proxy, held)
+        holds(waiting.waitForNonExistence(timeout: 30), "the full list, without a loader")
+        XCTAssertTrue(people.firstMatch.waitForExistence(timeout: 30), "the people")
+        back()
+
+        // The threads: rows of three lines while they come; then the one thread there is.
+        reach(element("threads-row"), "the way to the threads")
+        held = try await rule(proxy, ["action": "hold", "path": "/threads"])
+        element("threads-row").tap()
+        try await placeholdersGiveWay("threads", proxy, held, words: "Loading threads…", row: element("room-thread"))
+        back()
+
+        // The files: rows with a small square picture.
+        reach(element("files-row"), "the way to the files")
+        held = try await rule(proxy, ["action": "hold", "path": "/messages.*contains_url"])
+        element("files-row").tap()
+        try await placeholdersGiveWay("files", proxy, held, words: "Looking for files…", row: element("room-file"))
+        // (To the room's info, the conversation, the list.)
+        back()
+        back()
+        back()
+
+        // A room with neither: each page says so, as a page.
+        let bareInfo = {
+            self.touch(self.app.buttons["room \(bare)"], until: self.message("bare walls"), "the conversation of \(bare)")
+            self.touch(self.app.buttons["room-title"], until: self.element("threads-row"), "the room's info")
+        }
+        XCTAssertTrue(app.buttons["room \(bare)"].waitForExistence(timeout: 30), "the list")
+        bareInfo()
+        let threads = {
+            self.reach(self.element("threads-row"), "the way to the threads")
+            self.tap(self.element("threads-row"), until: self.element("threads-none"), "no threads")
+        }
+        threads()
+        XCTAssertEqual(element("threads-none").label, "No threads in this room yet.")
+        holds(element("empty-state").exists, "no threads: said as a page")
+        try await inEachLook(startingAgain: "step7b-threads-empty") {
+            bareInfo()
+            threads()
+        }
+        back()
+        let files = {
+            self.reach(self.element("files-row"), "the way to the files")
+            self.tap(self.element("files-row"), until: self.element("files-none"), "no files")
+        }
+        files()
+        XCTAssertEqual(element("files-none").label, "Nothing has been shared here yet.")
+        holds(element("empty-state").exists, "no files: said as a page")
+        try await inEachLook(startingAgain: "step7b-files-empty") {
+            bareInfo()
+            files()
+        }
+        back()
+        back()
+        back()
+
+        // The devices, while the server is asked for them.
+        XCTAssertTrue(app.buttons["room \(bare)"].waitForExistence(timeout: 30), "the list")
+        held = try await rule(proxy, ["action": "hold", "path": "/devices$"])
+        openAccount()
+        element("devices").tap()
+        try await placeholdersGiveWay("devices", proxy, held, words: "Loading devices…", row: nil)
+        XCTAssertTrue(element("devices current").waitForExistence(timeout: 60), "this device")
+    }
+
+    /// A conversation that cannot be opened says so in its place, with "Try again", which
+    /// asks the server again with the spinner back at once, and then the conversation; older
+    /// messages that could not be loaded say so at the top, with "Try again" there, which
+    /// asks for them at once rather than when the room would again by itself.
+    func testAConversationThatDoesNotOpenSaysSoAndTriesAgain() async throws {
+        guard let proxy = ProcessInfo.processInfo.environment["SMALTINO_PROXY"], !proxy.isEmpty else {
+            throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test")
+        }
+        addTeardownBlock { [made] in Self.noMoreRules(proxy, made.take()) }
+        let lab = try Lab()
+        let run = Lab.run
+        let ivo = try await lab.register("ivo\(run)", "ivo-secret-1")
+        let pim = try await lab.register("pim\(run)", "pim-secret-1", signedIn: true)
+        // A room with a pinned message far back: more after it than a room brings when opened.
+        let archive = "Archive \(run)"
+        let roomId = try await pim.createRoom(named: archive, invite: [ivo.userId])
+        let first = try await pim.send("The kiln was fired first in May", to: roomId)
+        for n in 1...60 { try await pim.send("entry \(n) of the log", to: roomId) }
+        try await pim.setState("m.room.pinned_events", ["pinned": [first]], in: roomId)
+        signIn(Lab(through: proxy), "ivo\(run)", "ivo-secret-1")
+        try await learnToken(proxy, "ivo\(run)")
+        // The server refuses every page of older messages from here on.
+        let older = try await rule(proxy, ["action": "answer", "path": "/messages", "status": 403,
+                                           "json": ["errcode": "M_FORBIDDEN", "error": "Not now."]])
+        accept(archive, saying: "entry 60 of the log")
+
+        // Up at the top of what came: older messages could not be loaded, said there, with
+        // the way to try again in place.
+        let failedOlder = element("older-failed")
+        for _ in 0..<40 where !failedOlder.exists { app.swipeDown() }
+        XCTAssertTrue(failedOlder.waitForExistence(timeout: 30), "older messages that could not be loaded, said at the top")
+        settle()
+        shot("step7b-older-failed-light")
+
+        // "Try again" asks at once, not when the room would by itself: after five failures in
+        // a row that is 15 seconds later (1, 2, 4, 8, then 15 apart). The server well again,
+        // a touch on it brings them, and the words go, well before then. (Measured from a
+        // failure just seen, the fifth or a later one.)
+        let seen = try await hits(proxy, older)
+        let fifth = Date().addingTimeInterval(60)
+        var refused = seen
+        while refused <= seen || refused < 5, Date() < fifth {
+            try await Task.sleep(for: .milliseconds(200))
+            refused = try await hits(proxy, older)
+        }
+        let failedFifth = Date()
+        XCTAssertTrue(refused > seen && refused >= 5, "older messages asked for five times, and refused: \(refused)")
+        try await noMore(proxy, older)
+        let tryAgain = app.buttons["older-try-again"]
+        XCTAssertTrue(tryAgain.exists, "the way to try again, at the top")
+        tryAgain.tap()
+        XCTAssertTrue(failedOlder.waitForNonExistence(timeout: 8), "the words gone, older messages loaded")
+        let after = Date().timeIntervalSince(failedFifth)
+        note("older messages loaded \(after) s after the fifth failure")
+        XCTAssertLessThan(after, 12, "asked for at once, before the room would have asked by itself")
+        // Refused again from here on, for the pinned message far back.
+        let olderAgain = try await rule(proxy, ["action": "answer", "path": "/messages", "status": 403,
+                                                "json": ["errcode": "M_FORBIDDEN", "error": "Not now."]])
+
+        // The pinned message, far back, gone to: neither a page back nor the room opened at
+        // it can be had. The conversation says so in its place, with "Try again".
+        let opening = try await rule(proxy, ["action": "answer", "path": "/context/", "status": 404,
+                                             "json": ["errcode": "M_NOT_FOUND", "error": "Event not found."]])
+        touch(element("pinned-open"), until: element("pinned-message"), "the pinned message")
+        tap(element("pinned-message"), until: element("error-view"), "the conversation could not be opened")
+        XCTAssertTrue(showing("Could not open the conversation").exists, "said so")
+        XCTAssertEqual(app.buttons.matching(identifier: "try-again").count, 1, "one way to try again")
+        settle()
+        shot("step7b-conversation-failed-light")
+
+        // The server well again, but slow: "Try again" asks it again, with the spinner back
+        // at once; then the conversation around the message.
+        try await noMore(proxy, opening)
+        try await noMore(proxy, olderAgain)
+        let slow = try await rule(proxy, ["action": "hold", "path": "/context/"])
+        app.buttons["try-again"].tap()
+        // (Asked again, or refused again: then by whom, in its words.)
+        let refusedAgain = element("error-view")
+        let until = Date().addingTimeInterval(30)
+        var asked = false
+        while Date() < until {
+            asked = try await holding(proxy, slow)
+            if asked || refusedAgain.exists { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        let instead = refusedAgain.exists
+            ? refusedAgain.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | ")
+            : "-"
+        note("after Try again: \(asked ? "asked again" : "refused at once: \(instead)")")
+        XCTAssertTrue(asked, "the room asked for again, not refused at once: \(instead)")
+        holds(element("loading").waitForExistence(timeout: 2), "the spinner, at once")
+        XCTAssertFalse(element("error-view").exists, "the error gone")
+        shot("step7b-conversation-opening-light")
+        try await noMore(proxy, slow)
+        XCTAssertTrue(message("The kiln was fired first in May").waitForExistence(timeout: 60), "the message, in its part of the conversation")
+        XCTAssertTrue(element("loading").waitForNonExistence(timeout: 10), "the spinner gone")
+    }
+
+    /// A field's error stands under its field (the section's footer); what the server
+    /// refused, in the form under the fields, as a block. Both in the theme's error colour.
+    func testAFieldsErrorStandsUnderItsFieldAndABlockUnderTheForm() async throws {
+        let lab = try Lab()
+        let name = "olav\(Lab.run)"
+        try await lab.register(name, "olav-secret-1")
+        signIn(lab, name, "olav-secret-1")
+        let words = "The two new passwords are not the same."
+        let differ = {
+            self.openAccount()
+            self.reach(self.element("change-password"), "the way to another password")
+            self.element("change-password").tap()
+            self.write("not the password", in: "password-old")
+            self.write("olav-secret-2", in: "password-new")
+            self.write("olav-secret-3", in: "password-again")
+            XCTAssertTrue(self.showing(words).waitForExistence(timeout: 10), "the field's error")
+        }
+        differ()
+        let said = showing(words)
+        let field = app.secureTextFields["password-again"]
+        let begins = redBegins(in: said)
+        note("the field's error from \(said.frame.minX) (ink from \(begins ?? -1)), \(said.frame.minY); the field from \(field.frame.minX) to \(field.frame.maxY)")
+        holds(said.frame.minY >= field.frame.maxY - 1, "the field's error under the field")
+        holds(abs((begins ?? -100) - field.frame.minX) <= 4, "the field's error begins where the field's words do")
+        holds(red(in: said), "the field's error, in the error colour")
+        try await inEachLook(startingAgain: "step7b-field-error", again: differ)
+
+        // The two the same: the field's error goes; the wrong current password is refused,
+        // said under the form.
+        let again = app.secureTextFields["password-again"]
+        again.tap()
+        again.typeText(XCUIKeyboardKey.delete.rawValue + "2")
+        XCTAssertTrue(showing(words).waitForNonExistence(timeout: 10), "the field's error gone")
+        app.buttons["password-change"].tap()
+        let refused = showing("not this account's password")
+        XCTAssertTrue(refused.waitForExistence(timeout: 30), "a wrong one refused")
+        holds(refused.frame.minY >= field.frame.maxY, "under the fields")
+        holds(red(in: refused), "what was refused, in the error colour")
+        settle()
+        shot("step7b-form-error-light")
+    }
+
+    /// The placeholder rows shown now (what `held` holds back), said as `words`: then the
+    /// rows held back come (the rule taken away), and where `row` finds the first of them,
+    /// it is as high as a placeholder and begins where the placeholders began.
+    private func placeholdersGiveWay(_ name: String, _ proxy: String, _ held: Int, words: String, row: XCUIElement?,
+                                     count: Int = 3) async throws {
+        try await eventually("the request held", seconds: 30) { try await self.holding(proxy, held) }
+        let waiting = element("loading-rows")
+        _ = waiting.waitForExistence(timeout: 5)
+        settle()
+        shot("step7b-\(name)-loading-light")
+        holds(waiting.exists, "placeholder rows: \(words)")
+        holds(waiting.exists && waiting.label == words, "placeholder rows said as \(words), not \(waiting.exists ? waiting.label : "-")")
+        let frame = waiting.exists ? waiting.frame : .zero
+        note("\(name): placeholder rows \(frame.height) high from \(frame.minY)")
+        try await noMore(proxy, held)
+        holds(waiting.waitForNonExistence(timeout: 30), "the placeholder rows gone")
+        guard let row else { return }
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the rows for \(words)")
+        settle()
+        note("\(name): the first row \(row.frame.height) high from \(row.frame.minY)")
+        holds(abs(frame.height / CGFloat(count) - row.frame.height) <= 2, "a row in the place of a placeholder, as high")
+        holds(abs(frame.minY - row.frame.minY) <= 2, "where the first row begins")
+    }
+
+    /// Whether `element`'s words are drawn in the theme's error colour (#BA1A1A in light),
+    /// not in iOS's red (#FF3B30): the reddest ink along its middle.
+    private func red(in element: XCUIElement) -> Bool {
+        let screen = XCUIScreen.main.screenshot().image
+        var reddest: (red: Int, green: Int, blue: Int)?
+        let frame = element.frame
+        for y in stride(from: frame.minY + 2, through: frame.maxY - 2, by: 1) {
+            for x in stride(from: frame.minX, through: min(frame.maxX, frame.minX + 240), by: 1) {
+                let seen = colour(at: CGPoint(x: x, y: y), in: screen)
+                if seen.red - seen.green > (reddest.map { $0.red - $0.green } ?? 60) { reddest = seen }
+            }
+        }
+        guard let reddest else { return false }
+        note("\(element.label.prefix(30)): reddest ink \(reddest.red),\(reddest.green),\(reddest.blue)")
+        // (The error role's red is darker than iOS's: its red well under 0xFF.)
+        return reddest.red < 0xE0
+    }
+
+    /// Where the first reddish ink in `element` is, from the screen's edge (its words' start).
+    private func redBegins(in element: XCUIElement) -> CGFloat? {
+        let screen = XCUIScreen.main.screenshot().image
+        let frame = element.frame
+        var begins: CGFloat?
+        for y in stride(from: frame.minY + 2, through: frame.maxY - 2, by: 1) {
+            for x in stride(from: frame.minX, through: min(frame.maxX, frame.minX + 120), by: 1) where x < (begins ?? .infinity) {
+                let seen = colour(at: CGPoint(x: x, y: y), in: screen)
+                if seen.red - seen.green > 60 {
+                    begins = x
+                    break
+                }
+            }
+        }
+        return begins
+    }
+
+    /// Whether the rule with that ID keeps a request waiting now.
+    private func holding(_ proxy: String, _ id: Int) async throws -> Bool {
+        let (data, _) = try await URLSession.shared.data(from: URL(string: proxy + "/_proxy/rules")!)
+        let rules = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] ?? []
+        return rules.contains { $0["id"] as? Int == id && ($0["holding"] as? Int ?? 0) > 0 }
+    }
+
+    /// How many requests the rule with that ID was applied to.
+    private func hits(_ proxy: String, _ id: Int) async throws -> Int {
+        let (data, _) = try await URLSession.shared.data(from: URL(string: proxy + "/_proxy/rules")!)
+        let rules = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] ?? []
+        return rules.first { $0["id"] as? Int == id }?["hits"] as? Int ?? 0
+    }
+
+    // MARK: - Helpers
+
+    /// The ground a banner's words and actions stand on, beside `element` in it: 6 points in
+    /// from where the banner begins (a card, 16 in from the screen's edge; or a band, at the
+    /// edge itself), before its drawing, at `element`'s middle.
+    private func ground(beside element: XCUIElement, card: Bool = false) -> Colour {
+        let y = element.frame.midY
+        let screen = XCUIScreen.main.screenshot().image
+        let card = colour(at: CGPoint(x: (card ? cardInset : 0) + 6, y: y), in: screen)
+        let found = Colour(red: card.red, green: card.green, blue: card.blue)
+        note("\(element.identifier.isEmpty ? element.label : element.identifier): ground \(found.red),\(found.green),\(found.blue)")
+        return found
+    }
+
+    /// Tells the lab proxy a rule (scripts/lab-proxy.py says what one can say), about the
+    /// app's requests alone where its token is known; gives its ID.
+    private func rule(_ proxy: String, _ rule: [String: Any]) async throws -> Int {
+        var rule = rule
+        if rule["token"] == nil, let token { rule["token"] = token }
+        var request = URLRequest(url: URL(string: proxy + "/_proxy/rules")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: rule)
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let id = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["id"] as? Int ?? -1
+        made.add(id)
+        return id
+    }
+
+    /// Learns the app's access token from what it asked the proxy since it signed in as
+    /// `name`: a request with that name in its path, or in its body.
+    private func learnToken(_ proxy: String, _ name: String) async throws {
+        for select in [["path": name], ["body": name]] {
+            var request = URLRequest(url: URL(string: proxy + "/_proxy/log")!)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: select)
+            let (data, _) = try await URLSession.shared.data(for: request)
+            let entries = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] ?? []
+            if let found = entries.compactMap({ $0["token"] as? String }).first(where: { !$0.isEmpty }) {
+                token = found
+                return
+            }
+        }
+        note("the app's token not found: the proxy's rules are about every request")
+    }
+
+    /// Takes one rule away, and lets go of what it holds.
+    private func noMore(_ proxy: String, _ id: Int) async throws {
+        var request = URLRequest(url: URL(string: proxy + "/_proxy/rules/\(id)")!)
+        request.httpMethod = "DELETE"
+        _ = try await URLSession.shared.data(for: request)
+    }
+
+    /// Takes the proxy's rules `ids` away again, and lets go of what they hold. (Without the
+    /// main actor: also in a teardown block.)
+    private nonisolated static func noMoreRules(_ proxy: String, _ ids: [Int]) {
+        for id in ids {
+            var request = URLRequest(url: URL(string: proxy + "/_proxy/rules/\(id)")!)
+            request.httpMethod = "DELETE"
+            let done = DispatchSemaphore(value: 0)
+            URLSession.shared.dataTask(with: request) { _, _, _ in done.signal() }.resume()
+            _ = done.wait(timeout: .now() + 10)
+        }
+    }
+}
+
+/// The IDs of a test's rules at the lab proxy, for its teardown.
+private final class MadeRules: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: [Int] = []
+
+    func add(_ id: Int) { lock.withLock { ids.append(id) } }
+
+    /// All of them, forgotten here.
+    func take() -> [Int] {
+        lock.withLock {
+            defer { ids = [] }
+            return ids
+        }
+    }
+}
+
+/// A card over the list stands this far in from the screen's edge.
+private let cardInset: CGFloat = 16
+
+private extension Someone {
+    /// Says something in the thread under the message `root`, as a client that knows threads does.
+    func say(_ text: String, inThreadOf root: String, in roomId: String) async throws {
+        let room = roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        _ = try await lab.call("PUT", "/_matrix/client/v3/rooms/\(room)/send/m.room.message/\(UUID().uuidString)", [
+            "msgtype": "m.text", "body": text,
+            "m.relates_to": ["rel_type": "m.thread", "event_id": root, "is_falling_back": true, "m.in_reply_to": ["event_id": root]],
+        ], token: token)
+    }
+
+    /// Asks to join a room, with why.
+    func knock(on roomId: String, saying reason: String) async throws {
+        let room = roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        _ = try await lab.call("POST", "/_matrix/client/v3/knock/\(room)", ["reason": reason], token: token)
+    }
+}

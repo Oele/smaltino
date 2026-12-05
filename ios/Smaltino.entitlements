@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What the app may do that asks for Apple's leave: be woken through Apple's push service
+     (Push.swift). "development" is what a build from Xcode and the simulator have; signing
+     a build for TestFlight or the App Store makes it "production" (scripts/publish-ios.sh).
+     And a folder, a keychain and settings that it shares with its own extension for
+     notifications (SmaltinoNotifications), which reads a message there with the keys on this
+     device: the app group. The core's stores, the kept sign-in and the language chosen are
+     there. And that its notifications tell of people writing to the user, which iOS shows
+     with their pictures ("Communication Notifications": SmaltinoNotifications/
+     NotificationFaces.swift); an App ID needs that capability in Apple's developer portal
+     before a build that Apple signs can carry it. And two more that the App ID needs as
+     capabilities likewise: that it is an app people write each other in, in the car
+     ("CarPlay Communication App", which Apple grants on request: CarPlay.swift), and that
+     Siri does what it is asked about messages, there and on the device ("SiriKit":
+     Siri.swift, which knows it has this leave by SmaltinoSiri in Smaltino-Info.plist). -->
+<plist version="1.0">
+<dict>
+	<key>aps-environment</key>
+	<string>development</string>
+	<key>com.apple.developer.carplay-communication</key>
+	<true/>
+	<key>com.apple.developer.siri</key>
+	<true/>
+	<key>com.apple.developer.usernotifications.communication</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.net.oele.smaltino</string>
+	</array>
+</dict>
+</plist>

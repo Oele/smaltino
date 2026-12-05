@@ -1,0 +1,733 @@
+package net.oele.smaltino
+
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assume.assumeTrue
+import org.junit.Assert.assertTrue
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.hasContentDescription
+import android.Manifest
+import android.os.Build
+import android.app.NotificationManager
+import android.app.Notification
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.io.ByteArrayOutputStream
+import java.util.regex.Pattern
+import livekit.org.webrtc.VideoSink
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.net.URLEncoder
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Calls: seeing that one is going on and who is in it, and being in one. */
+@RunWith(AndroidJUnit4::class)
+class CallsTest : AppTest() {
+    @Test
+    fun aCallGoingOnShowsOnTheRoomAndInIt() {
+        val ann = register("ann$run", "ann-secret-1")
+        val cas = register("cas$run", "cas-secret-1")
+        // Cas, over the API alone: a room with ann in it, and later a call in that room.
+        val signedIn = JSONObject(
+            post(
+                "/_matrix/client/v3/login",
+                JSONObject()
+                    .put("type", "m.login.password")
+                    .put("identifier", JSONObject().put("type", "m.id.user").put("user", "cas$run"))
+                    .put("password", "cas-secret-1"),
+            ),
+        )
+        val token = signedIn.getString("access_token")
+        val device = signedIn.getString("device_id")
+        val room = JSONObject(
+            send("POST", "/_matrix/client/v3/createRoom", JSONObject().put("name", "Firing").put("invite", JSONArray().put(ann)), token),
+        ).getString("room_id")
+
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the invitation", hasText("Firing"))
+        app.onNodeWithText("Firing").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        // Cas joins the room's call the way a call app does: an event of his own in the
+        // room's state that says so, for his device.
+        val his = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/state/org.matrix.msc3401.call.member/" +
+            URLEncoder.encode("_${cas}_$device", "UTF-8")
+        send(
+            "PUT",
+            his,
+            JSONObject()
+                .put("application", "m.call").put("call_id", "").put("scope", "m.room").put("device_id", device)
+                .put("expires", 3_600_000)
+                .put("focus_active", JSONObject().put("type", "livekit").put("focus_selection", "oldest_membership"))
+                .put(
+                    "foci_preferred",
+                    JSONArray().put(JSONObject().put("type", "livekit").put("livekit_service_url", "https://sfu.example").put("livekit_alias", room)),
+                ),
+            token,
+        )
+        waitFor("who is in the call, in the room", hasText("cas$run is in a call here."))
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        // (The row speaks as one thing; its mark is found among its parts.)
+        waitUntil("the mark on the room in the list") {
+            app.onAllNodes(hasTestTag("in-call"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // He leaves it, and nothing says there is a call any more.
+        send("PUT", his, JSONObject(), token)
+        waitUntil("the mark gone") { app.onAllNodes(hasTestTag("in-call"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /**
+     * The word that someone started a call says how the call stands, as it goes on: while it
+     * is on, who started it, with the way into it beside it; once it is over, that it ended
+     * and how long it lasted; a ring nobody answered, missed. Before, it said for ever that
+     * someone started a call, and nothing that it had stopped.
+     * Cas's calls are made the way a call app keeps them, by an event in the room's state for
+     * his device, with no SFU: so on any homeserver. Ann's own, joined from the word, is a
+     * real one, which a homeserver without an SFU ends at once. (In a room where anyone may be
+     * in its call: where only who runs it may, her join is refused.)
+     */
+    @Test
+    fun theWordOfACallSaysHowTheCallStands() {
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ann = register("ann$run", "ann-secret-1")
+        val cas = register("cas$run", "cas-secret-1")
+        val signedIn = JSONObject(
+            post(
+                "/_matrix/client/v3/login",
+                JSONObject()
+                    .put("type", "m.login.password")
+                    .put("identifier", JSONObject().put("type", "m.id.user").put("user", "cas$run"))
+                    .put("password", "cas-secret-1"),
+            ),
+        )
+        val token = signedIn.getString("access_token")
+        val device = signedIn.getString("device_id")
+        val room = JSONObject(
+            send(
+                "POST",
+                "/_matrix/client/v3/createRoom",
+                JSONObject()
+                    .put("name", "Bell").put("preset", "private_chat").put("invite", JSONArray().put(ann))
+                    .put("power_level_content_override", JSONObject().put("events", JSONObject().put("org.matrix.msc3401.call.member", 0))),
+                token,
+            ),
+        ).getString("room_id")
+        val inRoom = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}"
+        val his = "$inRoom/state/org.matrix.msc3401.call.member/" + URLEncoder.encode("_${cas}_$device", "UTF-8")
+        fun inCall(joined: Boolean) = send(
+            "PUT",
+            his,
+            if (!joined) {
+                JSONObject()
+            } else {
+                JSONObject()
+                    .put("application", "m.call").put("call_id", "").put("scope", "m.room").put("device_id", device)
+                    .put("expires", 3_600_000)
+                    .put("focus_active", JSONObject().put("type", "livekit").put("focus_selection", "oldest_membership"))
+                    .put(
+                        "foci_preferred",
+                        JSONArray().put(JSONObject().put("type", "livekit").put("livekit_service_url", "https://sfu.example").put("livekit_alias", room)),
+                    )
+            },
+            token,
+        )
+        // The word that a call started (MSC4075), as a call app sends it once it is in the call.
+        var words = 0
+        fun tell(kind: String) = send(
+            "PUT",
+            "$inRoom/send/org.matrix.msc4075.rtc.notification/word${run}x${++words}",
+            JSONObject()
+                .put("m.mentions", JSONObject().put("room", true)).put("notification_type", kind)
+                .put("m.call.intent", "audio").put("sender_ts", System.currentTimeMillis()).put("lifetime", 30_000),
+            token,
+        )
+        fun joins() = app.onAllNodes(hasTestTag("call-item-join")).fetchSemanticsNodes().size
+
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the invitation", hasText("Bell"))
+        app.onNodeWithText("Bell").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        // Cas's call, told of: on, with the way into it beside its word. Over once he has
+        // left, and how long it lasted said; the way into it gone.
+        inCall(true)
+        tell("notification")
+        waitFor("the call, on", hasText("cas$run started a call"))
+        waitFor("the way into it", hasTestTag("call-item-join"))
+        shot("call-word-on")
+        inCall(false)
+        waitFor("the call, over, with how long it lasted", hasText("Call ended · ", substring = true))
+        waitUntil("the way into it gone") { joins() == 0 }
+
+        // He rings, and gives up before ann answers: a missed call.
+        inCall(true)
+        tell("ring")
+        waitUntil("the way into the ring") { joins() == 1 }
+        inCall(false)
+        waitFor("the ring, missed", hasText("Missed call"))
+        waitUntil("the way into it gone") { joins() == 0 }
+        shot("call-word-over")
+
+        // Once more, and ann goes in by the word: she is in the call (or told why not, where
+        // the homeserver has no SFU), and the way in is no longer offered.
+        inCall(true)
+        tell("notification")
+        waitUntil("the way into the call") { joins() == 1 }
+        app.onNodeWithTag("call-item-join").performClick()
+        waitUntil("ann in the call, or told why not") { Calls.state.value?.roomId == room }
+        instrumentation.runOnMainSync { Calls.leave() }
+        waitUntil("ann out of the call") { Calls.state.value?.let { it.over } ?: true }
+        instrumentation.runOnMainSync {
+            Calls.dismiss()
+            Calls.showScreen(false)
+        }
+        inCall(false)
+    }
+
+    /**
+     * A call begun in the app and joined by someone else: each is told of the other, and
+     * each hears the other, which they only do if the keys for the sound reached them and
+     * what is sent is encrypted with the key the other has. The other is this same app's
+     * call, a second one, in the hands of the test.
+     */
+    @Test
+    fun aCallIsBegunJoinedByAnotherAndLeft() {
+        // Only where there is an SFU to talk through: scripts/test-android.sh says so.
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val context = instrumentation.targetContext
+        // Allowed beforehand, as by a user who was asked: the question is Android's own.
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ann = register("ann$run", "ann-secret-1")
+        register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        val room = runBlocking { bob.createRoom("Wheel", listOf(ann), true, null) }
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the invitation", hasText("Wheel"))
+        app.onNodeWithText("Wheel").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        // Ann begins: in the call, alone, with the SFU reached. The call has the whole screen,
+        // which says who is called.
+        app.onNodeWithTag("call-start").performClick()
+        waitFor("the call, with nobody else in it", hasTestTag("call-told") and hasText("You are in the call. Nobody else is yet."))
+        waitUntil("the SFU reached") { Calls.state.value?.connected == true }
+        assertTrue("not offered twice", app.onAllNodes(hasTestTag("call-start")).fetchSemanticsNodes().isEmpty())
+        waitFor("the call's own screen, calling", hasTestTag("call-calling") and hasText("Calling Wheel…"))
+        shot("call-calling")
+
+        // Bob joins, and each is told of the other.
+        val atBob = AtomicReference<CallState?>(null)
+        val bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
+        instrumentation.runOnMainSync { bobs.start() }
+        waitFor("the call, with bob in it", hasTestTag("call-told") and hasText("In the call with bob$run."))
+        waitUntil("no longer calling") { app.onAllNodes(hasTestTag("call-calling")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 && atBob.get()?.connected == true }
+        // Each hears the other: sound that came through and could be decrypted. For bob,
+        // who came later, that is sound encrypted with the key ann made when he came.
+        waitUntil("bob heard, at ann") { Calls.state.value?.heard?.isNotEmpty() == true }
+        waitUntil("ann heard, at bob") { atBob.get()?.heard?.isNotEmpty() == true }
+        shot("call")
+
+        // The camera: hers is shown to herself and reaches bob, and is taken away again.
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
+        app.onNodeWithTag("call-camera").performClick()
+        waitFor("her own camera, on screen", hasTestTag("call-picture") and hasContentDescription("Camera of You"))
+        waitUntil("her camera, at bob") { atBob.get()?.pictures?.size == 1 }
+        // Once frames have come the picture has their shape, small in the corner of the
+        // call's screen: not stretched over all of it.
+        waitUntil("her picture in the shape of what is filmed, small in the corner") {
+            val screen = app.onNodeWithTag("call-screen").fetchSemanticsNode().boundsInRoot
+            val picture = app.onNodeWithTag("call-picture").fetchSemanticsNode().boundsInRoot
+            val cornered = picture.center.x > screen.center.x && picture.center.y > screen.center.y && picture.width < screen.width / 2
+            // What a camera films is 16 to 9 or 4 to 3, upright or lying; the room it is given is neither.
+            val shape = picture.width / picture.height
+            val shaped = listOf(16f / 9, 9f / 16, 4f / 3, 3f / 4).any { kotlin.math.abs(shape / it - 1) < 0.006f }
+            cornered && shaped
+        }
+        shot("call-camera")
+        // The other camera, where the phone has two: the one on its back, and the front one
+        // again; bob goes on seeing her camera.
+        if (Calls.state.value?.cameraChoice == true) {
+            app.onNodeWithTag("call-turn-camera").performClick()
+            waitUntil("the back camera") { Calls.state.value?.backCamera == true }
+            Thread.sleep(1000)
+            waitUntil("her camera still at bob") { atBob.get()?.pictures?.size == 1 }
+            app.onNodeWithTag("call-turn-camera").performClick()
+            waitUntil("the front camera again") { Calls.state.value?.backCamera == false }
+        } else {
+            assertTrue("no other camera to turn to", app.onAllNodes(hasTestTag("call-turn-camera")).fetchSemanticsNodes().isEmpty())
+        }
+        app.onNodeWithTag("call-camera").performClick()
+        waitUntil("her camera off") { app.onAllNodes(hasTestTag("call-picture")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("her camera gone, at bob") { atBob.get()?.pictures?.isEmpty() == true }
+
+        // The microphone can be kept silent and let be heard again.
+        app.onNodeWithTag("call-microphone").performClick()
+        waitFor("the microphone, silent", hasContentDescription("Unmute the microphone"))
+        app.onNodeWithTag("call-microphone").performClick()
+        waitFor("the microphone, heard again", hasContentDescription("Mute the microphone"))
+
+        // The loudspeaker, on and off: Android's choice of where the sound goes follows. Where
+        // there is nothing but the loudspeaker (the emulator has no earpiece), no such button.
+        if (Calls.state.value?.speakerChoice == true) {
+            val loud = Calls.state.value?.speaker == true
+            app.onNodeWithTag("call-speaker").performClick()
+            waitUntil("the loudspeaker switched") { Calls.state.value?.speaker == !loud }
+            app.onNodeWithTag("call-speaker").performClick()
+            waitUntil("the loudspeaker as it was") { Calls.state.value?.speaker == loud }
+        } else {
+            assertTrue("no loudspeaker button without a choice", app.onAllNodes(hasTestTag("call-speaker")).fetchSemanticsNodes().isEmpty())
+        }
+
+        // Back to the conversation: the call goes on in its bar there, which leads back.
+        app.onNodeWithTag("call-back").performClick()
+        waitUntil("the call's screen gone") { app.onAllNodes(hasTestTag("call-screen")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the conversation, with the call's bar", hasTestTag("composer"))
+        app.onNodeWithTag("call-show").performClick()
+        waitFor("the call's screen again", hasTestTag("call-screen"))
+
+        // Leaving the app takes the call along, in Android's small window over other apps;
+        // opened again, the app is as it was.
+        // (The test's view of what is composed goes with the paused activity: Android's word,
+        // and a picture of the screen, say what is shown there.)
+        instrumentation.runOnMainSync { app.activity.intoSmallWindow() }
+        waitUntil("the call in the small window") { app.activity.pip.value && app.activity.isInPictureInPictureMode }
+        Thread.sleep(1000)
+        shot("call-pip")
+        // (Not a launch to wait for: the activity is there, and comes out of the small window.)
+        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        waitUntil("out of the small window") { !app.activity.pip.value }
+        waitFor("the call's screen, out of the small window", hasTestTag("call-screen"))
+
+        // Ann leaves: her bar is gone, bob is alone in the call, and she is told he is in one.
+        app.onNodeWithTag("call-leave").performClick()
+        waitUntil("the call's bar gone") { app.onAllNodes(hasTestTag("in-call-bar")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("bob alone in the call") { atBob.get()?.members?.size == 1 }
+        waitFor("who is in the call, and the way into it", hasTestTag("call-join"))
+        shotInEach("banner-call")
+        // Bob leaves: the call is over for everyone.
+        instrumentation.runOnMainSync { bobs.leave() }
+        waitUntil("bob out of the call") { atBob.get()?.over == true }
+        waitUntil("no call any more") { app.onAllNodes(hasTestTag("call-bar")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /**
+     * Showing one's screen in a call. Android asks first, in a dialog of its own, which the
+     * test answers as a user would: yes, the whole screen. The screen reaches the other side
+     * as a screen, in pictures that could be decrypted, and stops from the call's notification
+     * (the call going on) and, shown again, from the call itself. The other's screen, shown
+     * the other way round, is a screen in the app, large on the call's screen.
+     */
+    @Test
+    fun aScreenIsShownToTheOthersAndStopped() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val ann = register("ann$run", "ann-secret-1")
+        register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        val room = runBlocking { bob.createRoom("Glaze", listOf(ann), true, null) }
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the invitation", hasText("Glaze"))
+        app.onNodeWithText("Glaze").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithTag("call-start").performClick()
+        waitUntil("the SFU reached") { Calls.state.value?.connected == true }
+        val atBob = AtomicReference<CallState?>(null)
+        val bobs = CallSession(context, bob, room, "Glaze", true) { atBob.set(it) }
+        instrumentation.runOnMainSync { bobs.start() }
+        waitFor("the call, with bob in it", hasTestTag("call-told") and hasText("In the call with bob$run."))
+        waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 && atBob.get()?.connected == true }
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        fun callNotification() = notifications.activeNotifications.firstOrNull { it.id == InCall.NOTIFICATION }?.notification
+        fun offers(what: String) = callNotification()?.actions.orEmpty().any { it.title?.toString() == what }
+
+        // Ann shows her screen: Android asks, and she says yes. Bob gets it as a screen, and
+        // frames of it come out of his decoder: they could be decrypted.
+        app.onNodeWithTag("call-share-screen").performClick()
+        allowScreenCapture()
+        waitFor("her screen shown", hasTestTag("call-share-screen") and hasContentDescription("Stop showing your screen"))
+        waitUntil("her screen, at bob") { atBob.get()?.pictures?.any { it.screen } == true }
+        framesOf("her screen, at bob", atBob.get()!!.pictures.first { it.screen })
+        // Not shown to herself: it would show itself showing itself.
+        assertTrue("her own screen not among her pictures", Calls.state.value?.pictures.orEmpty().isEmpty())
+        shot("call-screen-own")
+
+        // Stopped from the call's notification: gone at bob, while the call goes on, with a
+        // notification that no longer offers to stop it.
+        waitUntil("the way to stop it, in the call's notification") { offers("Stop showing your screen") }
+        callNotification()!!.actions.first { it.title?.toString() == "Stop showing your screen" }.actionIntent.send()
+        waitFor("her screen no longer shown", hasTestTag("call-share-screen") and hasContentDescription("Show your screen"))
+        waitUntil("her screen gone, at bob") { atBob.get()?.pictures?.none { it.screen } == true }
+        waitUntil("the call's notification, with no screen to stop") { offers("Leave the call") && !offers("Stop showing your screen") }
+        assertTrue("still in the call", Calls.state.value?.let { !it.over && it.connected } == true)
+
+        // Bob shows his: on her call's screen it is his screen.
+        val his = askForScreen()
+        instrumentation.runOnMainSync { bobs.share(true, his) }
+        waitUntil("his screen shown") { atBob.get()?.screen == true }
+        waitFor("his screen, at ann", hasTestTag("call-picture") and hasContentDescription("Screen of bob$run"))
+        val shape = framesOf("his screen, at ann", Calls.state.value!!.pictures.first { it.screen })
+        // Large, in the shape of the screen it is (here this device's own, upright).
+        waitUntil("his screen in its shape, large") {
+            val screen = app.onNodeWithTag("call-screen").fetchSemanticsNode().boundsInRoot
+            val picture = app.onNodeWithTag("call-picture").fetchSemanticsNode().boundsInRoot
+            kotlin.math.abs(picture.width / picture.height / shape - 1) < 0.01f && picture.height > screen.height / 2
+        }
+        shot("call-screen-theirs")
+        // Over the conversation too, where the call goes on in its bar.
+        app.onNodeWithTag("call-back").performClick()
+        waitFor("his screen over the conversation", hasTestTag("call-picture") and hasContentDescription("Screen of bob$run"))
+        waitFor("the conversation", hasTestTag("composer"))
+        shot("call-stage-theirs")
+        app.onNodeWithTag("call-show").performClick()
+        waitFor("the call's screen again", hasTestTag("call-screen"))
+        instrumentation.runOnMainSync { bobs.share(false, null) }
+        waitUntil("his screen gone, at ann") { app.onAllNodes(hasTestTag("call-picture")).fetchSemanticsNodes().isEmpty() }
+
+        // Hers once more, asked anew, and stopped from the call itself.
+        app.onNodeWithTag("call-share-screen").performClick()
+        allowScreenCapture()
+        waitUntil("her screen again, at bob") { atBob.get()?.pictures?.any { it.screen } == true }
+        app.onNodeWithTag("call-share-screen").performClick()
+        waitFor("her screen no longer shown, again", hasTestTag("call-share-screen") and hasContentDescription("Show your screen"))
+        waitUntil("her screen gone again, at bob") { atBob.get()?.pictures?.none { it.screen } == true }
+
+        // And once more, and she leaves the call while it is shown: it is gone at bob, and
+        // nothing is left of the call, nor of the screen, in the notifications.
+        app.onNodeWithTag("call-share-screen").performClick()
+        allowScreenCapture()
+        waitUntil("her screen a third time, at bob") { atBob.get()?.pictures?.any { it.screen } == true }
+        app.onNodeWithTag("call-leave").performClick()
+        waitUntil("the call's bar gone") { app.onAllNodes(hasTestTag("in-call-bar")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("her screen gone with her, at bob") { atBob.get()?.pictures?.none { it.screen } == true }
+        waitUntil("the call's notification gone") { callNotification() == null }
+        instrumentation.runOnMainSync { bobs.leave() }
+        waitUntil("bob out of the call") { atBob.get()?.over == true }
+    }
+
+    /**
+     * Waits for frames of a picture to come out of the decoder (which they do only once they
+     * could be decrypted), and gives back their shape, width to height.
+     */
+    private fun framesOf(what: String, picture: CallPicture): Float {
+        val shape = AtomicReference<Float?>(null)
+        val counting = VideoSink { frame ->
+            // (As it is shown: turned, if it was sent lying.)
+            if (frame.rotatedWidth > 0 && frame.rotatedHeight > 0) shape.set(frame.rotatedWidth.toFloat() / frame.rotatedHeight)
+        }
+        picture.track.addRenderer(counting)
+        try {
+            waitUntil("frames of $what") { shape.get() != null }
+        } finally {
+            picture.track.removeRenderer(counting)
+        }
+        return shape.get()!!
+    }
+
+    /**
+     * Answers Android's question whether the app may capture the screen: yes. From Android 14
+     * it first asks what, one app or the whole screen: the whole screen.
+     */
+    private fun allowScreenCapture() {
+        val device = UiDevice.getInstance(instrumentation)
+        val systemUi = "com.android.systemui"
+        device.wait(Until.findObject(By.pkg(systemUi).res(ASKING)), TIMEOUT_MS)
+            ?: throw AssertionError("Android did not ask whether the screen may be captured:\n${hierarchy(device)}")
+        // (Android 15 says "Start recording or casting with smaltino?", with "A single app" chosen.)
+        device.findObject(By.pkg(systemUi).res(CHOICE))?.let { choice ->
+            if (choice.findObject(By.text(WHOLE_SCREEN)) == null) {
+                choice.click()
+                val whole = device.wait(Until.findObject(By.text(WHOLE_SCREEN)), TIMEOUT_MS)
+                    ?: throw AssertionError("no choice of the whole screen:\n${hierarchy(device)}")
+                whole.click()
+                device.wait(Until.gone(By.text(ONE_APP)), TIMEOUT_MS)
+            }
+        }
+        val yes = device.wait(Until.findObject(By.res(systemUi, "button_start")), 2_000)
+            ?: device.findObject(By.res("android", "button1"))
+            ?: throw AssertionError("no way to say yes:\n${hierarchy(device)}")
+        yes.click()
+        device.wait(Until.gone(By.pkg(systemUi).res(ASKING)), TIMEOUT_MS)
+    }
+
+    /** Asks Android, through the app's window, for a screen to hand to the test's own call. */
+    private fun askForScreen(): Intent {
+        val answer = AtomicReference<Intent?>()
+        var launcher: ActivityResultLauncher<Intent>? = null
+        val projection = instrumentation.targetContext.getSystemService(MediaProjectionManager::class.java)
+        instrumentation.runOnMainSync {
+            launcher = app.activity.activityResultRegistry.register("screen-$run", ActivityResultContracts.StartActivityForResult()) {
+                answer.set(it.data)
+            }
+            launcher!!.launch(projection.createScreenCaptureIntent())
+        }
+        allowScreenCapture()
+        waitUntil("Android's yes") { answer.get() != null }
+        instrumentation.runOnMainSync { launcher?.unregister() }
+        return answer.get()!!
+    }
+
+    /** What is on the screen, Android's view of it, for a failure to say. */
+    private fun hierarchy(device: UiDevice): String =
+        ByteArrayOutputStream().also { device.dumpWindowHierarchy(it) }.toString()
+
+    /**
+     * Being rung: someone else starts a call in a conversation of two, and the app says so
+     * over whatever is on screen. Declined, the ring is gone, and the one who called is told
+     * and out of the call; answered, the app is in the call.
+     */
+    @Test
+    fun aRingIsDeclinedAndAnotherAnswered() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ann = register("ann$run", "ann-secret-1")
+        register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        val room = runBlocking { bob.createRoom("Wheel", listOf(ann), true, null) }
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the invitation", hasText("Wheel"))
+        app.onNodeWithText("Wheel").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        // Bob calls: ann is rung, with who it is and where.
+        val atBob = AtomicReference<CallState?>(null)
+        var bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
+        instrumentation.runOnMainSync { bobs.start() }
+        waitFor("the ring", hasTestTag("ring-told") and hasText("bob$run is calling, in Wheel"))
+        shot("ring")
+        // Declined: gone, and she is in no call. He is told, and is out of his: there is
+        // nobody left to wait for.
+        app.onNodeWithTag("ring-decline").performClick()
+        waitUntil("the ring gone") { app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty() }
+        assertTrue("in no call", app.onAllNodes(hasTestTag("in-call-bar")).fetchSemanticsNodes().isEmpty())
+        waitUntil("bob told, and out of the call") {
+            atBob.get()?.let { it.over && it.problem == "ann$run declined the call." } == true
+        }
+        waitUntil("no call any more") { app.onAllNodes(hasTestTag("call-bar")).fetchSemanticsNodes().isEmpty() }
+        // He calls once more.
+        bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
+        instrumentation.runOnMainSync { bobs.start() }
+        waitFor("the second ring", hasTestTag("ring-told") and hasText("bob$run is calling, in Wheel"))
+        // Answered: the ring is gone and she is in the call with him.
+        app.onNodeWithTag("ring-answer").performClick()
+        waitUntil("the ring gone, answered") { app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty() }
+        waitFor("in the call with bob", hasTestTag("call-told") and hasText("In the call with bob$run."))
+        waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 }
+        waitFor("the call's own screen", hasTestTag("call-screen"))
+        // He hangs up: in a room of two that rang, her call is over too, as a phone call is.
+        // Until it ends here, it says that he left: not that it calls him, nor that nobody
+        // has come yet (an iPhone said "Calling …" for two seconds, 4 December 2026).
+        val waiting = mutableListOf<String>()
+        val left = mutableListOf<String>()
+        fun said(matcher: SemanticsMatcher) =
+            app.onAllNodes(matcher).fetchSemanticsNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") }
+        instrumentation.runOnMainSync { bobs.leave() }
+        waitUntil("her call over, after bob hung up") {
+            waiting += said(hasTestTag("call-calling"))
+            waiting += said(hasTestTag("call-told") and hasText("Nobody else is yet", substring = true))
+            left += said(hasTestTag("call-left"))
+            app.onAllNodes(hasTestTag("in-call-bar")).fetchSemanticsNodes().isEmpty()
+        }
+        assertTrue("her call said it was calling after bob hung up: ${waiting.distinct()}", waiting.isEmpty())
+        assertTrue("her call said bob left: ${left.distinct()}", "bob$run left" in left)
+        waitUntil("bob out of the call again") { atBob.get()?.over == true }
+
+        // A third time he gives up before she answers: a missed call, said in a notification.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
+        instrumentation.runOnMainSync { bobs.start() }
+        waitFor("the third ring", hasTestTag("ring-told") and hasText("bob$run is calling, in Wheel"))
+        instrumentation.runOnMainSync { bobs.leave() }
+        waitUntil("the ring gone, given up") { app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("the missed call said") {
+            notifications.activeNotifications.any {
+                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == "Missed call" &&
+                    it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() == "bob$run in Wheel"
+            }
+        }
+    }
+
+    /**
+     * Another app that starts smaltino as its notification's "Answer" does, with the same
+     * extras, answers nothing: the ring goes on, and nobody is in the call but who called.
+     * (The extras alone answered it, with the microphone on, whatever app sent them.)
+     */
+    @Test
+    fun anotherAppCannotAnswerARing() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val gus = register("gus$run", "gus-secret-1")
+        register("hal$run", "hal-secret-1")
+        val hal = peer("hal$run", "hal-secret-1")
+        val room = runBlocking { hal.createRoom("Shed", listOf(gus), true, null) }
+        signIn("gus$run", "gus-secret-1")
+        waitFor("the invitation", hasText("Shed"))
+        app.onNodeWithText("Shed").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        val atHal = AtomicReference<CallState?>(null)
+        val hals = CallSession(context, hal, room, "Shed", true) { atHal.set(it) }
+        instrumentation.runOnMainSync { hals.start() }
+        waitFor("the ring", hasTestTag("ring-told") and hasText("hal$run is calling, in Shed"))
+        context.startActivity(
+            Intent()
+                .setClassName(instrumentation.context.packageName, OtherApp::class.java.name)
+                .putExtra(OtherApp.PACKAGE, context.packageName)
+                .putExtra(OtherApp.ACTIVITY, MainActivity::class.java.name)
+                .putExtra(OtherApp.ANSWER_IN, room)
+                .putExtra(OtherApp.ACCOUNT, gus)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        // (Long enough for an answer to have joined: the ring bar's answer is in in a second or two.)
+        Thread.sleep(8_000)
+        instrumentation.waitForIdleSync()
+        assertTrue("still rung", Ringing.rings.value.any { it.ring.roomId == room })
+        assertTrue("in no call", Calls.state.value == null)
+        assertTrue("hal alone in his call", (atHal.get()?.members?.size ?: 1) <= 1)
+        instrumentation.runOnMainSync { hals.leave() }
+        waitUntil("the ring gone, given up") { Ringing.rings.value.none { it.ring.roomId == room } }
+    }
+
+    /**
+     * What a call does when the homeserver it goes through, with the SFU inside it (as in
+     * production since 2026-11-15), goes away for a while: it restarts, as for an upgrade,
+     * sending everyone a leave with action RECONNECT on its way out; it dies and comes
+     * straight back (LiveKit's library tries to resume and is sent back to join again); it
+     * restarts and is gone for five seconds in between. The lab proxy restarts it
+     * (scripts/lab.sh restart-server). Every call through the lab's SFU is cut by that, so
+     * scripts/test-android.sh runs this one last, by itself, and says so with smaltinoRestarts.
+     */
+    @Test
+    fun aCallComesBackAfterTheServerOrTheSfuRestarts() {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue("asked for with -e smaltinoRestarts 1", arguments.getString("smaltinoRestarts") != null)
+        val proxy = arguments.getString("smaltinoProxy")
+        assumeTrue("with an SFU, and a lab proxy to restart it through", proxy != null && arguments.getString("smaltinoSfu") != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
+        val ann = register("ann$run", "ann-secret-1")
+        register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        val room = runBlocking { bob.createRoom("Kiln", listOf(ann), true, null) }
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the invitation", hasText("Kiln"))
+        app.onNodeWithText("Kiln").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithTag("call-start").performClick()
+        waitUntil("the SFU reached") { Calls.state.value?.connected == true }
+        val atBob = AtomicReference<CallState?>(null)
+        val bobs = CallSession(context, bob, room, "Kiln", true) { atBob.set(it) }
+        instrumentation.runOnMainSync { bobs.start() }
+        fun atAnn() = Calls.state.value
+        val reconnecting = "Reconnecting to the call…"
+        // Each is in the call with the other, with the SFU reached and nothing wrong, and
+        // hears them: what is heard is what came through the SFU since it was reached.
+        fun together(what: String) {
+            waitUntil("$what: both in the call, nothing wrong") {
+                listOf(atAnn(), atBob.get()).all { it?.connected == true && it.problem == null && it.members.size == 2 }
+            }
+            waitUntil("$what: bob heard, at ann") { atAnn()?.heard?.isNotEmpty() == true }
+            waitUntil("$what: ann heard, at bob") { atBob.get()?.heard?.isNotEmpty() == true }
+        }
+        together("at first")
+
+        // The homeserver restarts. Right after, Ann turns her camera on (when LiveKit's
+        // library may not have noticed yet that its connection went), and bob sees it.
+        restartLab(proxy!!, "restart-server")
+        app.onNodeWithTag("call-camera").performClick()
+        waitUntil("her camera, at bob") { atBob.get()?.pictures?.size == 1 }
+        together("after the homeserver restarted")
+
+        // It dies and comes straight back: Ann is told, and both are back by themselves.
+        // Through the new SFU, her camera, turned off and on again, reaches bob.
+        restartLab(proxy, "restart-server", "kill")
+        waitUntil("ann told") { atAnn()?.problem == reconnecting }
+        together("after the SFU came straight back")
+        app.onNodeWithTag("call-camera").performClick()
+        waitUntil("her camera gone, at bob") { atBob.get()?.pictures?.isEmpty() == true }
+        app.onNodeWithTag("call-camera").performClick()
+        waitUntil("her camera again, at bob") { atBob.get()?.pictures?.size == 1 }
+
+        // It stops and is gone for five seconds. Both are told, and both come back, her
+        // camera on as it was.
+        var failed: Throwable? = null
+        val restarting = thread {
+            try {
+                restartLab(proxy, "restart-server", "stop", "5")
+            } catch (e: Throwable) {
+                failed = e
+            }
+        }
+        waitUntil("ann told") { atAnn()?.problem == reconnecting }
+        waitUntil("bob told") { atBob.get()?.problem == reconnecting }
+        restarting.join()
+        failed?.let { throw it }
+        together("after the SFU was back")
+        waitUntil("her camera on again, at bob") { atBob.get()?.pictures?.size == 1 }
+        shot("call-back")
+
+        app.onNodeWithTag("call-leave").performClick()
+        instrumentation.runOnMainSync { bobs.leave() }
+        waitUntil("bob out of the call") { atBob.get()?.over == true }
+    }
+
+    private companion object {
+        const val TIMEOUT_MS = 15_000L
+
+        /** How Android words the two choices of what to capture: "Entire screen", "Share entire screen"; "A single app". */
+        val WHOLE_SCREEN: Pattern = Pattern.compile("(?i).*entire screen.*")
+        val ONE_APP: Pattern = Pattern.compile("(?i).*(one|single) app.*")
+
+        /** What Android's dialog that asks is made of: its choice of what, or its buttons. */
+        val ASKING: Pattern = Pattern.compile(".*:id/(screen_share_mode_spinner|screen_share_mode_options|button_start|button1)")
+        val CHOICE: Pattern = Pattern.compile(".*:id/screen_share_mode_(spinner|options)")
+    }
+
+    /** Has the lab proxy run scripts/lab.sh with these words: nothing on the device can. */
+    private fun restartLab(proxy: String, vararg words: String) {
+        send("POST", "/_proxy/lab", JSONObject().put("restart", JSONArray(words.toList())), null, to = proxy)
+    }
+}

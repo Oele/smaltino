@@ -1,0 +1,278 @@
+import SwiftUI
+
+// Knocking: asking to join a room whose rule is that anyone may ask and someone in it lets
+// them in (the rule is one of the room's settings, RoomSettingsPage.swift; the asking is
+// from "Join a room" or a link, NewChat.swift and MatrixLinks.swift); a room asked to join
+// standing as asked for, to be withdrawn; and, in such a room, those who may invite letting
+// in or refusing who asked. As on Android (ui/Knocking.kt).
+
+final class JoinRequestsHeard: JoinRequestsListener, @unchecked Sendable {
+    private let heard: @Sendable ([JoinRequest]) -> Void
+    init(_ heard: @escaping @Sendable ([JoinRequest]) -> Void) { self.heard = heard }
+    func onUpdate(requests: [JoinRequest]) { heard(requests) }
+}
+
+/// A room that is opened from the list, a notification or a link, as it stands for the
+/// user: while they asked to join it, what happens next and the way to withdraw; once they
+/// are let in from there, the invitation that letting in is, to be accepted; else `room`,
+/// the room itself. A room asked for that is gone again (refused, or withdrawn elsewhere)
+/// leads back to the list (`back`), as on Android.
+struct AskedOrRoom<Room: View>: View {
+    let session: Session
+    let roomId: String
+    let back: () -> Void
+    @ViewBuilder let room: () -> Room
+    /// Whether the user stood as asking to join while this was shown.
+    @State private var asked = false
+
+    /// The room as the list has it (only its own changes heard here, not every change of the
+    /// list, which would have the conversation in it evaluated again: `RoomWatch`).
+    private var summary: RoomSummary? { session.watch(roomId).room }
+
+    var body: some View {
+        Group {
+            if let summary, summary.membership == .knocked {
+                AskedToJoin(session: session, room: summary, withdrawn: back)
+            } else if asked, let summary, summary.membership == .invited {
+                LetInHere(session: session, room: summary, declined: back)
+            } else {
+                room()
+            }
+        }
+        .onChange(of: summary?.membership, initial: true) { _, now in
+            if now == .knocked { asked = true }
+        }
+        // Asked for, and then no longer in the list at all: refused, or withdrawn elsewhere.
+        .task(id: asked && summary == nil) {
+            guard asked && summary == nil else { return }
+            // (Not at once: the list can be without it for a moment as it changes.)
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled && summary == nil { back() }
+        }
+    }
+}
+
+/// In place of a room the user asked to join: what happens next, and the way to withdraw.
+struct AskedToJoin: View {
+    let session: Session
+    let room: RoomSummary
+    let withdrawn: () -> Void
+    @State private var busy = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(spacing: Space.m) {
+            Avatar(session: session, id: room.id, name: room.name, mxc: room.avatarUrl, size: 72)
+                .accessibilityHidden(true)
+            Text(t("You asked to join {room}.", ["room": room.name.isEmpty ? t("this room") : room.name]))
+                .font(.titleMedium)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("asked-to-join")
+            Text(t("Someone in it will let you in, or not. You will see it here."))
+                .font(.bodyMedium)
+                .foregroundStyle(Theme.onSurfaceVariant)
+                .multilineTextAlignment(.center)
+            if let problem {
+                ErrorText(problem, id: "knock-problem", centred: true)
+            }
+            // (Not danger: one can ask again. A plain button, as on Android and the web.)
+            Button(busy ? t("Withdrawing…") : t("Withdraw request"), action: withdraw)
+                .buttonStyle(.borderless)
+                .disabled(busy)
+                .padding(.top, Space.s)
+                .accessibilityIdentifier("withdraw-request")
+        }
+        .padding(Space.xl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle(room.name)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func withdraw() {
+        busy = true
+        problem = nil
+        Task {
+            do {
+                try await session.client.leaveRoom(roomId: room.id)
+                withdrawn()
+            } catch {
+                problem = said(error)
+                busy = false
+            }
+        }
+    }
+}
+
+/// In place of a room the user asked to join and was let into: the invitation that is, with
+/// its answers; accepted, the room opens here.
+private struct LetInHere: View {
+    let session: Session
+    let room: RoomSummary
+    let declined: () -> Void
+
+    var body: some View {
+        VStack {
+            Spacer(minLength: 0)
+            // (The row has its own room at its sides.)
+            InvitationRow(session: session, room: room) {}
+                .padding(.vertical, Space.s)
+                .background(RoundedRectangle(cornerRadius: Radius.l).fill(Palette.others))
+                .padding(Space.l)
+            Spacer(minLength: 0)
+        }
+        .navigationTitle(room.name)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Those asking to join a room, kept as they change, and whether the user may let them in:
+/// the server tells only those who may invite.
+@Observable @MainActor
+final class JoinRequests {
+    private(set) var requests: [JoinRequest] = []
+    private(set) var mayInvite = false
+    @ObservationIgnored private var heard: [Subscription] = []
+
+    func open(_ session: Session, roomId: String) {
+        guard heard.isEmpty else { return }
+        if let asking = try? session.client.subscribeJoinRequests(roomId: roomId, listener: JoinRequestsHeard { [weak self] now in
+            onMain { self?.requests = now }
+        }) { heard.append(asking) }
+        if let details = try? session.client.subscribeRoomDetails(roomId: roomId, listener: RoomDetailsHeard { [weak self] details in
+            onMain { self?.mayInvite = details.canInvite }
+        }) { heard.append(details) }
+    }
+}
+
+/// Over a conversation, for those who may invite: how many ask to join, leading to the list
+/// of them, each with why they ask, to let in or refuse (with why, if wanted).
+struct JoinRequestsBar: View {
+    let session: Session
+    let roomId: String
+    @State private var asking = JoinRequests()
+    @State private var open = false
+
+    var body: some View {
+        let count = asking.requests.count
+        // (Of no height while nobody asks: what is not there hears nothing. The banner comes
+        // and goes in it as a bar does, `BarOf`.)
+        BarOf(.top, asking.mayInvite && count > 0 ? count : nil) { count in
+            Banner(tone: .info, text: count == 1 ? t("1 person asks to join") : t("{n} people ask to join", ["n": count]),
+                   symbol: "person.badge.plus", id: "join-requests",
+                   actions: [BannerAction(title: t("View"), id: "join-requests-view", main: true) { open = true }])
+        }
+        .task { asking.open(session, roomId: roomId) }
+        .onChange(of: count) { if count == 0 { open = false } }
+        .sheet(isPresented: $open) { JoinRequestsList(session: session, roomId: roomId, asking: asking) }
+    }
+}
+
+/// Those who ask to join, each with who they are and why they ask: let in, or refused with
+/// why if the user says.
+private struct JoinRequestsList: View {
+    let session: Session
+    let roomId: String
+    let asking: JoinRequests
+    @Environment(\.dismiss) private var dismiss
+    /// Whose answer is on its way.
+    @State private var busy: String?
+    /// Who is being refused, while why is asked; and why.
+    @State private var refusing: String?
+    @State private var why = ""
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let problem {
+                    ErrorText(problem, id: "join-requests-problem").raised()
+                }
+                ForEach(asking.requests, id: \.userId) { request in row(request) }
+                    .raised()
+            }
+            .surfaces()
+            // (One let in or refused goes, and one who asks comes, as rows do: `listMotion`.)
+            .listMotion(asking.requests.map(\.userId))
+            .navigationTitle(t("Asking to join"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("join-requests-close")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func row(_ request: JoinRequest) -> some View {
+        let name = request.displayName ?? localpart(request.userId)
+        // Who asks, as someone is everywhere (a row of two lines); why and the answers under
+        // it, in line with its words. In iOS's own card (the design inventory's 6.4): each
+        // asks for answers, as a form does.
+        return VStack(alignment: .leading, spacing: 0) {
+            ListRow(name, supporting: request.userId,
+                    leading: .picture(session, id: request.userId, name: name, mxc: request.avatarUrl), highlight: .card)
+                .accessibilityIdentifier("asking \(name)")
+            VStack(alignment: .leading, spacing: Space.s) {
+                answers(request, name)
+            }
+            .padding(.leading, RowDensity.twoLine.words)
+            .padding(.bottom, Space.m)
+        }
+        .cardRowInsets()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("join-request")
+    }
+
+    /// Why they ask, and the ways to let them in or refuse them.
+    @ViewBuilder private func answers(_ request: JoinRequest, _ name: String) -> some View {
+        if let reason = request.reason {
+            Text("“\(reason)”").italic().accessibilityIdentifier("join-request-reason")
+        }
+        if refusing == request.userId {
+            Field(t("Why (optional)"), text: $why, id: "refuse-why")
+            HStack(spacing: Space.l) {
+                Spacer(minLength: 0)
+                Button(t("Cancel")) { refusing = nil }
+                    .buttonStyle(.borderless)
+                Button(t("Refuse"), role: .destructive) {
+                    answer(request.userId, letIn: false, why: why.trimmed.isEmpty ? nil : why.trimmed)
+                }
+                .buttonStyle(.borderless)
+                .disabled(busy != nil)
+                .accessibilityIdentifier("refuse-confirm")
+            }
+        } else {
+            HStack(spacing: Space.m) {
+                Spacer(minLength: 0)
+                // (Red words, never a red ground: Buttons.swift.)
+                Button(t("Refuse"), role: .destructive) {
+                    why = ""
+                    refusing = request.userId
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(t("Refuse {name}", ["name": name]))
+                .accessibilityIdentifier("refuse")
+                Button(t("Let in")) { answer(request.userId, letIn: true) }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityLabel(t("Let {name} in", ["name": name]))
+                    .accessibilityIdentifier("let-in")
+            }
+            .disabled(busy != nil)
+        }
+    }
+
+    private func answer(_ userId: String, letIn: Bool, why: String? = nil) {
+        busy = userId
+        problem = nil
+        Task {
+            do {
+                try await session.client.answerJoinRequest(roomId: roomId, userId: userId, letIn: letIn, reason: why)
+                refusing = nil
+            } catch {
+                problem = said(error)
+            }
+            busy = nil
+        }
+    }
+}

@@ -1,0 +1,27 @@
+target/
+node_modules/
+dist/
+.lab/
+# (And as a link: a second working tree has the first one's lab folder by a link of that
+# name, which "a folder" above does not cover, and which is not to be copied to the Mac.)
+.lab
+web/src/wasm/
+web/public/core/
+test-results/
+playwright-report/
+.claude/
+.codex/
+# Local credentials, signing files and Android SDK paths.
+.env
+.env.local
+*.p8
+*.p12
+*.jks
+*.keystore
+*.mobileprovision
+local.properties
+web/.loops/
+ios/generated/
+ios/build/
+xcuserdata/
+__pycache__/

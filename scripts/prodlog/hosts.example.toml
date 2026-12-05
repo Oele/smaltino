@@ -1,0 +1,15 @@
+# The hosts scripts/prodlog/report.py reads. Copy to .lab/prodlog/hosts.toml (not committed)
+# and fill in. Each host has the collector installed (install-collector.sh) with the public
+# key of ~/.config/smaltino-prodlog/id_ed25519 in root's authorized_keys.
+
+# hours = 24                                         # the window, 1 to 72
+# key = "~/.config/smaltino-prodlog/id_ed25519"      # the restricted key
+
+[[host]]
+name = "first"            # a short label: the digest and .lab/prodlog/state/NAME/ use it
+ssh = "root@HOST"         # where ssh connects; the key only works for root there
+# port = 22
+
+[[host]]
+name = "second"
+ssh = "root@HOST"

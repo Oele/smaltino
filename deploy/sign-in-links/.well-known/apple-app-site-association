@@ -1,0 +1,13 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["Y5U8QWXW6P.net.oele.smaltino"],
+        "components": [{ "/": "/oauth" }]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": ["Y5U8QWXW6P.net.oele.smaltino"]
+  }
+}

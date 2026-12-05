@@ -1,0 +1,64 @@
+import SwiftUI
+
+/// The iOS client: SwiftUI over the same core as the web and Android clients
+/// (`crates/smaltino-ffi`, through the Swift bindings UniFFI makes of it).
+@main
+struct SmaltinoApp: App {
+    /// What iOS tells the app as a whole (Push.swift).
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var account = Account()
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                // As chosen in the settings: light, dark or black, and how large the text is.
+                .modifier(Chosen())
+                // The app's lock, and parental control (Lock.swift, Parental.swift).
+                .modifier(Guarded())
+                // (For the tests: what the notifications shown say. NotificationsTold.swift.)
+                .modifier(NotificationsToldForTests())
+                // (For the tests: what is kept where. ToldForTests.swift.)
+                .modifier(StorageToldForTests())
+                // (For the tests: the car's list and Siri, at hand. CarLab.swift.)
+                .modifier(CarLabForTests())
+                // (For the tests: the banners in each tone and place, at hand. StatesLab.swift.)
+                .modifier(StatesLabForTests())
+                // (For the tests: the fields and searches of each kind, at hand. FieldsLab.swift.)
+                .modifier(FieldsLabForTests())
+                .environment(account)
+                .tint(Theme.primary)
+        }
+    }
+}
+
+/// What is on screen: the sign-in form, or the account's rooms.
+struct RootView: View {
+    @Environment(Account.self) private var account
+
+    var body: some View {
+        switch account.stage {
+        case .starting:
+            LoadingView(words: t("Starting…"))
+        case .signedOut(let notice):
+            SignInView(notice: notice)
+        case .signedIn(let session):
+            // Locked by the server's admin: nothing else works, and nothing else is shown.
+            if case let .locked(reason) = session.account {
+                AccountLockedView(session: session, reason: reason)
+            } else {
+                RoomsView(session: session)
+                    // A new session is a new screen: nothing of the one before carries over.
+                    .id(ObjectIdentifier(session))
+                    // Suspended: what others would see is not offered (Restricted.swift).
+                    .environment(\.suspended, session.account == .suspended)
+            }
+        }
+    }
+}
+
+/// Runs `work` on the main thread, in the order the calls came. The core calls its
+/// listeners on threads of its own, one change after another; the screens live on the
+/// main thread.
+func onMain(_ work: @escaping @MainActor () -> Void) {
+    DispatchQueue.main.async { MainActor.assumeIsolated(work) }
+}

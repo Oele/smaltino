@@ -1,0 +1,335 @@
+import Foundation
+import ImageIO
+import Observation
+import UIKit
+
+/// One signed-in device while it is on screen: its rooms and how the connection is doing.
+@Observable @MainActor
+final class Session {
+    let client: Client
+    let userId: String
+
+    /// The rooms, most recently active first.
+    private(set) var rooms: [RoomSummary] = []
+    /// Whether the core has more rooms than these (`showMore`).
+    private(set) var hasMore = false
+    /// Whether the core has handed over its list of rooms yet: until then the list waits
+    /// in placeholder rows (RoomList.swift), and is not said to be empty.
+    private(set) var listed = false
+    private(set) var sync: SyncState = .idle
+    /// Whether the server's admin locked or suspended the account (Restricted.swift).
+    private(set) var account: AccountState = .usable
+    /// Whether the app is catching up with the server, once that has taken a moment
+    /// (CatchingUp.swift).
+    private(set) var catchingUp = false
+    /// Whether this device is vouched for and the account has a recovery key; nil until the
+    /// core has said.
+    private(set) var security: Security?
+    /// The comparison of emoji that may be under way.
+    private(set) var verification: Verification = .idle
+    /// The person the verification under way is with; nil when it is with a device of this
+    /// account. Only its first stages name the other side, so it is kept here until it ends.
+    private(set) var party: Party?
+
+    /// What is chosen about the room list: the space above it (RoomList.swift).
+    let listState = ListState()
+
+    /// Told when the server signs this device out.
+    @ObservationIgnored var whenSignedOut: (() -> Void)?
+    @ObservationIgnored private var roomList: RoomListSubscription?
+    /// The rooms last noted for the extension for notifications (`noteRooms`), and whether
+    /// the list is narrowed to a search, which is not noted.
+    @ObservationIgnored private var noted: Set<String> = []
+    @ObservationIgnored private var finding = false
+    @ObservationIgnored private var syncState: Subscription?
+    @ObservationIgnored private var accountState: Subscription?
+    @ObservationIgnored private var catchingUpHeard: Subscription?
+    /// How often the core said whether it is catching up: what waits to say so is for the last.
+    @ObservationIgnored private var catchingUpSaid = 0
+    /// Whether the core says it is catching up, at once: for what waits until it has (Siri.swift).
+    @ObservationIgnored private(set) var catchingUpNow = false
+    @ObservationIgnored private var trust: [Subscription] = []
+    /// Each room a conversation was opened for, by itself (`watch`): one for each, kept for as
+    /// long as the session is.
+    @ObservationIgnored private var watches: [String: RoomWatch] = [:]
+    /// The rooms as last heard, for `watch` to read without being heard: called from a view's
+    /// body, `rooms` would have the view evaluated again at every change of the list.
+    @ObservationIgnored private var roomsUnheard: [RoomSummary] = []
+    #if DEBUG
+    /// What the core announces, for the tests that stand in for Apple (`Push.arrived`).
+    @ObservationIgnored private var arrivals: Subscription?
+    #endif
+    @ObservationIgnored private let pictures = NSCache<NSString, UIImage>()
+
+    init(client: Client) {
+        self.client = client
+        userId = client.userId()
+    }
+
+    func start() {
+        syncState = client.subscribeSyncState(listener: SyncStateHeard { [weak self] state in
+            onMain {
+                guard let self else { return }
+                self.sync = state
+                if state == .signedOut { self.whenSignedOut?() }
+            }
+        })
+        catchingUpHeard = client.subscribeCatchingUp(listener: CatchingUpHeard { [weak self] now in
+            onMain { self?.heard(catchingUp: now) }
+        })
+        // Locked or suspended by the server's admin. Nothing is signed out for it: a lock keeps
+        // the session, and everything goes on once it is lifted.
+        accountState = client.subscribeAccountState(listener: AccountStateHeard { [weak self] state in
+            onMain { self?.account = state }
+        })
+        roomList = client.subscribeRooms(listener: RoomListHeard { [weak self] list in
+            onMain {
+                self?.rooms = list.rooms
+                self?.hasMore = list.hasMore
+                self?.listed = true
+                self?.noteRooms(list.rooms)
+                self?.tellWatches(list.rooms)
+            }
+        })
+        trust = [
+            client.subscribeSecurity(listener: SecurityHeard { [weak self] security in
+                onMain { self?.security = security }
+            }),
+            client.subscribeVerification(listener: VerificationHeard { [weak self] verification in
+                onMain { self?.heard(verification) }
+            }),
+        ]
+        #if DEBUG
+        if Push.announcesArrivals {
+            let userId = userId
+            arrivals = client.subscribeAnnouncements(listener: AnnouncementHeard { announcement in
+                onMain { Push.shared.arrived(announcement, for: userId) }
+            })
+        }
+        #endif
+        let client = client
+        Task { await client.startSync() }
+    }
+
+    /// Catching up is said once it has gone on for a second; caught up, at once.
+    private func heard(catchingUp now: Bool) {
+        catchingUpSaid += 1
+        catchingUpNow = now
+        guard now else {
+            catchingUp = false
+            return
+        }
+        let said = catchingUpSaid
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, self.catchingUpSaid == said else { return }
+            self.catchingUp = true
+        }
+    }
+
+    private func heard(_ verification: Verification) {
+        switch verification {
+        case let .requested(userId, userName, isSelf, _, _), let .waiting(userId, userName, isSelf):
+            party = isSelf ? nil : Party(userId: userId, name: userName ?? localpart(userId))
+        case .idle:
+            party = nil
+        default:
+            break
+        }
+        self.verification = verification
+    }
+
+    func stop() {
+        roomList?.cancel()
+        syncState?.cancel()
+        catchingUpHeard?.cancel()
+        catchingUpHeard = nil
+        accountState?.cancel()
+        accountState = nil
+        catchingUp = false
+        catchingUpNow = false
+        trust.forEach { $0.cancel() }
+        trust = []
+        #if DEBUG
+        arrivals?.cancel()
+        arrivals = nil
+        #endif
+        roomList = nil
+        syncState = nil
+        let client = client
+        Task { await client.stopSync() }
+    }
+
+    /// Notes which rooms this account is in, where the extension for notifications looks to
+    /// guess whose a notification is (`AccountsHere.owners`): whenever that changes, but not
+    /// while the list is narrowed to a search, nor once the session has stopped.
+    /// And tells Siri their names (Siri.swift), which it then hears.
+    private func noteRooms(_ rooms: [RoomSummary]) {
+        guard roomList != nil, !finding else { return }
+        Siri.learn(rooms, of: userId)
+        let ids = Set(rooms.map(\.id))
+        guard ids != noted else { return }
+        noted = ids
+        AccountsHere.keepRooms(ids, of: userId)
+    }
+
+    /// The room `roomId` by itself, as its conversation reads it: what changes of it is told
+    /// there, and nothing of the other rooms (`RoomWatch`).
+    func watch(_ roomId: String) -> RoomWatch {
+        if let kept = watches[roomId] { return kept }
+        let made = RoomWatch(roomId)
+        made.heard(roomsUnheard.first { $0.id == roomId })
+        watches[roomId] = made
+        return made
+    }
+
+    /// Tells each room watched how the list has it now; one that is not in it, that it is not.
+    private func tellWatches(_ rooms: [RoomSummary]) {
+        roomsUnheard = rooms
+        guard !watches.isEmpty else { return }
+        var told = Set<String>()
+        for room in rooms where !told.contains(room.id) {
+            guard let watch = watches[room.id] else { continue }
+            told.insert(room.id)
+            watch.heard(room)
+        }
+        for (id, watch) in watches where !told.contains(id) { watch.heard(nil) }
+    }
+
+    /// Narrows the list to the rooms whose name holds `text`; empty brings all back.
+    func find(_ text: String) {
+        finding = !text.isEmpty
+        roomList?.find(text: text)
+    }
+
+    func showMore() { roomList?.showMore() }
+
+    /// A room's or person's picture, `size` points square, from the cache or the server.
+    func avatar(_ mxc: String, size: CGFloat) async -> UIImage? {
+        let pixels = UInt32(size * UIScreen.main.scale)
+        let key = "\(mxc)@\(pixels)" as NSString
+        if let kept = pictures.object(forKey: key) { return kept }
+        guard let data = try? await client.avatar(mxcUri: mxc, size: pixels),
+              let image = UIImage(data: data) else { return nil }
+        pictures.setObject(image, forKey: key)
+        return image
+    }
+
+    /// A message's file, fetched (and decrypted) and kept among the passing ones under its
+    /// name, to be looked at. What was looked at is cleared away once it has been (`letGo`),
+    /// and whatever is left there (a run stopped while a file was open) at the next start of
+    /// the app (`clearFetched`): iOS does not empty the app's temporary folder while it is
+    /// used, and these are the files as they were decrypted.
+    func file(_ source: String, named name: String) async -> URL? {
+        guard let data = try? await client.media(source: source) else { return nil }
+        let folder = Self.fetched.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let safe = name.replacingOccurrences(of: "/", with: "_")
+        let file = folder.appending(path: safe.isEmpty ? "file" : safe)
+        return (try? data.write(to: file)) != nil ? file : nil
+    }
+
+    /// Where the files fetched to be looked at are kept, each in a folder of its own.
+    nonisolated static let fetched = FileManager.default.temporaryDirectory.appending(path: "media", directoryHint: .isDirectory)
+
+    /// Clears away a file fetched to be looked at, once it has been.
+    nonisolated static func letGo(_ file: URL) {
+        let folder = file.deletingLastPathComponent()
+        guard folder.deletingLastPathComponent().standardizedFileURL.path == fetched.standardizedFileURL.path else { return }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// Clears away every file fetched to be looked at: when the app starts, and when no
+    /// account is left.
+    nonisolated static func clearFetched() {
+        try? FileManager.default.removeItem(at: fetched)
+    }
+
+    /// An attachment's picture (or its thumbnail), by the handle the timeline gave.
+    func picture(_ source: String) async -> UIImage? {
+        let key = source as NSString
+        if let kept = pictures.object(forKey: key) { return kept }
+        guard let data = try? await client.media(source: source),
+              let image = UIImage(data: data) else { return nil }
+        pictures.setObject(image, forKey: key)
+        return image
+    }
+
+    /// A picture decoded no larger than `pixels` across, however large it is: for an emoji of
+    /// someone's own, drawn a few dozen points high, whose picture could be of millions of
+    /// pixels (decoded whole, it took that much memory; the security sweep of December 2026).
+    func picture(_ source: String, atMost pixels: Int) async -> UIImage? {
+        let key = "\(source)@\(pixels)" as NSString
+        if let kept = pictures.object(forKey: key) { return kept }
+        guard let data = try? await client.media(source: source),
+              let image = await Task.detached(operation: { smallPicture(data, atMost: pixels) }).value else { return nil }
+        pictures.setObject(image, forKey: key)
+        return image
+    }
+}
+
+/// `data`'s picture, decoded at most `pixels` across (ImageIO's thumbnail: the whole is never
+/// decoded).
+func smallPicture(_ data: Data, atMost pixels: Int) -> UIImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(pixels, 1),
+    ]
+    guard let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+    return UIImage(cgImage: small)
+}
+
+extension RoomSummary: Identifiable {}
+
+/// One room as its conversation reads it (`Session.watch`): told again only when what the
+/// conversation shows of the room changes. Read from `Session.rooms`, every change of the list
+/// had the open conversation's page and its rows evaluated again, 13 to 16 ms of SwiftUI's on
+/// the main thread each, a few times a second in a busy account; and most of those changes are
+/// of other rooms, or of what only the list shows: the latest message, how much is unread.
+@Observable @MainActor
+final class RoomWatch {
+    let id: String
+    /// The room as the list has it, but for what changes with every message in it, which a
+    /// conversation does not show: no latest message, and nothing unread (nil, 0 and false
+    /// here; the list's own rows have them). Nil while the room is not among the rooms.
+    private(set) var room: RoomSummary?
+    /// When the latest message worth showing was said in it, in milliseconds since 1970
+    /// (`RoomSummary.latest`); 0 for none.
+    private(set) var latestAt: UInt64 = 0
+
+    init(_ id: String) { self.id = id }
+
+    /// The room as the list has it now: told on where it changed.
+    fileprivate func heard(_ summary: RoomSummary?) {
+        var steady = summary
+        steady?.latest = nil
+        steady?.unreadMessages = 0
+        steady?.unreadNotifications = 0
+        steady?.unreadMentions = 0
+        steady?.markedUnread = false
+        if steady != room { room = steady }
+        let at = summary?.latest?.timestamp ?? 0
+        if at != latestAt { latestAt = at }
+    }
+}
+
+/// Someone this account is verifying with: another person, as against another device of its own.
+struct Party: Equatable {
+    let userId: String
+    let name: String
+}
+
+/// What, if anything, the user should do about the safety of the account right now: words,
+/// the button's, and the banner's drawing (an SF Symbol). As on Android (ui/Trust.kt).
+func advice(_ security: Security) -> (text: String, action: String, symbol: String)? {
+    if security.device == .unverified || (security.device == .verified && security.recovery == .incomplete) {
+        return (t("Confirm it is you to read your message history on this device."), t("Verify"), "lock.shield")
+    }
+    if security.device == .verified && security.recovery == .disabled {
+        return (t("If you lose this device now, your message history is lost with it."), t("Set up recovery"), "key")
+    }
+    return nil
+}

@@ -1,0 +1,1250 @@
+package net.oele.smaltino.ui
+
+import androidx.compose.animation.AnimatedContent
+import net.oele.smaltino.t
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.layout.ContentScale
+import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.MediaKind
+import net.oele.smaltino.core.RoomFile
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.IOException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import net.oele.smaltino.Client
+import net.oele.smaltino.ClientException
+import net.oele.smaltino.HearingListener
+import net.oele.smaltino.InternalException
+import net.oele.smaltino.Subscription
+import net.oele.smaltino.backOnMain
+import net.oele.smaltino.core.Hearing
+import net.oele.smaltino.core.Notifying
+import net.oele.smaltino.RoomDetailsListener
+import net.oele.smaltino.core.Member
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.Person
+import net.oele.smaltino.core.Role
+import net.oele.smaltino.core.RoomDetails
+import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.core.Standing
+import net.oele.smaltino.onMain
+
+/** What someone is in a room besides a member, in a word; nothing for most. */
+private fun Member.marks(): String? = listOfNotNull(
+    t("You").takeIf { isOwn },
+    when (role) {
+        Role.CREATOR -> t("Creator")
+        Role.ADMIN -> t("Admin")
+        Role.MODERATOR -> t("Moderator")
+        Role.MEMBER -> null
+    },
+    t("Invited").takeIf { membership == Membership.INVITED },
+    t("Verified").takeIf { verified == true },
+).joinToString(" · ").ifEmpty { null }
+
+private fun Member.asPerson() = Person(userId, displayName, avatarUrl)
+
+/**
+ * A room looked at closely, its info as Element calls it: its name and topic, and what can
+ * be done here: change the name and topic, invite, copy a link to it, leave; and behind
+ * it, its people, the files sent into it, and how it is run. Only what the core says the user may do is offered.
+ *
+ * `onOpenRoom` goes to another room, such as the conversation with one of the people;
+ * `onVerifying` is called when someone was asked to verify, which the account's screen
+ * then follows; `onJump` goes to the message a file came with, in the conversation.
+ * It opens on the info, from the room's name in the conversation's bar.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun RoomDetailsScreen(
+    client: Client,
+    room: RoomSummary,
+    onBack: () -> Unit,
+    onLeft: () -> Unit,
+    onOpenRoom: (String) -> Unit,
+    onVerifying: () -> Unit,
+    onJump: (String) -> Unit,
+    /** Opens a thread of the room in the conversation, by the message it hangs under. */
+    onThread: (String) -> Unit = {},
+    /** The page it opens on: the info, or one behind it ("people", "settings": from the lock, RoomLock.kt). */
+    startAt: String = "info",
+) {
+    val arriving = remember(client, room.id) { MutableStateFlow<RoomDetails?>(null) }
+    val details by arriving.collectAsStateWithLifecycle()
+    var problem by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(client, room.id) {
+        val subscription = try {
+            client.subscribeRoomDetails(
+                room.id,
+                object : RoomDetailsListener {
+                    override fun onUpdate(details: RoomDetails) = onMain { arriving.value = details }
+                },
+            )
+        } catch (e: ClientException) {
+            problem = e.message
+            null
+        }
+        onDispose { subscription?.cancel() }
+    }
+
+    var asking by rememberSaveable { mutableStateOf<String?>(null) }
+    var looking by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    /** Does what was asked, and says so if it could not be done. */
+    fun attempt(then: () -> Unit = {}, call: suspend () -> Unit) {
+        problem = null
+        scope.launch {
+            try {
+                call()
+                then()
+            } catch (e: ClientException) {
+                problem = e.message
+            }
+        }
+    }
+
+    val name = room.name.ifEmpty { t("Unnamed room") }
+    // A new picture for the room, brought down to a size that suits one.
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            problem = null
+            scope.launch {
+                try {
+                    val (mime, bytes) = readOwnPicture(context, uri)
+                    client.setRoomPicture(room.id, mime, bytes)
+                } catch (_: IOException) {
+                    problem = t("That picture could not be read.")
+                } catch (e: ClientException) {
+                    problem = e.message
+                }
+            }
+        }
+    }
+    // What was done here ("Link copied.", "Reported."), said for a moment at the foot of the
+    // page, over what is there (Toast.kt).
+    val told = remember { mutableStateOf<Told?>(null) }
+    // A link to the room, copied; and that it was.
+    fun copyLink() {
+        attempt {
+            val link = client.roomLink(room.id)
+            context.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText(t("Link"), link))
+            told.value = Told(t("Link copied."))
+        }
+    }
+    // (Not while parental control holds.)
+    val locked = LocalParentalLock.current
+    // The people of the room have a page of their own behind the info, as in Element X:
+    // searched by name, and in groups by what each may do here. So have its files and its
+    // settings ("info", "people", "files", "settings"), each sliding in from the side.
+    var page by rememberSaveable { mutableStateOf(startAt) }
+    var sought by rememberSaveable { mutableStateOf("") }
+    val back = when (page) {
+        "info" -> onBack
+        else -> ({
+            page = "info"
+            sought = ""
+        })
+    }
+    BackHandler(onBack = back)
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = { DrawnButton(Drawing.Back, t("Back"), onClick = back) },
+                title = {
+                    Text(
+                        when (page) {
+                            "people" -> t("People")
+                            "files" -> t("Files")
+                            "threads" -> t("Threads")
+                            "developer" -> t("Developer tools")
+                            "settings" -> t("Room settings")
+                            else -> t("Room info")
+                        },
+                    )
+                },
+            )
+        },
+    ) { inner ->
+     Box(Modifier.fillMaxSize()) {
+      AnimatedContent(
+        targetState = page,
+        // Deeper in from the right, back out to it again; the info stays a little behind. As
+        // one screen gives way to another (Moving.kt), not in Compose's own spring.
+        transitionSpec = { screenChange(inward = targetState != "info") },
+        label = "room info page",
+      ) { shown ->
+        if (shown == "files") {
+            RoomFiles(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump)
+            return@AnimatedContent
+        }
+        if (shown == "settings") {
+            RoomSettingsPage(client, room.id, Modifier.padding(inner).consumeWindowInsets(inner), onOpenRoom = onOpenRoom)
+            return@AnimatedContent
+        }
+        if (shown == "threads") {
+            RoomThreads(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onThread)
+            return@AnimatedContent
+        }
+        if (shown == "developer") {
+            RoomDeveloperTools(client, room.id, Modifier.padding(inner).consumeWindowInsets(inner))
+            return@AnimatedContent
+        }
+        // Once the people are there, those who come, go, or move to another group (a
+        // search, a new member, a new role) do so in sight.
+        val peopleSettled = filled(shown == "people" && details != null)
+        LazyColumn(
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(inner).consumeWindowInsets(inner),
+            contentPadding = PaddingValues(bottom = Space.xl),
+        ) {
+            if (shown == "people") {
+                val words = sought.trim().lowercase()
+                fun matches(name: String?, id: String) =
+                    words.isEmpty() || name.orEmpty().lowercase().contains(words) || id.lowercase().contains(words)
+                val present = details?.members.orEmpty().filter { matches(it.displayName, it.userId) }
+                val joined = present.filter { it.membership == Membership.JOINED }
+                val groups = listOf(
+                    t("Admins") to joined.filter { it.role == Role.CREATOR || it.role == Role.ADMIN },
+                    t("Moderators") to joined.filter { it.role == Role.MODERATOR },
+                    t("Members") to joined.filter { it.role == Role.MEMBER },
+                    t("Invited") to present.filter { it.membership != Membership.JOINED },
+                )
+                val banned = details?.banned.orEmpty().filter { matches(it.displayName, it.userId) }
+                item {
+                    // On the page's gutter: what is typed begins where the people's names do.
+                    SearchField(
+                        sought,
+                        { sought = it },
+                        t("Find someone in this room"),
+                        "people-search",
+                        Modifier.padding(horizontal = Space.l, vertical = Space.xs),
+                    )
+                    problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
+                }
+                // Until the room's details have come, as many rows as the room counts people
+                // (at most what a screen holds), in the shape of theirs.
+                if (details == null) {
+                    item(key = "people loading") {
+                        LoadingRows(RowShape.TwoLine, room.memberCount.toInt().coerceIn(1, PEOPLE_WAITING), t("Loading people…"))
+                    }
+                }
+                for ((group, inIt) in groups) {
+                    if (inIt.isEmpty()) continue
+                    item(key = "group $group") { SectionHeader(group, moving(peopleSettled), count = inIt.size) }
+                    items(inIt, key = { it.userId }) { member ->
+                        PersonRow(client, member.asPerson(), member.marks(), moving(peopleSettled).testTag("room-person")) { looking = member.userId }
+                    }
+                }
+                // Those who may not come back; a touch shows the reason and the way to let them.
+                if (banned.isNotEmpty()) {
+                    item(key = "group Banned") { SectionHeader(t("Banned ({size})", "size" to banned.size), moving(peopleSettled)) }
+                    items(banned, key = { "banned ${it.userId}" }) { person ->
+                        PersonRow(client, Person(person.userId, person.displayName, person.avatarUrl), person.reason, moving(peopleSettled)) {
+                            looking = person.userId
+                        }
+                    }
+                }
+                // The partial list says at its end that the rest is on its way.
+                if (details?.membersComplete == false) {
+                    item(key = "people fetching") { LoadingInline(words = t("Fetching the full list…")) }
+                }
+                if (words.isNotEmpty() && groups.all { it.second.isEmpty() } && banned.isEmpty()) {
+                    item { EmptyState(t("Nobody here by that name.")) }
+                }
+                return@LazyColumn
+            }
+            item {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.m),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(Space.s),
+                ) {
+                    OwnPicture(client, room.id, room.avatarUrl, name)
+                    if (details?.canSetPicture == true) {
+                        TextButton(onClick = { picker.launch("image/*") }) { Text(t("Change picture")) }
+                    }
+                    Text(name, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                    details?.topic?.takeIf(String::isNotBlank)?.let {
+                        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                    }
+                    // Whether what is said here is end-to-end encrypted: a small mark, as on the web.
+                    if (room.isEncrypted) {
+                        Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(Radius.full)) {
+                            Row(
+                                Modifier.padding(horizontal = Space.s, vertical = Space.xxs),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                            ) {
+                                Icon(Drawing.Lock.image, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text(t("End-to-end encrypted"), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    problem?.let { ErrorText(it, urgent = true, textAlign = TextAlign.Center) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally)) {
+                        // (Suspended: what changes the room for others is not offered.)
+                        if ((details?.canRename == true || details?.canChangeTopic == true) && !LocalSuspended.current) {
+                            OutlinedButton(onClick = { asking = "edit" }) { Text(t("Edit")) }
+                        }
+                        if (details?.canInvite == true && !locked && !LocalSuspended.current) {
+                            OutlinedButton(onClick = { asking = "invite" }) { Text(t("Invite")) }
+                        }
+                        OutlinedButton(onClick = ::copyLink, modifier = Modifier.testTag("copy-link")) { Text(t("Copy link")) }
+                    }
+                }
+                HorizontalDivider()
+            }
+            val members = details?.members.orEmpty()
+            val banned = details?.banned.orEmpty()
+            item {
+                PageRow(
+                    Drawing.People,
+                    when {
+                        details == null -> t("People")
+                        details?.membersComplete == false -> t("People (loading…)")
+                        else -> t("People ({size})", "size" to members.size)
+                    },
+                    t("Show the people"),
+                    "people-row",
+                    aside = if (banned.isNotEmpty()) t("{n} banned", "n" to banned.size) else null,
+                ) { page = "people" }
+                PageRow(Drawing.File, t("Files"), t("Show the files"), "files-row") { page = "files" }
+                PageRow(Drawing.Chat, t("Threads"), t("Show the threads"), "threads-row") { page = "threads" }
+                // How the room is run, for a room of more than two.
+                if (!room.isDirect && !locked) {
+                    PageRow(Drawing.Settings, t("Settings"), t("Show the settings"), "room-settings") { page = "settings" }
+                }
+                // With developer mode on: what the room is made of, read-only (Sources.kt).
+                if (Developer.on) {
+                    PageRow(Drawing.Code, t("Developer tools"), t("Show the developer tools"), "developer-row") { page = "developer" }
+                }
+                HorizontalDivider()
+                RoomHearing(client, room.id)
+                if (!locked) {
+                    HorizontalDivider()
+                    // What can be done with the room itself: rows as those above, with no
+                    // chevron, as none of them leads to a page.
+                    Action(Drawing.Download, t("Export conversation"), modifier = Modifier.testTag("export-room")) { asking = "export" }
+                    // To those who run the server, as Element X has it; nobody in it is told.
+                    // (In the error colour, as on the web.)
+                    Action(Drawing.Report, t("Report room"), danger = true, modifier = Modifier.testTag("report-room")) { asking = "report" }
+                    Action(Drawing.Leave, t("Leave room"), danger = true, modifier = Modifier.testTag("leave-room")) { asking = "leave" }
+                }
+            }
+        }
+      }
+      Toast(told, Modifier.align(Alignment.BottomCenter).padding(bottom = inner.calculateBottomPadding()))
+     }
+    }
+
+    val shown = details
+    when (asking) {
+        "export" -> ExportDialog(client, room.id, name, onDismiss = { asking = null })
+        "edit" -> if (shown != null) {
+            EditRoom(
+                shown,
+                onDismiss = { asking = null },
+                onSave = { newName, newTopic ->
+                    asking = null
+                    attempt {
+                        if (newName != null) client.setRoomName(room.id, newName)
+                        if (newTopic != null) client.setRoomTopic(room.id, newTopic)
+                    }
+                },
+            )
+        }
+        "invite" -> Dialog(onDismissRequest = { asking = null }) {
+            val title = t("Invite to {name}", "name" to name)
+            // A dialog's corners and padding, as Material's AlertDialog has them.
+            Surface(shape = RoundedCornerShape(Radius.xl), tonalElevation = Elevation.overlay, modifier = Modifier.semantics { paneTitle = title }) {
+                // (Scrolled where those found do not all fit over the keyboard.)
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(Space.xl), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                    // Titled, and said afterwards who was invited, as on the web.
+                    Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+                    PeoplePicker(
+                        client,
+                        t("Who do you want to invite?"),
+                        exclude = shown?.members.orEmpty().map { it.userId }.toSet(),
+                    ) { person ->
+                        asking = null
+                        attempt {
+                            client.invite(room.id, person.userId)
+                            told.value = Told(t("Invited {who}.", "who" to (person.displayName ?: localpart(person.userId))))
+                        }
+                    }
+                    TextButton(onClick = { asking = null }, modifier = Modifier.align(Alignment.End)) { Text(t("Cancel")) }
+                }
+            }
+        }
+        "report" -> {
+            var why by rememberSaveable { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { asking = null },
+                title = { Text(t("Report this room?")) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(Space.l)) {
+                        Text(t("It is reported to those who run your server. Nobody in it is told."))
+                        TextInput(why, { why = it }, Modifier.fillMaxWidth().testTag("report-room-reason"), label = t("Reason (optional)"), limit = 300)
+                    }
+                },
+                confirmButton = {
+                    DangerTextButton(
+                        onClick = {
+                            asking = null
+                            attempt(then = { told.value = Told(t("Reported.")) }) { client.reportRoom(room.id, why.trim()) }
+                        },
+                        modifier = Modifier.testTag("report-room-confirm"),
+                    ) { Text(t("Report")) }
+                },
+                dismissButton = { TextButton(onClick = { asking = null }) { Text(t("Cancel")) } },
+            )
+        }
+        "leave" -> AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text(t("Leave {name}?", "name" to name)) },
+            // (Not "a new invitation": a public room is joined again without one.)
+            text = { Text(t("You will stop receiving its messages.")) },
+            confirmButton = {
+                DangerTextButton(onClick = {
+                    asking = null
+                    attempt(then = onLeft) {
+                        client.leaveRoom(room.id)
+                        // What lay ready to be sent there is no longer kept.
+                        Drafts.left(context, client.userId(), room.id)
+                    }
+                }) { Text(t("Leave")) }
+            },
+            dismissButton = { TextButton(onClick = { asking = null }) { Text(t("Cancel")) } },
+        )
+    }
+
+    val looked = shown?.members?.find { it.userId == looking }
+        ?: shown?.banned?.find { it.userId == looking }?.let {
+            Member(it.userId, it.displayName, it.avatarUrl, Membership.BANNED, Role.MEMBER, false, false, null)
+        }
+    looked?.let { member ->
+        PersonDialog(
+            client,
+            room.id,
+            member,
+            inConversationOfTwo = room.isDirect,
+            onDismiss = { looking = null },
+            onBan = { reason ->
+                looking = null
+                attempt { client.banMember(room.id, member.userId, reason) }
+            },
+            onUnban = {
+                looking = null
+                attempt { client.unbanMember(room.id, member.userId) }
+            },
+            onMessage = {
+                looking = null
+                attempt { onOpenRoom(client.startDirectChat(member.userId)) }
+            },
+            onVerify = {
+                looking = null
+                attempt(then = onVerifying) { client.requestVerificationOfPerson(member.userId) }
+            },
+            onRemove = {
+                looking = null
+                attempt { client.removeMember(room.id, member.userId) }
+            },
+            onReported = {
+                looking = null
+                told.value = Told(t("Reported."))
+            },
+        )
+    }
+}
+
+/**
+ * Someone looked at from the conversation: after a touch on their name in a message, or
+ * on who sent one. As a member of the room, if they are one; otherwise as the server
+ * knows them.
+ */
+@Composable
+fun PersonOverlay(
+    client: Client,
+    room: RoomSummary,
+    userId: String,
+    onDismiss: () -> Unit,
+    onOpenRoom: (String) -> Unit,
+    onVerifying: () -> Unit,
+    onProblem: (String) -> Unit,
+    /** Called once they were reported, as the closer look closes: said where it was opened. */
+    onReported: () -> Unit,
+    /** What is asked about them at once, from their menu (PersonMenu.kt): "remove", "ban" or "report". */
+    ask: String? = null,
+) {
+    val arriving = remember(client, room.id) { MutableStateFlow<RoomDetails?>(null) }
+    val details by arriving.collectAsStateWithLifecycle()
+    DisposableEffect(client, room.id) {
+        val subscription = try {
+            client.subscribeRoomDetails(
+                room.id,
+                object : RoomDetailsListener {
+                    override fun onUpdate(details: RoomDetails) = onMain { arriving.value = details }
+                },
+            )
+        } catch (_: ClientException) {
+            null
+        }
+        onDispose { subscription?.cancel() }
+    }
+    // Someone named in a message need not be in the room.
+    val stranger by produceState<Person?>(null, client, userId) {
+        value = try {
+            client.findPerson(userId)
+        } catch (_: ClientException) {
+            null
+        }
+    }
+    val scope = rememberCoroutineScope()
+    fun attempt(then: () -> Unit = {}, call: suspend () -> Unit) {
+        onDismiss()
+        scope.launch {
+            try {
+                call()
+                then()
+            } catch (e: ClientException) {
+                onProblem(e.message ?: t("That did not work."))
+            }
+        }
+    }
+    val member = details?.members?.find { it.userId == userId }
+        ?: Member(
+            userId,
+            stranger?.displayName,
+            stranger?.avatarUrl,
+            Membership.LEFT,
+            Role.MEMBER,
+            userId == client.userId(),
+            false,
+            null,
+        )
+    PersonDialog(
+        client,
+        room.id,
+        member,
+        inConversationOfTwo = room.isDirect && member.membership == Membership.JOINED,
+        ask = ask,
+        onDismiss = onDismiss,
+        onBan = { reason -> attempt { client.banMember(room.id, userId, reason) } },
+        onUnban = { attempt { client.unbanMember(room.id, userId) } },
+        onMessage = { attempt { onOpenRoom(client.startDirectChat(userId)) } },
+        onVerify = { attempt(then = onVerifying) { client.requestVerificationOfPerson(userId) } },
+        onRemove = { attempt { client.removeMember(room.id, userId) } },
+        onReported = {
+            onDismiss()
+            onReported()
+        },
+    )
+}
+
+/** The room's name and topic, to change. What has not changed is not sent. */
+@Composable
+private fun EditRoom(details: RoomDetails, onDismiss: () -> Unit, onSave: (String?, String?) -> Unit) {
+    var name by rememberSaveable { mutableStateOf(details.name.orEmpty()) }
+    var topic by rememberSaveable { mutableStateOf(details.topic.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(t("Name and topic")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.l)) {
+                TextInput(name, { name = it }, Modifier.fillMaxWidth().testTag("room-name"), label = t("Room name"), enabled = details.canRename)
+                TextInput(
+                    topic,
+                    { topic = it },
+                    Modifier.fillMaxWidth().testTag("room-topic"),
+                    label = t("Topic"),
+                    kind = FieldKind.Lines(4),
+                    enabled = details.canChangeTopic,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(
+                    name.trim().takeIf { details.canRename && it != details.name.orEmpty() },
+                    topic.trim().takeIf { details.canChangeTopic && it != details.topic.orEmpty() },
+                )
+            }) { Text(t("Save")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("Cancel")) } },
+    )
+}
+
+/** Someone in the room, looked at closely, and what can be done about them from here. */
+@Composable
+private fun PersonDialog(
+    client: Client,
+    roomId: String,
+    member: Member,
+    inConversationOfTwo: Boolean,
+    /** What is asked at once, as the dialog opens: "remove", "ban" or "report". */
+    ask: String? = null,
+    onDismiss: () -> Unit,
+    onMessage: () -> Unit,
+    onVerify: () -> Unit,
+    onRemove: () -> Unit,
+    /** Called with the reason given for the ban, if any. */
+    onBan: (String?) -> Unit,
+    onUnban: () -> Unit,
+    /** Called once they were reported: the closer look closes, and it is said where it was opened. */
+    onReported: () -> Unit,
+) {
+    // How they stand to the room, in it or not: someone who left can still be banned
+    // from it, and a ban lifted. Someone who left may be known to the room only, as
+    // they were when last seen there.
+    val standing by produceState<Standing?>(null, client, roomId, member.userId, member.membership) {
+        value = try {
+            client.standing(roomId, member.userId)
+        } catch (_: ClientException) {
+            null
+        }
+    }
+    // Whether the user may give roles in this room.
+    val mayGiveRoles by produceState(false, client, roomId) {
+        value = try {
+            client.roomSettings(roomId).maySetLevels
+        } catch (_: ClientException) {
+            false
+        }
+    }
+    val roles = rememberCoroutineScope()
+    val name = member.displayName ?: standing?.displayName ?: localpart(member.userId)
+    val invited = member.membership == Membership.INVITED
+    val absent = member.membership != Membership.INVITED && member.membership != Membership.JOINED
+    val banned = standing?.membership == Membership.BANNED
+    var confirming by remember { mutableStateOf(ask) }
+    var reason by rememberSaveable { mutableStateOf("") }
+    val removal = if (invited) t("Take back invitation") else t("Remove from room")
+    // Whether the user ignores them, as last heard or as just chosen here.
+    var ignoredNow by remember(standing) { mutableStateOf(standing?.ignored) }
+    val scope = rememberCoroutineScope()
+    Dialog(onDismissRequest = onDismiss) {
+        // A dialog's corners, as Material's AlertDialog has them.
+        Surface(
+            shape = RoundedCornerShape(Radius.xl),
+            tonalElevation = Elevation.overlay,
+            modifier = Modifier.semantics { paneTitle = t("About {name}", "name" to name) },
+        ) {
+            // (Scrolled where all that can be done does not fit, on a small screen.)
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(Space.xl),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Space.s),
+            ) {
+                OwnPicture(client, member.userId, member.avatarUrl ?: standing?.avatarUrl, name)
+                Text(name, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                // Their Matrix ID, which a long press selects to copy: as the account's own
+                // facts are (Account.kt), and as the web and iOS have it. In a container of
+                // its own, so that "Select all" takes the ID and nothing else.
+                SelectionContainer {
+                    Text(
+                        member.userId,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("person-id"),
+                    )
+                }
+                statusLine(statusOf(client, member.userId))?.let {
+                    Text(it, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, modifier = Modifier.testTag("person-status"))
+                }
+                presenceLine(LocalContext.current, presenceOf(client, member.userId))?.let {
+                    Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("person-presence"))
+                }
+                member.marks()?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+                if (absent) {
+                    Text(
+                        when {
+                            !banned -> t("Not in this room.")
+                            standing?.reason != null -> t("Banned from this room. Reason: {reason}", "reason" to (standing?.reason))
+                            else -> t("Banned from this room.")
+                        },
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                // Their role, for those who may give roles: not one's own, and not the creator's.
+                if (mayGiveRoles && !member.isOwn && !invited && !absent && member.role != Role.CREATOR) {
+                    var role by remember(member.role) { mutableStateOf(member.role) }
+                    // Why a role could not be given, as the web says it.
+                    var roleRefused by remember(member.role) { mutableStateOf<String?>(null) }
+                    // One of three short words that applies at once: segmented, as on iOS and the web.
+                    val names = listOf(Role.MEMBER to t("Member"), Role.MODERATOR to t("Moderator"), Role.ADMIN to t("Admin"))
+                    Segmented(
+                        role,
+                        names,
+                        { option ->
+                            val before = role
+                            role = option
+                            roleRefused = null
+                            roles.launch {
+                                try {
+                                    client.setRole(roomId, member.userId, option)
+                                } catch (e: ClientException) {
+                                    role = before
+                                    roleRefused = e.message
+                                }
+                            }
+                        },
+                        label = t("Role"),
+                        tag = { option -> "role-${names.first { it.first == option }.second}" },
+                    )
+                    roleRefused?.let { ErrorText(it, urgent = true, textAlign = TextAlign.Center) }
+                }
+                // In a conversation between two, this is that conversation already.
+                if (!member.isOwn && !inConversationOfTwo) {
+                    Button(onClick = onMessage) { Text(t("Message")) }
+                }
+                // Someone whose keys are known and who has not been verified yet.
+                if (member.verified == false && !member.isOwn && !invited) {
+                    OutlinedButton(onClick = onVerify) { Text(t("Verify")) }
+                }
+                // What else can be done about them, as their menu has it (PersonMenu.kt): rows of
+                // one line, one under the other, each with the menu's drawing, reaching out over
+                // the dialog's padding so that the drawings stand where it ends; taking them out
+                // and banning them in the error colour, here as there.
+                Column(Modifier.fillMaxWidth()) {
+                    // The trout, as mIRC had it, for someone who is in this room to feel it.
+                    if (!member.isOwn && !invited && !absent) {
+                        PersonAction(Drawing.Emoji, t("Slap"), Modifier.testTag("slap")) {
+                            scope.launch {
+                                try {
+                                    client.slap(roomId, member.userId)
+                                } catch (_: ClientException) {
+                                    // Not slapped, then: the room shows what was done.
+                                }
+                                // Put away only now: putting it away ends this scope, and
+                                // with it a slap that was not out yet (seen on a slow
+                                // emulator, where the trout never reached the room).
+                                onDismiss()
+                            }
+                        }
+                    }
+                    if (confirming == null) {
+                        if (member.removable) {
+                            PersonAction(Drawing.Leave, removal, danger = true) { confirming = "remove" }
+                        }
+                        // Also for someone who has left: banned, they cannot come back.
+                        if (standing?.canBan == true) {
+                            PersonAction(Drawing.Lock, t("Ban from room"), danger = true) { confirming = "ban" }
+                        }
+                        if (standing?.canUnban == true) {
+                            PersonAction(Drawing.Lock, t("Unban"), onClick = onUnban)
+                        }
+                        // Nothing they write is shown any more, in any room; they are not told.
+                        val ignored = ignoredNow
+                        if (!member.isOwn && ignored != null) {
+                            PersonAction(Drawing.Minus, if (ignored) t("Stop ignoring") else t("Ignore")) {
+                                scope.launch {
+                                    try {
+                                        client.setIgnored(member.userId, !ignored)
+                                        ignoredNow = !ignored
+                                    } catch (_: ClientException) {
+                                        // As it was.
+                                    }
+                                }
+                            }
+                        }
+                        if (!member.isOwn) {
+                            PersonAction(Drawing.Report, t("Report"), Modifier.testTag("report-person"), danger = true) { confirming = "report" }
+                        }
+                    }
+                }
+                when (confirming) {
+                    // To those who run the server, with why, as on the web; they are not told.
+                    "report" -> {
+                        Text(t("Report {name}?", "name" to name), textAlign = TextAlign.Center)
+                        Text(
+                            t("They are reported to those who run your server. They are not told."),
+                            textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextInput(reason, { reason = it }, Modifier.fillMaxWidth().testTag("report-reason"), label = t("Reason (optional)"), limit = 300)
+                        Answers {
+                            TextButton(onClick = { confirming = null }) { Text(t("Cancel")) }
+                            DangerTextButton(
+                                onClick = {
+                                    val why = reason.trim()
+                                    scope.launch {
+                                        try {
+                                            client.reportPerson(member.userId, why)
+                                            reason = ""
+                                            confirming = null
+                                            onReported()
+                                        } catch (_: ClientException) {
+                                            // Not reported: the question stays, to try again.
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("report-person-confirm"),
+                            ) { Text(t("Report")) }
+                        }
+                    }
+                    "remove" -> {
+                        Text("$removal: $name?", textAlign = TextAlign.Center)
+                        Answers {
+                            TextButton(onClick = { confirming = null }) { Text(t("Cancel")) }
+                            DangerTextButton(onClick = onRemove, modifier = Modifier.testTag("remove-person-confirm")) {
+                                Text(if (invited) t("Take back") else t("Remove"))
+                            }
+                        }
+                    }
+                    "ban" -> {
+                        Text(t("Ban from room: {name}?", "name" to name), textAlign = TextAlign.Center)
+                        TextInput(reason, { reason = it }, Modifier.fillMaxWidth().testTag("ban-reason"), label = t("Reason (optional)"), limit = 200)
+                        Answers {
+                            TextButton(onClick = { confirming = null }) { Text(t("Cancel")) }
+                            DangerTextButton(onClick = { onBan(reason.trim().ifEmpty { null }) }, modifier = Modifier.testTag("ban-person-confirm")) { Text(t("Ban")) }
+                        }
+                    }
+                    else -> Unit
+                }
+                // At the end, as a dialog's one answer is.
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End).testTag("person-close")) { Text(t("Close")) }
+            }
+        }
+    }
+}
+
+/** One thing that can be done about someone, in the closer look at them: see [PersonDialog]. */
+@Composable
+private fun PersonAction(drawing: Drawing, label: String, modifier: Modifier = Modifier, danger: Boolean = false, onClick: () -> Unit) {
+    ListRow(label, Modifier.outset().then(modifier), leading = Leading.Icon(drawing), danger = danger, onClick = onClick)
+}
+
+/**
+ * Someone's or a room's picture where it is told about: a touch shows it by itself, whole
+ * and as large as the screen allows. Without a picture there is only the letter, and
+ * nothing to touch.
+ */
+@Composable
+fun OwnPicture(client: Client, id: String, url: String?, name: String, size: Dp = 72.dp) {
+    var large by remember { mutableStateOf(false) }
+    if (url == null) {
+        Avatar(client, id, null, name, size)
+        return
+    }
+    Box(Modifier.clip(CircleShape).clickable(onClickLabel = t("Show picture")) { large = true }.semantics { contentDescription = t("Picture of {name}", "name" to name) }) {
+        Avatar(client, id, url, name, size)
+    }
+    if (large) OwnPictureViewer(client, url, name, onClose = { large = false })
+}
+
+/**
+ * A way to a page behind the room's info: a row of one line with its drawing, what it is,
+ * and a chevron where it leads, after what is known of that page ([aside]).
+ */
+@Composable
+private fun PageRow(drawing: Drawing, label: String, clickLabel: String, tag: String, aside: String? = null, onClick: () -> Unit) {
+    ListRow(
+        label,
+        Modifier.testTag(tag),
+        leading = Leading.Icon(drawing),
+        trailing = Trailing.Chevron(aside),
+        onClickLabel = clickLabel,
+        onClick = onClick,
+    )
+}
+
+/**
+ * How much is heard of the room, in its info: one of three, each a row with its choice where
+ * the drawings of the rows above stand, under a header, as the room's sheet in the list has
+ * them, and as the web's and iOS's room info do: three rows show at a glance what holds and
+ * take one touch, where a row that opened the three would hide them behind a second.
+ *
+ * A choice shows at once and is kept by the server; the room's sheet in the list asks the
+ * core as it opens, and so shows the same. What holds is asked as the info opens (again
+ * while the core does not know it yet, before sync has brought the account's rules: nothing
+ * is marked meanwhile), and again whenever sync brings the account's rules while it is open:
+ * a choice made on another device, or one the core learnt of only later. What could not be
+ * had is said, with "Try again" where the asking failed; a choice the server refused, at once,
+ * and what held before shows again.
+ */
+@Composable
+private fun RoomHearing(client: Client, roomId: String) {
+    val scope = rememberCoroutineScope()
+    var now by remember(roomId) { mutableStateOf<Notifying?>(null) }
+    var problem by remember(roomId) { mutableStateOf<String?>(null) }
+    // Whether the problem is a question that failed, asked again by "Try again".
+    var retry by remember(roomId) { mutableStateOf(false) }
+    var retried by remember(roomId) { mutableIntStateOf(0) }
+    // Which question was asked last: only its answer is taken, and a choice made since makes
+    // every answer still on its way an old one.
+    val asked = remember(roomId) { intArrayOf(0) }
+    // How many choices made here are on their way to the server. Meanwhile what sync brings is
+    // not asked about: a choice can take the rules through a step between the two (mute, say,
+    // is taken away before mentions are put in), which would show for a moment.
+    val choosing = remember(roomId) { intArrayOf(0) }
+    /** Says what could not be had; [again] where asking once more may help. */
+    fun failed(said: String, again: Boolean) {
+        problem = said
+        retry = again
+    }
+    // Asked as it opens, and again while no answer has come and while the core does not know
+    // (as the room's sheet does); an answer that knows is taken while nothing is marked. Each
+    // answer is put on the screen from the main thread (backOnMain), as the sheet's are.
+    LaunchedEffect(client, roomId, retried) {
+        while (now == null && problem == null) {
+            launch {
+                try {
+                    val tending = client.tending(roomId)
+                    backOnMain { if (now == null && choosing[0] == 0) now = tending.notifying }
+                } catch (e: ClientException) {
+                    backOnMain { if (now == null) failed(e.message.orEmpty(), again = true) }
+                } catch (e: InternalException) {
+                    // The core gave up on the question itself: said, not waited for.
+                    backOnMain { if (now == null) failed(t("smaltino could not look that up: {message}", "message" to e.message), again = true) }
+                }
+            }
+            delay(1_500)
+        }
+    }
+    // And whenever sync brings the account's rules, for as long as the info is open, unless a
+    // choice made here is on its way. The same answer as before changes nothing.
+    DisposableEffect(client, roomId) {
+        var subscription: Subscription? = null
+        var gone = false
+        scope.launch {
+            val following = client.subscribeHearing(
+                object : HearingListener {
+                    override fun onUpdate(hearing: Hearing) = onMain {
+                        if (gone || choosing[0] > 0) return@onMain
+                        val question = ++asked[0]
+                        scope.launch {
+                            try {
+                                val tending = client.tending(roomId)
+                                backOnMain {
+                                    if (!gone && question == asked[0] && choosing[0] == 0 && tending.notifying != null) {
+                                        now = tending.notifying
+                                        if (retry) problem = null
+                                    }
+                                }
+                            } catch (_: ClientException) {
+                                // (What it was stays shown; a question that failed is said as it opens.)
+                            } catch (_: InternalException) {
+                            }
+                        }
+                    }
+                },
+            )
+            if (gone) following.cancel() else subscription = following
+        }
+        onDispose {
+            gone = true
+            subscription?.cancel()
+        }
+    }
+    fun choose(how: Notifying) {
+        if (how == now) return
+        val before = now
+        asked[0]++
+        choosing[0]++
+        now = how
+        problem = null
+        scope.launch {
+            try {
+                client.setNotifying(roomId, how)
+            } catch (e: ClientException) {
+                backOnMain {
+                    now = before
+                    failed(e.message.orEmpty(), again = false)
+                }
+            } finally {
+                backOnMain { choosing[0]-- }
+            }
+        }
+    }
+    SectionHeader(t("Notifications"), Modifier.testTag("notifications-head"))
+    Column(Modifier.selectableGroup()) {
+        for ((how, says) in hearingChoices()) {
+            ListRow(says, Modifier.testTag("hear-${how.name.lowercase()}"), leading = Leading.Radio(now == how) { choose(how) })
+        }
+    }
+    problem?.let {
+        ErrorText(
+            it,
+            Modifier.padding(horizontal = Space.l),
+            urgent = !retry,
+            onRetry = if (retry) ({
+                problem = null
+                retried++
+            }) else null,
+        )
+    }
+}
+
+/**
+ * Every picture, video, sound and file sent into the room, latest first, as the core finds
+ * them: a page of history at a time, and further back when asked. A picture or a video is
+ * looked at by itself, anything else kept; each leads to its message as well.
+ */
+/**
+ * The room's threads, those with the latest answers first, as Element has them: each by the
+ * message it hangs under, with how many answers it holds and the latest of them where that
+ * can be read. A touch opens it in the conversation.
+ */
+@Composable
+private fun RoomThreads(client: Client, room: RoomSummary, modifier: Modifier, onThread: (String) -> Unit) {
+    var problem by remember { mutableStateOf<String?>(null) }
+    // Asked again after a failure ("Try again").
+    var asked by remember { mutableStateOf(0) }
+    val threads by produceState<List<net.oele.smaltino.core.RoomThread>?>(null, client, room.id, asked) {
+        value = null
+        problem = null
+        value = try {
+            client.roomThreads(room.id)
+        } catch (e: ClientException) {
+            problem = e.message
+            emptyList()
+        }
+    }
+    val shown = threads
+    val settled = filled(!shown.isNullOrEmpty())
+    LazyColumn(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentPadding = PaddingValues(vertical = Space.s)) {
+        problem?.let { item { ErrorText(it, Modifier.padding(start = Space.l, end = Space.s), onRetry = { asked += 1 }) } }
+        when {
+            shown == null -> item { LoadingRows(RowShape.ThreeLine, LIST_WAITING, t("Loading threads…")) }
+            shown.isEmpty() && problem == null -> item {
+                EmptyState(t("No threads in this room yet."), size = EmptySize.Page, icon = Drawing.Chat)
+            }
+            // Each a row of three lines, as the lists of people and rooms have their rows: the
+            // picture and name of who began it, what they said, and how many answered it, the
+            // latest of them where that can be read.
+            else -> items(shown, key = { it.rootEventId }) { thread ->
+                val sender = thread.sender.displayName ?: localpart(thread.sender.userId)
+                val latest = thread.latestText?.let { text ->
+                    val by = thread.latestSender?.let { it.displayName ?: localpart(it.userId) }
+                    if (by != null) "$by: $text" else text
+                }
+                ListRow(
+                    sender,
+                    moving(settled).testTag("room-thread"),
+                    supporting = thread.text,
+                    thirdLine = listOfNotNull(
+                        if (thread.replies == 1u) t("1 reply") else t("{n} replies", "n" to thread.replies),
+                        latest,
+                    ).joinToString(" · "),
+                    leading = Leading.Picture(client, thread.sender.userId, thread.sender.avatarUrl, sender),
+                    onClickLabel = t("Open the thread"),
+                    onClick = { onThread(thread.rootEventId) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJump: (String) -> Unit) {
+    var files by remember(client, room.id) { mutableStateOf<List<RoomFile>?>(null) }
+    var more by remember(client, room.id) { mutableStateOf<String?>(null) }
+    var busy by remember(client, room.id) { mutableStateOf(false) }
+    var problem by remember(client, room.id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun load(from: String?) {
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                val found = client.roomFiles(room.id, from)
+                files = if (from == null) found.files else files.orEmpty() + found.files
+                more = found.more
+            } catch (e: ClientException) {
+                problem = e.message
+            }
+            busy = false
+        }
+    }
+    LaunchedEffect(client, room.id) { load(null) }
+    var viewing by remember { mutableStateOf<Viewed?>(null) }
+    val save = rememberSaver(client) { problem = it }
+    val share = rememberSharer(client) { problem = it }
+    val shown = files
+    // Once the first files are there, those from further back come in sight.
+    val settled = filled(!shown.isNullOrEmpty())
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.xs, bottom = Space.xl)) {
+        problem?.let {
+            item {
+                // (What could not be fetched at first is fetched again; further back, from where it was.)
+                ErrorText(
+                    it,
+                    Modifier.padding(start = Space.l, end = Space.s, top = Space.s, bottom = Space.s),
+                    urgent = true,
+                    onRetry = { load(if (shown == null) null else more) }.takeIf { !busy && (shown == null || more != null) },
+                )
+            }
+        }
+        if (shown == null && problem == null) {
+            item { LoadingRows(RowShape.Thumbnail, LIST_WAITING, t("Looking for files…")) }
+        }
+        if (shown != null && shown.isEmpty()) {
+            item {
+                EmptyState(
+                    if (more != null) t("No files among the latest messages.") else t("Nothing has been shared here yet."),
+                    size = EmptySize.Page,
+                    icon = Drawing.File,
+                    action = more?.let { from -> (if (busy) t("Looking…") else t("Look further back")) to { if (!busy) load(from) } },
+                )
+            }
+        }
+        items(shown.orEmpty(), key = { it.eventId }) { file ->
+            FileRow(
+                client,
+                file,
+                moving(settled),
+                onOpen = { media ->
+                    if (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) {
+                        viewing = Viewed(media, file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
+                    } else {
+                        save(media)
+                    }
+                },
+                onJump = { onJump(file.eventId) },
+            )
+        }
+        if (!shown.isNullOrEmpty() && more != null) {
+            item {
+                TextButton(onClick = { load(more) }, enabled = !busy, modifier = Modifier.padding(horizontal = Space.m).testTag("files-further")) {
+                    Text(if (busy) t("Looking…") else t("Look further back"))
+                }
+            }
+        }
+    }
+    // Back from one by itself leads to the files, which are the room's.
+    val backTo = room.name.ifEmpty { t("Unnamed room") }
+    viewing?.let { viewed ->
+        val media = viewed.media
+        if (media.media == MediaKind.VIDEO) {
+            VideoViewer(client, viewed, backTo, onShare = { share(media) }, onSave = { save(media) }, onClose = { viewing = null })
+        } else {
+            PictureViewer(client, viewed, backTo, onShare = { share(media) }, onSave = { save(media) }, onClose = { viewing = null })
+        }
+    }
+}
+
+/** How many placeholder rows stand for a list of a room's (threads, files) while it comes. */
+private const val LIST_WAITING = 3
+
+/** How many placeholder rows stand for a room's people at most: what a screen holds. */
+private const val PEOPLE_WAITING = 8
+
+/** One file of the room: a small picture of it or a drawing, its name, and what else is known. */
+@Composable
+private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, onOpen: (EventBody.Media) -> Unit, onJump: () -> Unit) {
+    val body = file.body as? EventBody.Media ?: return
+    val context = LocalContext.current
+    val small = body.thumbnail ?: body.source.takeIf { body.media == MediaKind.IMAGE }
+    val picture by produceState(small?.let(Pictures::mediaAtHand), client, small) {
+        if (small != null) value = Pictures.mediaAtHand(small) ?: Pictures.media(client, small)
+    }
+    val sender = file.sender.displayName ?: localpart(file.sender.userId)
+    val kind = when (body.media) {
+        MediaKind.IMAGE -> t("Picture")
+        MediaKind.VIDEO -> t("Video")
+        MediaKind.AUDIO -> if (body.voice) t("Voice message") else t("Sound")
+        MediaKind.FILE -> t("File")
+    }
+    val size = body.size?.let { ", ${fileSize(it.toLong())}" }.orEmpty()
+    val looked = body.media == MediaKind.IMAGE || body.media == MediaKind.VIDEO
+    Column(modifier.fillMaxWidth()) {
+        // A row of two lines with a small picture of it, as a list's rows are: what it is
+        // called, and what else is known of it.
+        ListRow(
+            body.filename,
+            Modifier.testTag("room-file"),
+            supporting = "$kind$size · $sender · ${dayLabel(context, file.timestamp.toLong())}",
+            leading = Leading.Thumbnail {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                    val shown = picture
+                    if (shown != null) {
+                        Image(shown, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+                    } else {
+                        val drawing = if (body.media == MediaKind.AUDIO) Drawing.Speaker else Drawing.File
+                        Icon(drawing.image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+                    }
+                }
+            },
+            onClickLabel = if (looked) t("Look at it by itself") else t("Save"),
+            onClick = { onOpen(body) },
+        )
+        // The way to its message: under the row, in line with its words (as the rooms left
+        // have what can be done about them).
+        TextButton(
+            onClick = onJump,
+            contentPadding = PaddingValues(horizontal = 0.dp),
+            modifier = Modifier.padding(start = Space.l + Leading.Thumbnail.size + Space.l).heightIn(min = 40.dp),
+        ) {
+            Text(t("Show in conversation"))
+        }
+    }
+}

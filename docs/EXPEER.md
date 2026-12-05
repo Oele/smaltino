@@ -1,0 +1,41 @@
+# Testing calls with Element X
+
+The interoperability suite exercises MatrixRTC call signalling and messages between
+Smaltino and a released Element X Android build. Element X runs on a dedicated
+emulator, driven through its UI. Its notifications are delivered by a local ntfy
+UnifiedPush distributor. The pinned Element X and ntfy binaries are downloaded
+separately and their checksums verified by `scripts/ex-peer.py`.
+
+## Set-up
+
+Start a disposable test homeserver with `scripts/lab.sh start`. The Android
+emulator helpers expect an Android SDK and a working user systemd instance.
+`scripts/ex-peer.py setup` starts the dedicated emulator and the local ntfy
+server. `scripts/ex-peer.py install` installs the apps on the emulator.
+The wrapper performs both steps before running the suite.
+
+Use test accounts. The login step resets the previous client state and signs
+out earlier devices for that test account. The emulator reaches the homeserver
+over adb reverse. For calls, use the lab Asaroton with its SFU enabled.
+The Synapse test configuration covers messaging.
+
+## Running tests
+
+```sh
+scripts/ex-peer-tests.sh asaroton
+scripts/ex-peer-tests.sh asaroton gives_up
+scripts/ex-peer-tests.sh synapse
+```
+
+The optional second argument filters Rust test names. Cases exercise delivery
+of messages in both directions, answering and declining calls, hanging up, and
+cancelling while the receiver is in the background. The headless core verifies
+Matrix signalling. The graphical clients exercise their own call screens.
+
+## iOS
+
+`scripts/ex-peer-ios.py` coordinates Element X on Android with the Smaltino iOS
+simulator. It signs in a test account, runs the test through `scripts/ios.sh`
+and checks that an incoming call cancelled while the iOS app is away does not
+ring again when the app returns. The test requires the Android emulator and
+a Mac configured for the iOS simulator suite.

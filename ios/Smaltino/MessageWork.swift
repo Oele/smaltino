@@ -1,0 +1,537 @@
+import SwiftUI
+
+/// What is under way with the messages of an open conversation, beyond writing and
+/// answering: the ones chosen to be forwarded together, what the room keeps pinned, who has
+/// read a message, a message that is gone to, a link that is followed; and what was done,
+/// said for a moment. One of these lives with a `RoomView`, which hands it to what can be
+/// done with a message (MessageActions.swift), and each message's row asks it (`worked`).
+/// As on Android (ui/Room.kt, `Room` and `ConversationAt`).
+@Observable @MainActor
+final class MessageWork {
+    /// The messages chosen to be forwarded together, by item ID; nil while none are being
+    /// chosen (Forwarding.swift).
+    var chosen: Set<String>?
+    /// What was done, said for a moment where it cannot be seen otherwise ("Reported.").
+    private(set) var told: String?
+    /// What the room keeps pinned, as last asked (PinnedPage.swift).
+    private(set) var pins: Pins?
+    /// Whether the list of what is pinned is shown.
+    var showingPinned = false
+    /// How many times something was pinned or unpinned from here: asked again after each.
+    private(set) var pinChanges = 0
+    /// Who has read a message, while they are listed (ReadersView.swift); and the one of
+    /// them that was touched, shown once the list is gone.
+    var readers: [Reader]?
+    var reader: String?
+    /// Who gave which reaction to a message, while they are listed (MessageActions.swift,
+    /// `ReactionsList`); the one touched there is `reader` too.
+    var reactions: [Reaction]?
+    /// The message that is gone to here: a pinned one, or one that a link names.
+    private(set) var going: Going?
+    /// A message that is not at hand, while the part of the room around it lies over the
+    /// conversation.
+    var part: Looked?
+    /// The room a link leads to that the user is not in, while joining it is asked about
+    /// (MatrixLinks.swift).
+    var joining: LinkedRoom?
+    /// The thread a message that is gone to was said in, while it lies over the
+    /// conversation with that message marked (ThreadView.swift).
+    var inThread: OpenThread?
+
+    /// The account the conversation is open in; none before it came on screen.
+    @ObservationIgnored private(set) var session: Session?
+    @ObservationIgnored private var roomId = ""
+    @ObservationIgnored private var conversation: Conversation?
+    @ObservationIgnored private var tellings = 0
+    /// When the conversation came on screen.
+    @ObservationIgnored private var opened: Date?
+
+    /// A message to go to. A new one each time, so that the same message can be gone to again.
+    struct Going: Equatable {
+        let eventId: String
+        let asked = UUID()
+        let since = Date.now
+
+        /// Whether it was asked for just now: a going that was left in the middle is not
+        /// taken up again much later.
+        var isFresh: Bool { Date.now.timeIntervalSince(since) < 20 }
+    }
+
+    /// The conversation this is about: given when it comes on screen.
+    func open(_ session: Session, roomId: String, conversation: Conversation) {
+        if self.session == nil { opened = .now }
+        self.session = session
+        self.roomId = roomId
+        self.conversation = conversation
+    }
+
+    /// Whether the conversation came on screen only just now, and may still be opening.
+    var isOpening: Bool { opened.map { Date.now.timeIntervalSince($0) < 3 } ?? true }
+
+    /// How long ago the conversation came on screen.
+    var sinceOpened: TimeInterval { opened.map { Date.now.timeIntervalSince($0) } ?? 0 }
+
+    /// Says what was done, for four seconds.
+    func tell(_ words: String) {
+        told = words
+        tellings += 1
+        let mine = tellings
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if tellings == mine { told = nil }
+        }
+    }
+
+    /// Goes to a message of this room, wherever it is.
+    func go(to eventId: String) {
+        going = Going(eventId: eventId)
+    }
+
+    /// Goes to a message of this room once the conversation is back on screen, from a page
+    /// over it that is being left: moved while it slides back in, it ends up elsewhere than
+    /// at the message (seen with a far one, 2026-11-22).
+    func goWhenBack(to eventId: String) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            go(to: eventId)
+        }
+    }
+
+    /// That message was gone to, or a part of the room opened at it: it is not gone to
+    /// once more when the conversation comes back on screen.
+    func arrived(_ at: Going) {
+        if going == at { going = nil }
+    }
+
+    // MARK: Forwarding
+
+    /// The conversations a message can be sent on to: the others the user is in.
+    var elsewhere: [RoomSummary] {
+        (session?.rooms ?? []).filter { $0.membership == .joined && $0.id != roomId && !$0.isSpace && $0.replacedBy == nil }
+    }
+
+    /// Chooses a message to be forwarded with the others, or lets go of it.
+    func toggle(_ id: String) {
+        guard var now = chosen else { return }
+        if now.contains(id) { now.remove(id) } else { now.insert(id) }
+        chosen = now
+    }
+
+    /// Sends messages on to another conversation, in the order they were said, and says
+    /// so: as one message that was sent on, or (`together`) as so many that were chosen.
+    func forward(_ ids: Set<String>, to room: RoomSummary, together: Bool = false) {
+        guard let conversation else { return }
+        let name = room.name.isEmpty ? t("Unnamed room") : room.name
+        // In the order they were said, whatever the order they were chosen in.
+        let ordered = conversation.items.compactMap(\.message).enumerated()
+            .filter { ids.contains($0.element.id) }
+            .sorted { ($0.element.timestamp, $0.offset) < ($1.element.timestamp, $1.offset) }
+            .map(\.element.id)
+        guard !ordered.isEmpty else { return }
+        Task {
+            let sent: Bool? = await conversation.asking { open in
+                for id in ordered { try await open.forward(id: id, toRoomId: room.id) }
+                return true
+            }
+            guard sent == true else { return }
+            tell(together ? t("{n} forwarded to {room}.", ["n": ordered.count, "room": name])
+                 : t("Forwarded to {room}.", ["room": name]))
+        }
+    }
+
+    /// Sends the chosen messages on, and ends the choosing.
+    func forwardChosen(to room: RoomSummary) {
+        let ids = chosen ?? []
+        chosen = nil
+        forward(ids, to: room, together: true)
+    }
+
+    // MARK: One message
+
+    /// A link to the message, for others; nil where none could be made.
+    func permalink(_ message: Message) async -> String? {
+        await conversation?.asking { try await $0.permalink(id: message.id) }
+    }
+
+    /// Every version of a corrected message, oldest first; nil where they could not be had.
+    func versions(of message: Message) async -> [MessageVersion]? {
+        await conversation?.asking { try await $0.editHistory(id: message.id) }
+    }
+
+    /// For developer mode (Sources.swift): a message's source, as the server sent it and
+    /// decrypted; nil where it could not be had.
+    func source(of message: Message) async -> EventSource? {
+        await conversation?.asking { try await $0.eventSource(id: message.id) }
+    }
+
+    /// Reports a message to those who run the server, with why if that was said.
+    func report(_ message: Message, reason: String?) {
+        guard let conversation else { return }
+        Task {
+            let done: Bool? = await conversation.asking {
+                try await $0.report(id: message.id, reason: reason)
+                return true
+            }
+            if done == true { tell(t("Reported.")) }
+        }
+    }
+
+    /// A message that was not sent: tried again now, or given up.
+    func unsent(_ message: Message, again: Bool) {
+        guard let conversation else { return }
+        Task {
+            let _: Bool? = await conversation.asking { open in
+                if again {
+                    try await open.retry(id: message.id)
+                } else {
+                    // (Deleted, it starts the room's sending again by itself, should the
+                    // server have refused it for good: the core does, since d3d8aeb.)
+                    try await open.deleteMessage(id: message.id)
+                }
+                return true
+            }
+        }
+    }
+
+    // MARK: Pinned messages
+
+    /// Asks what the room keeps pinned now; what was known stays where that cannot be asked.
+    @discardableResult
+    func askPins() async -> Pins? {
+        guard let session else { return pins }
+        if let now = try? await session.client.pins(roomId: roomId) { pins = now }
+        return pins
+    }
+
+    /// Pins a message, or takes it off the pinned ones.
+    func pin(_ eventId: String, _ pinned: Bool) {
+        guard let session else { return }
+        Task {
+            do {
+                try await session.client.setPinned(roomId: roomId, eventId: eventId, pinned: pinned)
+                await askPins()
+                pinChanges += 1
+            } catch {
+                conversation?.tell(said(error))
+            }
+        }
+    }
+
+    // MARK: Links
+
+    /// Follows a link into Matrix inside the app: to a message here, to another room the
+    /// user is in (and a message there), or to the question whether to join a room they are
+    /// not in; a link to a person shows them (`person`). True where the link is such a
+    /// link, and is taken care of; any other is the system's to open.
+    func follow(_ url: URL, person: @escaping (String) -> Void) -> Bool {
+        guard intoMatrix(url), let session else { return false }
+        let here = roomId
+        Task {
+            let target = try? await session.client.linkTarget(link: url.absoluteString)
+            if let room = target?.roomId, target?.joined == true {
+                if room == here {
+                    if let event = target?.eventId { go(to: event) }
+                } else {
+                    if let event = target?.eventId { LinkedMessage.keep(event, in: room) }
+                    openRoom(room)
+                }
+            } else if let address = target?.address {
+                joining = LinkedRoom(address: address, eventId: target?.eventId)
+            } else if let user = target?.userId {
+                person(user)
+            } else {
+                // Not a link the core knows what to do with after all: a page, then.
+                await UIApplication.shared.open(url)
+            }
+        }
+        return true
+    }
+}
+
+/// How many tenths of a second a conversation is given to open before a message is
+/// looked for in it: until it is open, nothing is at hand.
+private let openingWait = 100
+
+/// The pinned messages of a conversation (`MessageWork.pins`), asked for as it opens, and asked
+/// again for whatever may have changed them: something said in the room, the list of them
+/// shown, one pinned or unpinned from here. A modifier of its own, apart from `MessageWorking`:
+/// what it waits on changes with every message in the room, and that one's evaluation again
+/// hands the messages new ways to follow a link, which has every message evaluated again too.
+private struct PinsAsked: ViewModifier {
+    let work: MessageWork
+    let session: Session
+    let roomId: String
+    let conversation: Conversation
+
+    private var watch: RoomWatch { session.watch(roomId) }
+
+    /// What the pinned messages are asked again for.
+    private var pinsKey: [String] {
+        ["\(watch.latestAt)", "\(work.showingPinned)", "\(work.pinChanges)", "\(watch.room?.membership == .joined)"]
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: pinsKey) {
+                work.open(session, roomId: roomId, conversation: conversation)
+                guard watch.room?.membership == .joined else { return }
+                await work.askPins()
+                // Which messages are pinned is part of the room's state, which the room
+                // list's sync does not bring: it comes with the room's own subscription, a
+                // moment after the conversation opens, and nothing need be said in the room
+                // after it. Asked first, the room seems to keep nothing pinned, and the bar
+                // never came (MessageActionTests, the lab asaroton under load, 2026-11-24).
+                // So, while nothing is known to be pinned, asked again in the first half
+                // minute: a second after, then each time after a wait twice as long. (The
+                // core could say when the pinned ones change instead, as the SDK can.)
+                var wait = 1.0
+                while work.pins?.messages.isEmpty ?? true, work.sinceOpened + wait < 32, !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard !Task.isCancelled else { return }
+                    await work.askPins()
+                    wait *= 2
+                }
+            }
+    }
+}
+
+/// What `MessageWork` puts around a conversation: the bar of what is pinned over it, what
+/// was done said over its foot, the lists and questions that lie over it, the going to a
+/// message, and the following of links in its messages.
+private struct MessageWorking: ViewModifier {
+    let work: MessageWork
+    let session: Session
+    let roomId: String
+    let conversation: Conversation
+    let scroller: ScrollViewProxy
+    /// Whether all of the conversation is in sight (Found.swift).
+    @Binding var fits: Bool
+    @Binding var looking: Bool
+    @Binding var marked: String?
+    let close: () -> Void
+    @Environment(\.showPerson) private var showPerson
+    /// The way into a thread: none in a thread, which leads into none.
+    @Environment(\.openThread) private var openThread
+
+    func body(content: Content) -> some View {
+        @Bindable var work = work
+        content
+            .environment(\.followLink) { url in work.follow(url, person: showPerson) }
+            .environment(\.showReactions) { work.reactions = $0 }
+            // (What a button in a message says it did: a block of code copied, MessageWords.swift.)
+            .environment(\.tell) { words in work.tell(words) }
+            // (It may come a while after the conversation, asked again for half a minute
+            // below: it then comes in over the top of the conversation as a bar does,
+            // `View.bar`, and the conversation does not move for it.)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                BarOf(.top, work.pins.map(\.messages.count).flatMap { $0 > 0 ? $0 : nil }) { count in
+                    PinnedBar(count: count) { work.showingPinned = true }
+                }
+            }
+            // What was done, said for a moment over the foot of the conversation (Toast.swift).
+            .toast(work.told)
+            .onAppear { work.open(session, roomId: roomId, conversation: conversation) }
+            // The pinned messages, asked for and asked again (by themselves: what they wait on
+            // changes with every message in the room).
+            .modifier(PinsAsked(work: work, session: session, roomId: roomId, conversation: conversation))
+            // A message that a link named, touched in another room, is gone to as this
+            // one opens.
+            .task {
+                work.open(session, roomId: roomId, conversation: conversation)
+                if let event = LinkedMessage.take(for: roomId) { work.go(to: event) }
+            }
+            .task(id: work.going) {
+                guard let going = work.going else { return }
+                // (One that was asked for a while ago, and left in the middle of: no longer.)
+                guard going.isFresh else {
+                    looking = false
+                    work.arrived(going)
+                    return
+                }
+                looking = true
+                // A message said in a thread is read there, as on Android (asked first): the
+                // conversation goes to the message the thread hangs under, and then the thread
+                // comes in over it with the message marked. (Not both at once: the room's
+                // timeline and the thread's would be fetching at the same time.) From a
+                // thread, which leads into none, the room is opened at it: `FoundRoom` asks
+                // the same.
+                // (Asked while the conversation opens, below: the server may have to be asked.)
+                let client = session.client
+                let asking = openThread == nil ? nil : Task { [roomId] in
+                    try? await client.threadOf(roomId: roomId, eventId: going.eventId)
+                }
+                // (Not before the conversation is open: nothing is at hand until then. And as
+                // it opens, not before what it opens with has come: it is still coming
+                // while the number of its messages changes.)
+                let opening = work.isOpening
+                var (waited, quiet, count) = (0, 0, -1)
+                while (conversation.items.isEmpty || (opening && quiet < 4)) && conversation.failed == nil
+                        && waited < openingWait && !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    waited += 1
+                    quiet = conversation.items.count == count ? quiet + 1 : 0
+                    count = conversation.items.count
+                }
+                var thread: OpenThread?
+                if let asking {
+                    let under = await withTaskCancellationHandler { await asking.value } onCancel: { asking.cancel() }
+                    if let under, under != going.eventId { thread = OpenThread(under: under, sought: going.eventId) }
+                }
+                guard !Task.isCancelled else { return }
+                // Among what is at hand, it is brought into view and marked; else a part
+                // of the room is opened at it, over this conversation. (For a message in a
+                // thread, the part is opened for that message: it opens the thread itself.)
+                // Once the message a thread hangs under is in view, the thread over it.
+                let opener = thread.map { thread in
+                    Task {
+                        while looking && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+                        // Not while older messages are fetched for the conversation, nor just
+                        // before it fetches more (it waits half a second between): a thread
+                        // opened then left the conversation cut down to its latest twenty
+                        // messages afterwards, saying that it began there (the core's or the
+                        // SDK's doing; seen on the lab asaroton, 2026-11-22). Ten seconds at most.
+                        var (quiet, waited) = (0, 0)
+                        while quiet < 7 && waited < 100 && !Task.isCancelled {
+                            try? await Task.sleep(for: .milliseconds(100))
+                            quiet = conversation.loading ? 0 : quiet + 1
+                            waited += 1
+                        }
+                        guard !Task.isCancelled, work.part == nil else { return }
+                        // (Arrived first: come back from the thread, it is not opened again.)
+                        work.arrived(going)
+                        work.inThread = thread
+                    }
+                }
+                var missing = false
+                await goTo(thread?.under ?? going.eventId, in: conversation, around: false, scroller, fits: $fits,
+                           looking: $looking, marked: $marked) {
+                    missing = true
+                    work.part = Looked(id: going.eventId)
+                }
+                // Found, the thread comes in over it once the conversation is still, as the
+                // opener waits for (goTo no longer waits out a mark of a moment, which gave it
+                // that time); not found, a part of the room is opened instead.
+                if let opener {
+                    if missing {
+                        opener.cancel()
+                    } else {
+                        await withTaskCancellationHandler { await opener.value } onCancel: { opener.cancel() }
+                    }
+                }
+                // (Called off, this begins again for the same message, or the conversation
+                // has left the screen: then it is gone to when it is back.)
+                if !Task.isCancelled { work.arrived(going) }
+            }
+            // The thread a message gone to was said in, with that message marked.
+            .navigationDestination(item: $work.inThread) { ThreadView(session: session, roomId: roomId, thread: $0) }
+            // (As what a search found is shown, opened at the message from the start.)
+            .navigationDestination(item: $work.part) { wanted in
+                FoundRoom(session: session, roomId: roomId, sought: wanted.id) {
+                    work.part = nil
+                    close()
+                }
+            }
+            .sheet(isPresented: $work.showingPinned) {
+                PinnedPage(work: work)
+            }
+            .sheet(isPresented: Binding(get: { work.readers != nil }, set: { if !$0 { work.readers = nil } }), onDismiss: {
+                // Who was touched in the list is shown once the list is gone.
+                if let reader = work.reader { showPerson(reader) }
+                work.reader = nil
+            }) {
+                ReadersList(session: session, readers: work.readers ?? []) { userId in
+                    work.reader = userId
+                    work.readers = nil
+                }
+            }
+            .sheet(isPresented: Binding(get: { work.reactions != nil }, set: { if !$0 { work.reactions = nil } }), onDismiss: {
+                if let reader = work.reader { showPerson(reader) }
+                work.reader = nil
+            }) {
+                ReactionsList(session: session, roomId: roomId, reactions: work.reactions ?? []) { userId in
+                    work.reader = userId
+                    work.reactions = nil
+                }
+            }
+            .sheet(item: $work.joining) { asked in
+                LinkJoining(session: session, asked: asked)
+            }
+    }
+}
+
+extension View {
+    /// Around a conversation: what `work` shows over it and does in it.
+    func messageWork(_ work: MessageWork, session: Session, roomId: String, conversation: Conversation,
+                     scroller: ScrollViewProxy, fits: Binding<Bool>, looking: Binding<Bool>, marked: Binding<String?>,
+                     close: @escaping () -> Void) -> some View {
+        modifier(MessageWorking(work: work, session: session, roomId: roomId, conversation: conversation,
+                                scroller: scroller, fits: fits, looking: looking, marked: marked, close: close))
+    }
+
+    /// Around one item of a conversation, what `work` adds to a message: the mark it is
+    /// chosen by while messages are chosen, the way to try one again that was not sent,
+    /// and who has read up to it, else whether it is on its way or (where it is the `latest`
+    /// the server has) with the server.
+    func worked(_ item: TimelineItem, session: Session, by work: MessageWork, latest: Bool = false) -> some View {
+        MessageWorked(item: item, session: session, work: work, latest: latest) { self }
+    }
+}
+
+/// A message's row with what `MessageWork` adds to it.
+private struct MessageWorked<Row: View>: View {
+    let item: TimelineItem
+    let session: Session
+    let work: MessageWork
+    let latest: Bool
+    @ViewBuilder let row: () -> Row
+
+    var body: some View {
+        let message = item.message
+        let choosing = work.chosen != nil && message.map(forwardable) == true
+        let receipt = message.flatMap(standing(of:))
+        VStack(alignment: .trailing, spacing: Space.xxs) {
+            row()
+                .choosable(choosing ? message : nil, chosen: message.map { work.chosen?.contains($0.id) == true } ?? false) {
+                    if let message { work.toggle(message.id) }
+                }
+            if let message, case let .failed(why, _) = message.sendState {
+                UnsentRow(why: why, again: { work.unsent(message, again: true) }, delete: { work.unsent(message, again: false) })
+            }
+            // Where the message stands, under it on the right, off its ground, as in Element X
+            // and on Android: who has read up to it, else whether one's own is on its way or
+            // with the server. One as high as another, so that one takes the other's place
+            // without a move; the row opens out and fades in where it comes (and closes where it
+            // goes), as readers move on from message to message.
+            if let receipt {
+                Group {
+                    switch receipt {
+                    case .readers:
+                        ReadersRow(session: session, readers: item.readBy) { work.readers = item.readBy }
+                    case .sending:
+                        SentMark(sent: false).padding(.top, MessageMeasure.down + 2)
+                    case .sent:
+                        SentMark(sent: true).padding(.top, MessageMeasure.down + 2)
+                    }
+                }
+                .frame(minHeight: MessageMeasure.receipt, alignment: .top)
+                .padding(.trailing, MessageMeasure.end)
+                .transition(.opacity)
+            }
+        }
+        .motion(Motion.standard(), value: receipt)
+    }
+
+    /// What is said under `message` of where it stands, if anything. (Under a message: not
+    /// under a line about who joined.)
+    private func standing(of message: Message) -> Receipt? {
+        guard narration(message.body, sender: message.who) == nil else { return nil }
+        if !item.readBy.isEmpty { return .readers }
+        if case .sending = message.sendState { return .sending }
+        return message.isOwn && latest ? .sent : nil
+    }
+}
+
+/// Where a message stands, as said under it: read by some, on its way, or with the server.
+private enum Receipt {
+    case readers, sending, sent
+}

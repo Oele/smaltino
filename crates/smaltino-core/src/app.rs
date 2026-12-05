@@ -1,0 +1,860 @@
+use std::{collections::HashMap, future::IntoFuture, sync::Arc, time::Duration};
+
+use matrix_sdk::{
+    Client, SessionChange,
+    authentication::oauth::error::{OAuthError, OAuthTokenRevocationError},
+    encryption::{BackupDownloadStrategy, EncryptionSettings},
+    ruma::{TransactionId, time::Instant},
+    send_queue::{RoomSendQueueUpdate, SendQueueUpdate},
+    sliding_sync::VersionBuilder,
+    store::RoomLoadSettings,
+    timeout::timeout,
+};
+use matrix_sdk_ui::{
+    room_list_service::State as ListState,
+    sync_service::{State, SyncService},
+};
+use serde::Serialize;
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::{
+    Callback, Error, Result, Session, SessionKeeper, Subscription,
+    announcements::Announcer,
+    devices::DevicesChanged,
+    full_rooms::FullRooms,
+    ignored::Ignored,
+    parental::Guard,
+    pause::Pausing,
+    renewals::{self, Shared},
+    rings::Ringer,
+    verification::Verifier,
+};
+
+/// Where the local store (keys, room state, event cache) of a device lives.
+#[derive(Clone, Debug)]
+pub struct StoreConfig {
+    /// In the browser, a prefix for the `IndexedDB` databases; natively, a directory. Every
+    /// sign-in creates a fresh store below it, because a store belongs to exactly one device.
+    pub base: String,
+    /// A key of 32 random bytes that encrypts the store at rest, when set; the app keeps it
+    /// (on Android, sealed by a key in the system's keystore). A store is opened with the
+    /// key it was made with, or with none if it was made without: there is no changing it
+    /// afterwards. Used as it is, not stretched as a passphrase someone chose would have to
+    /// be, so that opening the store costs nothing.
+    pub key: Option<Vec<u8>>,
+}
+
+/// Whether the client is keeping up with the server.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SyncState {
+    Idle,
+    Running,
+    Offline,
+    Stopped,
+    Error {
+        message: String,
+    },
+    /// The server no longer knows this device: it was signed out from another one, or by
+    /// the server's administrator. Nothing more will come; the session is to be forgotten
+    /// and the user asked to sign in again.
+    SignedOut,
+}
+
+impl From<State> for SyncState {
+    fn from(state: State) -> Self {
+        match state {
+            State::Idle => Self::Idle,
+            State::Running => Self::Running,
+            State::Offline => Self::Offline,
+            State::Terminated => Self::Stopped,
+            State::Error(e) => Self::Error {
+                message: e.to_string(),
+            },
+        }
+    }
+}
+
+/// How long signing out waits for message keys to reach the backup before giving up on it.
+const BACKUP_BEFORE_LOGOUT: Duration = Duration::from_secs(20);
+
+/// One signed-in device: the entry point for a user interface.
+pub struct App {
+    pub(crate) client: Client,
+    pub(crate) sync: SyncService,
+    session: Session,
+    _key_backup: Subscription,
+    _resend: Subscription,
+    _resend_after_failures: Subscription,
+    /// The people the user ignores, for the timelines.
+    pub(crate) ignored: Ignored,
+    _ignored: Subscription,
+    /// What the user tells others, taken up as it changes; their presence kept up.
+    pub(crate) presenting: crate::privacy::Presenting,
+    pub(crate) verifier: Arc<Verifier>,
+    /// The devices of people newly followed, asked for at once (`key_queries.rs`).
+    _key_queries: Subscription,
+    pub(crate) full_rooms: Arc<FullRooms>,
+    /// The rooms of `full_rooms` asked for again after the sync's session expired.
+    _full_rooms_kept: Subscription,
+    /// The rooms of `full_rooms` read before the open one, let go of when their time is up.
+    _full_rooms_let_go: Subscription,
+    /// The gaps that limited sync answers leave before what is unread, filled so that it is
+    /// counted (`unread_gaps.rs`).
+    _gaps_filled: Subscription,
+    pub(crate) gaps: Arc<crate::unread_gaps::Filling>,
+    pub(crate) announcer: Announcer,
+    pub(crate) ringer: Ringer,
+    pub(crate) parental: Guard,
+    pub(crate) devices_changed: DevicesChanged,
+    /// What is known of links: see `previews.rs`.
+    pub(crate) previews:
+        std::sync::Mutex<std::collections::HashMap<String, Option<crate::LinkPreview>>>,
+    /// The servers through which rooms that were found can be joined: see `directory.rs`.
+    pub(crate) ways_in: std::sync::Mutex<
+        std::collections::HashMap<
+            matrix_sdk::ruma::OwnedRoomId,
+            Vec<matrix_sdk::ruma::OwnedServerName>,
+        >,
+    >,
+    /// A reset of the account's identity that waits for the password or an approval: see
+    /// `security.rs`.
+    pub(crate) identity_reset:
+        std::sync::Mutex<Option<std::sync::Arc<crate::security::WaitingReset>>>,
+    /// Held while such a reset is being finished (`security.rs`): a new recovery key waits
+    /// for it.
+    pub(crate) identity_reset_finishing: tokio::sync::Mutex<()>,
+    /// Whether the server took a reset of the identity, but a request after that failed, so
+    /// that the old backup and recovery may still be there (`security.rs`).
+    pub(crate) identity_reset_unfinished: std::sync::atomic::AtomicBool,
+    /// The account's notification settings, made once and kept: they follow what sync
+    /// brings and what is changed here (`hearing.rs`).
+    pub(crate) notification_settings:
+        tokio::sync::OnceCell<matrix_sdk::notification_settings::NotificationSettings>,
+    /// The email addresses on their way onto the account (`emails.rs`).
+    pub(crate) mailings: crate::emails::Mailings,
+    /// The encrypted rooms whose history this device has loaded back to the start, while
+    /// it searched further back (`search.rs`).
+    pub(crate) searched_to_start:
+        std::sync::Mutex<std::collections::HashSet<matrix_sdk::ruma::OwnedRoomId>>,
+    /// What the server said a room keeps pinned, for the rooms whose pinned state this
+    /// device did not hold yet when it was asked, and those whose pins it changed
+    /// (`pins.rs`).
+    pub(crate) pinned_at_server: std::sync::Mutex<
+        std::collections::HashMap<matrix_sdk::ruma::OwnedRoomId, crate::pins::Said>,
+    >,
+    /// The emoji picked on this device before the account's list came back with them
+    /// (`recent_emoji.rs`).
+    pub(crate) emoji_picked_here: crate::recent_emoji::PickedHere,
+    /// Whether the server's `/versions` was asked again, past the SDK's day-long cache, for
+    /// the search's extension (`search.rs`).
+    pub(crate) versions_asked_again: std::sync::atomic::AtomicBool,
+    /// Where the app stands between awake and paused (`pause.rs`).
+    pub(crate) pausing: Arc<Pausing>,
+    /// Whether the server's admin locked or suspended the account (`restricted.rs`).
+    pub(crate) restrictions: crate::restricted::Restrictions,
+    _restrictions: Subscription,
+    /// Whose turn it is to send, in each room with a conversation open (`turns.rs`).
+    pub(crate) turns: crate::turns::Turns,
+    #[cfg(not(target_family = "wasm"))]
+    _brought: Subscription,
+    /// Renewals of the tokens shared with another process, where the app asked for it
+    /// (`renewals.rs`).
+    pub(crate) shared: Option<Arc<Shared>>,
+    /// The kinds of account data sync has brought, for developer mode (`sources.rs`).
+    pub(crate) account_data_seen: Arc<std::sync::Mutex<crate::sources::Seen>>,
+}
+
+/// Puts the key of a message into the backup as soon as the message is sent.
+///
+/// Over sliding sync the SDK uploads new keys only when the next response of its encryption
+/// sync arrives, which can be half a minute later. A tab closed or a device lost in that
+/// time would leave the message unreadable on a device that signs in afterwards.
+fn back_up_keys_after_sending(client: &Client) -> Subscription {
+    let mut updates = client.send_queue().subscribe();
+    let backups = client.encryption().backups();
+    Subscription::spawn(async move {
+        loop {
+            match updates.recv().await {
+                Ok(SendQueueUpdate {
+                    update: RoomSendQueueUpdate::SentEvent { .. },
+                    ..
+                })
+                | Err(RecvError::Lagged(_)) => {
+                    if backups.are_enabled().await
+                        && let Err(e) = backups.wait_for_steady_state().await
+                    {
+                        tracing::warn!("message keys could not be backed up yet: {e}");
+                    }
+                }
+                Ok(_) => {}
+                Err(RecvError::Closed) => break,
+            }
+        }
+    })
+}
+
+/// Sends what is still waiting to be sent whenever syncing starts or starts again.
+///
+/// When a message cannot be sent for lack of a connection, the SDK stops the send queue of
+/// that room and leaves it to the application to start it again. Nothing did, so a message
+/// written while offline stayed unsent after the connection was back, and so did every
+/// later message in that room. Syncing again is the sign that the server can be reached.
+fn resume_sending_when_syncing(client: &Client, sync: &SyncService) -> Subscription {
+    let mut states = sync.state();
+    let queue = client.send_queue();
+    Subscription::spawn(async move {
+        while let Some(state) = states.next().await {
+            if matches!(state, State::Running) {
+                queue.set_enabled(true).await;
+            }
+        }
+    })
+}
+
+/// How long after a failed send the room's sending is started again: longer each time
+/// in a row, and from the start again once sending has gone well for a while.
+const SEND_AGAIN_AFTER: [Duration; 5] = [
+    Duration::from_secs(3),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
+const SENDING_WENT_WELL_FOR: Duration = Duration::from_secs(600);
+
+/// Starts a room's sending again some time after it failed.
+///
+/// When a message cannot be sent, the SDK stops the send queue of that room and leaves
+/// it to the application to start it again. Syncing starting again does that (above), but
+/// a send can fail while syncing goes on untroubled: the server is slow to answer just
+/// that request, or answers it with an error of its own. Then nothing started the queue
+/// again, and the message, with every later one in that room, stayed "not sent" until
+/// the app was started anew. A failure that trying again cannot mend is left alone: that
+/// one is for the user to send again or to delete. Not while the app is paused
+/// (`pause.rs`): a queue started on closed stores only stumbles until they are open.
+fn resume_sending_after_failures(client: &Client, pausing: &Arc<Pausing>) -> Subscription {
+    let mut failures = client.send_queue().subscribe_errors();
+    let client = client.clone();
+    let pausing = pausing.clone();
+    Subscription::spawn(async move {
+        let mut in_a_row: HashMap<matrix_sdk::ruma::OwnedRoomId, (usize, Instant)> = HashMap::new();
+        loop {
+            let failure = match failures.recv().await {
+                Ok(failure) => failure,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            };
+            if !failure.is_recoverable {
+                continue;
+            }
+            let now = Instant::now();
+            let tried = match in_a_row.get(&failure.room_id) {
+                Some((tried, last)) if now.duration_since(*last) < SENDING_WENT_WELL_FOR => *tried,
+                _ => 0,
+            };
+            in_a_row.insert(failure.room_id.clone(), (tried + 1, now));
+            let wait = SEND_AGAIN_AFTER[tried.min(SEND_AGAIN_AFTER.len() - 1)];
+            tracing::warn!(
+                room = %failure.room_id,
+                "a message could not be sent ({}); trying again in {wait:?}",
+                failure.error
+            );
+            let (client, pausing) = (client.clone(), pausing.clone());
+            matrix_sdk::executor::spawn(async move {
+                matrix_sdk::sleep::sleep(wait).await;
+                pausing.over().await;
+                if let Some(room) = client.get_room(&failure.room_id) {
+                    room.send_queue().set_enabled(true);
+                }
+            });
+        }
+    })
+}
+
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App")
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a client comes by its server's address.
+#[derive(Clone, Copy)]
+pub(crate) enum Server {
+    /// At sign-in: what the user typed is a name or an address, and the server is asked
+    /// which it is, where it really lives, and whether it has the sync this core needs.
+    AsTyped,
+    /// Resuming: the address is the one found at sign-in, and the sync was there then
+    /// (without it the sign-in fails). Nothing is asked. A start must not depend on the
+    /// server: the app is opened in a tunnel, or started by the phone before it has a
+    /// network, and has to show what it holds and connect when it can.
+    AsFound,
+}
+
+/// A name for the store of a new device, which no other device of this app has.
+pub(crate) fn new_store_name(store: &StoreConfig) -> String {
+    let unique = TransactionId::new();
+    #[cfg(target_family = "wasm")]
+    let name = format!("{}-{unique}", store.base);
+    #[cfg(not(target_family = "wasm"))]
+    let name = format!("{}/{unique}", store.base);
+    name
+}
+
+pub(crate) async fn build_client(
+    homeserver: &str,
+    store: &str,
+    key: Option<&[u8]>,
+    server: Server,
+) -> Result<Client> {
+    let builder = match server {
+        Server::AsTyped => Client::builder()
+            .server_name_or_homeserver_url(homeserver)
+            .sliding_sync_version_builder(VersionBuilder::Discover),
+        Server::AsFound => Client::builder()
+            .homeserver_url(homeserver)
+            .sliding_sync_version_builder(VersionBuilder::Unstable),
+    };
+    let builder = builder
+        // Threads are kept apart from the rest of a conversation: what is said in one is
+        // read there, and does not count as unread for the room.
+        .with_threading_support(matrix_sdk::ThreadingSupport::Enabled {
+            with_subscriptions: false,
+        })
+        // Tokens that run out are renewed, where the server gives the means (a sign-in
+        // at the server's own page does).
+        .handle_refresh_tokens()
+        // A new account gets its identity (cross-signing) and a key backup straight away,
+        // and a message this device has no key for is looked up in the backup.
+        .with_encryption_settings(EncryptionSettings {
+            auto_enable_cross_signing: true,
+            auto_enable_backups: true,
+            backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
+        });
+    #[cfg(not(target_family = "wasm"))]
+    let builder = builder.http_client(crate::http::client().map_err(Error::Tls)?);
+    // (The browser's store takes nothing but a passphrase: the key is written out as one.)
+    #[cfg(target_family = "wasm")]
+    let builder = builder.indexeddb_store(
+        store,
+        key.map(|key| {
+            key.iter().fold(String::new(), |mut hex, b| {
+                use std::fmt::Write;
+                let _ = write!(hex, "{b:02x}");
+                hex
+            })
+        })
+        .as_deref(),
+    );
+    #[cfg(not(target_family = "wasm"))]
+    let builder = builder.sqlite_store_with_config_and_cache_path(
+        matrix_sdk::SqliteStoreConfig::new(store).key(key),
+        None::<&std::path::Path>,
+    );
+    Ok(builder.build().await?)
+}
+
+impl App {
+    /// Signs in with a password as a new device. `homeserver` may be a server name
+    /// (`example.org`, resolved through `.well-known`) or a URL.
+    pub async fn login(
+        store: &StoreConfig,
+        homeserver: &str,
+        username: &str,
+        password: &str,
+        device_name: &str,
+    ) -> Result<Self> {
+        let store_name = new_store_name(store);
+        let client = build_client(
+            homeserver,
+            &store_name,
+            store.key.as_deref(),
+            Server::AsTyped,
+        )
+        .await?;
+        client
+            .matrix_auth()
+            .login_username(username, password)
+            .initial_device_display_name(device_name)
+            .send()
+            .await?;
+        let matrix = client.matrix_auth().session().ok_or(Error::NotSignedIn)?;
+        let session = Session {
+            homeserver: client.homeserver().to_string(),
+            store: store_name,
+            matrix,
+            oauth_client: None,
+            renewals: 0,
+        };
+        Self::with_client(client, session).await
+    }
+
+    /// Resumes as the device that `session` describes, using the store created at sign-in,
+    /// with the key it was made with ([`StoreConfig::key`]). The server is not needed for
+    /// it: see [`Server::AsFound`].
+    ///
+    /// A store that is not there is not made anew: that would bring back a session whose
+    /// device has lost its keys, with nothing said, where the truth is that what was kept
+    /// is gone (a folder that was moved and is looked for in the wrong place, say). It
+    /// fails with [`Error::StoreGone`], and nothing is written.
+    pub async fn restore(session: Session, key: Option<&[u8]>) -> Result<Self> {
+        Self::restoring(session, key, None).await
+    }
+
+    /// As [`App::restore`], for a session that another process uses too, on the same stores
+    /// (iOS: the extension for notifications, `woken.rs`): its tokens are renewed by one
+    /// process at a time, kept by `keeper` from inside each renewal, and taken from there
+    /// when another process renewed (`renewals.rs`). For a session signed in at the server's
+    /// own page; any other has no tokens to renew, and is restored as `restore` does.
+    pub async fn restore_shared(
+        session: Session,
+        key: Option<&[u8]>,
+        keeper: Arc<dyn SessionKeeper>,
+    ) -> Result<Self> {
+        Self::restoring(session, key, Some(keeper)).await
+    }
+
+    async fn restoring(
+        session: Session,
+        key: Option<&[u8]>,
+        keeper: Option<Arc<dyn SessionKeeper>>,
+    ) -> Result<Self> {
+        // (In a browser a store is a database of the page's, which cannot be looked for
+        // like this.)
+        #[cfg(not(target_family = "wasm"))]
+        if !std::path::Path::new(&session.store)
+            .join(matrix_sdk::STATE_STORE_DATABASE_NAME)
+            .is_file()
+        {
+            return Err(Error::StoreGone);
+        }
+        let client =
+            build_client(&session.homeserver, &session.store, key, Server::AsFound).await?;
+        let mut shared = None;
+        match &session.oauth_client {
+            Some(app_id) => {
+                // Before the restore, which takes the lock up and may find a renewal made
+                // elsewhere since the session was read.
+                if let Some(keeper) = keeper {
+                    shared = Some(
+                        Shared::begin(&client, renewals::APP, keeper, Some(session.clone()))
+                            .await?,
+                    );
+                }
+                crate::oauth::restore(&client, &session, app_id, RoomLoadSettings::default())
+                    .await?;
+            }
+            None => client.restore_session(session.matrix.clone()).await?,
+        }
+        let mut app = Self::with_client(client, session).await?;
+        app.shared = shared;
+        Ok(app)
+    }
+
+    pub(crate) async fn with_client(client: Client, session: Session) -> Result<Self> {
+        // Every start begins its sliding sync anew, and does not go on from where the last
+        // one stood. The SDK keeps that position when a sync is answered, and writes the
+        // events the answer brought to its store a moment later, by itself: a page loaded
+        // again (or an app stopped) in between goes on from after events it never kept,
+        // and the server does not send them twice. Seen as a message that was not there
+        // after a reload (.lab/findings/room-order-after-reload-2026-11-13). Begun anew,
+        // the server says where each conversation stands, and what is missing is fetched.
+        let sync = SyncService::builder(client.clone())
+            .with_offline_mode()
+            .with_share_pos(false)
+            .build()
+            .await?;
+        let pausing = Pausing::new();
+        let key_backup = back_up_keys_after_sending(&client);
+        let resend = resume_sending_when_syncing(&client, &sync);
+        let resend_after_failures = resume_sending_after_failures(&client, &pausing);
+        #[cfg(not(target_family = "wasm"))]
+        let brought = pausing.watch(&client, &sync);
+        // In the browser nothing here is `Send`, and nothing needs to be: one thread.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let full_rooms = Arc::new(FullRooms::new(sync.room_list_service()));
+        let full_rooms_kept = full_rooms.keep_through_expiries(&sync);
+        let full_rooms_let_go = full_rooms.let_go_in_time();
+        let (gaps_filled, gaps) = crate::unread_gaps::fill(&client, &pausing);
+        let verifier = Verifier::new(&client, full_rooms.clone());
+        let key_queries = crate::key_queries::ask_at_once(&client, &verifier);
+        let announcer = Announcer::new(&client).await;
+        let parental = Guard::load(&client).await;
+        let (ignored, ignored_task) = Ignored::watch(&client).await;
+        let presence = crate::privacy::watch(&client, &sync).await;
+        let ringer = Ringer::new(&client, parental.rules(), full_rooms.clone());
+        let account_data_seen = crate::sources::note_account_data(&client);
+        let (restrictions, restrictions_task) =
+            crate::restricted::Restrictions::watch(&client).await;
+        Ok(Self {
+            client,
+            sync,
+            session,
+            _key_backup: key_backup,
+            _resend: resend,
+            _resend_after_failures: resend_after_failures,
+            ignored,
+            _ignored: ignored_task,
+            presenting: presence,
+            verifier,
+            _key_queries: key_queries,
+            full_rooms,
+            _full_rooms_kept: full_rooms_kept,
+            _full_rooms_let_go: full_rooms_let_go,
+            _gaps_filled: gaps_filled,
+            gaps,
+            announcer,
+            ringer,
+            parental,
+            devices_changed: DevicesChanged::default(),
+            previews: std::sync::Mutex::default(),
+            ways_in: std::sync::Mutex::default(),
+            identity_reset: std::sync::Mutex::default(),
+            identity_reset_finishing: tokio::sync::Mutex::new(()),
+            identity_reset_unfinished: std::sync::atomic::AtomicBool::new(false),
+            notification_settings: tokio::sync::OnceCell::new(),
+            mailings: crate::emails::Mailings::default(),
+            searched_to_start: std::sync::Mutex::default(),
+            pinned_at_server: std::sync::Mutex::default(),
+            emoji_picked_here: crate::recent_emoji::PickedHere::default(),
+            versions_asked_again: std::sync::atomic::AtomicBool::default(),
+            pausing,
+            restrictions,
+            _restrictions: restrictions_task,
+            turns: crate::turns::Turns::default(),
+            #[cfg(not(target_family = "wasm"))]
+            _brought: brought,
+            shared: None,
+            account_data_seen,
+        })
+    }
+
+    /// For the tests: how many limited answers of the sync the filling of gaps before what
+    /// is unread has handled, and how many pages of events it asked for (`unread_gaps.rs`).
+    #[doc(hidden)]
+    pub fn gaps_filled(&self) -> (u64, u64) {
+        self.gaps.counts()
+    }
+
+    /// What to persist in order to [`App::restore`] later.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub fn user_id(&self) -> &str {
+        self.session.matrix.meta.user_id.as_str()
+    }
+
+    pub fn device_id(&self) -> &str {
+        self.session.matrix.meta.device_id.as_str()
+    }
+
+    /// The underlying SDK client, for tests and for features the core does not wrap yet.
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// Starts syncing in the background; returns at once. Not while a reset of the identity
+    /// waits for the password or an approval: sync rests until then (`security.rs`), also
+    /// when the app comes back from the browser where the reset was approved. And not while
+    /// the app is paused (`pause.rs`): then it starts with the resume.
+    pub async fn start_sync(&self) {
+        if self.identity_reset_waits() {
+            return;
+        }
+        self.sync_back().await;
+    }
+
+    /// Whether a reset of the identity waits for the password or an approval.
+    pub(crate) fn identity_reset_waits(&self) -> bool {
+        self.identity_reset
+            .lock()
+            .expect("identity reset")
+            .is_some()
+    }
+
+    /// Starts syncing, or has it start with the resume while the app is paused: its stores
+    /// are closed until then.
+    pub(crate) async fn sync_back(&self) {
+        #[cfg(not(target_family = "wasm"))]
+        let _turn = {
+            let turn = self.pausing.turn().await;
+            if !self.pausing.is_awake() {
+                self.pausing.sync_after(true);
+                return;
+            }
+            turn
+        };
+        self.sync.start().await;
+        #[cfg(not(target_family = "wasm"))]
+        self.pausing.sync_started();
+    }
+
+    /// Stops syncing. Said while the app is paused, it stays stopped after the resume.
+    pub async fn stop_sync(&self) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let _turn = self.pausing.turn().await;
+            self.pausing.sync_after(false);
+            self.stop_syncing().await;
+        }
+        #[cfg(target_family = "wasm")]
+        self.sync.stop().await;
+    }
+
+    /// Reports the sync state now and on every change. `SignedOut` is the last one there
+    /// will be.
+    pub fn subscribe_sync_state(&self, on_change: Callback<SyncState>) -> Subscription {
+        let mut states = self.sync.state();
+        let mut session = self.client.subscribe_to_session_changes();
+        let (client, shared) = (self.client.clone(), self.shared.clone());
+        on_change(states.get().into());
+        Subscription::spawn(async move {
+            loop {
+                tokio::select! {
+                    state = states.next() => match state {
+                        Some(state) => on_change(state.into()),
+                        None => break,
+                    },
+                    change = session.recv() => match change {
+                        // Refused with what this process holds, while another process has
+                        // kept newer tokens since (`renewals.rs`): that is no sign-out, and
+                        // the app is not to forget the account over it. A start of the app
+                        // takes the kept ones up.
+                        Ok(SessionChange::UnknownToken(token))
+                            if !token.soft_logout
+                                && shared
+                                    .as_ref()
+                                    .is_some_and(|shared| shared.renewed_elsewhere(&client)) =>
+                        {
+                            tracing::error!(
+                                "the server refused the tokens of this process; another one kept newer ones"
+                            );
+                            on_change(SyncState::Error {
+                                message: "the sign-in was renewed elsewhere; start the app again"
+                                    .to_owned(),
+                            });
+                        }
+                        // A token the server no longer accepts, and no way to renew it.
+                        Ok(SessionChange::UnknownToken(token)) if !token.soft_logout => {
+                            on_change(SyncState::SignedOut);
+                            break;
+                        }
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => break,
+                    },
+                }
+            }
+        })
+    }
+
+    /// Reports whether the app is catching up with the server, now and on every change: it
+    /// syncs, and the sync has not yet brought what happened since it started, which it
+    /// does at the start of the app, after a pause (`pause.rs`) and after being offline.
+    /// Two answers of the server, which come at once unless there is much to bring or the
+    /// network is slow. What the device kept is there meanwhile, and shown; this is for
+    /// an app to say that more may be on its way. (Offline is not catching up: the sync
+    /// state says so, `subscribe_sync_state`.)
+    pub fn subscribe_catching_up(&self, on_change: Callback<bool>) -> Subscription {
+        Subscription::spawn(watch_catching_up(
+            self.sync.state(),
+            self.sync.room_list_service().state(),
+            on_change,
+        ))
+    }
+
+    /// Signs this device out on the server. The local store is left for the platform to
+    /// delete; it is useless without the session.
+    pub async fn logout(&self) -> Result<()> {
+        // Keys that are not in the backup yet would be gone with this device. (Not for a
+        // locked account, which can send none: signing out is all it can do.)
+        let backups = self.client.encryption().backups();
+        let locked = matches!(self.account_state(), crate::AccountState::Locked { .. });
+        if !locked && backups.are_enabled().await {
+            let uploaded = backups.wait_for_steady_state().into_future();
+            if !matches!(timeout(uploaded, BACKUP_BEFORE_LOGOUT).await, Ok(Ok(()))) {
+                tracing::warn!("signing out before all message keys were backed up");
+            }
+        }
+        self.sync.stop().await;
+        match self.client.logout().await {
+            // The SDK lets a server on plain HTTP (one on this machine, in development, a
+            // lab) be used for everything an OAuth 2.0 sign-in needs, but the crate it signs
+            // out with refuses to send the token back over HTTP, so such a session could
+            // never be signed out. Its tokens travel over HTTP with every request anyway: the
+            // revocation is asked for here, as the SDK would ask.
+            Err(matrix_sdk::Error::OAuth(error))
+                if matches!(
+                    *error,
+                    OAuthError::Logout(OAuthTokenRevocationError::Url(_))
+                ) && self.client.homeserver().scheme() == "http" =>
+            {
+                self.revoke_over_http().await
+            }
+            done => Ok(done?),
+        }
+    }
+
+    /// Takes back this session's tokens at a server on plain HTTP (RFC 7009), for
+    /// [`App::logout`].
+    async fn revoke_over_http(&self) -> Result<()> {
+        let oauth = self.client.oauth();
+        let client_id = oauth.client_id().ok_or(Error::NotSignedIn)?.to_string();
+        let tokens = self.client.session_tokens().ok_or(Error::NotSignedIn)?;
+        let metadata = oauth.server_metadata().await.map_err(|e| {
+            Error::Sdk(matrix_sdk::Error::OAuth(Box::new(OAuthError::Discovery(e))))
+        })?;
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("token", &tokens.access_token)
+            .append_pair("token_type_hint", "access_token")
+            .append_pair("client_id", &client_id)
+            .finish();
+        let answer = self
+            .client
+            .http_client()
+            .raw()
+            .post(metadata.revocation_endpoint)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| Error::SignOut(e.to_string()))?;
+        if !answer.status().is_success() {
+            return Err(Error::SignOut(format!(
+                "the server did not take the session back: {}",
+                answer.status()
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Reports the first value before returning the task that watches for subsequent changes.
+fn watch_catching_up(
+    mut syncing: eyeball::Subscriber<State>,
+    mut listing: eyeball::Subscriber<ListState>,
+    on_change: impl Fn(bool),
+) -> impl Future<Output = ()> {
+    use futures_util::{StreamExt, stream};
+
+    enum Change {
+        Sync(State),
+        List(ListState),
+        Closed,
+    }
+
+    let (mut sync_now, mut list_now) = (syncing.next_now(), listing.next_now());
+    // The room list's sync is running from its second answer onwards.
+    let catching_up = |syncing: &State, listing: &ListState| {
+        matches!(syncing, State::Running) && !matches!(listing, ListState::Running)
+    };
+    let mut said = catching_up(&sync_now, &list_now);
+    on_change(said);
+    async move {
+        // Each stream has its own waker. Polling both on every room-list update would
+        // register another waker with the silent sync observable (eyeball 0.8).
+        let sources = [
+            syncing.map(Change::Sync).left_stream(),
+            listing.map(Change::List).right_stream(),
+        ];
+        // When either observable closes the subscription ends.
+        let mut changes =
+            stream::select_all(sources.map(|s| s.chain(stream::iter([Change::Closed]))));
+        while let Some(change) = changes.next().await {
+            match change {
+                Change::Sync(state) => sync_now = state,
+                Change::List(state) => list_now = state,
+                Change::Closed => break,
+            }
+            let now = catching_up(&sync_now, &list_now);
+            if now != said {
+                said = now;
+                on_change(now);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::RefCell,
+        sync::atomic::{AtomicUsize, Ordering::Relaxed},
+        task::{Context, Poll},
+    };
+
+    use eyeball::SharedObservable;
+    use futures_util::task::{ArcWake, waker_ref};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct WakeCount(AtomicUsize);
+
+    impl ArcWake for WakeCount {
+        fn wake_by_ref(this: &Arc<Self>) {
+            this.0.fetch_add(1, Relaxed);
+        }
+    }
+
+    #[test]
+    fn list_updates_do_not_poll_an_unchanged_sync_state() {
+        let syncing = SharedObservable::new(State::Running);
+        let listing = SharedObservable::new(ListState::Init);
+        let seen = RefCell::new(Vec::new());
+        let mut task = Box::pin(watch_catching_up(
+            syncing.subscribe(),
+            listing.subscribe(),
+            |now| seen.borrow_mut().push(now),
+        ));
+        assert_eq!(*seen.borrow(), [true]);
+        let wakes = Arc::new(WakeCount::default());
+        let waker = waker_ref(&wakes);
+        let mut cx = Context::from_waker(&waker);
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        for _ in 0..600 {
+            listing.set(ListState::Running);
+            assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        }
+        assert_eq!(*seen.borrow(), [true, false]);
+
+        listing.set(ListState::Recovering);
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        wakes.0.store(0, Relaxed);
+        syncing.set(State::Offline);
+        assert_eq!(wakes.0.load(Relaxed), 1);
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        syncing.set(State::Running);
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(*seen.borrow(), [true, false, true, false, true]);
+
+        drop(syncing);
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Ready(()));
+        assert_eq!(listing.subscriber_count(), 0);
+    }
+
+    #[test]
+    fn cancelling_catching_up_releases_both_subscribers() {
+        let syncing = SharedObservable::new(State::Idle);
+        let listing = SharedObservable::new(ListState::Init);
+        let seen = RefCell::new(Vec::new());
+        let mut task = Box::pin(watch_catching_up(
+            syncing.subscribe(),
+            listing.subscribe(),
+            |now| seen.borrow_mut().push(now),
+        ));
+        assert_eq!(*seen.borrow(), [false]);
+        // A restart between the initial callback and the first poll is observed.
+        syncing.set(State::Running);
+        let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+        assert_eq!(task.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(*seen.borrow(), [false, true]);
+        drop(task);
+        assert_eq!(syncing.subscriber_count(), 0);
+        assert_eq!(listing.subscriber_count(), 0);
+    }
+}

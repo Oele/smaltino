@@ -1,0 +1,31 @@
+[package]
+name = "smaltino-notify"
+description = "The one call of the core that iOS's extension for notifications makes, for Swift: what to say of the message a device was woken for. A library of its own, so that the extension does not carry the app's whole bindings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+# The static library is what the extension links; the dynamic one is what the bindings
+# are read out of (scripts/build-ios.sh), as with smaltino-ffi.
+crate-type = ["cdylib", "staticlib", "lib"]
+doctest = false
+
+[dependencies]
+smaltino-core = { path = "../smaltino-core", features = ["uniffi"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tracing = "0.1"
+# What the core says of a call, in a file beside the stores: in an unoptimised build only
+# (`said` in src/lib.rs). An extension has no other place for it that this crate, which
+# may hold no unsafe code, can write to.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "fmt"] }
+uniffi = "0.32"
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

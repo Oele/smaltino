@@ -1,0 +1,383 @@
+import ImageIO
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The account looked at closely, from the person over the rooms: who is signed in, with
+/// their name and picture to change; the ways to the settings, the safety of the account
+/// and its devices; signing out; the other accounts signed in here, and adding one; the
+/// account itself (its password, deleting it, its email addresses); and what this is. As Android's account screen (ui/Account.kt), which has
+/// these under four tabs: here each is a page that slides in.
+struct AccountView: View {
+    @Environment(Account.self) private var account
+    @Environment(\.dismiss) private var dismiss
+    let session: Session
+
+    /// The user's own name and picture, as the server has them.
+    @State private var me: Person?
+    @State private var naming = false
+    @State private var photo: PhotosPickerItem?
+    @State private var busy = false
+    @State private var problem: String?
+    @State private var securing = false
+    @State private var weighing = false
+    @State private var leaving = false
+    /// The page behind this one that is open.
+    @State private var page: AccountPage?
+    /// What signing out would cost, once asked: a question in an alert, or, whether the
+    /// user has the recovery key, on a sheet where the key can be checked.
+    @State private var question: SignOutRisk?
+    /// Recovery set up from that question: the security sheet closes once the key is
+    /// saved, and the question comes back.
+    @State private var settingUp = false
+    @State private var askAgain = false
+    /// What the server says of the account itself: its own page, its email addresses.
+    @State private var facts = AccountFacts()
+
+    private var name: String { me?.displayName ?? localpart(session.userId) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Group {
+                    if let problem {
+                        ErrorText(problem, id: "account-problem")
+                    }
+                    profile
+                    places
+                    Section {
+                        Button(role: .destructive) {
+                            askToSignOut()
+                        } label: {
+                            Text(leaving ? t("Signing out…") : t("Sign out"))
+                        }
+                        .disabled(leaving || weighing)
+                        .accessibilityIdentifier("sign-out")
+                    }
+                    // The other accounts here, and the way to a further one (AccountsSection.swift).
+                    AccountsSection(session: session)
+                    AccountItself(session: session, facts: facts)
+                    Section {
+                        Fact(t("Account"), session.userId).accessibilityIdentifier("about-account")
+                        Fact(t("This device"), session.client.deviceId()).accessibilityIdentifier("about-device")
+                        Fact(t("Version"), version).accessibilityIdentifier("about-version")
+                    } header: {
+                        SectionHeader(t("About"), tone: .primary, inCards: true).accessibilityIdentifier("about-head")
+                    }
+                }
+                .raised()
+            }
+            .surfaces()
+            .navigationTitle(t("Account"))
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item: $page) { page in
+                switch page {
+                case .settings: SettingsView(session: session)
+                case .devices: DevicesView(session: session)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("account-close")
+                }
+            }
+            .task { me = try? await session.client.profile() }
+            .task { await facts.ask(session.client) }
+            .sheet(isPresented: $naming) {
+                NameSheet(name: me?.displayName ?? "") { name in
+                    naming = false
+                    guard let name else { return }
+                    attempt { try await session.client.setDisplayName(name: name) }
+                }
+            }
+            .sheet(isPresented: $securing, onDismiss: {
+                settingUp = false
+                if askAgain {
+                    askAgain = false
+                    askToSignOut()
+                }
+            }) {
+                SecurityView(session: session, keySaved: settingUp ? {
+                    askAgain = true
+                    securing = false
+                } : nil)
+            }
+            // What signing out would cost, asked as on Android and the web: the two warnings
+            // as alerts, the recovery key on a sheet of its own (SignOutKeySheet).
+            .alert(question == .lastDevice ? t("Sign out without recovery?") : t("Sign out?"),
+                   isPresented: Binding(get: { question == .lastDevice || question == .otherDevices },
+                                        set: { if !$0, question != .keyNeeded { question = nil } })) {
+                if question == .lastDevice {
+                    Button(t("Set up recovery")) {
+                        settingUp = true
+                        securing = true
+                    }
+                    .accessibilityIdentifier("sign-out-set-up")
+                    Button(t("Sign out anyway"), role: .destructive) { signOut() }
+                        .accessibilityIdentifier("sign-out-anyway")
+                } else {
+                    Button(t("Sign out")) { signOut() }.accessibilityIdentifier("sign-out-confirm")
+                }
+                Button(t("Cancel"), role: .cancel) {}.accessibilityIdentifier("sign-out-cancel")
+            } message: {
+                Text(question == .lastDevice
+                     ? t("This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.")
+                     : t("There is no recovery key, so your encrypted messages stay readable on your other devices only."))
+            }
+            .sheet(isPresented: Binding(get: { question == .keyNeeded }, set: { if !$0 { question = nil } })) {
+                SignOutKeySheet(session: session, cancel: { question = nil }, signOut: signOut)
+            }
+            // Comparing emoji, begun from the devices here or asked for by another device,
+            // is done on the security screen, over whatever page is open.
+            .onChange(of: session.verification != .idle) { _, begun in
+                if begun { securing = true }
+            }
+            .onChange(of: photo) { _, picked in
+                guard let picked else { return }
+                photo = nil
+                attempt {
+                    guard let data = try? await picked.loadTransferable(type: Data.self), let picture = ownPicture(data) else {
+                        throw ClientError.Failed(message: t("That picture could not be read."))
+                    }
+                    _ = try await session.client.setAvatar(mime: "image/jpeg", bytes: picture)
+                }
+            }
+        }
+    }
+
+    /// The user's own name and picture, and the ways to change them.
+    @ViewBuilder private var profile: some View {
+        Section {
+            HStack(spacing: Space.l) {
+                Avatar(session: session, id: session.userId, name: name, mxc: me?.avatarUrl, size: 56)
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(name).font(.titleMedium).lineLimit(2).accessibilityIdentifier("own-name-shown")
+                    Text(session.userId).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant)
+                }
+            }
+            .padding(.vertical, Space.xs)
+            // Suspended: the profile cannot be changed, and it says why (Restricted.swift).
+            Group {
+                Button(t("Change name")) { naming = true }
+                    .accessibilityIdentifier("change-name")
+                PhotosPicker(selection: $photo, matching: .images) { Text(t("Change picture")) }
+                    .accessibilityIdentifier("change-picture")
+                OwnStatus(session: session)
+            }
+            .disabled(session.account == .suspended)
+            if session.account == .suspended { ErrorText(suspendedWords(), id: "profile-suspended") }
+        }
+        .disabled(busy)
+    }
+
+    /// The pages behind this one, each a row with its drawing, as a room's info has its own
+    /// (`ListRow`): the settings and the devices slide in, with a chevron; the security is a
+    /// sheet of its own, with what the safety of the account asks for (if anything) under it.
+    @ViewBuilder private var places: some View {
+        Section {
+            ListRow(t("Settings"), leading: .icon("gearshape"), trailing: .chevron(), density: .oneLine, highlight: .card) {
+                page = .settings
+            }
+            .accessibilityIdentifier("settings")
+            ListRow(t("Security"), supporting: session.security.flatMap(advice)?.text, leading: .icon("lock.shield"),
+                    density: .oneLine, highlight: .card, wrap: true) { securing = true }
+                .accessibilityIdentifier("security")
+            ListRow(t("Devices"), leading: .icon("laptopcomputer.and.iphone"), trailing: .chevron(), density: .oneLine,
+                    highlight: .card) { page = .devices }
+                .accessibilityIdentifier("devices")
+        }
+    }
+
+    /// This build: its version, its number, and the commit it was made from.
+    private var version: String {
+        let facts = Bundle.main.infoDictionary ?? [:]
+        let short = facts["CFBundleShortVersionString"] as? String ?? ""
+        let number = facts["CFBundleVersion"] as? String ?? ""
+        return "\(short) (\(number)) \(Build.version)"
+    }
+
+    /// Asks first what signing out would cost; with nothing to lose, signs out at once.
+    private func askToSignOut() {
+        weighing = true
+        Task {
+            let risk = await session.client.signOutRisk()
+            weighing = false
+            if risk == .nothingEncrypted { signOut() } else { question = risk }
+        }
+    }
+
+    private func signOut() {
+        question = nil
+        leaving = true
+        Task { await account.signOut(session) }
+    }
+
+    /// Runs what a button asks of the core, one thing at a time; says what went wrong, and
+    /// asks the server for the name and picture again.
+    private func attempt(_ action: @escaping @MainActor () async throws -> Void) {
+        busy = true
+        problem = nil
+        Task {
+            do {
+                try await action()
+                me = try? await session.client.profile()
+            } catch {
+                problem = said(error)
+            }
+            busy = false
+        }
+    }
+}
+
+/// The pages behind the account's that slide in.
+private enum AccountPage: Hashable, Identifiable {
+    case settings, devices
+    var id: Self { self }
+}
+
+/// Something that is so: a row of what it is, with its value under it, to read and to copy.
+struct Fact: View {
+    let label: String
+    let value: String
+
+    init(_ label: String, _ value: String) {
+        self.label = label
+        self.value = value
+    }
+
+    var body: some View {
+        ListRow(label, supporting: value, highlight: .card, wrap: true, selectable: true)
+    }
+}
+
+/// A question asked on a sheet of its own: a form under a title, with a way out of it at its
+/// bar's start, and its answer (`answer`, where it has one there) at its end, as iOS's own
+/// sheets have them (Buttons.swift). An answer that cannot be undone stays a red row at the
+/// form's end, in `content`.
+struct Asked<Content: View>: View {
+    let title: String
+    let cancel: () -> Void
+    var answer: SheetAnswer?
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Group { content }.raised()
+            }
+            .surfaces()
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("Cancel"), action: cancel).accessibilityIdentifier("cancel")
+                }
+                if let answer {
+                    ToolbarItem(placement: .confirmationAction) { answer }
+                }
+            }
+        }
+    }
+}
+
+/// The user's own name, to change: `done` is given the new one, or nil when it was left.
+private struct NameSheet: View {
+    @State var name: String
+    let done: (String?) -> Void
+
+    var body: some View {
+        Asked(title: t("Your name"), cancel: { done(nil) },
+              answer: SheetAnswer(title: t("Save"), id: "own-name-save", enabled: !name.trimmed.isEmpty) { done(name.trimmed) }) {
+            TextField(t("Name"), text: $name)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("own-name")
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+/// Whether the user has the recovery key, asked before signing out where the account has
+/// one, as Android and the web ask it: the key can be typed in and checked right here (by
+/// the core, which does not use it), and signing out is the sheet's main action.
+private struct SignOutKeySheet: View {
+    let session: Session
+    let cancel: () -> Void
+    let signOut: () -> Void
+    /// The key: typed in once asked for, and what the last check of it said.
+    @State private var checking = false
+    @State private var key = ""
+    @State private var busy = false
+    @State private var right: Bool?
+    @State private var problem: String?
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Group {
+                    Section {
+                        Text(t("Do you have your recovery key?"))
+                            .font(.titleMedium)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("sign-out-key-question")
+                        Text(t("You need it to read your encrypted messages when you sign in again."))
+                    }
+                    Section {
+                        if checking {
+                            TextField(t("Recovery key"), text: $key)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .focused($typing)
+                                .disabled(right == true)
+                                .onSubmit(check)
+                                .onChange(of: key) { right = nil }
+                                .onAppear { typing = true }
+                                .accessibilityIdentifier("sign-out-key")
+                        }
+                        if right == true {
+                            Text(t("That is your recovery key.")).accessibilityIdentifier("sign-out-key-right")
+                        } else if right == false {
+                            ErrorText(t("That is not your recovery key."), kind: .field, id: "sign-out-key-wrong")
+                        }
+                        if let problem { ErrorText(problem) }
+                        // Asks for the key first, then checks what was typed (as Return does).
+                        if right != true {
+                            Button(busy ? t("Checking…") : t("Check my key")) {
+                                if checking { check() } else { checking = true }
+                            }
+                            .disabled(busy || (checking && key.trimmed.isEmpty))
+                            .accessibilityIdentifier("sign-out-check")
+                        }
+                    }
+                }
+                .raised()
+            }
+            .surfaces()
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("Cancel"), action: cancel).accessibilityIdentifier("sign-out-cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(t("Sign out"), action: signOut).accessibilityIdentifier("sign-out-confirm")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func check() {
+        guard checking, !key.trimmed.isEmpty, !busy else { return }
+        busy = true
+        problem = nil
+        right = nil
+        Task {
+            do {
+                right = try await session.client.checkRecoveryKey(recoveryKey: key)
+            } catch {
+                problem = said(error)
+            }
+            busy = false
+        }
+    }
+}

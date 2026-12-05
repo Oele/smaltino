@@ -1,0 +1,253 @@
+// The Rust core, running in a worker.
+//
+// Syncing, decrypting and the local databases all happen here, so that none of it can make
+// the page stutter. The page talks to this file through messages only (index.ts is the
+// other end): a numbered request per call, a numbered stream per listener.
+
+import init, {
+  beginOauth,
+  beginSso,
+  Client as WasmClient,
+  type OAuthSignIn,
+  QrLogin,
+  signInWays,
+  type Subscription as WasmSubscription,
+  type Timeline as WasmTimeline,
+} from "../wasm/smaltino_web";
+import { limitRequests } from "./patience";
+
+limitRequests(self as unknown as { fetch: typeof fetch });
+
+/** What the page asks for. */
+export type Request = { id: number } & (
+  | { op: "init"; log: string | null }
+  | { op: "login"; args: [homeserver: string, username: string, password: string, deviceName: string] }
+  | { op: "restore"; session: string }
+  | { op: "signInWays"; homeserver: string }
+  | { op: "beginOauth"; homeserver: string; comesBackTo: string; home: string; sso: boolean }
+  | { op: "answersOauth"; cameBackWith: string }
+  | { op: "finishOauth"; cameBackWith: string }
+  | { op: "qrSignIn"; homeserver: string; home: string; listener: number }
+  | { op: "qrGrant"; code?: number[]; listener: number }
+  | { op: "qr"; method: string; args: unknown[] }
+  | { op: "client"; method: string; args: unknown[] }
+  | { op: "clientTelling"; method: string; args: unknown[]; listener: number }
+  | { op: "subscribe"; method: string; args: unknown[]; listener: number }
+  | { op: "subscription"; listener: number; method: string; args: unknown[] }
+  | { op: "unsubscribe"; listener: number }
+  | { op: "openTimeline"; roomId: string; listener: number; thread?: string; at?: string }
+  | { op: "timeline"; handle: number; method: string; args: unknown[] }
+  | { op: "closeTimeline"; handle: number }
+);
+
+/** What comes back: the outcome of a request, or a new value for a listener. */
+export type Reply = { id: number; ok: unknown } | { id: number; error: string } | { event: number; value: unknown };
+
+/** What the page needs to know about the signed-in device without asking again. */
+export interface SignedIn {
+  session: string;
+  storeName: string;
+  userId: string;
+  deviceId: string;
+}
+
+const scope = self as unknown as {
+  onmessage: ((event: MessageEvent<Request>) => void) | null;
+  postMessage(reply: Reply, transfer?: Transferable[]): void;
+  smaltinoLog?: string;
+};
+
+let client: WasmClient | undefined;
+/** A sign-in at a server's own page that has begun and waits for the browser to come back. */
+let signingIn: OAuthSignIn | undefined;
+/** A QR sign-in under way, from either side: one at a time. */
+let qrLogin: QrLogin | undefined;
+/** What the core hands out for a stream of updates; some of them take calls of their own. */
+const subscriptions = new Map<number, WasmSubscription | { free(): void }>();
+const timelines = new Map<number, WasmTimeline>();
+/**
+ * The streams (subscriptions and timelines) the page has asked for and not ended, by number:
+ * only these are sent what the core tells them. One that takes a moment to begin (it reads the
+ * store first) can be ended before the core has it going, by what asked for it going again at
+ * once; it is then ended as soon as the core hands it out, and nothing it was told meanwhile
+ * goes to the page. (The end came first and found nothing to end, and the stream ran for as
+ * long as the worker lived.)
+ */
+const open = new Set<number>();
+
+/** Stops what the core handed out for a stream. */
+function end(stream: { close?(): void; free(): void } | undefined): void {
+  // Closed where it can be, not freed: freeing throws while one of its calls is still running.
+  if (stream?.close) stream.close();
+  else stream?.free();
+}
+
+/** The lock this worker holds the stores by; public/sw.js takes it to read a message with no page open. */
+const STORES = "smaltino.stores";
+
+/**
+ * Takes the stores of this site (the databases with the devices' keys) for as long as this
+ * worker lives, before anything opens them. The service worker reads a message with the core
+ * only while nobody holds them, and holds them itself meanwhile (public/sw.js): the two never
+ * have them open at once, which would have each write over what the other wrote. Held here,
+ * in the worker that opens them, rather than by the page: the lock goes when the worker has
+ * stopped, not a moment before. Should the service worker hold them, this waits until it is
+ * done, some seconds at most.
+ */
+async function holdStores(): Promise<void> {
+  if (!("locks" in navigator)) return;
+  await new Promise<void>((held) => {
+    void navigator.locks.request(STORES, () => {
+      held();
+      // Held for as long as this promise is pending: for as long as the worker lives.
+      return new Promise(() => {});
+    });
+  });
+}
+
+function signedIn(inner: WasmClient): SignedIn {
+  client = inner;
+  return { session: inner.session, storeName: inner.storeName, userId: inner.userId, deviceId: inner.deviceId };
+}
+
+function theClient(): WasmClient {
+  if (!client) throw new Error("not signed in");
+  return client;
+}
+
+/** Calls a method of the core by name. Which names exist is index.ts's business. */
+function invoke(target: object, method: string, args: unknown[]): unknown {
+  const callable = (target as Record<string, unknown>)[method];
+  if (typeof callable !== "function") throw new Error(`the core has no ${method}`);
+  return callable.apply(target, args);
+}
+
+async function handle(request: Request): Promise<unknown> {
+  const publish = (listener: number) => (value: unknown) => scope.postMessage({ event: listener, value });
+  /** As `publish`, for a stream: for as long as it is open. */
+  const stream = (listener: number) => {
+    open.add(listener);
+    return (value: unknown) => open.has(listener) && scope.postMessage({ event: listener, value });
+  };
+  /** What the core hands out for a stream once it has it going; undefined where the page has ended it meanwhile, which ends it. */
+  const begun = async <T extends { close?(): void; free(): void }>(listener: number, begin: () => Promise<T>): Promise<T | undefined> => {
+    let made: T;
+    try {
+      made = await begin();
+    } catch (e) {
+      open.delete(listener);
+      throw e;
+    }
+    if (open.has(listener)) return made;
+    end(made);
+    return undefined;
+  };
+  switch (request.op) {
+    case "init":
+      // The core reads its log filter from here when it starts; a worker has no localStorage.
+      if (request.log) scope.smaltinoLog = request.log;
+      await Promise.all([init(), holdStores()]);
+      return undefined;
+    case "login":
+      return signedIn(await WasmClient.login(...request.args));
+    case "signInWays":
+      return signInWays(request.homeserver);
+    case "beginOauth":
+      // One at a time: beginning again lets go of the one before.
+      signingIn?.free();
+      signingIn = request.sso
+        ? await beginSso(request.homeserver, request.comesBackTo, "smaltino web")
+        : await beginOauth(request.homeserver, request.comesBackTo, request.home);
+      return signingIn.url();
+    case "answersOauth":
+      return signingIn?.answers(request.cameBackWith) ?? false;
+    case "finishOauth": {
+      const begun = signingIn;
+      signingIn = undefined;
+      if (!begun) throw new Error("no sign-in was begun");
+      return signedIn(await begun.finish(request.cameBackWith));
+    }
+    case "qrSignIn": {
+      // As a new device, showing a code. Beginning again lets go of the one before.
+      const login = (qrLogin = new QrLogin());
+      return signedIn(await login.signInShowing(request.homeserver, request.home, publish(request.listener)));
+    }
+    case "qrGrant": {
+      // As the device signed in: showing a code, or with one scanned.
+      const login = (qrLogin = new QrLogin());
+      return request.code
+        ? theClient().grantScanned(login, new Uint8Array(request.code), publish(request.listener))
+        : theClient().grantShowing(login, publish(request.listener));
+    }
+    case "qr":
+      if (!qrLogin) throw new Error("no QR sign-in was begun");
+      return invoke(qrLogin, request.method, request.args);
+    case "restore":
+      return signedIn(await WasmClient.restore(request.session));
+    case "client":
+      return invoke(theClient(), request.method, request.args);
+    case "clientTelling":
+      // A call that tells how far it has come as it goes (exporting a conversation).
+      return invoke(theClient(), request.method, [...request.args, publish(request.listener)]);
+    case "subscribe": {
+      // (Awaited: what is subscribed to may take a moment to begin, as joining a call does.)
+      const updates = stream(request.listener);
+      const made = await begun(
+        request.listener,
+        async () => (await invoke(theClient(), request.method, [...request.args, updates])) as WasmSubscription,
+      );
+      if (made) subscriptions.set(request.listener, made);
+      return undefined;
+    }
+    case "subscription": {
+      const subscription = subscriptions.get(request.listener);
+      if (!subscription) throw new Error("this subscription has ended");
+      return invoke(subscription, request.method, request.args);
+    }
+    case "unsubscribe": {
+      // (One still beginning is ended as it begins.)
+      open.delete(request.listener);
+      end(subscriptions.get(request.listener) as { close?(): void; free(): void } | undefined);
+      subscriptions.delete(request.listener);
+      return undefined;
+    }
+    case "openTimeline": {
+      // What changed, not the whole list every time: the page makes the list (index.ts).
+      const changes = stream(request.listener);
+      const opened = await begun(
+        request.listener,
+        () =>
+          request.thread
+            ? theClient().openThreadChanges(request.roomId, request.thread, changes)
+            : request.at
+              ? theClient().openTimelineAtChanges(request.roomId, request.at, changes)
+              : theClient().openTimelineChanges(request.roomId, changes),
+      );
+      if (opened) timelines.set(request.listener, opened);
+      return undefined;
+    }
+    case "timeline": {
+      const timeline = timelines.get(request.handle);
+      if (!timeline) throw new Error("this timeline is closed");
+      return invoke(timeline, request.method, request.args);
+    }
+    case "closeTimeline":
+      // Closed, not freed: freeing throws while one of its calls is still running. (One still
+      // opening is closed as it opens.)
+      open.delete(request.handle);
+      timelines.get(request.handle)?.close();
+      timelines.delete(request.handle);
+      return undefined;
+  }
+}
+
+scope.onmessage = ({ data: request }) => {
+  handle(request).then(
+    (ok) => {
+      // Bytes are handed over, not copied.
+      const transfer = ok instanceof Uint8Array ? [ok.buffer] : [];
+      scope.postMessage({ id: request.id, ok }, transfer);
+    },
+    (error) => scope.postMessage({ id: request.id, error: error instanceof Error ? error.message : String(error) }),
+  );
+};

@@ -1,0 +1,767 @@
+package net.oele.smaltino
+
+import androidx.core.content.IntentCompat
+import android.net.Uri
+import net.oele.smaltino.ui.RoomPreviewCard
+import net.oele.smaltino.ui.LocalMatrixLinks
+import net.oele.smaltino.ui.pictureRulesOf
+import net.oele.smaltino.ui.LocalPictureRules
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.TextButton
+import net.oele.smaltino.ui.AlertDialog
+import androidx.compose.foundation.layout.Column
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.os.Bundle
+import net.oele.smaltino.ui.SearchTab
+import net.oele.smaltino.ui.AccountLockedScreen
+import net.oele.smaltino.ui.LocalParentalLock
+import net.oele.smaltino.ui.LocalSuspended
+import net.oele.smaltino.ui.suspendedWords
+import net.oele.smaltino.ui.ParentalCodeDialog
+import net.oele.smaltino.ui.CallPip
+import net.oele.smaltino.ui.CallScreen
+import kotlinx.coroutines.flow.MutableStateFlow
+import android.util.Rational
+import android.os.Build
+import android.content.res.Configuration
+import android.content.pm.PackageManager
+import android.app.PictureInPictureParams
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import net.oele.smaltino.core.AccountState
+import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.core.Access
+import net.oele.smaltino.ui.TextInput
+import net.oele.smaltino.ui.AccountScreen
+import net.oele.smaltino.ui.NewChatScreen
+import net.oele.smaltino.ui.Starting
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.ui.NewVersion
+import net.oele.smaltino.ui.RoomDetailsScreen
+import net.oele.smaltino.ui.RoomScreen
+import net.oele.smaltino.ui.ErrorText
+import net.oele.smaltino.ui.OpeningScreen
+import net.oele.smaltino.ui.RoomsScreen
+import net.oele.smaltino.ui.screenChange
+import net.oele.smaltino.ui.Search
+import net.oele.smaltino.ui.SearchScreen
+import net.oele.smaltino.ui.SignInScreen
+import net.oele.smaltino.ui.RingingBar
+import net.oele.smaltino.ui.SmaltinoTheme
+import net.oele.smaltino.ui.Appearance
+import net.oele.smaltino.ui.FollowTheme
+import net.oele.smaltino.ui.isDark
+import net.oele.smaltino.ui.rememberRooms
+import net.oele.smaltino.ui.rememberTrust
+import net.oele.smaltino.ui.ListBeside
+import net.oele.smaltino.ui.NothingOpen
+import net.oele.smaltino.ui.besideChange
+import net.oele.smaltino.ui.wideWindow
+
+/** The app's one window. What it shows follows the account: the sign-in form, or the rooms. */
+// (A FragmentActivity: the app lock's fingerprint is asked through one.)
+class MainActivity : androidx.fragment.app.FragmentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // The phone was given another language while the app was there: begin again in it.
+        if (Language.stale(this)) return Language.restart(this)
+        barsFor(Appearance.darkIn(resources.configuration))
+        val account = (application as SmaltinoApplication).account
+        asked(intent)
+        setContent {
+            val dark = isDark()
+            LaunchedEffect(dark) { barsFor(dark) }
+            SmaltinoTheme {
+                // While a call goes on, Android takes the app into a small window by itself
+                // when it is left (from Android 12 on).
+                val call by Calls.state.collectAsStateWithLifecycle()
+                val calling = call?.over == false
+                LaunchedEffect(calling) { runCatching { setPictureInPictureParams(inCallWindow()) } }
+                val small by pip.collectAsStateWithLifecycle()
+                val shown = call
+                if (small && shown != null) return@SmaltinoTheme CallPip(shown)
+                // Locked: nothing of the app shows, in it or among the recent apps. Below Android
+                // 13 only a secure window keeps it from those, which keeps screenshots of the app
+                // out as well; and the picture there is taken as the app is left, before it locks,
+                // so it is kept out for as long as there is a lock.
+                LaunchedEffect(AppLock.on) {
+                    val hidden = AppLock.hiding(Build.VERSION.SDK_INT)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(hidden != AppLock.Hidden.NO_PICTURE)
+                    if (hidden == AppLock.Hidden.SECURE) {
+                        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
+                // Locked, the lock lies over the app, which stays where it was underneath, out
+                // of sight and out of reach of what reads the screen out.
+                val locked by AppLock.locked.collectAsStateWithLifecycle()
+                Box(Modifier.fillMaxSize()) {
+                Surface(
+                    Modifier.fillMaxSize().then(if (locked) Modifier.clearAndSetSemantics {} else Modifier),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    val stage by account.stage.collectAsStateWithLifecycle()
+                    val rung by Ringing.rings.collectAsStateWithLifecycle()
+                    Column(Modifier.fillMaxSize()) {
+                        // Being called: said above whatever screen is open, which makes room
+                        // for it, so that nothing of the screen lies under it out of reach.
+                        RingingBar()
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth()
+                                // (The bar stands under the status bar then, not the screen.)
+                                .then(if (rung.isNotEmpty()) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
+                        ) {
+                            when (val now = stage) {
+                                is Stage.Starting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(t("Starting…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                is Stage.SignedOut -> SignInScreen(account, now.notice, now.back)
+                                // Another account is another app as far as the screens go: nothing
+                                // that was remembered for the one holds for the other.
+                                is Stage.SignedIn -> key(now.client) { Chat(account, now.client) }
+                            }
+                            // Over whatever screen is open.
+                            NewVersion(Modifier.align(Alignment.TopCenter))
+                        }
+                    }
+                }
+                // (A surface takes the touches that land on it: none reaches the app.)
+                if (locked) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { net.oele.smaltino.ui.LockScreen() }
+                }
+                }
+            }
+        }
+    }
+
+    /**
+     * Drawn to the edges, under the status bar and the navigation bar, whose icons are
+     * dark on a light app and light on a dark one: as light or dark was chosen in the
+     * settings, not only as the phone is set (the scrims are Android's own).
+     */
+    private fun barsFor(dark: Boolean) = enableEdgeToEdge(
+        statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark },
+        navigationBarStyle = SystemBarStyle.auto(
+            android.graphics.Color.argb(0xE6, 0xFF, 0xFF, 0xFF),
+            android.graphics.Color.argb(0x80, 0x1B, 0x1B, 0x1B),
+        ) { dark },
+    )
+
+    override fun onStart() {
+        super.onStart()
+        Updater.seen(true)
+        AppLock.came()
+        // A place shared as it changes goes on after a restart: followed again, while the
+        // app is on screen, as Android lets that begin.
+        lifecycleScope.launch { runCatching { LocationSharing.refresh(this@MainActivity) } }
+        // Files decrypted for other apps a while ago go (ui/Attachments.kt).
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) { net.oele.smaltino.ui.clearSharedOnward(this@MainActivity) }
+    }
+
+    /** Whether the app is in Android's small window over other apps (picture in picture). */
+    internal val pip = MutableStateFlow(false)
+
+    /**
+     * Leaving the app while in a call takes the call along in a small window over the
+     * others, as phones do (and Android 12 on does that by itself, see [inCallWindow]).
+     */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        intoSmallWindow()
+    }
+
+    /** Into the small window, if a call is going on and the phone has such windows. */
+    internal fun intoSmallWindow() {
+        if (Calls.state.value?.over != false) return
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        runCatching { enterPictureInPictureMode(inCallWindow()) }
+    }
+
+    /** How the small window is, and whether Android takes the app into it by itself. */
+    private fun inCallWindow(): PictureInPictureParams = PictureInPictureParams.Builder()
+        .setAspectRatio(Rational(3, 4))
+        .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setAutoEnterEnabled(Calls.state.value?.over == false) }
+        .build()
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pip.value = isInPictureInPictureMode
+    }
+
+    override fun onStop() {
+        Updater.seen(false)
+        AppLock.left()
+        super.onStop()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        asked(intent)
+    }
+
+    /**
+     * A touched notification says which room it was about; "Share" in another app hands
+     * over words or a file, which then wait for a conversation (see [Sharing]).
+     */
+    private fun asked(intent: Intent?) {
+        // What another app put in that cannot be unpacked is let go of, before anything is read.
+        intent?.extrasReadable()
+        // The browser, back from a server's sign-in page with what finishes the sign-in.
+        if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme == BuildConfig.OAUTH_SCHEME) {
+            (application as SmaltinoApplication).account.cameBack(intent.data.toString())
+            intent.action = Intent.ACTION_MAIN
+            intent.data = null
+            return
+        }
+        if (intent?.action == Intent.ACTION_SEND) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+            val file = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            if (text != null || file != null) Sharing.waiting.value = Shared(text, file)
+            // Taken once: turning the screen must not bring it back.
+            intent.action = Intent.ACTION_MAIN
+            return
+        }
+        // What a notification says, only from the app's own (any app may start this
+        // activity, with any extras: it could open a conversation, change the account on
+        // screen, or answer a ring with the microphone on).
+        if (intent == null || intent.component?.className != Notifier.NOTIFIED) return
+        // The notification of a call: back to its own screen.
+        if (intent.getBooleanExtra(Calls.SCREEN, false)) {
+            intent.removeExtra(Calls.SCREEN)
+            Calls.showScreen(true)
+        }
+        val room = intent.getStringExtra(Notifier.ROOM) ?: return
+        // "Answer" on the notification of a ring: the conversation, and into its call.
+        val account = intent.getStringExtra(Notifier.ACCOUNT)
+        if (intent.getBooleanExtra(Ringing.ANSWER, false) && account != null) {
+            // Taken once: turning the screen must not answer again.
+            intent.removeExtra(Ringing.ANSWER)
+            return Ringing.answer(account, room)
+        }
+        // A notification of another account than the one on screen: that one first.
+        account?.let((application as SmaltinoApplication).account::show)
+        (application as SmaltinoApplication).notifier.wanted.value = room
+    }
+}
+
+/** Signed in: the room list, or the one room that is open on top of it. */
+@Composable
+private fun Chat(signedIn: Account, client: Client) {
+    val rooms = rememberRooms(client)
+    val list by rooms.list.collectAsStateWithLifecycle()
+    val sync by signedIn.sync.collectAsStateWithLifecycle()
+    val catchingUp by signedIn.catchingUp.collectAsStateWithLifecycle()
+    // Locked or suspended by the server's admin (ui/Restricted.kt).
+    val restricted by signedIn.accountState.collectAsStateWithLifecycle()
+    val trust = rememberTrust(client)
+    // The conversation that is open. A new start of the app begins where the last one was.
+    var open by rememberSaveable(client) { mutableStateOf(signedIn.openRoom) }
+    // The account's own screen, over whatever else is open.
+    var account by rememberSaveable(client) { mutableStateOf(false) }
+    // Parental control, as it stands: while it holds, the account's screen asks for its code,
+    // and the ways to what it refuses are left out. Left, that screen locks it again.
+    var parental by remember(client) { mutableStateOf(client.parental()) }
+    var askingCode by remember(client) { mutableStateOf(false) }
+    fun openAccount() {
+        if (parental.locked) askingCode = true else account = true
+    }
+    // The screen for starting a conversation or a room, and the details of the open room.
+    // (What is being started, by its id, as chosen from the list's "+".)
+    var starting by rememberSaveable(client) { mutableStateOf<String?>(null) }
+    // The space chosen above the list, kept here: a room started while it is chosen goes
+    // into it, and a space that was just made is chosen. And how many rooms were made
+    // here, after each of which the space's rooms are asked again.
+    var space by rememberSaveable(client) { mutableStateOf<String?>(null) }
+    var made by remember(client) { mutableStateOf(0) }
+    var details by rememberSaveable(client) { mutableStateOf(false) }
+    // The page of them it opens on: the info, or the people or settings behind it (RoomLock.kt).
+    var detailsPage by rememberSaveable(client) { mutableStateOf("info") }
+    // The search, over whatever else is open, and what it holds: kept while its finds are
+    // looked at. `found` is the message a find, a link or a file's "Show in conversation"
+    // led to, by its room: gone to in that room, which lies on top of the search while that
+    // is open. Once that room is left, or another is opened, it is gone (as on the web).
+    var searching by rememberSaveable(client) { mutableStateOf(false) }
+    val search = remember(client) { Search() }
+    var found by remember(client) { mutableStateOf<Pair<String, String>?>(null) }
+    // How many times a message was asked for from here (a find, a link, a file's message):
+    // the same one again is gone to again, also where it is the one gone to last.
+    var seeks by remember(client) { mutableStateOf(0) }
+    // A thread asked for from the room's info, by room and the message it hangs under.
+    var threadTo by remember(client) { mutableStateOf<Pair<String, String>?>(null) }
+    // Whether the search was begun from the room list, which is then where it leads back to.
+    var searchFromList by remember(client) { mutableStateOf(false) }
+    // A room that was asked for before the list holds it: just made, just found, or the one
+    // that was open when the app was last used.
+    var awaited by remember(client) { mutableStateOf(open) }
+    fun go(roomId: String) {
+        awaited = roomId
+        open = roomId
+        starting = null
+        details = false
+    }
+    // A touched notification leads to its room, whatever is on screen; and what was said
+    // about the room that is on screen is seen.
+    // Something shared from another app waits for a conversation: the list is shown,
+    // whatever was on screen, to choose one from.
+    val shared by Sharing.waiting.collectAsStateWithLifecycle()
+    LaunchedEffect(shared) {
+        if (shared == null) return@LaunchedEffect
+        account = false
+        searching = false
+        found = null
+        starting = null
+        details = false
+        open = null
+    }
+    val notifier = (LocalContext.current.applicationContext as SmaltinoApplication).notifier
+    val wanted by notifier.wanted.collectAsStateWithLifecycle()
+    LaunchedEffect(wanted) {
+        val room = wanted ?: return@LaunchedEffect
+        account = false
+        searching = false
+        found = null
+        go(room)
+        notifier.wanted.value = null
+    }
+    LaunchedEffect(open) {
+        signedIn.openRoom = open
+        open?.let { notifier.seen(it, client.userId()) }
+        // A message is gone to once: the room opened again later is not at it. (Not while the
+        // search is open, whose find that is: the way back leads there.)
+        if (!searching && found?.first != open) found = null
+    }
+    // Also when the app comes back with that room still open: what was announced while it
+    // was away is on screen now, without a touch on the notification.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { open?.let { notifier.seen(it, client.userId()) } }
+
+    val id = open
+    val listed = id?.let { list?.rooms?.find { room -> room.id == it } }
+    // The open room as the list last showed it: a list narrowed down to other names does
+    // not hold it, and it stays open all the same.
+    val last = remember(client) { LastShown() }
+    if (listed != null) last.room = listed
+    val narrowed = rooms.sought.isNotBlank()
+    val room = listed ?: last.room?.takeIf { it.id == id && (narrowed || list == null) }
+    // Gone from the whole list: left, or an invitation declined or withdrawn. One that is
+    // awaited has not come yet; it is not waited for forever.
+    LaunchedEffect(id, room == null, list == null, awaited) {
+        if (id != null && room == null && list != null && id != awaited) {
+            open = null
+            details = false
+        }
+    }
+    LaunchedEffect(awaited, listed != null) {
+        if (awaited == null) return@LaunchedEffect
+        if (listed?.id != awaited) delay(AWAITED_FOR)
+        awaited = null
+    }
+    // What is open of a room, or else the list: on a wide window, what is in the pane beside
+    // the list (ui/Panes.kt), the list being there all the time.
+    val inPane = when {
+        room != null && details -> Showing(Kind.DETAILS, room)
+        searching && found == null -> Showing(Kind.SEARCH, room)
+        // A room that a search led to lies further in than the search: the way back from
+        // it leads there.
+        room != null -> Showing(Kind.ROOM, room, depth = if (searching) 3 else 1)
+        id != null && id == awaited -> Showing(Kind.OPENING)
+        else -> Showing(Kind.LIST)
+    }
+    // What is on screen, of all that could be; and with it the room it is about, so that a
+    // screen on its way out can still be drawn after the room is no longer the open one.
+    val showing = when {
+        account -> Showing(Kind.ACCOUNT)
+        starting != null -> Showing(Kind.STARTING)
+        else -> inPane
+    }
+    // The list beside the conversation, on a window wide enough for both; one screen at a
+    // time on a narrower one, as on a device held upright.
+    val wide = wideWindow()
+    // The conversation on screen: while the app is in front, what comes there is seen as it
+    // comes, and not announced; what comes for any other room is (Notifier.kt). (On a wide
+    // window, the one beside the list, unless the account's screen or a new conversation's
+    // lies over it.)
+    val onScreen = showing.room?.id?.takeIf { showing.kind == Kind.ROOM }
+    DisposableEffect(client, onScreen) {
+        val account = client.userId()
+        notifier.showing(account, onScreen)
+        onDispose { notifier.showing(account, null) }
+    }
+    // Screens slide, as in Element X: one that lies further in comes from the right over
+    // the one before it, which gives way a little; the way back is the same in reverse.
+    // A link to a room or a message leads there, in the app; to a room the user is not
+    // in, after asking. Anything else, or a link nothing can be told about, is for a browser.
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var joining by remember(client) { mutableStateOf<Joining?>(null) }
+    // Whether the room a link leads to lets in only those who ask; and why the user asks.
+    var askingToJoin by remember(client) { mutableStateOf(false) }
+    var reasonToJoin by remember(client) { mutableStateOf("") }
+    val follow: (String) -> Unit = { link ->
+        scope.launch {
+            val target = try {
+                client.linkTarget(link)
+            } catch (_: ClientException) {
+                null
+            }
+            val room = target?.roomId
+            val address = target?.address
+            when {
+                room != null && target.joined -> {
+                    target.eventId?.let {
+                        found = room to it
+                        seeks++
+                    }
+                    if (room != open) go(room)
+                }
+                address != null -> joining = Joining(address, target.eventId)
+                else -> try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                } catch (_: ActivityNotFoundException) {
+                    // Nothing on this phone opens links.
+                }
+            }
+        }
+    }
+    joining?.let { asked ->
+        AlertDialog(
+            onDismissRequest = { joining = null },
+            title = { Text(t("Join this room?")) },
+            text = {
+                Column {
+                    // What the room is, before it is joined, as far as the server can tell.
+                    RoomPreviewCard(client, asked.address, onSeen = { askingToJoin = it?.access == Access.ASKING }) {
+                        Text(t("The link leads to {address}, a room you are not in.", "address" to asked.address))
+                    }
+                    if (askingToJoin) {
+                        TextInput(
+                            reasonToJoin,
+                            { reasonToJoin = it },
+                            Modifier.fillMaxWidth(),
+                            label = t("Why you ask (optional)"),
+                        )
+                    }
+                    // Suspended: joining is refused, and said so (in place of the refusal itself).
+                    if (restricted is AccountState.Suspended) ErrorText(suspendedWords()) else asked.problem?.let { ErrorText(it) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !asked.busy && restricted !is AccountState.Suspended,
+                    onClick = {
+                        joining = asked.copy(busy = true, problem = null)
+                        scope.launch {
+                            try {
+                                // A room that lets in only those who ask is asked; it opens as asked for.
+                                val room = if (askingToJoin) {
+                                    client.knock(asked.address, reasonToJoin.trim().ifEmpty { null })
+                                } else {
+                                    client.join(asked.address)
+                                }
+                                joining = null
+                                asked.eventId?.let {
+                                    found = room to it
+                                    seeks++
+                                }
+                                go(room)
+                            } catch (e: ClientException) {
+                                joining = asked.copy(busy = false, problem = e.message)
+                            }
+                        }
+                    },
+                ) { Text(if (askingToJoin) t("Ask to join") else t("Join")) }
+            },
+            dismissButton = { TextButton(onClick = { joining = null }) { Text(t("Cancel")) } },
+        )
+    }
+    askingCode.takeIf { it }?.let {
+        ParentalCodeDialog(
+            client,
+            onOpened = { now ->
+                parental = now
+                askingCode = false
+                account = true
+            },
+            onDismiss = { askingCode = false },
+        )
+    }
+    // The theme is the account's: shown as it is kept, and as it changes on another device.
+    FollowTheme(client)
+    // Locked: nothing else works, and nothing else is shown. Signing out is the way out.
+    (restricted as? AccountState.Locked)?.let { locked ->
+        AccountLockedScreen(locked.reason) { scope.launch { signedIn.signOut() } }
+        return
+    }
+    CompositionLocalProvider(
+        LocalMatrixLinks provides follow,
+        LocalParentalLock provides parental.locked,
+        LocalSuspended provides (restricted is AccountState.Suspended),
+        LocalPictureRules provides pictureRulesOf(client),
+    ) {
+    // The list of conversations: by itself, or beside what is open on a wide window, where the
+    // room open beside it is lit.
+    val roomsScreen: @Composable () -> Unit = {
+        RoomsScreen(
+            client,
+            rooms,
+            sync,
+            catchingUp,
+            trust,
+            onOpen = {
+                // (Beside a search, on a wide window, a room chosen in the list ends it.)
+                searching = false
+                searchFromList = false
+                open = it
+                details = false
+            },
+            onAccount = { openAccount() },
+            onNew = { starting = it.id },
+            onSearch = {
+                found = null
+                search.everywhere = true
+                // From the list: conversations by name, first.
+                search.tab = SearchTab.CHATS
+                searchFromList = true
+                searching = true
+            },
+            space = space,
+            onSpace = { space = it },
+            made = made,
+            selected = open.takeIf { wide },
+        )
+    }
+    // Each screen, drawn by whichever of the layers below shows it.
+    val screen: @Composable (Showing) -> Unit = { showing ->
+        when (showing.kind) {
+            // The screen's own way back also calls off a verification that is under way.
+            Kind.ACCOUNT -> AccountScreen(
+                client,
+                trust,
+                onBack = {
+                    account = false
+                    if (parental.enabled) parental = client.lockParental()
+                },
+                onSignOut = signedIn::signOut,
+                parental = parental,
+                rooms = list?.rooms.orEmpty(),
+                onParental = { parental = it },
+            )
+            Kind.STARTING -> NewChatScreen(
+                client,
+                Starting.entries.firstOrNull { it.id == starting } ?: Starting.PERSON,
+                spaces = list?.rooms.orEmpty().filter { it.isSpace && it.membership == Membership.JOINED },
+                inSpace = space,
+                onBack = { starting = null },
+                onOpened = {
+                    made += 1
+                    go(it)
+                },
+                onSpace = {
+                    starting = null
+                    space = it
+                },
+            )
+            Kind.DETAILS -> RoomDetailsScreen(
+                client,
+                showing.room!!,
+                onBack = { details = false },
+                onLeft = {
+                    details = false
+                    open = null
+                },
+                onOpenRoom = ::go,
+                onVerifying = {
+                    details = false
+                    openAccount()
+                },
+                onJump = { eventId ->
+                    found = showing.room!!.id to eventId
+                    seeks++
+                    details = false
+                },
+                onThread = { root ->
+                    threadTo = showing.room!!.id to root
+                    details = false
+                },
+                startAt = detailsPage,
+            )
+            Kind.SEARCH -> SearchScreen(
+                client,
+                showing.room,
+                search,
+                rooms,
+                onOpenRoom = { roomId ->
+                    searching = false
+                    searchFromList = false
+                    go(roomId)
+                },
+                onBack = {
+                    searching = false
+                    if (searchFromList) {
+                        searchFromList = false
+                        // (Beside the list, a room that is open stays open, as on the web.)
+                        if (!wide) open = null
+                    }
+                },
+                onJump = { roomId, eventId ->
+                    found = roomId to eventId
+                    seeks++
+                    if (roomId != open) go(roomId)
+                },
+            )
+            Kind.ROOM -> {
+                val room = showing.room!!
+                // One step back, as from the room without a message gone to: from a find, to
+                // the search and its other finds; from anywhere else, out of the room, to the
+                // list. A message a link, a file or what is pinned led to goes with the room:
+                // it is no screen of its own, to be left first (Android's back is one screen).
+                val back = {
+                    found = null
+                    if (!searching) open = null
+                }
+                // Beside the list on a wide window, the list is in sight: Back leaves the app from
+                // there, as it does from the list (Material's list-detail; the room stays open).
+                BackHandler(enabled = !wide || searching, onBack = back)
+                RoomScreen(
+                    client,
+                    room,
+                    sync,
+                    catchingUp,
+                    sought = found?.takeIf { it.first == room.id }?.second,
+                    seeks = seeks,
+                    threadAsked = threadTo?.takeIf { it.first == room.id }?.second,
+                    onThreadOpened = { threadTo = null },
+                    onBack = back,
+                    onDetails = {
+                        detailsPage = "info"
+                        details = true
+                    },
+                    onDetailsPage = { page ->
+                        detailsPage = page
+                        details = true
+                    },
+                    onSearch = {
+                        found = null
+                        searchFromList = false
+                        // From a conversation: its messages, first.
+                        search.everywhere = false
+                        search.tab = SearchTab.MESSAGES
+                        searching = true
+                    },
+                    onOpenRoom = ::go,
+                    onVerifying = { openAccount() },
+                    backToRooms = !wide || searching,
+                )
+            }
+            Kind.OPENING -> {
+                BackHandler(enabled = !wide) { open = null }
+                OpeningScreen(onBack = { open = null }, backToRooms = !wide)
+            }
+            // (On a wide window the list is beside the pane, which holds this then.)
+            Kind.LIST -> if (wide) NothingOpen() else roomsScreen()
+        }
+    }
+    // On a wide window the account's screen and the one that starts something lie over both
+    // panes, the whole window, as their dialogs do on the web.
+    val over = showing.takeIf { wide && (it.kind == Kind.ACCOUNT || it.kind == Kind.STARTING) }
+    ListBeside(wide, list = roomsScreen, covered = over != null) {
+        AnimatedContent(
+            // (On a wide window, what is beside the list: the rest lies over both, below.)
+            targetState = if (wide) inPane else showing,
+            contentKey = { it.kind to it.room?.id.takeIf { _ -> it.kind == Kind.ROOM } },
+            transitionSpec = {
+                // Beside the list, one conversation takes the place of another, or of the empty
+                // pane, by fading in, as on the web; what lies further in still slides.
+                if (wide && initialState.depth <= Kind.ROOM.depth && targetState.depth <= Kind.ROOM.depth) {
+                    besideChange()
+                } else {
+                    // From one room straight to another, or to one that was being waited for, is a
+                    // step further in as well.
+                    // (In Material's time and with its easing, as a room's details page: Moving.kt.)
+                    screenChange(
+                        inward = targetState.depth > initialState.depth ||
+                            (targetState.depth == initialState.depth && targetState.kind == Kind.ROOM),
+                    )
+                }
+            },
+            label = "screens",
+        ) { showing -> screen(showing) }
+    }
+    if (wide) {
+        AnimatedContent(
+            targetState = over,
+            modifier = Modifier.fillMaxSize(),
+            contentKey = { it?.kind },
+            transitionSpec = { screenChange(inward = targetState != null) using null },
+            label = "over both panes",
+        ) { shown ->
+            // (A surface takes the touches that land on it: none reaches the panes under it.)
+            shown?.let { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { screen(it) } }
+        }
+    }
+    }
+    // The call with the whole screen, over whatever else is open: from when it is started or
+    // answered until the way back to its conversation is taken, which leads there.
+    val call by Calls.state.collectAsStateWithLifecycle()
+    val callScreen by Calls.screen.collectAsStateWithLifecycle()
+    val inCall = call
+    if (inCall != null && callScreen && inCall.account == client.userId()) {
+        val back = {
+            Calls.showScreen(false)
+            account = false
+            searching = false
+            found = null
+            go(inCall.roomId)
+        }
+        BackHandler(onBack = back)
+        CallScreen(client, inCall, list?.rooms?.find { it.id == inCall.roomId }, onBack = back)
+    }
+}
+
+/** A room that a link led to and the user is not in: asked about before it is joined. */
+private data class Joining(val address: String, val eventId: String?, val busy: Boolean = false, val problem: String? = null)
+
+/** The screens of a signed-in app, and how far in each lies from the list of conversations. */
+private enum class Kind(val depth: Int) { LIST(0), OPENING(1), ROOM(1), SEARCH(2), DETAILS(4), STARTING(5), ACCOUNT(6) }
+
+private data class Showing(val kind: Kind, val room: RoomSummary? = null, val depth: Int = kind.depth)
+
+/** How long a room that was just made or found is waited for, in milliseconds. */
+private const val AWAITED_FOR = 15_000L
+
+private class LastShown {
+    var room: RoomSummary? = null
+}

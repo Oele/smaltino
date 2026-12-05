@@ -1,0 +1,311 @@
+package net.oele.smaltino
+
+import android.content.res.Configuration
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The row a message is written in (ui/ComposerRow.kt), as WhatsApp has it: one box from the row's start to the filled button, which only grows taller as
+ * lines are added; the plus and the emoji inside it at its foot, at its start and its end, the
+ * words between them; the filled button (the microphone while nothing is written, else
+ * "Send") outside it, right of it. Nothing moves sideways between one line and more. The box
+ * is a filled field, with no edge; the card of an answer stands across its top. With
+ * `-e smaltinoShots 1`, one line, four lines and an answer in light, dark and black
+ * (`composer-one-line-…`, `composer-four-lines-…`, `composer-reply-…`).
+ */
+@RunWith(AndroidJUnit4::class)
+class ComposerTest : AppTest() {
+    private val dp get() = instrumentation.targetContext.resources.displayMetrics.density
+
+    /** Where the first node `matcher` finds stands (a button as a whole, its drawing merged into it). */
+    private fun at(matcher: SemanticsMatcher, unmerged: Boolean = false): Rect =
+        app.onAllNodes(matcher, useUnmergedTree = unmerged).fetchSemanticsNodes().first().boundsInWindow
+
+    /** Where the box, its words, its plus and emoji, and the filled button beside it stand. */
+    private data class Parts(val box: Rect, val words: Rect, val plus: Rect, val emoji: Rect, val main: Rect) {
+        val all get() = listOf("box" to box, "words" to words, "plus" to plus, "emoji" to emoji, "filled button" to main)
+    }
+
+    private fun parts() = Parts(
+        box = at(hasTestTag("composer-box")),
+        words = at(hasTestTag("composer")),
+        plus = at(hasContentDescription("Attach")),
+        emoji = at(hasContentDescription("Emoji")),
+        // The filled button at the end: the microphone with nothing written, else "Send".
+        main = at(hasContentDescription("Send") or hasContentDescription("Record a voice message")),
+    )
+
+    /** The parts once they stand still. */
+    private fun settled(): Parts {
+        var last: Parts? = null
+        var now = parts()
+        waitUntil("the box and its buttons at rest") {
+            app.waitForIdle()
+            now = parts()
+            (now == last).also {
+                last = now
+                if (!it) Thread.sleep(150)
+            }
+        }
+        return now
+    }
+
+    /**
+     * The plus and the emoji inside the box at its foot, at its start and its end, the words
+     * between them; the filled button outside it, right of it, at its foot. (A button is found
+     * where its circle of 40 is drawn, in the middle of its 48: 4 in from the box's edge and 4
+     * up from its foot, as on the web.)
+     */
+    private fun inPlace(what: String): Parts {
+        val now = settled()
+        val (box, words, plus, emoji, main) = now
+        assertTrue("$what: the plus $plus at the box's start $box", abs(plus.left - box.left - 4 * dp) <= 1)
+        assertTrue("$what: the emoji $emoji at the box's end $box", abs(box.right - emoji.right - 4 * dp) <= 1)
+        for ((name, button) in listOf("plus" to plus, "emoji" to emoji, "filled button" to main)) {
+            assertTrue("$what: the $name $button at the box's foot $box", abs(box.bottom - button.bottom - 4 * dp) <= 1)
+        }
+        assertTrue("$what: the words $words after the plus $plus", words.left >= plus.right - 1)
+        assertTrue("$what: the words $words before the emoji $emoji", words.right <= emoji.left + 1)
+        assertTrue("$what: the filled button $main outside the box $box, right of it", main.left >= box.right - 1)
+        return now
+    }
+
+    /** Nothing has moved sideways, and the box's foot stands where it stood. */
+    private fun sideways(what: String, now: Parts, was: Parts) {
+        for ((pair, before) in now.all.zip(was.all)) {
+            val (name, rect) = pair
+            assertTrue("$what: the $name $rect where it stood, ${before.second}", abs(rect.left - before.second.left) <= 1 && abs(rect.right - before.second.right) <= 1)
+        }
+        assertTrue("$what: the box's foot ${now.box} where it stood, ${was.box}", abs(now.box.bottom - was.box.bottom) <= 1)
+    }
+
+    /** The colour of the box's ground: in its middle, 4 under its top, over the words' line. */
+    private fun ground(): Int {
+        val image = app.onNodeWithTag("composer-box").captureToImage().asAndroidBitmap()
+        return image.getPixel(image.width / 2, (4 * dp).toInt())
+    }
+
+    @Test
+    fun theBoxOnlyGrowsTallerItsPlusAndEmojiInsideItAtItsFoot() {
+        register("lou$run", "lou-secret-1")
+        signIn("lou$run", "lou-secret-1")
+        waitFor("an empty list", hasText("No conversations yet."))
+        val name = "Long letters $run"
+        runBlocking { account.everyone().single().createRoom(name, emptyList(), false, null) }
+        waitFor("the room in the list", hasText(name))
+        app.onNodeWithText(name).performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        // Empty: one line high (48), from the row's start (12 in) to the microphone. A filled
+        // field, no edge: the conversation's surfaceContainerHigh, as InChatColours gives it.
+        val empty = inPlace("empty")
+        assertTrue("the box ${empty.box} from the row's start", abs(empty.box.left - 12 * dp) <= 1)
+        assertTrue("the box ${empty.box} 48 high", abs(empty.box.height - 48 * dp) <= 1)
+        assertTrue(
+            "the microphone in the filled button's place",
+            app.onAllNodes(hasContentDescription("Record a voice message")).fetchSemanticsNodes().isNotEmpty(),
+        )
+        val night = app.activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES
+        val filled = (if (night) Color(0xFF242424) else Color(0xFFECECEC)).toArgb()
+        assertEquals("the box's ground", filled, ground())
+
+        app.onNodeWithTag("composer").performClick()
+        keyboardSettled()
+        app.onNodeWithTag("composer").performTextReplacement("the kiln is at 800 degrees")
+        send()
+        waitFor("the message", hasText("the kiln is at 800 degrees"))
+        app.onNodeWithTag("composer").performTextReplacement("A line that fits.")
+        val one = inPlace("one line")
+        assertTrue("\"Send\" at the end", app.onAllNodes(hasContentDescription("Send")).fetchSemanticsNodes().isNotEmpty())
+        assertEquals("the box's ground, written in", filled, ground())
+        shotInEach("composer-one-line")
+
+        // Four lines: the box only taller, upwards, by three lines; the buttons at its foot.
+        app.onNodeWithTag("composer").performTextReplacement("Four lines:\nthe kiln,\nthe cobalt,\nthe shelf.")
+        val four = inPlace("four lines")
+        sideways("four lines", four, one)
+        assertTrue("four lines ${four.box} taller than one ${one.box}", four.box.height >= one.box.height + 3 * 20 * dp)
+        shotInEach("composer-four-lines")
+
+        // A long message that wraps: the same.
+        app.onNodeWithTag("composer").performTextReplacement(
+            "The kiln went up to cone 6 overnight and the cobalt came out a deep even blue, " +
+                "with none of the crawling we had on the last batch; the shelf on the left " +
+                "still runs a little cooler than the rest.",
+        )
+        sideways("a long message", inPlace("a long message"), one)
+
+        // Longer than the box holds: as high as five lines, no higher (the words scroll in it),
+        // and the buttons at its foot.
+        app.onNodeWithTag("composer").performTextReplacement((1..12).joinToString("\n") { "line $it" })
+        val most = inPlace("twelve lines")
+        sideways("twelve lines", most, one)
+        val line = (four.box.height - one.box.height) / 3
+        assertTrue("twelve lines ${most.box}: one line more than four, ${four.box}", abs(most.box.height - four.box.height - line) <= 2)
+
+        // Cleared: one line again, the microphone in the filled button's place.
+        app.onNodeWithTag("composer").performTextReplacement("")
+        val cleared = inPlace("cleared")
+        // (Against one line, both with the box in use: the keyboard's room under the row has
+        // moved it up since it stood empty.)
+        sideways("cleared", cleared, one)
+        assertTrue("one line high again: ${cleared.box}", abs(cleared.box.height - 48 * dp) <= 1)
+        assertTrue(
+            "the microphone in the filled button's place",
+            app.onAllNodes(hasContentDescription("Record a voice message")).fetchSemanticsNodes().isNotEmpty(),
+        )
+
+        // An answer: its card at the top of the box, across it, 8 in from its edge; the plus,
+        // the words and the emoji under it, where they were.
+        app.onNode(hasText("the kiln is at 800 degrees")).performTouchInput { longClick() }
+        waitFor("what can be done with it", hasText("Reply"))
+        app.onNodeWithText("Reply").performClick()
+        waitUntil("the card of the answer") {
+            app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        app.onNodeWithTag("composer").performTextReplacement("A line that fits.")
+        val answering = inPlace("answering")
+        sideways("answering", answering, one)
+        val card = at(hasTestTag("draft-card"), unmerged = true)
+        assertTrue("the card $card in the box ${answering.box}", card.top >= answering.box.top + 8 * dp - 1 && card.left >= answering.box.left + 8 * dp - 1)
+        for ((what, part) in listOf("words" to answering.words, "plus" to answering.plus, "emoji" to answering.emoji)) {
+            assertTrue("the $what $part under the card $card", part.top >= card.bottom - 1)
+        }
+        shotInEach("composer-reply")
+    }
+
+    /** How high the picker under the box stands, once it stands still. */
+    private fun pickerHeight(): Float {
+        var last = -1f
+        var now = 0f
+        waitUntil("the picker at rest") {
+            app.waitForIdle()
+            now = at(hasTestTag("picker")).height
+            (now == last).also {
+                last = now
+                if (!it) Thread.sleep(150)
+            }
+        }
+        return now
+    }
+
+    /**
+     * The picker under the box (Stickers.kt, PickerSize.kt) opens tall: as tall as the
+     * keyboard was, and at least 45% of the window, as the keyboard's own GIF panel is. The handle on its top edge drags it taller, the box staying in sight
+     * and a strip of the conversation; let go, it rests there, and the next picker opens as
+     * tall. Its actions for a screen reader make it smaller and larger again. With
+     * `-e smaltinoShots 1`, as it opens and dragged taller, in light, dark and black
+     * (`picker-open-…`, `picker-high-…`).
+     */
+    @Test
+    fun thePickerOpensTallAndKeepsTheHeightItIsDraggedTo() {
+        register("pia$run", "pia-secret-1")
+        signIn("pia$run", "pia-secret-1")
+        waitFor("an empty list", hasText("No conversations yet."))
+        val name = "Tall picker $run"
+        runBlocking { account.everyone().single().createRoom(name, emptyList(), false, null) }
+        waitFor("the room in the list", hasText(name))
+        app.onNodeWithText(name).performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithTag("composer").performClick()
+        keyboardSettled()
+        app.onNodeWithTag("composer").performTextReplacement("the glaze is ready")
+        send()
+        waitFor("the message", hasText("the glaze is ready"))
+        // How high the keyboard stands over the navigation bar, where one comes up here:
+        // kept by the app once it has stood still for a moment.
+        val insets = ViewCompat.getRootWindowInsets(app.activity.window.decorView)
+        val keyboard = ((insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0) -
+            (insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0)).toFloat()
+        Thread.sleep(1500)
+        val window = app.activity.window.decorView.height.toFloat()
+
+        touchUntil("the picker", hasContentDescription("Emoji"), hasTestTag("picker-handle"))
+        keyboardSettled()
+        val opened = pickerHeight()
+        assertTrue("it opens $opened high, at least 45% of the window, $window", opened >= 0.45f * window - 2)
+        if (keyboard >= 160 * dp) assertTrue("it opens $opened high, as the keyboard, $keyboard", opened >= keyboard - 2)
+        // The conversation from under the room's bar to the picker's foot: a quarter of it in sight.
+        val list = at(hasTestTag("messages"))
+        val whole = at(hasTestTag("picker")).bottom - list.top
+        assertTrue("a quarter of the conversation, $whole high, in sight: $list", list.height >= 0.25f * whole - 2)
+        // (A change of look can put the picker away a moment later, the box taking the
+        // keyboard: once all is still, opened again, as tall as it was.)
+        val shown = {
+            repeat(3) {
+                app.waitForIdle()
+                Thread.sleep(600)
+                keyboardSettled()
+                if (app.onAllNodes(hasTestTag("picker-handle")).fetchSemanticsNodes().isEmpty()) {
+                    touchUntil("the picker again", hasContentDescription("Emoji"), hasTestTag("picker-handle"))
+                }
+            }
+            pickerHeight()
+            Unit
+        }
+        shotInEach("picker-open", shown)
+        assertEquals("as tall after the looks", opened, pickerHeight(), 2f)
+
+        // Dragged up by its handle: taller, the box and a strip of the conversation in sight.
+        app.onNodeWithTag("picker-handle").performTouchInput {
+            swipe(center, center - Offset(0f, 0.3f * window), durationMillis = 600)
+        }
+        val high = pickerHeight()
+        assertTrue("dragged up, $high taller than $opened", high > opened + 0.1f * window)
+        val box = at(hasTestTag("composer-box"))
+        val picker = at(hasTestTag("picker"))
+        assertTrue("the box $box over the picker $picker", box.bottom <= picker.top + 1)
+        assertTrue("a strip of the conversation ${at(hasTestTag("messages"))} in sight", at(hasTestTag("messages")).height >= 40 * dp)
+        shotInEach("picker-high", shown)
+        assertEquals("as tall after the looks", high, pickerHeight(), 2f)
+
+        // Put away with "back", and opened again: as tall as it was left.
+        back()
+        waitUntil("the picker gone") { app.onAllNodes(hasTestTag("picker")).fetchSemanticsNodes().isEmpty() }
+        touchUntil("the picker again", hasContentDescription("Emoji"), hasTestTag("picker-handle"))
+        assertEquals("opened again as tall", high, pickerHeight(), 2f)
+
+        // For whoever cannot drag: smaller, back to as it opens, and larger again.
+        val handle = app.onNodeWithTag("picker-handle").fetchSemanticsNode()
+        assertEquals("the handle's name", listOf("Resize"), handle.config[SemanticsProperties.ContentDescription])
+        fun act(label: String) {
+            val actions = app.onNodeWithTag("picker-handle").fetchSemanticsNode().config[SemanticsActions.CustomActions]
+            val action = actions.firstOrNull { it.label == label } ?: throw AssertionError("no “$label” among ${actions.map { it.label }}")
+            app.runOnUiThread { action.action() }
+        }
+        act("Smaller")
+        assertEquals("smaller: as it opens", opened, pickerHeight(), 2f)
+        act("Smaller")
+        val low = pickerHeight()
+        assertTrue("smaller again: $low lower than $opened, at least 30% of the window", low < opened - 1 && low >= 0.3f * window - 2)
+        act("Larger")
+        assertEquals("larger: as it opens", opened, pickerHeight(), 2f)
+    }
+}

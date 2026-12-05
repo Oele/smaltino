@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Builds the Android app for phones and puts it where installed copies look for a newer
+# version (android/.../Updater.kt): on chat.cluephone.org, in a folder whose name is not
+# written down anywhere public. The app there is offered to every phone that runs an older
+# build made by this script.
+#
+#   scripts/publish-android.sh
+#
+# The first run creates .lab/android/updates-url. When moving the release checkout, copy
+# that file privately before publishing so installed clients continue to receive updates.
+# A device gets its first build by opening ADDRESS/smaltino.apk in its browser.
+#
+# Android accepts a newer version only if it is signed with the same key as the one that is
+# installed. That key is ~/.config/smaltino/android-release.jks, with its password in the file
+# beside it: without the two no phone can be updated, only set up anew. It is not in the
+# repository and must be in the backups.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# How long this run took goes into .lab/rounds.log.
+. scripts/timing.sh
+trap 'timing_note $?' EXIT
+# Use a publishing key restricted to rsync within the destination web directory.
+host=${SMALTINO_PUBLISH_HOST:?Set SMALTINO_PUBLISH_HOST to the SSH target for the web publication directory}
+publish_key=${SMALTINO_PUBLISH_KEY:-$HOME/.ssh/smaltino-publish}
+[ -s "$publish_key" ] || { echo "$(basename "$0"): no publishing key at $publish_key" >&2; exit 1; }
+remote=(-e "ssh -i $publish_key -o IdentitiesOnly=yes -o BatchMode=yes")
+site=https://chat.cluephone.org
+
+git diff --quiet HEAD -- android crates \
+    || { echo "publish-android: android/ or crates/ has uncommitted changes" >&2; exit 1; }
+key=$HOME/.config/smaltino/android-release.jks
+[ -s "$key" ] && [ -s "${key%.jks}.password" ] \
+    || { echo "publish-android: the signing key or its password is not in ~/.config/smaltino" >&2; exit 1; }
+
+mkdir -p .lab/android
+if [ ! -s .lab/android/updates-url ]; then
+    echo "$site/app-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')" > .lab/android/updates-url
+fi
+url=$(cat .lab/android/updates-url)
+folder=${url#"$site"/}
+
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+if [ -z "${JAVA_HOME:-}" ] && [ -x "$ANDROID_HOME/jdk/bin/java" ]; then
+    export JAVA_HOME="$ANDROID_HOME/jdk"
+fi
+scripts/build-android.sh --only arm64-v8a
+name=$(git rev-parse --short HEAD)
+code=$(scripts/mobile-build-number.sh)
+# What goes out is the release kind of build, signed with the key above: not one that can
+# be taken apart with a debugger, and not signed with a key every developer has.
+# Push, where there is both a Firebase project and a gateway for the homeserver to call
+# (~/.config/smaltino/push-url holds the gateway's address for notifications, once it runs).
+push=()
+# Where the app is at home on the web (~/.config/smaltino/home-url), for signing in at a
+# server's own page: the server shows it, and the address the browser comes back to is
+# made from it.
+[ ! -s ~/.config/smaltino/home-url ] || push+=("-Psmaltino.home=$(tr -d '[:space:]' < ~/.config/smaltino/home-url)")
+if [ -s ~/.config/smaltino/google-services.json ] && [ -s ~/.config/smaltino/push-url ]; then
+    push+=("-Psmaltino.firebase=$HOME/.config/smaltino/google-services.json" "-Psmaltino.push=$(tr -d '[:space:]' < ~/.config/smaltino/push-url)")
+fi
+(cd android && ./gradlew --console=plain -q -Psmaltino.abis=arm64-v8a "-Psmaltino.versionCode=$code" \
+    "-Psmaltino.versionName=$name" "-Psmaltino.updates=$url" "-Psmaltino.keystore=$key" \
+    "-Psmaltino.giphy=$(tr -d '[:space:]' < ~/.config/smaltino/giphy.key 2>/dev/null || true)" "${push[@]}" assembleRelease)
+apk=android/app/build/outputs/apk/release/app-release.apk
+sync "$apk"
+signer=$(PATH="$HOME/android-sdk/jdk/bin:$PATH" "$(ls -d "$HOME"/android-sdk/build-tools/*/ | tail -1)apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate DN: //p')
+[ "$signer" = "CN=smalt, O=Oele" ] || { echo "publish-android: signed by '$signer', not by smaltino's key" >&2; exit 1; }
+
+out=$(mktemp -d)
+trap 'status=$?; rm -rf "$out"; timing_note "$status"' EXIT
+cp "$apk" "$out/smaltino-$name.apk"
+sync "$out/smaltino-$name.apk"
+cmp "$apk" "$out/smaltino-$name.apk"
+sum=$(sha256sum "$out/smaltino-$name.apk" | cut -d' ' -f1)
+printf '{"code": %s, "name": "%s", "file": "smaltino-%s.apk", "sha256": "%s"}\n' "$code" "$name" "$name" "$sum" \
+    > "$out/version.json"
+
+ln "$out/smaltino-$name.apk" "$out/smaltino.apk"
+# Where the app's maps take their tiles from, the web's own file (Map.kt reads it here): it
+# can be changed on the site without a new version.
+cp web/public/map.json "$out/map.json"
+copy=(rsync -rlt --chmod=D755,F644 "${remote[@]}")
+# The file first (rsync makes the folder the first time), then what points at it; then the
+# name a browser is given for a first install, and last the older builds go. rsync writes
+# each file beside its place and then renames it, so no one gets half a file.
+"${copy[@]}" "$out/smaltino-$name.apk" "$host:$folder/"
+"${copy[@]}" "$out/version.json" "$host:$folder/"
+"${copy[@]}" "$out/smaltino.apk" "$host:$folder/"
+"${copy[@]}" "$out/map.json" "$host:$folder/"
+"${copy[@]}" --delete "$out/" "$host:$folder/"
+
+# What a phone would get, asked for the way a phone asks.
+served=$(curl -fsS "$url/version.json")
+[ "$served" = "$(cat "$out/version.json")" ] || { echo "publish-android: the site serves another version.json" >&2; exit 1; }
+[ "$(curl -fsS "$url/smaltino-$name.apk" | sha256sum | cut -d' ' -f1)" = "$sum" ] \
+    || { echo "publish-android: the site serves another file" >&2; exit 1; }
+cp "$apk" ".lab/android/smaltino-$name-arm64.apk"
+echo "published $name (version $code) for Android"

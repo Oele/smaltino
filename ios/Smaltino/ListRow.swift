@@ -1,0 +1,483 @@
+import SwiftUI
+
+// One row of a list, the same wherever there is a list: Material 3's list item, by the
+// design's measures (Tokens.swift), as Android's ListRow.kt and the web's ListRow.tsx have
+// it. Something at its start (a picture, a drawing, a box to tick, a thumbnail, a reaction,
+// or nothing), a headline of one line (bodyLarge), up to two lines under it (bodyMedium, in
+// the on-surface-variant; or one, and a third of its own), and something at its end (what
+// is known of it, a control, a chevron, or nothing); 16 points at its sides and between its
+// parts. Three heights: two lines (72, a picture of 40), one line (56, 40), and compact (48,
+// 36) for sheets and menus. Lit while it is pressed, in its own shape: 4 points in from its
+// sides with round corners (as the room list has it on Android and the web), across its
+// whole width, or, in one of iOS's own inset-grouped lists or forms (kept as iOS has them:
+// the design inventory's 6.4), as iOS lights a row of its own, the whole of it in its card.
+//
+// A row of what can be done that cannot be undone, takes the user or someone out, or reports
+// (leave, remove, ban, delete, every Report) is in the error colour, its words and its
+// drawing (`danger`): the same on a page and in a sheet, as iOS's own menus have such an
+// item in their red. As on Android and the web.
+//
+// To VoiceOver it is one thing: a button where it is touched (its words its label), else
+// its words together; a control at its end is a thing of its own. It sets what a list asks of
+// its rows (its insets, its separator, its ground while pressed) itself, so that it goes into
+// a `List` as it is.
+//
+// A setting is a row with its switch at its end (`.toggle`): the whole row turns it, and to
+// VoiceOver the row is that one switch, saying what it is and what that means. A box at its
+// end (`.check`) is ticked by the whole row, as one at its start is, for a row whose start
+// has a picture. A mark (`RowMark`) is a line of its own under the headline, a drawing and a
+// word in a colour of their own (a device's trust). Its words may wrap (`wrap`), all their
+// lines, for a setting's explanation or a choice in a form, what stands at its start and end
+// then in the middle of them. A row out of reach (`.disabled`, from wherever it is said) is
+// not touched and is drawn faded, as Material has it (38%). As Android's ListRow.kt has these.
+
+/// How tall a row is at least, and how large its picture.
+enum RowDensity {
+    /// A headline and a line under it: a room and what was said last, someone and their address.
+    case twoLine
+    /// A headline alone, on a page.
+    case oneLine
+    /// A headline alone, in a sheet or a menu, where rows stand closer.
+    case compact
+
+    var height: CGFloat {
+        switch self {
+        case .twoLine: 72
+        case .oneLine: 56
+        case .compact: 48
+        }
+    }
+
+    var picture: CGFloat { self == .compact ? 36 : 40 }
+
+    /// Where a row's words begin, from where its picture does: for what is shown under a
+    /// row, in line with them.
+    var words: CGFloat { picture + Space.l }
+}
+
+/// Where a row lights up as it is pressed or chosen, and what holds it.
+enum RowHighlight {
+    /// Inside it, 4 points from its sides, with round corners (`Radius.l`): a list of its
+    /// own, flat, as the room list on Android and the web.
+    case inset
+    /// Across its whole width, square: a row that touches the edges of what holds it.
+    case bleed
+    /// A row of one of iOS's inset-grouped lists or forms: lit as iOS lights a row of its
+    /// own, the whole of it in its card; its sides are the list's, as the other rows of its
+    /// card have them, so that its picture stands where their words (a field's) begin.
+    case card
+}
+
+/// What stands at the start of a row.
+enum Leading {
+    case none
+    /// Someone's or a room's picture, as large as the row's density has it (`Avatar`).
+    case picture(Session, id: String, name: String, mxc: String?)
+    /// A drawing (an SF Symbol), 24 points, in the on-surface-variant.
+    case icon(String)
+    /// A box to tick: a touch anywhere on the row ticks it (the row's action).
+    case check(Bool)
+    /// One of a few to choose: a touch anywhere on the row chooses it (the row's action).
+    case radio(Bool)
+    /// A small picture of what the row is (a file), `thumbnailSize` square, with a
+    /// thumbnail's corners (`Radius.s`).
+    case thumbnail(AnyView)
+    /// A reaction (an emoji, or the picture of one of a room's own), as large as a picture is
+    /// at the row's density and where a picture stands: who gave which, in "All" of who
+    /// reacted. Drawn by what it is given at the size it is given; to VoiceOver the row's
+    /// words say it.
+    case reaction((CGFloat) -> AnyView)
+
+    /// How large a thumbnail is: a row's words begin `Space.l` after it, and so does what
+    /// stands under them (a file's way to its message).
+    static let thumbnailSize: CGFloat = 56
+}
+
+/// What stands at the end of a row.
+enum Trailing {
+    case none
+    /// What is known of it, small (`labelSmall`): a time or a mark ("Admin"), and a badge
+    /// under it.
+    case meta(String?, badge: AnyView? = nil)
+    /// Something to be done with it there and then: a switch, a button. A touch on it is its
+    /// own, not the row's; to VoiceOver it is a thing of its own.
+    case control(AnyView)
+    /// That a touch leads further, to a page behind it, as iOS's own rows show it; with what
+    /// is known of it before it (`aside`, as `meta`).
+    case chevron(aside: String? = nil)
+    /// A switch, on or off, that the whole row turns (`change` is given what it is to be):
+    /// the row is that switch, to a touch and to VoiceOver. A setting.
+    case toggle(Bool, change: (Bool) -> Void)
+    /// A box to tick, at its end: a touch anywhere on the row ticks it (the row's action).
+    case check(Bool)
+}
+
+/// A line of its own under a row's headline: a drawing and a word, in a colour of their own
+/// (a device's trust: green where it is vouched for, red where it is not).
+struct RowMark {
+    let symbol: String
+    let words: String
+    let colour: Color
+}
+
+/// One row of a list (see the top of this file). Touched where `action` is given; a box or
+/// a choice at its start is ticked or chosen by that action.
+struct ListRow: View {
+    let headline: String
+    var supporting: String?
+    /// How many lines `supporting` may take: one or two.
+    var supportingLines = 1
+    /// A further line under `supporting`, cut short on its own (a public room's topic, under
+    /// how many are in it and its address): the row is then of three lines, as with two of
+    /// `supporting`, and neither of the two can push the other out.
+    var thirdLine: String?
+    /// Where `thirdLine` is cut short when it is too long: at its end, or in its middle (a
+    /// Matrix ID, whose name and server both say whose it is).
+    var thirdLineCut: Text.TruncationMode = .tail
+    var leading: Leading = .none
+    var trailing: Trailing = .none
+    /// Two lines where there is a line under the headline, one where there is not, unless
+    /// said otherwise.
+    var density: RowDensity?
+    var highlight: RowHighlight = .inset
+    /// The headline in weight 600: a room in which something waits to be read, as all three
+    /// apps have it.
+    var emphasized = false
+    /// Chosen, as one is among several: lit in the secondary container.
+    var selected = false
+    /// What it does cannot be undone, takes the user or someone out, or reports: its words and
+    /// its drawing in the error colour.
+    var danger = false
+    /// A line of its own under the headline (`RowMark`): the row is then of three lines.
+    var mark: RowMark?
+    /// Its headline and the line under it wrap, all their lines, rather than being cut short.
+    var wrap = false
+    /// The lines under the headline can be chosen and copied (what is known: an ID, a version).
+    var selectable = false
+    var action: (() -> Void)?
+
+    @Environment(\.isEnabled) private var enabled
+
+    init(_ headline: String, supporting: String? = nil, supportingLines: Int = 1, thirdLine: String? = nil,
+         thirdLineCut: Text.TruncationMode = .tail, leading: Leading = .none, trailing: Trailing = .none,
+         density: RowDensity? = nil, highlight: RowHighlight = .inset, emphasized: Bool = false, selected: Bool = false, danger: Bool = false, mark: RowMark? = nil, wrap: Bool = false,
+         selectable: Bool = false, action: (() -> Void)? = nil) {
+        self.headline = headline
+        self.supporting = supporting
+        self.supportingLines = supportingLines
+        self.thirdLine = thirdLine
+        self.thirdLineCut = thirdLineCut
+        self.leading = leading
+        self.trailing = trailing
+        self.density = density
+        self.highlight = highlight
+        self.emphasized = emphasized
+        self.selected = selected
+        self.danger = danger
+        self.mark = mark
+        self.wrap = wrap
+        self.selectable = selectable
+        self.action = action
+    }
+
+    private var rows: RowDensity { density ?? (supporting == nil && mark == nil ? .oneLine : .twoLine) }
+    /// Of three lines: Material's keep their start and end at the top. (Words that wrap keep
+    /// them in the middle, as a setting's switch is.)
+    private var tall: Bool {
+        !wrap && (supporting != nil && (supportingLines > 1 || thirdLine != nil || mark != nil))
+    }
+    private var control: AnyView? {
+        guard case let .control(view) = trailing else { return nil }
+        return view
+    }
+
+    var body: some View {
+        placed(touched)
+    }
+
+    /// The row as it is touched: a button, or its words together and its control apart.
+    @ViewBuilder private var touched: some View {
+        if case let .toggle(on, change) = trailing {
+            // The whole row turns it; the switch drawn at its end is its look, not a control
+            // of its own. To VoiceOver it is the one switch, its words saying what it is and
+            // what that means.
+            button({ change(!on) }) {
+                HStack(spacing: Space.l) {
+                    parts(end: false)
+                    Toggle("", isOn: Binding(get: { on }, set: change))
+                        .labelsHidden()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .padding(.trailing, sides)
+                .frame(minHeight: rows.height)
+            }
+            .accessibilityRepresentation {
+                Toggle(isOn: Binding(get: { on }, set: change)) { Text(spoken) }
+            }
+        } else if let action {
+            if let control {
+                HStack(spacing: Space.l) {
+                    button(action) { parts(end: false) }
+                    control
+                }
+                .padding(.trailing, sides)
+                .frame(minHeight: rows.height)
+                .contentShape(.accessibility, Rectangle())
+                .accessibilityElement(children: .contain)
+                // (The row, which holds its button and its control, says what its button does:
+                // its words, and whether it is ticked.)
+                .accessibilityLabel(spoken)
+                .accessibilityAddTraits(traits)
+            } else {
+                button(action) { parts(end: true).padding(.trailing, sides).frame(minHeight: rows.height) }
+            }
+        } else {
+            HStack(spacing: Space.l) {
+                parts(end: false).accessibilityElement(children: .combine)
+                if let control { control } else { end }
+            }
+            .padding(.trailing, sides)
+            .frame(minHeight: rows.height)
+            .background { if selected { ground.fill(Theme.secondaryContainer) } }
+            // (To VoiceOver as large as the row, as a button's is, not as its words.)
+            .contentShape(.accessibility, Rectangle())
+            .accessibilityElement(children: control == nil ? .combine : .contain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+    }
+
+    /// A button of the whole row, lit as `highlight` says while it is pressed.
+    @ViewBuilder private func button<Label: View>(_ action: @escaping () -> Void, @ViewBuilder _ label: () -> Label) -> some View {
+        let button = Button(action: action) {
+            label()
+                .contentShape(Rectangle())
+                .background { if selected { ground.fill(Theme.secondaryContainer) } }
+        }
+        .accessibilityAddTraits(traits)
+        switch highlight {
+        case .inset: button.buttonStyle(.lit(InsetRow()))
+        case .bleed: button.buttonStyle(.lit(Rectangle()))
+        case .card: button.pressedRow()
+        }
+    }
+
+    /// What it says to VoiceOver: its words, one after the other.
+    private var spoken: String {
+        [headline, mark?.words, supporting, thirdLine].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// What it is to VoiceOver beyond a button: a box ticked, or the one chosen, said as chosen
+    /// (`isSelected`), as the app's rows with a tick have said it. (Not `isToggle` too: such a
+    /// row is a switch to VoiceOver and XCUITest, whose state is a value of its own, and was
+    /// not said to be chosen.)
+    private var traits: AccessibilityTraits {
+        if case let .check(on) = trailing { return on ? .isSelected : [] }
+        return switch leading {
+        case let .check(on): on ? .isSelected : []
+        case let .radio(on): on ? .isSelected : []
+        default: selected ? .isSelected : []
+        }
+    }
+
+    /// The shape it is lit in.
+    private var ground: AnyShape {
+        highlight == .inset ? AnyShape(InsetRow()) : AnyShape(Rectangle())
+    }
+
+    /// Its sides: its own 16 points, or those of the list it is a row of (`.card`).
+    private var sides: CGFloat { highlight == .card ? 0 : Space.l }
+
+    /// Its start, its words, and (with `end`) its end, laid out in a row; faded where it is out
+    /// of reach.
+    private func parts(end: Bool) -> some View {
+        HStack(alignment: tall ? .top : .center, spacing: Space.l) {
+            lead
+            VStack(alignment: .leading, spacing: 0) {
+                Text(headline)
+                    .font(.bodyLarge.weight(emphasized ? .semibold : .regular))
+                    .foregroundStyle(danger ? Theme.error : selected ? Theme.onSecondaryContainer : Theme.onSurface)
+                    .lineLimit(wrap ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: wrap)
+                if let mark {
+                    HStack(spacing: Space.xs) {
+                        // (A drawing, not words: kept outside the type roles, in its frame of 16.)
+                        Image(systemName: mark.symbol)
+                            .font(.footnote.weight(.semibold))
+                            .frame(width: markDrawing, height: markDrawing)
+                            .accessibilityHidden(true)
+                        Text(mark.words).font(.bodyMedium).lineLimit(1)
+                    }
+                    .foregroundStyle(mark.colour)
+                }
+                if let supporting {
+                    selectableIf(Text(supporting)
+                        .font(.bodyMedium)
+                        .foregroundStyle(Theme.onSurfaceVariant)
+                        .lineLimit(wrap ? nil : thirdLine == nil ? min(max(supportingLines, 1), 2) : 1)
+                        .fixedSize(horizontal: false, vertical: wrap))
+                    if let thirdLine {
+                        selectableIf(Text(thirdLine)
+                            .font(.bodyMedium)
+                            .foregroundStyle(Theme.onSurfaceVariant)
+                            .lineLimit(1)
+                            .truncationMode(thirdLineCut))
+                    }
+                }
+            }
+            .padding(.top, tall ? Space.xs : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // (In a card, the line between it and the next begins under its words.)
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+            if end { self.end }
+        }
+        .padding(.leading, sides)
+        .padding(.vertical, wrap ? Space.m : rows == .compact ? Space.xs : Space.s)
+        .opacity(enabled ? 1 : Self.outOfReach)
+    }
+
+    /// How much of a row out of reach shows: Material's 38%.
+    static let outOfReach: Double = 0.38
+
+    /// The line under the headline, to be chosen and copied where it is `selectable`.
+    @ViewBuilder private func selectableIf(_ text: some View) -> some View {
+        if selectable { text.textSelection(.enabled) } else { text }
+    }
+
+    @ViewBuilder private var lead: some View {
+        switch leading {
+        case .none:
+            EmptyView()
+        case let .picture(session, id, name, mxc):
+            Avatar(session: session, id: id, name: name, mxc: mxc, size: rows.picture)
+        // (Here and in the check and the radio: drawings, not words, kept outside the type roles;
+        // iOS's size for a symbol in a frame of 24, as Android's icons are 24.)
+        case let .icon(symbol):
+            Image(systemName: symbol)
+                .font(.title3)
+                .foregroundStyle(danger ? Theme.error : Theme.onSurfaceVariant)
+                .frame(width: drawing, height: drawing)
+                .accessibilityHidden(true)
+        case let .check(on):
+            Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(on ? Theme.primary : Theme.onSurfaceVariant)
+                .frame(width: drawing, height: drawing)
+                .accessibilityHidden(true)
+        case let .radio(on):
+            Image(systemName: on ? "largecircle.fill.circle" : "circle")
+                .font(.title3)
+                .foregroundStyle(on ? Theme.primary : Theme.onSurfaceVariant)
+                .frame(width: drawing, height: drawing)
+                .accessibilityHidden(true)
+        case let .thumbnail(view):
+            view
+                .frame(width: Leading.thumbnailSize, height: Leading.thumbnailSize)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.s))
+        case let .reaction(drawn):
+            drawn(rows.picture)
+                .frame(width: rows.picture, height: rows.picture)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder private var end: some View {
+        switch trailing {
+        case .none, .control, .toggle:
+            EmptyView()
+        // (A drawing, not words: kept outside the type roles, as the check at a row's start.)
+        case let .check(on):
+            Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(on ? Theme.primary : Theme.onSurfaceVariant)
+                .frame(width: drawing, height: drawing)
+                .accessibilityHidden(true)
+        case let .meta(text, badge):
+            VStack(alignment: .trailing, spacing: Space.xs) {
+                if let text { aside(text) }
+                if let badge { badge }
+            }
+        case let .chevron(text):
+            HStack(spacing: Space.s) {
+                if let text { aside(text) }
+                // (A drawing, not words: kept outside the type roles, as the chevron of a section
+                // that folds.)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func aside(_ text: String) -> some View {
+        // (Its figures of one width: a room's time, as the list has had it.)
+        Text(text)
+            .font(.labelSmall.monospacedDigit())
+            .foregroundStyle(Theme.onSurfaceVariant)
+            .lineLimit(2)
+            .multilineTextAlignment(.trailing)
+    }
+
+    /// What a list asks of its rows: its insets (none, as it has its own, or, in a card, only
+    /// the list's at its sides), no line between it and the next but in a card, and in a card
+    /// its ground while it is pressed (`pressedRow`, on the button).
+    @ViewBuilder private func placed(_ row: some View) -> some View {
+        switch highlight {
+        case .inset, .bleed:
+            row
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+        case .card:
+            row.cardRowInsets()
+        }
+    }
+}
+
+extension View {
+    /// A flat list of `ListRow`s, under `SectionHeader`s where it has parts: its rows of the
+    /// height they have (iOS 26 holds a list's rows to 52 points at least, where a compact
+    /// row is 48), and no room between its parts but their headers' own (iOS gives a plain
+    /// list's parts some 22 points more).
+    func listOfRows() -> some View {
+        environment(\.defaultMinListRowHeight, 0)
+            .environment(\.defaultMinListHeaderHeight, 0)
+            .listSectionSpacing(0)
+    }
+
+    /// A row of an inset-grouped list or form, with the list's insets at its sides (as the
+    /// other rows of its card have them) and none above and under it: for a `ListRow` in a
+    /// card (`.card`), and for a row that holds one with more under it. (Before iOS 26 the
+    /// list's own cannot be kept at the sides alone: 16 points there.)
+    @ViewBuilder func cardRowInsets() -> some View {
+        if #available(iOS 26, *) {
+            listRowInsets(.vertical, 0)
+        } else {
+            listRowInsets(EdgeInsets(top: 0, leading: Space.l, bottom: 0, trailing: Space.l))
+        }
+    }
+}
+
+/// The shape a row is lit in: 4 points in from its sides, with round corners.
+struct InsetRow: Shape {
+    func path(in rect: CGRect) -> Path {
+        RoundedRectangle(cornerRadius: Radius.l).path(in: rect.insetBy(dx: Space.xs, dy: 0))
+    }
+}
+
+/// A drawing at a row's start.
+private let drawing: CGFloat = 24
+/// The drawing of a mark, before its word.
+private let markDrawing: CGFloat = 16
+
+
+/// The drawing of an item of one of iOS's own menus that cannot be undone, takes someone out
+/// or reports (`role: .destructive`), in iOS's red as its words are: a menu draws its items'
+/// drawings in the app's tint, that of such an item too, so that only its words were red. As
+/// a danger row of the app's own has its drawing in the error colour.
+func dangerDrawing(_ symbol: String) -> Image {
+    guard let drawn = UIImage(systemName: symbol)?.withTintColor(.systemRed, renderingMode: .alwaysOriginal) else {
+        return Image(systemName: symbol)
+    }
+    return Image(uiImage: drawn)
+}

@@ -1,0 +1,381 @@
+package net.oele.smaltino.ui
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import net.oele.smaltino.Client
+
+/*
+ * One row of a list, the same wherever there is a list: Material 3's list item, by the
+ * design's measures (Tokens.kt). Something at its start (a picture, a drawing, a box to tick,
+ * a thumbnail, a reaction, or nothing), a headline of one line (bodyLarge), up to two lines
+ * under it (bodyMedium, on-surface-variant), and something at its end (a time and a badge, a
+ * control, a chevron, or nothing); 16 dp at its sides and between its parts. Three heights: two
+ * lines (72 dp, a picture of 40), one line (56, 40), and compact (48, 36) for dialogs,
+ * sheets and menus. Lit when touched (Material's ripple) or chosen, in its own shape: inset
+ * 4 dp from its sides with round corners (as the room list has it), or across its whole width.
+ *
+ * A row of what can be done (leave, remove, ban, delete) that cannot be undone, or takes the
+ * user or someone out, is in the error colour, its words and its drawing: the same on a menu
+ * and on a page.
+ *
+ * A setting is a row too: a switch at its end that the whole row turns, its words wrapping
+ * where they are long (what the setting means as it stands), as Android's own settings have
+ * them; and so is a choice in a form (a box to tick, one of a few), whose words are not cut
+ * short either.
+ *
+ * Its own Row rather than Material's ListItem: ListItem holds a one-line row to 56 dp and
+ * so has no compact row of 48, paints a ground of its own that is the wrong one inside a
+ * dialog, takes no part in being touched (its highlight is whatever is put around it), and
+ * cannot have a box to tick that the whole row ticks as one node.
+ */
+
+/** How tall a row is at least, and how large its picture. */
+enum class RowDensity(val height: Dp, val picture: Dp) {
+    /** A headline and a line under it: a room and what was said last, someone and their address. */
+    TwoLine(72.dp, 40.dp),
+
+    /** A headline alone, on a page. */
+    OneLine(56.dp, 40.dp),
+
+    /** A headline alone, in a dialog, a sheet or a menu, where rows stand closer. */
+    Compact(48.dp, 36.dp),
+    ;
+
+    /** Where a row's words begin, from where its picture does: for what is shown under a row, in line with them. */
+    val words: Dp get() = picture + Space.l
+}
+
+/** Where a row lights up as it is touched or chosen. */
+enum class RowHighlight {
+    /** Inside it, 4 dp from its sides, with round corners ([Radius.l]): as the room list has it. */
+    Inset,
+
+    /** Across its whole width, square: for rows that touch the edge of what holds them. */
+    Bleed,
+}
+
+/** What stands at the start of a row. */
+sealed interface Leading {
+    data object None : Leading
+
+    /** Someone's or a room's picture, as large as the row's density has it ([Avatar]). */
+    class Picture(val client: Client, val id: String, val url: String?, val name: String) : Leading
+
+    /** A drawing, 24 dp, in the on-surface-variant. */
+    class Icon(val drawing: Drawing) : Leading
+
+    /** A box to tick: a touch anywhere on the row ticks it, and the row is the checkbox to a screen reader. */
+    class Check(val checked: Boolean, val onChange: (Boolean) -> Unit) : Leading
+
+    /** One of a few to choose: a touch anywhere on the row chooses it. */
+    class Radio(val selected: Boolean, val onSelect: () -> Unit) : Leading
+
+    /**
+     * A reaction (an emoji, or the picture of one of a room's own), as large as a picture is at
+     * the row's density and where a picture stands: who gave which, in "All" of who reacted.
+     * [content] draws it at the size it is given.
+     */
+    class Reaction(val content: @Composable (Dp) -> Unit) : Leading
+
+    /** A small picture of what the row is (a file), [size] square, with a thumbnail's corners ([Radius.s]). */
+    class Thumbnail(val content: @Composable () -> Unit) : Leading {
+        companion object {
+            /** How large a thumbnail is: a row's words begin [Space.l] after it. */
+            val size: Dp = 56.dp
+        }
+    }
+}
+
+/** What stands at the end of a row. */
+sealed interface Trailing {
+    data object None : Trailing
+
+    /** What is known of it, small: a time or a mark ("Admin"), and a badge under it. */
+    class Meta(val text: String? = null, val badge: (@Composable () -> Unit)? = null) : Trailing
+
+    /** Something to be done with it there and then: a button. A touch on it is its own, not the row's. */
+    class Control(val content: @Composable () -> Unit) : Trailing
+
+    /**
+     * A setting's switch: a touch anywhere on the row turns it, and the row is the switch to a
+     * screen reader, saying what it is, what that means, and whether it is on.
+     */
+    class Switch(val on: Boolean, val onChange: (Boolean) -> Unit) : Trailing
+
+    /**
+     * A box to tick at the end, where the start has a picture (something allowed, among
+     * others): a touch anywhere on the row ticks it, as one at the start is.
+     */
+    class Check(val checked: Boolean, val onChange: (Boolean) -> Unit) : Trailing
+
+    /**
+     * That a touch leads further, to a page behind it; with [aside], what is known of that page
+     * before it, small ("2 banned").
+     */
+    class Chevron(val aside: String? = null) : Trailing
+}
+
+/**
+ * A line of its own under a row's headline, before what is under it: a drawing of 16 and a
+ * word, in a colour of their own (whether a device is verified, green or red).
+ */
+class RowMark(val drawing: Drawing, val text: String, val color: Color)
+
+/**
+ * One row of a list (see the top of this file). Touched with [onClick] (and held, with
+ * [onLongClick]) where it is given, or ticked or chosen where [leading] is a box or a
+ * choice, or turned or ticked where [trailing] is a switch or a box; either way the row is
+ * one node to a screen reader, saying all its words, with the role of what it does. A
+ * [Trailing.Control] stays a node and a touch of its own.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ListRow(
+    headline: String,
+    modifier: Modifier = Modifier,
+    supporting: String? = null,
+    leading: Leading = Leading.None,
+    trailing: Trailing = Trailing.None,
+    /** A line under the headline, before [supporting]: see [RowMark]. */
+    mark: RowMark? = null,
+    density: RowDensity = if (supporting == null && mark == null) RowDensity.OneLine else RowDensity.TwoLine,
+    highlight: RowHighlight = RowHighlight.Inset,
+    /** How many lines [supporting] may take: one or two. */
+    supportingLines: Int = 1,
+    /**
+     * Its words wrap rather than being cut short, the headline and [supporting], as many lines
+     * as they take: a setting and what it means, a choice in a form, which say it in full.
+     * What stands at its start and end stays in the middle of them, as in Android's settings.
+     */
+    wrap: Boolean = false,
+    /**
+     * A further line under [supporting], cut short on its own (a public room's topic, under
+     * how many are in it and its address): the row is then of three lines, as with two of
+     * [supporting], and neither of the two can push the other out.
+     */
+    thirdLine: String? = null,
+    /**
+     * The headline in weight 600: a room in which something waits to be read, as all three
+     * apps have it.
+     */
+    emphasized: Boolean = false,
+    /** Chosen, as one is among several: lit in the secondary container. */
+    selected: Boolean = false,
+    /**
+     * What it does cannot be undone, or takes the user or someone out (leave, remove, ban,
+     * delete): its headline and its drawing in the error colour.
+     */
+    danger: Boolean = false,
+    /** Whether it can be touched now: if not, it is drawn faded, as Material has what is disabled. */
+    enabled: Boolean = true,
+    onClickLabel: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    val inset = highlight == RowHighlight.Inset
+    val shape = if (inset) RoundedCornerShape(Radius.l) else RectangleShape
+    val around = if (inset) Space.xs else 0.dp
+    val acting = when {
+        leading is Leading.Check -> Modifier.toggleable(leading.checked, enabled = enabled, role = Role.Checkbox, onValueChange = leading.onChange)
+        leading is Leading.Radio -> Modifier.selectable(leading.selected, enabled = enabled, role = Role.RadioButton, onClick = leading.onSelect)
+        trailing is Trailing.Switch -> Modifier.toggleable(trailing.on, enabled = enabled, role = Role.Switch, onValueChange = trailing.onChange)
+        trailing is Trailing.Check -> Modifier.toggleable(trailing.checked, enabled = enabled, role = Role.Checkbox, onValueChange = trailing.onChange)
+        onClick != null || onLongClick != null -> Modifier.combinedClickable(
+            enabled = enabled,
+            onClickLabel = onClickLabel,
+            role = Role.Button,
+            onLongClick = onLongClick,
+            onLongClickLabel = onLongClickLabel,
+            onClick = onClick ?: {},
+        )
+        // Not touched, but still read as one: its words together.
+        else -> Modifier.semantics(mergeDescendants = true) {}
+    }
+    // Three lines, as Material has them: two of [supporting], or a third under it, or a mark
+    // over it. (Words that wrap stay in the middle, however many lines they take.)
+    val tall = !wrap && supporting != null && (supportingLines > 1 || thirdLine != null || mark != null)
+    // Faded where it cannot be touched (Material's 38%).
+    fun faded(colour: Color) = if (enabled) colour else colour.copy(alpha = DISABLED)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = around)
+            .clip(shape)
+            .then(if (selected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+            .then(acting)
+            .then(if (selected && leading !is Leading.Radio) Modifier.semantics { this.selected = true } else Modifier)
+            .heightIn(min = density.height)
+            .padding(horizontal = Space.l - around, vertical = if (density == RowDensity.Compact) Space.xs else Space.s),
+        // (Material's rows of three lines keep their start and end at the top.)
+        verticalAlignment = if (tall) Alignment.Top else Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.l),
+    ) {
+        Lead(leading, density, danger, enabled)
+        Column(
+            Modifier.weight(1f).then(
+                when {
+                    tall -> Modifier.padding(top = Space.xs)
+                    // (12 above and under words of several lines, with the row's own 8.)
+                    wrap -> Modifier.padding(vertical = Space.xs)
+                    else -> Modifier
+                },
+            ),
+        ) {
+            Text(
+                headline,
+                style = MaterialTheme.typography.bodyLarge,
+                color = faded(
+                    when {
+                        danger -> MaterialTheme.colorScheme.error
+                        selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                ),
+                fontWeight = if (emphasized) FontWeight.SemiBold else null,
+                maxLines = if (wrap) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (mark != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    Icon(mark.drawing.image, contentDescription = null, tint = faded(mark.color), modifier = Modifier.size(MARK))
+                    Text(mark.text, style = MaterialTheme.typography.bodyMedium, color = faded(mark.color), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (supporting != null) {
+                Text(
+                    supporting,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = faded(MaterialTheme.colorScheme.onSurfaceVariant),
+                    maxLines = when {
+                        wrap -> Int.MAX_VALUE
+                        thirdLine != null -> 1
+                        else -> supportingLines.coerceIn(1, 2)
+                    },
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (thirdLine != null) {
+                    Text(
+                        thirdLine,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = faded(MaterialTheme.colorScheme.onSurfaceVariant),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        End(trailing, enabled)
+    }
+}
+
+@Composable
+private fun Lead(leading: Leading, density: RowDensity, danger: Boolean, enabled: Boolean) {
+    when (leading) {
+        Leading.None -> Unit
+        is Leading.Picture -> Avatar(leading.client, leading.id, leading.url, leading.name, density.picture)
+        is Leading.Icon -> Icon(
+            leading.drawing.image,
+            contentDescription = null,
+            tint = (if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                .let { if (enabled) it else it.copy(alpha = DISABLED) },
+            modifier = Modifier.size(ICON),
+        )
+        // (Drawn only: the row is what is ticked or chosen.)
+        is Leading.Check -> Checkbox(leading.checked, onCheckedChange = null, enabled = enabled)
+        is Leading.Radio -> RadioButton(leading.selected, onClick = null, enabled = enabled)
+        is Leading.Reaction -> Box(Modifier.size(density.picture), contentAlignment = Alignment.Center) { leading.content(density.picture) }
+        is Leading.Thumbnail -> Box(Modifier.size(Leading.Thumbnail.size).clip(RoundedCornerShape(Radius.s))) { leading.content() }
+    }
+}
+
+@Composable
+private fun End(trailing: Trailing, enabled: Boolean) {
+    when (trailing) {
+        Trailing.None -> Unit
+        is Trailing.Meta -> Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            trailing.text?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            trailing.badge?.invoke()
+        }
+        is Trailing.Control -> trailing.content()
+        // (Drawn only, as a box at the start is: the row is what is turned or ticked.)
+        is Trailing.Switch -> Switch(trailing.on, onCheckedChange = null, enabled = enabled)
+        is Trailing.Check -> Checkbox(trailing.checked, onCheckedChange = null, enabled = enabled)
+        is Trailing.Chevron -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            trailing.aside?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            Icon(
+                Drawing.Onward.image,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                // (Pointing on, which is to the left where words are written from the right.)
+                modifier = Modifier.size(ICON).scale(scaleX = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f, scaleY = 1f),
+            )
+        }
+    }
+}
+
+/**
+ * For a row or a section's header in something with padding of its own at its sides (a
+ * dialog, a page of fields, a card): it reaches out over that padding by its own ([Space.l])
+ * on either side, so that its picture and words line up with what else is there, and its
+ * highlight lies around them as a list's does. (It is measured that much wider than it is
+ * let be, and Compose centres it over its place; a touch on the part that lies over the
+ * padding is the row's.)
+ */
+fun Modifier.outset(): Modifier = layout { measurable, constraints ->
+    if (!constraints.hasBoundedWidth) {
+        val placeable = measurable.measure(constraints)
+        return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+    val width = constraints.maxWidth + (Space.l * 2).roundToPx()
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
+/** A drawing at a row's start or end. */
+private val ICON = 24.dp
+
+/** The drawing of a [RowMark]: as tall as its word. */
+private val MARK = 16.dp
+
+/** How much of its colour what cannot be touched keeps: Material's disabled content. */
+private const val DISABLED = 0.38f

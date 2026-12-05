@@ -1,0 +1,116 @@
+import XCTest
+
+/// Whether a room is encrypted, as a browser's address bar says whether a page's connection is
+/// secure: a lock before the room's name, on its line, not among the
+/// buttons at the bar's end; a button named by what it says, whose popover says what that
+/// means (RoomLock.swift). Encrypted: who can read it, who is verified, and the way to the
+/// people. Not encrypted: an open lock, the server can read it, and the way to the settings
+/// where it can be switched on, for whoever may. "Not encrypted" stands under the name, as
+/// "Not secure", in a conversation of two and in a private room; in a public room only the
+/// open lock. Pictures of each in light, dark and black (`lock-…`). As Android's RoomLockTest
+/// and the web's.
+final class RoomLockTests: RoomTest {
+    func testTheLockBeforeARoomsNameSaysWhetherItIsEncrypted() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let ida = try await lab.register(me, "ida-secret-1", signedIn: true)
+        let jon = try await lab.register("jon\(run)", "jon-secret-1", signedIn: true)
+        // Her encrypted room with Jon in it; a conversation of the two that is not encrypted
+        // (made elsewhere: smaltino's own are); and her public room.
+        let kiln = "Kiln club \(run)"
+        let talk = "Ida and Jon \(run)"
+        let studio = "Open studio \(run)"
+        try await jon.join(try await ida.createSealedRoom(named: kiln, invite: [jon.userId]))
+        let direct = try await lab.call("POST", "/_matrix/client/v3/createRoom", [
+            "name": talk, "preset": "trusted_private_chat", "is_direct": true, "invite": [jon.userId],
+        ], token: ida.token)["room_id"] as! String
+        try await jon.join(direct)
+        try await ida.keepDirect(direct, with: jon.userId)
+        _ = try await ida.createPublicRoom(named: studio, alias: "studio\(run)")
+        // Jon on a device of his own: his keys are there to be verified, or not.
+        let jons = try await Peer.signIn(lab, "jon\(run)", "jon-secret-1")
+        signIn(lab, me, "ida-secret-1")
+
+        let lock = app.buttons["room-lock"]
+        let title = app.buttons["room-title"]
+        /// Opens the room called `name` from the list.
+        func open(_ name: String) {
+            let row = app.buttons["room \(name)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 60), "\(name) in the list")
+            tap(row, until: title, "the conversation of \(name)")
+            XCTAssertTrue(lock.waitForExistence(timeout: 30), "the lock in \(name)")
+            settle()
+        }
+
+        // Encrypted: the lock before the name, past the room's picture (32, and 12 after it),
+        // on the name's line; not among the buttons at the bar's end; no word under the name.
+        open(kiln)
+        XCTAssertEqual(lock.label, "Encrypted")
+        XCTAssertLessThan(abs(lock.frame.midX - (title.frame.minX + 44 + 8)), 2, "the lock before the name: \(lock.frame), \(title.frame)")
+        XCTAssertLessThan(lock.frame.midY, title.frame.midY, "the lock on the name's line, over the line under it")
+        XCTAssertTrue(title.label.contains("2 people"), "the line under the name: \(title.label)")
+        XCTAssertFalse(title.label.contains("Not encrypted"), "no word under the name: \(title.label)")
+        XCTAssertFalse(element("room-encrypted").exists, "nothing of encryption among the bar's buttons")
+        // Its popover: who can read it, and that Jon is not verified (yet).
+        let verified = element("lock-verified")
+        func panel() {
+            touch(lock, until: element("lock-words"), "what the lock means")
+            XCTAssertTrue(verified.waitForExistence(timeout: 30), "who is verified")
+            settle()
+        }
+        panel()
+        XCTAssertTrue(element("lock-words").label.contains("Only the people in this room can read its messages."), element("lock-words").label)
+        XCTAssertTrue(verified.label.contains("1 person here is not verified."), verified.label)
+        try await inEachLook(startingAgain: "lock-encrypted") {
+            open(kiln)
+            panel()
+        }
+        // It leads to the room's people, in its info; back from there, to the info.
+        touch(element("lock-people"), until: element("people-search"), "the room's people")
+        back()
+        XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the room's info")
+        back()
+        XCTAssertTrue(title.waitForExistence(timeout: 30), "the conversation again")
+        back()
+
+        // A conversation of two that is not encrypted: the open lock, and "Not encrypted"
+        // under the name; the popover leads to the settings, where encryption is switched on,
+        // not here.
+        open(talk)
+        XCTAssertEqual(lock.label, "Not encrypted")
+        XCTAssertTrue(title.label.contains("Not encrypted"), "the word under the name: \(title.label)")
+        try await inEachLook(startingAgain: "lock-direct") { open(talk) }
+        touch(lock, until: element("lock-settings"), "the way to the settings")
+        XCTAssertTrue(element("lock-words").label.contains("The server can read these messages."), element("lock-words").label)
+        XCTAssertFalse(element("encrypt-room").exists, "not switched on from here")
+        settle()
+        try await inEachLook(startingAgain: "lock-direct-popover") {
+            open(talk)
+            touch(lock, until: element("lock-settings"), "the way to the settings")
+            settle()
+        }
+        touch(element("lock-settings"), until: element("joining-invited"), "the room's settings")
+        reach(element("encrypt-room"), "the way to switch encryption on, there")
+        back()
+        XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the room's info")
+        back()
+        XCTAssertTrue(title.waitForExistence(timeout: 30), "the conversation again")
+        back()
+
+        // A public room: the open lock, and no word under the name.
+        open(studio)
+        XCTAssertEqual(lock.label, "Not encrypted")
+        XCTAssertTrue(title.label.contains("Only you"), "the line under the name: \(title.label)")
+        XCTAssertFalse(title.label.contains("Not encrypted"), "no word under the name: \(title.label)")
+        touch(lock, until: element("lock-words"), "what the lock means")
+        XCTAssertTrue(element("lock-words").label.contains("The server can read these messages."), element("lock-words").label)
+        settle()
+        try await inEachLook(startingAgain: "lock-public") {
+            open(studio)
+            touch(lock, until: element("lock-words"), "what the lock means")
+            settle()
+        }
+        _ = jons
+    }
+}

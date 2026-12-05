@@ -1,0 +1,3 @@
+# Use the Git CLI for pinned Git dependencies so Cargo honours the user's Git configuration.
+[net]
+git-fetch-with-cli = true

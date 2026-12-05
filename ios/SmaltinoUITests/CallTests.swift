@@ -1,0 +1,854 @@
+import LiveKit
+import XCTest
+
+/// Calls: seeing that one is going on in a room and who is in it, and being in one.
+final class CallTests: RoomTest {
+    /// The state of a room says who is in its call. Two others, over the API alone, come
+    /// into the call of a room and leave it, as call apps do: the room's row in the list
+    /// is marked while anyone is in it, and a line over the conversation names them. The
+    /// user's own part in a call, on another device, is said without a name.
+    /// As Android's `aCallGoingOnShowsOnTheRoomAndInIt`, and a little more.
+    func testACallGoingOnShowsOnTheRoomAndInIt() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        let cas = try await lab.register("cas\(run)", "cas-secret-1", signedIn: true)
+        let dov = try await lab.register("dov\(run)", "dov-secret-1", signedIn: true)
+        let room = "Firing \(run)"
+        let roomId = try await cas.createRoomForCalls(named: room, invite: [mine.userId, dov.userId])
+        try await dov.join(roomId)
+        try await cas.send("the kiln is on", to: roomId)
+
+        signIn(lab, me, "ann-secret-1")
+        accept(room, saying: "the kiln is on")
+        let bar = element("call-bar")
+        XCTAssertFalse(bar.exists, "no word of a call while there is none")
+
+        // Cas comes into the room's call, and the conversation says so; Dov too, and it
+        // names both, who came first first.
+        try await cas.joinCall(in: roomId)
+        try await says(bar, "cas\(run) is in a call here.", "who is in the call, over the conversation")
+        try await dov.joinCall(in: roomId)
+        try await says(bar, "cas\(run) and dov\(run) are in a call here.", "both of them, over the conversation")
+        shot("call-in-conversation")
+
+        // The room's row in the list is marked.
+        let row = app.buttons["room \(room)"]
+        try await backToTheList(row)
+        try await eventually("the mark on the room in the list") { self.marked(row) }
+        // (It stands beside what waits to be read there, not in its place.)
+        try await cas.send("glaze next", to: roomId)
+        try await eventually("the mark, and what is unread beside it") { self.marked(row) && row.label.contains("unread") }
+        shot("call-in-list")
+
+        // Both leave, and the mark goes; one comes back, and it is there again.
+        try await cas.leaveCall(in: roomId)
+        try await dov.leaveCall(in: roomId)
+        try await eventually("the mark gone, with nobody in the call") { row.exists && !self.marked(row) }
+        shot("call-over-in-list")
+        try await dov.joinCall(in: roomId)
+        try await eventually("the mark again, with a call begun again") { self.marked(row) }
+
+        // In the conversation it is Dov alone now, and when he leaves the line goes.
+        tap(row, until: bar, "the conversation, with word of the call")
+        try await says(bar, "dov\(run) is in a call here.", "the one who is in the call now")
+        try await dov.leaveCall(in: roomId)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 30), "no word of a call once it is over")
+        XCTAssertTrue(message("the kiln is on").exists, "the conversation, still there")
+        shot("call-over-in-conversation")
+
+        // The user's own part in a call can only be on another device: said so, and not by
+        // name; and with someone else there, the line names the other alone.
+        let elsewhere = try await lab.login(me, "ann-secret-1")
+        try await elsewhere.joinCall(in: roomId)
+        try await says(bar, "You are in a call here, on another device.", "the user's own part in a call")
+        shot("call-of-ones-own")
+        try await cas.joinCall(in: roomId)
+        try await says(bar, "cas\(run) is in a call here.", "the other one in the call, the user aside")
+        try await elsewhere.leaveCall(in: roomId)
+        try await cas.leaveCall(in: roomId)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 30), "no word of a call once that one is over too")
+    }
+
+    /// The word that someone started a call says how the call stands, as it goes on: while it
+    /// is on, who started it, with the way into it beside it; once it is over, that it ended
+    /// and how long it lasted; a ring nobody answered, missed. Before, it said for ever that
+    /// someone started a call, and nothing that it had stopped.
+    /// Cas's calls are made the way a call app keeps them, by an event in the room's state
+    /// for his device, with no SFU: so on any homeserver. Ann's own, joined from the word, is
+    /// a real one, which a homeserver without an SFU ends at once. As Android's
+    /// `theWordOfACallSaysHowTheCallStands` and the web's.
+    func testTheWordOfACallSaysHowTheCallStands() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        let cas = try await lab.register("cas\(run)", "cas-secret-1", signedIn: true)
+        let room = "Bell \(run)"
+        let roomId = try await cas.createRoomForCalls(named: room, invite: [mine.userId])
+        try await cas.send("ring the bell", to: roomId)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ann-secret-1")
+        accept(room, saying: "ring the bell")
+        let join = element("call-item-join")
+        let joins = app.descendants(matching: .any).matching(identifier: "call-item-join")
+
+        // Cas's call, told of: on, with the way into it beside its word. Over once he has
+        // left, and how long it lasted said; the way into it gone.
+        try await cas.joinCall(in: roomId)
+        try await cas.tellOfCall("notification", in: roomId)
+        try await eventually("the call, on") { self.showing("cas\(run) started a call").exists }
+        try await eventually("the way into it") { join.exists }
+        XCTAssertEqual(join.label, "Join")
+        shot("call-word-on")
+        try await cas.leaveCall(in: roomId)
+        try await eventually("the call, over, with how long it lasted") { self.showing("Call ended · ").exists }
+        try await eventually("the way into it gone") { joins.count == 0 }
+
+        // He rings, and gives up before ann answers: a missed call.
+        try await cas.joinCall(in: roomId)
+        try await cas.tellOfCall("ring", in: roomId)
+        try await eventually("the way into the ring") { joins.count == 1 }
+        try await cas.leaveCall(in: roomId)
+        try await eventually("the ring, missed") { self.showing("Missed call").exists }
+        try await eventually("the way into it gone") { joins.count == 0 }
+        shot("call-word-over")
+
+        // Once more, and ann goes in by the word: she is in the call with him (or told why
+        // not, where the homeserver has no SFU). She leaves it again where she is in it, at
+        // once: simply left, though her SFU may not be reached yet.
+        try await cas.joinCall(in: roomId)
+        try await cas.tellOfCall("notification", in: roomId)
+        try await eventually("the way into the call") { joins.count == 1 }
+        join.tap()
+        let told = element("call-told")
+        let together = "In the call with cas\(run)."
+        try await eventually("ann in the call with cas, or told why not") {
+            told.exists && (told.label == together || told.label.hasPrefix("The call ended"))
+        }
+        if told.label == together {
+            let out = element("call-leave")
+            still(out)
+            out.tap()
+            try await eventually("the call's bar gone") { !self.element("in-call-bar").exists }
+        }
+        try await cas.leaveCall(in: roomId)
+    }
+
+    /// A call begun in the app and joined by someone else: each is told of the other, and
+    /// each hears the other, which they only do if the keys for the sound reached them and
+    /// what is sent is encrypted with the key the other has. The other is the app's own
+    /// call code (ios/CallMedia), run here in the test with the core of a second device,
+    /// as Android's `aCallIsBegunJoinedByAnotherAndLeft` has it. Neither has a microphone
+    /// or a camera (the Mac has neither): a tone goes out in the microphone's place, and
+    /// pictures made on the spot in the camera's. "Heard" is what LiveKit's library says of
+    /// the others' sound: decrypted. The call has a screen of its own, as phones show one.
+    func testACallIsBegunJoinedByAnotherAndLeft() async throws {
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        // A third room member stays out of the call. Leaving a group call keeps Bob in
+        // it, whereas hanging up a ringing two-person call can end it at both devices.
+        let cas = try await lab.register("cas\(run)", "cas-secret-1", signedIn: true)
+        try await lab.register("bob\(run)", "bob-secret-1")
+        let bob = try await Peer.signIn(lab, "bob\(run)", "bob-secret-1")
+        let room = "Wheel \(run)"
+        let roomId = try await bob.client.createRoom(name: room, invite: [mine.userId, cas.userId], encrypted: true, space: nil)
+        try await cas.join(roomId)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ann-secret-1")
+        let start = element("call-start")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        tap(accept, until: start, "the conversation, with the way into a call")
+        XCTAssertEqual(start.label, "Start a call")
+
+        // Ann begins: in the call, alone, with the SFU reached. The call has the whole
+        // screen, which says who is called.
+        start.tap()
+        let screen = element("call-screen")
+        try await eventually("the call's own screen", seconds: 30) { screen.exists }
+        let told = element("call-told")
+        try await says(told, "You are in the call. Nobody else is yet.", "the call, with nobody else in it")
+        try await eventually("the SFU reached") { self.value(of: told).contains("connected") }
+        let calling = element("call-calling")
+        try await says(calling, "Waiting for the others…", "waiting for the group")
+        shot("call-calling")
+
+        // Bob joins from the room after his device sees Ann's call there.
+        let roomList = PeerRooms()
+        let watching = bob.client.subscribeRooms(listener: roomList)
+        defer { watching.cancel() }
+        try await eventually("Ann's existing call in Bob's room list", seconds: 60) {
+            roomList.rooms.first { $0.id == roomId }?.inCall.contains { $0.userId == mine.userId } == true
+        }
+        let atBob = CallSeen()
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        try await says(told, "In the call with bob\(run).", "the call, with bob in it")
+        try await eventually("no longer calling", seconds: 30) { !calling.exists }
+        try await atBob.eventually("ann in the call, at bob", seconds: 60, in: self) { atBob.state?.members.count == 2 && atBob.state?.connected == true }
+        // Each hears the other: sound that came through and could be decrypted. For bob,
+        // who came later, that is sound encrypted with the key ann made when he came.
+        try await eventually("bob heard, at ann", seconds: 60) { self.value(of: told).contains("heard") }
+        try await atBob.eventually("ann heard, at bob", seconds: 60, in: self) { atBob.state?.heard.isEmpty == false }
+        shot("call")
+
+        // The camera: hers is shown to herself, small in the corner, in the shape of what is
+        // filmed (640 by 480 here), and it reaches bob.
+        element("call-camera").tap()
+        let hers = picture("Camera of You")
+        try await eventually("her own camera, on screen", seconds: 30) { hers.exists }
+        try await atBob.eventually("her camera, at bob", in: self) { atBob.state?.pictures.count == 1 }
+        try await eventually("her picture small in the corner, in the shape of what is filmed") {
+            let whole = screen.frame
+            let picture = hers.frame
+            let cornered = picture.midX > whole.midX && picture.midY > whole.midY && picture.width < whole.width / 2
+            return cornered && picture.height > 0 && abs(picture.width / picture.height / (4.0 / 3) - 1) < 0.03
+        }
+        XCTAssertFalse(element("call-turn-camera").exists, "no other camera to turn to (the simulator has none)")
+        // Bob's camera too: large on her screen, with his name.
+        bobs.film(true)
+        let his = picture("Camera of bob\(run)")
+        try await eventually("his camera, on her screen", seconds: 30) { his.exists }
+        try await eventually("his picture, large") { his.frame.width > screen.frame.width / 2 }
+        shot("call-cameras")
+        bobs.film(false)
+        try await eventually("his camera, gone", seconds: 30) { !his.exists }
+        element("call-camera").tap()
+        try await eventually("her camera, off", seconds: 30) { !hers.exists }
+        try await atBob.eventually("her camera gone, at bob", in: self) { atBob.state?.pictures.isEmpty == true }
+
+        // The microphone can be kept silent and let be heard again.
+        let microphone = element("call-microphone")
+        microphone.tap()
+        try await eventually("the microphone, silent") { microphone.label == "Unmute the microphone" }
+        microphone.tap()
+        try await eventually("the microphone, heard again") { microphone.label == "Mute the microphone" }
+        // The loudspeaker, on and off: a phone has an earpiece besides it. (Where the sound
+        // then goes, the simulator cannot show: it has neither.)
+        let speaker = element("call-speaker")
+        XCTAssertTrue(speaker.exists, "the loudspeaker's button, on a phone")
+        let loud = speaker.label == "Turn the loudspeaker off"
+        speaker.tap()
+        try await eventually("the loudspeaker switched") { speaker.label == (loud ? "Turn the loudspeaker on" : "Turn the loudspeaker off") }
+        speaker.tap()
+        try await eventually("the loudspeaker as it was") { speaker.label == (loud ? "Turn the loudspeaker off" : "Turn the loudspeaker on") }
+
+        // Back to the conversation: the call goes on in its bar there, which leads back.
+        element("call-back").tap()
+        try await eventually("the call's screen gone", seconds: 30) { !screen.exists }
+        try await eventually("the conversation", seconds: 30) { element("composer").exists }
+        try await says(told, "In the call with bob\(run).", "the call, in its bar over the conversation")
+        shot("call-in-conversation-bar")
+        element("call-show").tap()
+        try await eventually("the call's screen again", seconds: 30) { screen.exists }
+        element("call-back").tap()
+        try await eventually("the call's screen gone again", seconds: 30) { !screen.exists }
+
+        // Out of sight, the app stays in the call: its core goes on (its membership is
+        // renewed every five seconds and ends after eight without), and so does the sound.
+        XCUIDevice.shared.press(.home)
+        try await Task.sleep(for: .seconds(15))
+        XCTAssertEqual(atBob.state?.members.count, 2, "ann still in the call, at bob, with the app out of sight: \(atBob)")
+        app.activate()
+        try await says(told, "In the call with bob\(run).", "the call, with the app back")
+        try await eventually("bob heard at ann, after the app came back") { self.value(of: told).contains("heard") }
+
+        // Ann leaves: her bar is gone, bob is alone in the call, and she is told he is in one,
+        // with the way into it. (Touched once the app stands in place again: see `still`.)
+        let out = element("call-leave")
+        still(out)
+        out.tap()
+        try await eventually("the call's bar gone", seconds: 30) { !element("in-call-bar").exists }
+        try await atBob.eventually("bob alone in the call", in: self) { atBob.state?.members.count == 1 }
+        let bar = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "call-bar", "bob\(run) is in a call here."
+        )).firstMatch
+        try await atBob.eventually("Bob still in the call and shown to Ann after she left", in: self) { bar.exists }
+        XCTAssertTrue(element("call-join").exists, "the way into the call")
+        shot("call-left")
+        // Bob leaves: the call is over for everyone.
+        bobs.leave()
+        try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
+        try await eventually("no call any more", seconds: 30) { !element("call-bar").exists }
+    }
+
+    /// The call's buttons are drawn, not written, as Android draws them; the way out too, a
+    /// red circle with no text to wrap on narrow screens. On the call's own screen all of them round, alike and on it; in the bar over
+    /// the conversation the way out round and on it.
+    /// With the device's text large and the app's largest on top of it, in Dutch and in
+    /// Spanish, whose words are longer.
+    func testTheCallsButtonsAreRoundAndDrawnInLargeTextAndOtherLanguages() async throws {
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1", signedIn: true)
+        let cas = try await lab.register("cas\(run)", "cas-secret-1", signedIn: true)
+        let room = "Kiln shed \(run)"
+        let roomId = try await cas.createRoomForCalls(named: room, invite: [mine.userId])
+        try await mine.join(roomId)
+        try await cas.send("the shed is warm", to: roomId)
+
+        app.launchArguments += ["--no-microphone", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        signIn(lab, me, "ann-secret-1")
+        openSettings()
+        let sizes = app.segmentedControls["text-size"]
+        reach(sizes, "the sizes of text")
+        sizes.buttons["Largest"].tap()
+        closeAccount()
+
+        let start = element("call-start")
+        let screen = element("call-screen")
+        let out = element("call-leave")
+        for language in ["nl", "es"] {
+            openSettings()
+            reach(element("language-\(language)"), "the languages")
+            element("language-\(language)").tap()
+            closeAccount()
+            tap(app.buttons["room \(room)"], until: start, "the conversation, with the way into a call")
+            start.tap()
+            try await eventually("the call's own screen", seconds: 30) { screen.exists && out.exists }
+            // Each round, as large as the others, and on the screen.
+            let microphone = element("call-microphone")
+            let window = app.windows.firstMatch.frame
+            for id in ["call-microphone", "call-camera", "call-speaker", "call-share-screen", "call-back", "call-leave"] {
+                let button = element(id).frame
+                XCTAssertEqual(button.width, button.height, accuracy: 1, "\(id), round: \(button)")
+                XCTAssertEqual(button.height, microphone.frame.height, accuracy: 1, "\(id), as large as the others")
+                XCTAssertTrue(button.minX >= window.minX && button.maxX <= window.maxX, "\(id), on the screen: \(button)")
+            }
+            shot("call-way-out-\(language)-largest")
+
+            // In the bar over the conversation, where the others are bare drawings: a red
+            // circle, smaller, on the screen.
+            element("call-back").tap()
+            try await eventually("the conversation, with the call's bar", seconds: 30) {
+                !screen.exists && self.element("composer").exists && out.exists
+            }
+            shot("call-bar-way-out-\(language)-largest")
+            // The bar of a colour of its own, the theme's secondary container (#FADEBC), as on
+            // Android and the web: at its start, top to bottom, nothing of the messages under
+            // it shows through. (It was a tint of the accent, and with text this large the
+            // conversation's first lines stood in it.)
+            let bar = element("in-call-bar").frame
+            let seen = XCUIScreen.main.screenshot().image
+            for y in stride(from: bar.minY + 2, through: bar.maxY - 2, by: 4) {
+                let ground = colour(at: CGPoint(x: bar.minX + 6, y: y), in: seen)
+                XCTAssertTrue(abs(ground.red - 0xFA) <= 4 && abs(ground.green - 0xDE) <= 4 && abs(ground.blue - 0xBC) <= 4,
+                              "the bar's own ground at \(Int(y - bar.minY)) of \(Int(bar.height)): \(ground)")
+            }
+            // (Its circle is drawn 32 points large there, smaller than on the call's screen,
+            // and touched over 44, as iOS asks of anything to be touched: its frame.)
+            XCTAssertEqual(out.frame.width, out.frame.height, accuracy: 1, "the way out, round in the bar: \(out.frame)")
+            XCTAssertEqual(out.frame.height, 44, accuracy: 1, "touched over 44 points in the bar: \(out.frame)")
+            XCTAssertLessThanOrEqual(out.frame.maxX, window.maxX, "on the screen: \(out.frame)")
+            out.tap()
+            try await eventually("out of the call", seconds: 30) { !self.element("in-call-bar").exists }
+            back()
+        }
+    }
+
+    /// A picture of the call, by whose it is.
+    private func picture(_ label: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'call-picture' AND label == %@", label)).firstMatch
+    }
+
+    /// Being rung: someone else starts a call in a conversation of two, and the app says so
+    /// over whatever is on screen, with a ringtone (not heard here: the tests start the app
+    /// with --mute). Declined, the ring is gone, and the one who called is told and out of
+    /// the call; answered, the app is in the call, on its own screen; given up, the ring
+    /// goes. As Android's `aRingIsDeclinedAndAnotherAnswered`. (The missed call that the
+    /// third leaves is said in a notification: CallNotificationTests.)
+    func testARingIsDeclinedAndAnotherAnswered() async throws {
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        try await lab.register("bob\(run)", "bob-secret-1")
+        let bob = try await Peer.signIn(lab, "bob\(run)", "bob-secret-1")
+        let room = "Wheel \(run)"
+        let roomId = try await bob.client.createRoom(name: room, invite: [mine.userId], encrypted: true, space: nil)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ann-secret-1")
+        let start = element("call-start")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        tap(accept, until: start, "the conversation")
+
+        // Bob calls: ann is rung, with who it is and where.
+        let atBob = CallSeen()
+        var bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        let ring = element("ring")
+        let ringTold = element("ring-told")
+        try await says(ringTold, "bob\(run) is calling, in \(room)", "the ring")
+        shot("ring")
+        // Declined: gone, and she is in no call. He is told, and is out of his: there is
+        // nobody left to wait for.
+        element("ring-decline").tap()
+        try await eventually("the ring gone") { !ring.exists }
+        XCTAssertFalse(element("in-call-bar").exists, "in no call")
+        try await atBob.eventually("bob told, and out of the call", seconds: 60, in: self) {
+            if let state = atBob.state, state.over, case .declined(let userId, _) = state.problem { return userId == mine.userId }
+            return false
+        }
+        try await eventually("no call any more") { !self.element("call-bar").exists }
+
+        // He calls once more. Answered: the ring is gone and she is in the call with him,
+        // on its own screen.
+        bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        try await says(ringTold, "bob\(run) is calling, in \(room)", "the second ring")
+        element("ring-answer").tap()
+        try await eventually("the ring gone, answered") { !ring.exists }
+        try await eventually("the call's own screen", seconds: 30) { self.element("call-screen").exists }
+        try await says(element("call-told"), "In the call with bob\(run).", "in the call with bob")
+        try await atBob.eventually("ann in the call, at bob", seconds: 60, in: self) { atBob.state?.members.count == 2 }
+        element("call-leave").tap()
+        try await eventually("the call's bar gone") { !self.element("in-call-bar").exists }
+        bobs.leave()
+        try await atBob.eventually("bob out of the call again", in: self) { atBob.state?.over == true }
+
+        // A third time he gives up before she answers: the ring goes by itself.
+        bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        try await says(ringTold, "bob\(run) is calling, in \(room)", "the third ring")
+        bobs.leave()
+        try await eventually("the ring gone, given up", seconds: 60) { !ring.exists }
+        XCTAssertFalse(element("in-call-bar").exists, "in no call")
+    }
+
+    /// The ring, the call's own screen and its bar in the theme's roles (design step 9d),
+    /// pictured as `step9d-<what>-<look>`, before and after. Bob rings in each look, the app
+    /// started anew in it: the ring over the rooms, who calls in title small, declined. Then
+    /// he rings once more and ann answers: the call's own screen, once (it is dark in every
+    /// look), and its bar over the conversation in each look, chosen in the settings while
+    /// the call goes on.
+    func testTheRingTheCallAndItsBarInEachLook() async throws {
+        try needsAnSfu()
+        // (Every look pictured, even where something before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        try await lab.register("bob\(run)", "bob-secret-1")
+        let bob = try await Peer.signIn(lab, "bob\(run)", "bob-secret-1")
+        let room = "Wheel \(run)"
+        let roomId = try await bob.client.createRoom(name: room, invite: [mine.userId], encrypted: true, space: nil)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ann-secret-1")
+        let start = element("call-start")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        tap(accept, until: start, "the conversation")
+
+        for look in ["light", "dark", "black"] {
+            startAgainForCalls(in: look)
+            let atBob = CallSeen()
+            let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+            bobs.start()
+            try await says(element("ring-told"), "bob\(run) is calling, in \(room)", "\(look): the ring")
+            settle()
+            shot("step9d-ringing-\(look)")
+            element("ring-decline").tap()
+            try await eventually("\(look): the ring gone") { !self.element("ring").exists }
+            try await atBob.eventually("\(look): bob out of the call", seconds: 60, in: self) { atBob.state?.over == true }
+        }
+
+        // Bob rings once more, and is answered: the call's own screen, then its bar over the
+        // conversation.
+        startAgainForCalls(in: "light")
+        let atBob = CallSeen()
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        try await says(element("ring-told"), "bob\(run) is calling, in \(room)", "the ring to answer")
+        element("ring-answer").tap()
+        let screen = element("call-screen")
+        try await eventually("the call's own screen", seconds: 30) { screen.exists }
+        try await says(element("call-told"), "In the call with bob\(run).", "in the call with bob")
+        settle()
+        shot("step9d-call")
+        // Its buttons side by side, 12 points apart (Space.m), as the web's call bar has them
+        // (design step 10; they were 14).
+        let buttons = ["call-microphone", "call-camera", "call-speaker", "call-share-screen", "call-back", "call-leave"]
+            .map { element($0) }.filter(\.exists).map(\.frame)
+        for (one, next) in zip(buttons, buttons.dropFirst()) where abs(one.midY - next.midY) < 1 {
+            XCTAssertEqual(next.minX - one.maxX, 12, accuracy: 1, "the call's buttons 12 apart: \(one) and \(next)")
+        }
+        element("call-back").tap()
+        let bar = element("in-call-bar")
+        try await eventually("the conversation, with the call's bar", seconds: 30) { !screen.exists && self.element("composer").exists && bar.exists }
+        let row = app.buttons["room \(room)"]
+        inEachLook("step9d-in-call-bar", away: { self.back() }, again: { self.tap(row, until: bar, "the call's bar, over the conversation") })
+        let out = element("call-leave")
+        still(out)
+        out.tap()
+        try await eventually("out of the call", seconds: 30) { !bar.exists }
+        bobs.leave()
+        try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
+    }
+
+    /// The app started again in `look` (light, dark or black), still signed in and without a
+    /// microphone, at the room list.
+    private func startAgainForCalls(in look: String) {
+        app.terminate()
+        app.launchArguments = ["--mute", "--no-microphone", "-brightness", look]
+        app.launch()
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "the app, in \(look)")
+        // (The app opens again the conversation that was open: back to the list from it.)
+        if app.buttons["room-title"].waitForExistence(timeout: 5) {
+            back()
+            _ = app.buttons["room-title"].waitForNonExistence(timeout: 10)
+        }
+        XCTAssertTrue(app.buttons["account"].waitForExistence(timeout: 30), "the room list, in \(look)")
+    }
+
+    /// A call in a conversation of two is a phone call: rung, answered, and hung up by the
+    /// one who called, it is over here too, and nobody is rung again. An iPhone that answered
+    /// a ring from Element X stayed in the call alone, "Calling …", and rang the caller back
+    /// when they hung up (build 1172, 2 December 2026); Element X ends it, and so does the
+    /// core now (calls.rs), on Android and the web too. A group call continues
+    /// with the remaining participants, as in `testACallIsBegunJoinedByAnotherAndLeft`.
+    func testACallOfTwoEndsWhenTheOtherHangsUpAndRingsNobodyBack() async throws {
+        try await aRungCallOfTwoEndsWhenTheCallerHangsUp(direct: true)
+    }
+
+    /// The same in a room of two that is no conversation of two here (made as a room, and
+    /// joined without the app's marking it): a call that rang is a phone call all the same.
+    /// An iPhone in such a room stayed in the call alone, "Calling …", half a minute after the
+    /// one who called had hung up (a test on the phone, 3 December 2026).
+    func testARungCallInARoomOfTwoEndsWhenTheCallerHangsUp() async throws {
+        try await aRungCallOfTwoEndsWhenTheCallerHangsUp(direct: false)
+    }
+
+    /// Bob calls ann in a room of two, `direct` a conversation of two or a room; she answers,
+    /// he hangs up: her call ends, and nobody is rung again.
+    private func aRungCallOfTwoEndsWhenTheCallerHangsUp(direct: Bool) async throws {
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        // (Signed in through the API too: what she put in the room is read at the end.)
+        let mine = try await lab.register(me, "ann-secret-1", signedIn: true)
+        try await lab.register("bob\(run)", "bob-secret-1")
+        let bob = try await Peer.signIn(lab, "bob\(run)", "bob-secret-1")
+        // Bob's conversation with her, as "Chat with someone" makes one; or a room of theirs.
+        let roomId = direct
+            ? try await bob.client.startDirectChat(userId: mine.userId)
+            : try await bob.client.createRoom(name: "Kiln \(run)", invite: [mine.userId], encrypted: true, space: nil)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ann-secret-1")
+        let start = element("call-start")
+        let accept = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'accept '")).firstMatch
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to talk")
+        tap(accept, until: start, "the conversation")
+
+        // What bob is rung for: nothing, all along.
+        let atBobRung = PeerRings()
+        let bobRung = bob.client.subscribeRings(listener: atBobRung)
+        defer { bobRung.cancel() }
+        // He calls, and she answers: in the call with him, on its own screen.
+        let atBob = CallSeen()
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: direct ? me : "Kiln \(run)", encrypted: true,
+                               standIn: true) { atBob.state = $0 }
+        bobs.start()
+        try await says(element("ring-told"), direct ? "bob\(run) is calling" : "bob\(run) is calling, in Kiln \(run)", "the ring")
+        element("ring-answer").tap()
+        try await eventually("the call's own screen", seconds: 30) { self.element("call-screen").exists }
+        let told = element("call-told")
+        try await says(told, "In the call with bob\(run).", "in the call with bob")
+        try await atBob.eventually("ann in the call, at bob", seconds: 60, in: self) { atBob.state?.members.count == 2 }
+        // A while together: past the ten seconds in which a call that would ring waits for
+        // memberships it cannot read yet.
+        try await Task.sleep(for: .seconds(12))
+        XCTAssertTrue(element("call-screen").exists, "still in the call with bob")
+
+        // He hangs up: her call is over too, without a word of trouble, and the call's screen
+        // and bar are gone. Until then it says that he left: not that it calls him, nor that
+        // nobody has come yet (an iPhone said "Calling …" for two seconds, 4 December 2026).
+        bobs.leave()
+        var waiting: [String] = []
+        var left: [String] = []
+        let until = Date().addingTimeInterval(30)
+        while Date() < until, let says = callScreenSays() {
+            if let said = says.waiting, !waiting.contains(said) { waiting.append(said) }
+            if let said = says.left, !left.contains(said) { left.append(said) }
+        }
+        XCTAssertEqual(waiting, [], "her call, after he hung up")
+        XCTAssertTrue(left.contains("bob\(run) left"), "her call said he left: \(left)")
+        try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
+        try await eventually("her call over too", seconds: 30) {
+            !self.element("call-screen").exists && !self.element("in-call-bar").exists
+        }
+        XCTAssertFalse(element("call-calling").exists, "calling him back")
+        // And he is not rung back.
+        try await Task.sleep(for: .seconds(15))
+        XCTAssertEqual(atBobRung.rung, [], "bob rung back")
+        // Nor was he rung while he was in the call, which he would hear of only once he had
+        // hung up, the ring still good: her answer put no ring in the room. (A ring of hers
+        // is an encrypted event that is not sticky: her membership of the call is sticky,
+        // and its keys go to devices, not into the room.)
+        let rang = try await mine.events(in: roomId).filter {
+            $0["sender"] as? String == mine.userId
+                && ["m.room.encrypted", "org.matrix.msc4075.rtc.notification"].contains($0["type"] as? String ?? "")
+                && $0["sticky"] == nil && $0["msc4354_sticky"] == nil
+        }
+        XCTAssertEqual(rang.count, 0, "rings from her answer: \(rang)")
+    }
+
+    /// What a call does when the homeserver it goes through, with the SFU inside it (as in
+    /// production since 2026-11-15), goes away for a while: it restarts, as for an upgrade,
+    /// sending everyone a leave with action RECONNECT on its way out; it dies and comes
+    /// straight back (LiveKit's library tries to resume and is sent back to join again); it
+    /// restarts and is gone for five seconds in between. The lab proxy restarts it
+    /// (scripts/lab.sh restart-server). As Android's `aCallComesBackAfterTheServerOrTheSfuRestarts`,
+    /// on the lab server of its own for that, which cuts nobody else's calls:
+    /// `SMALTINO_IOS_TEST=CallTests/testACallComesBackAfterTheServerOrTheSfuRestarts scripts/ios.sh test restarts`.
+    func testACallComesBackAfterTheServerOrTheSfuRestarts() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["SMALTINO_RESTARTS"] == "1", let proxy = environment["SMALTINO_PROXY"], !proxy.isEmpty else {
+            throw XCTSkip("against the lab server that is restarted for it: scripts/ios.sh test restarts")
+        }
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        try await lab.register("bob\(run)", "bob-secret-1")
+        let bob = try await Peer.signIn(lab, "bob\(run)", "bob-secret-1")
+        let room = "Kiln \(run)"
+        let roomId = try await bob.client.createRoom(name: room, invite: [mine.userId], encrypted: true, space: nil)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ann-secret-1")
+        let start = element("call-start")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        tap(accept, until: start, "the conversation, with the way into a call")
+        start.tap()
+        let told = element("call-told")
+        try await eventually("the SFU reached") { self.value(of: told).contains("connected") }
+        let atBob = CallSeen()
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        let reconnecting = "Reconnecting to the call…"
+        // Each is in the call with the other, with the SFU reached and nothing wrong, and
+        // hears them: what is heard is what came through the SFU since it was reached.
+        func together(_ what: String) async throws {
+            try await eventually("\(what): ann in the call with bob, nothing wrong", seconds: 90) {
+                told.exists && told.label == "In the call with bob\(run)." && self.value(of: told).contains("connected")
+            }
+            try await atBob.eventually("\(what): bob in the call with ann, nothing wrong", seconds: 90, in: self) {
+                atBob.state.map { $0.connected && $0.problem == nil && $0.members.count == 2 } == true
+            }
+            try await eventually("\(what): bob heard, at ann", seconds: 60) { self.value(of: told).contains("heard") }
+            try await atBob.eventually("\(what): ann heard, at bob", seconds: 60, in: self) { atBob.state?.heard.isEmpty == false }
+        }
+        try await together("at first")
+
+        // The homeserver restarts. Right after, ann turns her camera on (when LiveKit's
+        // library may not have noticed yet that its connection went), and bob sees it.
+        try await restartLab(proxy, ["restart-server"])
+        element("call-camera").tap()
+        try await atBob.eventually("her camera, at bob", seconds: 90, in: self) { atBob.state?.pictures.count == 1 }
+        try await together("after the homeserver restarted")
+
+        // It dies and comes straight back: ann is told, and both are back by themselves.
+        // Through the new SFU, her camera, turned off and on again, reaches bob.
+        try await restartLab(proxy, ["restart-server", "kill"])
+        try await eventually("ann told", seconds: 60) { told.exists && told.label.contains(reconnecting) }
+        try await together("after the SFU came straight back")
+        element("call-camera").tap()
+        try await atBob.eventually("her camera gone, at bob", in: self) { atBob.state?.pictures.isEmpty == true }
+        element("call-camera").tap()
+        try await atBob.eventually("her camera again, at bob", seconds: 60, in: self) { atBob.state?.pictures.count == 1 }
+
+        // It stops and is gone for five seconds. Both are told, and both come back, her
+        // camera on as it was.
+        let restarting = Task { try await self.restartLab(proxy, ["restart-server", "stop", "5"]) }
+        try await eventually("ann told, with the server down", seconds: 60) { told.exists && told.label.contains(reconnecting) }
+        try await atBob.eventually("bob told, with the server down", seconds: 60, in: self) { atBob.state?.problem == .reconnecting }
+        try await restarting.value
+        try await together("after the SFU was back")
+        try await atBob.eventually("her camera on again, at bob", seconds: 60, in: self) { atBob.state?.pictures.count == 1 }
+        shot("call-back")
+
+        element("call-leave").tap()
+        bobs.leave()
+        try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
+    }
+
+    /// Has the lab proxy run scripts/lab.sh with these words: nothing on the simulator can.
+    private func restartLab(_ proxy: String, _ words: [String]) async throws {
+        var asked = URLRequest(url: URL(string: "\(proxy)/_proxy/lab")!)
+        asked.httpMethod = "POST"
+        asked.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        asked.httpBody = try JSONSerialization.data(withJSONObject: ["restart": words])
+        asked.timeoutInterval = 120
+        let (answer, response) = try await URLSession.shared.data(for: asked)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            throw LabError(what: "the lab proxy, \(words): \(status) \(String(decoding: answer, as: UTF8.self))")
+        }
+    }
+
+    /// Skips a test of a call with sound where the lab server has no SFU (scripts/ios.sh
+    /// says which has: the lab asaroton has one inside it; the lab Synapse none).
+    private func needsAnSfu() throws {
+        guard let port = ProcessInfo.processInfo.environment["SMALTINO_SFU"], !port.isEmpty else {
+            throw XCTSkip("no SFU at this lab server: calls with sound are tried against the lab asaroton")
+        }
+    }
+
+    /// What an element says of itself besides its words: the call's bar says "connected" and
+    /// "heard" there.
+    private func value(of element: XCUIElement) -> String {
+        element.exists ? (element.value as? String) ?? "" : ""
+    }
+
+    /// Whether the room's row says that a call is going on. (The row speaks as one thing:
+    /// its mark is found in what it says.)
+    private func marked(_ row: XCUIElement) -> Bool {
+        row.exists && row.label.contains("A call is going on")
+    }
+
+    /// What the call's own screen says, in one look, while it is there (nil once it is gone):
+    /// that it is calling, or that nobody else is in the call yet (`waiting`); who it says
+    /// left. (A snapshot, which a screen that goes as it is read does not fail the test on.)
+    private func callScreenSays() -> (waiting: String?, left: String?)? {
+        guard let screen = try? element("call-screen").snapshot() else { return nil }
+        var waiting: String?
+        var left: String?
+        func look(_ one: XCUIElementSnapshot) {
+            switch one.identifier {
+            case "call-calling": waiting = one.label
+            case "call-told" where one.label.contains("Nobody else is yet"): waiting = one.label
+            case "call-left": left = one.label
+            default: break
+            }
+            one.children.forEach(look)
+        }
+        look(screen)
+        return (waiting, left)
+    }
+
+    /// Waits until `element` is there and says exactly `text`.
+    private func says(_ element: XCUIElement, _ text: String, _ what: String) async throws {
+        try await eventually("\(what): \"\(text)\"") { element.exists && element.label == text }
+    }
+
+    /// Back from the conversation to the list, where `row` is. (Touched again while the
+    /// conversation is still there: iOS's offer to keep the password can take the touch.)
+    private func backToTheList(_ row: XCUIElement) async throws {
+        try await eventually("the room list again") {
+            if app.buttons["room-title"].exists { back() }
+            return row.waitForExistence(timeout: 3)
+        }
+    }
+}
+
+/// The room's state says who is in its call: each device that is in it has an event of its
+/// own there (MatrixRTC, MSC3401 and MSC4143).
+private let callMember = "org.matrix.msc3401.call.member"
+
+extension Someone {
+    /// Makes a room in which everyone may say that they are in its call, as a room made by
+    /// the app is (in a plain room only who runs it may write to its state), and invites
+    /// `invite` to it.
+    func createRoomForCalls(named name: String, invite: [String]) async throws -> String {
+        let answer = try await lab.call("POST", "/_matrix/client/v3/createRoom", [
+            "name": name, "preset": "private_chat", "invite": invite,
+            "power_level_content_override": ["events": [callMember: 0]],
+        ], token: token)
+        return answer["room_id"] as! String
+    }
+
+    /// Where this account's part in a room's call is said, in the room's state: under its
+    /// own name and that of the device it is signed in on here.
+    private func callMembership() async throws -> (key: String, device: String) {
+        let who = try await lab.call("GET", "/_matrix/client/v3/account/whoami", token: token)
+        let device = who["device_id"] as! String
+        return ("_\(userId)_\(device)", device)
+    }
+
+    /// Comes into the room's call the way a call app does: an event of their own in the
+    /// room's state that says so, for their device. (No media: nothing is sent anywhere.)
+    func joinCall(in roomId: String) async throws {
+        let (key, device) = try await callMembership()
+        try await setState(callMember, key: key, [
+            "application": "m.call", "call_id": "", "scope": "m.room", "device_id": device,
+            "expires": 3_600_000,
+            "focus_active": ["type": "livekit", "focus_selection": "oldest_membership"],
+            "foci_preferred": [["type": "livekit", "livekit_service_url": "https://sfu.example", "livekit_alias": roomId]],
+        ], in: roomId)
+    }
+
+    /// Leaves the room's call: the same event, emptied.
+    func leaveCall(in roomId: String) async throws {
+        try await setState(callMember, key: try await callMembership().key, [:], in: roomId)
+    }
+
+    /// Tells the room that a call started (MSC4075), as a call app does once it is in the
+    /// call: to everyone in it, ringing them (`ring`) or not (`notification`).
+    @discardableResult
+    func tellOfCall(_ kind: String, in roomId: String) async throws -> String {
+        let room = roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? roomId
+        let answer = try await lab.call("PUT", "/_matrix/client/v3/rooms/\(room)/send/org.matrix.msc4075.rtc.notification/\(UUID().uuidString)", [
+            "m.mentions": ["room": true], "notification_type": kind, "m.call.intent": "audio",
+            "sender_ts": Int(Date().timeIntervalSince1970 * 1000), "lifetime": 30_000,
+        ], token: token)
+        return answer["event_id"] as! String
+    }
+}
+
+/// What the other side of a call in a test (a `CallSession` of its own) last told.
+@MainActor
+final class CallSeen: CustomStringConvertible {
+    /// LiveKit says all it does, in the system log of the simulator, for a test that fails.
+    private static let saying: Void = LiveKitSDK.setLogLevel(.debug)
+
+    init() { _ = Self.saying }
+
+    var state: CallState?
+
+    /// Waits until `check` holds, as `AppTest.eventually`; one that does not says what was
+    /// last told here.
+    func eventually(_ what: String, seconds: Double = 30, in test: AppTest, _ check: () -> Bool) async throws {
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until {
+            if check() { return }
+            test.notNowToSavingThePassword(seconds: 0)
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTFail("not within \(Int(seconds)) s: \(what); it last told: \(self)")
+    }
+
+    /// What it last told, for a test that failed.
+    var description: String {
+        guard let state else { return "nothing told" }
+        return "status \(state.status.map { "\($0)" } ?? "none"), \(state.members.count) in it, connected \(state.connected), "
+            + "heard \(state.heard.count), problem \(state.problem.map { "\($0)" } ?? "none"), over \(state.over)"
+    }
+}
+
+/// Who called, for each ring a peer heard of (as the core has them, on its own threads).
+final class PeerRings: RingListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var heard: [String] = []
+    var rung: [String] { lock.withLock { heard } }
+    func onRings(rings: [Ring]) {
+        lock.withLock { heard += rings.filter(\.rings).map(\.caller.userId) }
+    }
+}

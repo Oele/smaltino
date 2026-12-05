@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Android may take of the app's data into a backup, or to another device when the
+     user moves to one (Android 12 on; backups are off in the manifest, the move is not).
+     Never the unsent words and the files laid ready with them (the drafts), nor the app
+     lock's salt and the hash of its code, which four digits make quick to find. Sessions
+     and the stores with the keys to the messages are in noBackupFilesDir, which nothing
+     takes; caches (the decrypted files among them) are never taken. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="drafts.xml" />
+        <exclude domain="sharedpref" path="laid-ready.xml" />
+        <exclude domain="sharedpref" path="app-lock.xml" />
+        <exclude domain="file" path="drafts" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="drafts.xml" />
+        <exclude domain="sharedpref" path="laid-ready.xml" />
+        <exclude domain="sharedpref" path="app-lock.xml" />
+        <exclude domain="file" path="drafts" />
+    </device-transfer>
+</data-extraction-rules>

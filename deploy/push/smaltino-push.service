@@ -1,0 +1,47 @@
+# The push gateway of smaltino (crates/smaltino-push): takes a homeserver's notifications on
+# 127.0.0.1:8468 and hands them to Firebase Cloud Messaging (Android), to a browser's push
+# service (Web Push), or to Apple's (iPhones and iPads: with the drop-in apns.conf, where
+# the gateway has a key for it). nginx in front of it speaks HTTPS (push-site.conf).
+#
+# The key of the Firebase service account is root's, in /etc/smaltino-push, and is handed to
+# the service by systemd: the service runs as a user of its own. What it owns is its key
+# for Web Push, which it makes itself the first time, in its state directory
+# (/var/lib/private/smaltino-push). Browsers subscribed with that key: losing it means each
+# browser subscribes anew, which smaltino does by itself when it next opens.
+[Unit]
+Description=smaltino push gateway
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+ExecStart=/usr/local/bin/smaltino-push
+LoadCredential=service-account.json:/etc/smaltino-push/service-account.json
+Environment=SMALTINO_PUSH_SERVICE_ACCOUNT=%d/service-account.json
+Environment=SMALTINO_PUSH_LISTEN=127.0.0.1:8468
+StateDirectory=smaltino-push
+StateDirectoryMode=0700
+Environment=SMALTINO_PUSH_VAPID_KEY=%S/smaltino-push/vapid.der
+Restart=on-failure
+RestartSec=3
+
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# AF_UNIX: looking up a name may go through the system's resolver.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What the build settings cannot say (the rest of the app's Info.plist is made from them,
+     in project.pbxproj):
+     - a call goes on while the app is out of sight, its sound with it (Calls.swift);
+     - the address the app answers to (net.oele.smaltino.share:), which its extension for
+       sharing (SmaltinoShare) opens once it has handed over what was shared
+       (ShareInbox.swift);
+     - that the app's notifications tell of people writing to the user, which iOS then
+       shows with their pictures (the extension for notifications hands over who wrote as
+       Apple's message intent: SmaltinoNotifications/NotificationFaces.swift);
+     - that the app itself does what Siri is asked about messages, also in the car: send one,
+       read out what is new, mark it as read (Siri.swift). Siri comes to the app only once
+       the build has Apple's leave for it (com.apple.developer.siri in Smaltino.entitlements,
+       with SmaltinoSiri here, by which the app knows it has it);
+     - that iOS does not offer by itself to choose more photos where the user let the app see
+       some of them only: the panel behind the plus has its own way to (AttachPanel.swift). -->
+<plist version="1.0">
+<dict>
+	<key>INIntentsSupported</key>
+	<array>
+		<string>INSendMessageIntent</string>
+		<string>INSearchForMessagesIntent</string>
+		<string>INSetMessageAttributeIntent</string>
+	</array>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
+	<key>SmaltinoSiri</key>
+	<true/>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>net.oele.smaltino.share</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>net.oele.smaltino.share</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

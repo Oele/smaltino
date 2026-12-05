@@ -1,0 +1,13 @@
+[package]
+name = "smaltino-sound"
+description = "Voice messages recorded on Apple's devices: Opus as they write it (in a Core Audio file) put into the Ogg file that Matrix apps send"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The container that goes out.
+ogg = "0.9"

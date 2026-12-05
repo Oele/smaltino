@@ -1,0 +1,175 @@
+import Observation
+import SwiftUI
+
+// Warnings about who sent a message (its shield), and about the people in a room whose
+// identity changed. The words are Android's (ui/Identities.kt) and the web's
+// (RoomView.tsx); the shield is a button that says what it means, as on the web.
+
+/// What a message's shield says, in a line: why it carries one.
+func shieldText(_ shield: Shield) -> String {
+    switch shield {
+    case .unverifiedDevice: t("Sent from a device its owner has not verified.")
+    case .unknownDevice: t("Sent from a device this one does not know, or one that was removed.")
+    case .identityChanged: t("The sender's identity has changed since you verified them.")
+    case .wrongSender: t("The device it came from belongs to someone other than its sender.")
+    case .notEncrypted: t("Not encrypted.")
+    case .notProven: t("Where its key came from cannot be proven on this device.")
+    }
+}
+
+/// What it means for whoever reads the message.
+func shieldMeaning(_ shield: Shield) -> String {
+    switch shield {
+    case .notProven: t("That happens to keys from an older backup or passed on by another device, and is rarely a cause for worry.")
+    case .notEncrypted: t("Anyone who can see what passes through the server could read it, or have changed it.")
+    default: t("It may not be from who it says. If it matters, ask them some other way.")
+    }
+}
+
+extension TimelineItem {
+    /// The warning about who sent it, where it is a message that carries one.
+    var shield: Shield? {
+        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, shield) = self else { return nil }
+        return shield
+    }
+}
+
+/// The shields of a conversation's messages, by the message's place in it (`Message.id`):
+/// what the conversation hands down to the marks beside its messages' times.
+func shields(in items: [TimelineItem]) -> [String: Shield] {
+    var found: [String: Shield] = [:]
+    for item in items {
+        if let shield = item.shield { found[item.id] = shield }
+    }
+    return found
+}
+
+private struct MessageShieldsKey: EnvironmentKey {
+    static let defaultValue: [String: Shield] = [:]
+}
+
+extension EnvironmentValues {
+    /// The shields of the messages of the conversation being shown (`shields(in:)`).
+    var messageShields: [String: Shield] {
+        get { self[MessageShieldsKey.self] }
+        set { self[MessageShieldsKey.self] = newValue }
+    }
+}
+
+/// A message's shield beside its time, where who sent it is in doubt: in the theme's error
+/// colour as a warning, in `doubt` where only the key's origin cannot be proven. A touch says
+/// why it is there and what that means. Nothing for a message without one. As Android's
+/// `ShieldMark(shield, doubt)` (Identities.kt).
+struct ShieldMark: View {
+    /// The message, by its place in the conversation (`Message.id`).
+    let of: String
+    /// The colour of the time it stands beside: the conversation's quiet words, or white on a
+    /// picture's dark pill, as on Android and the web.
+    let doubt: Color
+    @Environment(\.messageShields) private var shields
+    @State private var asking = false
+
+    var body: some View {
+        if let shield = shields[of] {
+            Button { asking = true } label: {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .foregroundStyle(shield == .notProven ? doubt : Theme.error)
+                    // (More to touch than the small mark itself, without moving the time: 44
+                    // points, rising no further over the words above it than it did.)
+                    .touchArea(rising: Space.s)
+            }
+            .buttonStyle(.pressed)
+            .accessibilityLabel(shieldText(shield))
+            .accessibilityIdentifier("shield")
+            .alert(t("Who sent this"), isPresented: $asking) {
+                Button(t("OK"), role: .cancel) {}
+            } message: {
+                Text(shieldText(shield) + "\n\n" + shieldMeaning(shield))
+            }
+        }
+    }
+}
+
+final class IdentityChangesHeard: IdentityChangesListener, @unchecked Sendable {
+    private let heard: @Sendable ([IdentityChange]) -> Void
+    init(_ heard: @escaping @Sendable ([IdentityChange]) -> Void) { self.heard = heard }
+    func onUpdate(changed: [IdentityChange]) { heard(changed) }
+}
+
+/// The people in a room whose identity changed, kept up to date while its conversation is
+/// on screen.
+@Observable @MainActor
+final class IdentityChanges {
+    private(set) var changed: [IdentityChange] = []
+    @ObservationIgnored private var heard: Subscription?
+
+    func open(_ session: Session, roomId: String) {
+        guard heard == nil else { return }
+        heard = try? session.client.subscribeIdentityChanges(roomId: roomId, listener: IdentityChangesHeard { [weak self] changed in
+            onMain { self?.changed = changed }
+        })
+    }
+
+    func close() {
+        heard?.cancel()
+        heard = nil
+    }
+}
+
+/// Someone in the room whose identity changed, told above the box: the first of them, and
+/// what to do about it. For someone the user had verified it is a verification that no
+/// longer holds, which is withdrawn; anyone else is taken note of. Nothing while there is
+/// no one. As on Android (`IdentityNotice`).
+struct IdentityBar: View {
+    let session: Session
+    let roomId: String
+
+    @State private var changes = IdentityChanges()
+    @State private var busy = false
+    @State private var problem: String?
+
+    var body: some View {
+        // (It comes and goes as a bar does, `BarOf`: up from behind the box, and back.)
+        BarOf(.bottom, changes.changed.first) { notice($0) }
+            .onAppear { changes.open(session, roomId: roomId) }
+            .onDisappear { changes.close() }
+            // (What went wrong with one is not said of the next.)
+            .onChange(of: changes.changed.first?.person.userId) { problem = nil }
+    }
+
+    private func notice(_ first: IdentityChange) -> some View {
+        let name = first.person.displayName ?? first.person.userId
+        let serious = first.wasVerified
+        let tone: BannerTone = serious ? .error : .info
+        // (A banner: in the error tone for someone verified, else the info tone; what went
+        // wrong under its words. Banner.swift.)
+        return Banner(tone: tone,
+                      text: serious ? t("Their messages carry a warning until you withdraw the verification or verify them again.")
+                          : t("If you are not sure it was them, ask them some other way."),
+                      title: serious ? t("{name}'s identity has changed since you verified them.", ["name": name])
+                          : t("{name}'s identity has changed.", ["name": name]),
+                      symbol: "exclamationmark.shield", busy: busy, problem: problem, id: "identity-notice", wordsId: "identity-words",
+                      actions: [BannerAction(title: serious ? t("Withdraw verification") : t("OK"), id: "identity-settle", main: true) {
+                          settle(first)
+                      }])
+            // (Its ground reaches down to the box's, with no strip of the conversation between them.)
+            .background(tone.ground, ignoresSafeAreaEdges: .bottom)
+    }
+
+    private func settle(_ first: IdentityChange) {
+        busy = true
+        problem = nil
+        Task {
+            do {
+                if first.wasVerified {
+                    try await session.client.withdrawVerification(userId: first.person.userId)
+                } else {
+                    try await session.client.acceptIdentity(userId: first.person.userId)
+                }
+            } catch {
+                problem = said(error)
+            }
+            busy = false
+        }
+    }
+}

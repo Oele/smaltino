@@ -1,0 +1,26 @@
+[package]
+name = "smaltino-web"
+description = "WebAssembly bindings of the smaltino core for the browser."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# The crate is empty anywhere but in the browser (src/lib.rs), and so are its needs.
+[target.'cfg(target_family = "wasm")'.dependencies]
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+serde = "1"
+serde-wasm-bindgen = "0.6"
+smaltino-core = { path = "../smaltino-core" }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "fmt"] }
+tracing = "0.1"
+tracing-web = "0.1"
+# The command-line tool that post-processes the build must be this exact version.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+
+[lints]
+workspace = true

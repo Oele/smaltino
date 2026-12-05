@@ -1,0 +1,712 @@
+diff -ruN a/src/room_list_service/room_list.rs b/src/room_list_service/room_list.rs
+--- a/src/room_list_service/room_list.rs
++++ b/src/room_list_service/room_list.rs
+@@ -12,6 +12,9 @@
+ // See the License for that specific language governing permissions and
+ // limitations under the License.
+ 
++// Changed for smaltino on 2026-12-04: use a cancellable watch for the room-list page limit.
++// See vendor/matrix-sdk-ui.patch.
++
+ use std::{cmp::Reverse, collections::BTreeSet, future::ready, ops::Deref, pin::pin, sync::Arc};
+ 
+ use async_cell::sync::AsyncCell;
+@@ -29,8 +32,12 @@
+ use ruma::{MilliSecondsSinceUnixEpoch, UInt};
+ use tokio::{
+     select,
+-    sync::broadcast::{self, error::RecvError},
++    sync::{
++        broadcast::{self, error::RecvError},
++        watch,
++    },
+ };
++use tokio_stream::wrappers::WatchStream;
+ use tracing::{error, trace};
+ 
+ use super::{
+@@ -147,8 +154,9 @@
+ 
+         let filter_fn_cell = AsyncCell::shared();
+ 
+-        let limit = SharedObservable::<usize>::new(page_size);
+-        let limit_stream = limit.subscribe();
++        // The head adapter polls the limit on each room update. WatchStream keeps one
++        // pending waiter until the limit changes or the filter drops its adapter.
++        let (limit, limit_rx) = watch::channel(page_size);
+ 
+         let dynamic_entries_controller = RoomListDynamicEntriesController::new(
+             filter_fn_cell.clone(),
+@@ -181,7 +189,10 @@
+                         // Finally, sort by name.
+                         Box::new(new_sorter_name()),
+                     ]))
+-                    .dynamic_head_with_initial_value(page_size, limit_stream.clone());
++                    .dynamic_head_with_initial_value(
++                        page_size,
++                        WatchStream::from_changes(limit_rx.clone()),
++                    );
+ 
+                 // Clearing the stream before chaining with the real stream.
+                 yield stream::once(ready(vec![VectorDiff::Reset { values }]))
+@@ -405,7 +416,7 @@
+ pub struct RoomListDynamicEntriesController {
+     filter: Arc<AsyncCell<BoxedFilterFn>>,
+     page_size: usize,
+-    limit: SharedObservable<usize>,
++    limit: watch::Sender<usize>,
+     maximum_number_of_rooms: Subscriber<Option<u32>>,
+ }
+ 
+@@ -413,10 +424,10 @@
+     fn new(
+         filter: Arc<AsyncCell<BoxedFilterFn>>,
+         page_size: usize,
+-        limit_stream: SharedObservable<usize>,
++        limit: watch::Sender<usize>,
+         maximum_number_of_rooms: Subscriber<Option<u32>>,
+     ) -> Self {
+-        Self { filter, page_size, limit: limit_stream, maximum_number_of_rooms }
++        Self { filter, page_size, limit, maximum_number_of_rooms }
+     }
+ 
+     /// Set the filter.
+@@ -443,21 +454,21 @@
+         };
+ 
+         let max: usize = max.try_into().unwrap();
+-        let limit = self.limit.get();
+-
+-        if limit < max {
+-            // With this logic, it is possible that `limit` becomes greater than
+-            // `max` if `max - limit < page_size`, and that's perfectly fine.
+-            // It's OK to have a `limit` greater than `max`, but it's not OK to
+-            // increase the limit indefinitely.
+-            self.limit.set_if_not_eq(limit + self.page_size);
+-        }
++        self.limit.send_if_modified(|limit| {
++            if *limit >= max || self.page_size == 0 {
++                return false;
++            }
++            // The final page can extend past the last room.
++            *limit = limit.saturating_add(self.page_size);
++            true
++        });
+     }
+ 
+     /// Reset the one page, i.e. forget all pages and move back to the first
+     /// page.
+     pub fn reset_to_one_page(&self) {
+-        self.limit.set_if_not_eq(self.page_size);
++        self.limit
++            .send_if_modified(|limit| std::mem::replace(limit, self.page_size) != self.page_size);
+     }
+ }
+ 
+diff -ruN a/src/sync_service.rs b/src/sync_service.rs
+--- a/src/sync_service.rs
++++ b/src/sync_service.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for that specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-11-23: in offline mode, a sync that fails again before taking
++// in an answer waits longer each time before it starts again (`Restarts`). See
++// vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ //! Unified API for both the Room List API and the Encryption Sync API, that
+ //! takes care of all the underlying details.
+@@ -24,7 +28,14 @@
+ //! sync, if that is not desirable, the offline support for the [`SyncService`]
+ //! may be enabled using the [`SyncServiceBuilder::with_offline_mode`] setting.
+ 
+-use std::{pin::pin, sync::Arc, time::Duration};
++use std::{
++    pin::pin,
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
++    time::Duration,
++};
+ 
+ use eyeball::{SharedObservable, Subscriber};
+ use futures_util::{
+@@ -159,8 +170,9 @@
+     async fn offline_check(
+         client: &Client,
+         receiver: &mut Receiver<TerminationReport>,
++        wait: Duration,
+     ) -> Option<TerminationReport> {
+-        info!("Entering the offline mode");
++        info!(?wait, "Entering the offline mode");
+ 
+         let wait_for_termination_report = async {
+             loop {
+@@ -186,6 +198,11 @@
+         };
+ 
+         let wait_to_be_online = async move {
++            // smaltino: first the wait that `Restarts` gave, if any.
++            if !wait.is_zero() {
++                sleep(wait).await;
++            }
++
+             loop {
+                 // Encountering network failures when sending a request which
+                 // has with no retry limit set in the `RequestConfig` are
+@@ -260,13 +277,17 @@
+         let parent_span = inner.parent_span.clone();
+ 
+         let future = async move {
++            let mut restarts = Restarts::default();
++
+             loop {
++                let answered = Answered::default();
+                 let (room_list_task, encryption_sync_task) = Self::spawn_child_tasks(
+                     room_list_service.clone(),
+                     encryption_sync.clone(),
+                     sync_permit_guard,
+                     sender.clone(),
+                     parent_span.clone(),
++                    &answered,
+                 )
+                 .await;
+ 
+@@ -324,13 +345,16 @@
+ 
+                 let has_unknown_token = report.has_unknown_token();
+ 
++                let wait = restarts.after(&report, &answered);
++
+                 if let Some(error) = report.error {
+                     if offline_mode & !has_unknown_token {
+                         state.set(State::Offline);
+ 
+                         let client = room_list_service.client();
+ 
+-                        if let Some(report) = Self::offline_check(client, &mut receiver).await {
++                        if let Some(report) = Self::offline_check(client, &mut receiver, wait).await
++                        {
+                             if let Some(error) = report.error {
+                                 state.set(State::Error(Arc::new(error)));
+                             } else {
+@@ -366,11 +390,16 @@
+         sync_permit_guard: MaybeAcquiredPermit,
+         sender: Sender<TerminationReport>,
+         parent_span: Span,
++        answered: &Answered,
+     ) -> (JoinHandle<()>, JoinHandle<()>) {
+         // First, take care of the room list.
+         let room_list_task = spawn(
+-            Self::room_list_sync_task(room_list_service, sender.clone())
+-                .instrument(parent_span.clone()),
++            Self::room_list_sync_task(
++                room_list_service,
++                sender.clone(),
++                answered.room_list.clone(),
++            )
++            .instrument(parent_span.clone()),
+         );
+ 
+         // Then, take care of the encryption sync.
+@@ -379,6 +408,7 @@
+                 encryption_sync_service,
+                 sender.clone(),
+                 sync_permit_guard.acquire().await,
++                answered.encryption.clone(),
+             )
+             .instrument(parent_span),
+         );
+@@ -390,6 +420,7 @@
+         encryption_sync: Arc<EncryptionSyncService>,
+         sender: Sender<TerminationReport>,
+         sync_permit_guard: OwnedMutexGuard<EncryptionSyncPermit>,
++        answered: Arc<AtomicBool>,
+     ) {
+         let encryption_sync_stream = encryption_sync.sync(sync_permit_guard);
+         let mut encryption_sync_stream = pin!(encryption_sync_stream);
+@@ -398,6 +429,7 @@
+             match encryption_sync_stream.next().await {
+                 Some(Ok(())) => {
+                     // Carry on.
++                    answered.store(true, Ordering::Relaxed);
+                 }
+                 Some(Err(error)) => {
+                     let termination_report = TerminationReport::encryption_sync(Some(error));
+@@ -426,6 +458,7 @@
+     async fn room_list_sync_task(
+         room_list_service: Arc<RoomListService>,
+         sender: Sender<TerminationReport>,
++        answered: Arc<AtomicBool>,
+     ) {
+         let room_list_stream = room_list_service.sync();
+         let mut room_list_stream = pin!(room_list_stream);
+@@ -434,6 +467,7 @@
+             match room_list_stream.next().await {
+                 Some(Ok(())) => {
+                     // Carry on.
++                    answered.store(true, Ordering::Relaxed);
+                 }
+                 Some(Err(error)) => {
+                     let termination_report = TerminationReport::room_list(Some(error));
+@@ -785,6 +819,75 @@
+     }
+ }
+ 
++/// smaltino: how long the supervisor waits, in offline mode, before it starts the syncs again
++/// after one of them failed.
++///
++/// It starts them again as soon as `/versions` answers. That is right after a network
++/// failure, which the requests themselves retried with a back-off before giving up. But a
++/// failure that the server gives every time while `/versions` works made a tight loop: an
++/// answer that cannot be read ended a sync at once, and the syncs started again at once, the
++/// same request hundreds of times a second. So a sync that fails again without having taken
++/// in an answer since the last start waits before the next start: a second after the second
++/// failure in a row, twice as long after each one after that, up to a minute. A failure
++/// after an answer starts the count anew, and an expired session (`M_UNKNOWN_POS`), which
++/// the next start begins anew without a `pos`, does not count.
++#[derive(Debug, Default)]
++struct Restarts {
++    /// Failures in a row of a sync that took in no answer in between.
++    failures: u32,
++}
++
++impl Restarts {
++    /// The wait after the second failure in a row.
++    const FIRST_WAIT: Duration = Duration::from_secs(1);
++
++    /// The longest wait.
++    const LONGEST_WAIT: Duration = Duration::from_secs(60);
++
++    /// The wait before the syncs start again after `report`, with `answered` saying which
++    /// sync took in an answer since they were started.
++    fn after(&mut self, report: &TerminationReport, answered: &Answered) -> Duration {
++        let answered = match report.origin {
++            TerminationOrigin::EncryptionSync => &answered.encryption,
++            TerminationOrigin::RoomList => &answered.room_list,
++            TerminationOrigin::Supervisor => return Duration::ZERO,
++        };
++
++        if report.error.is_none() || report.has_expired() {
++            return Duration::ZERO;
++        }
++
++        if answered.load(Ordering::Relaxed) {
++            self.failures = 0;
++        }
++
++        self.failures = self.failures.saturating_add(1);
++
++        let wait = match self.failures {
++            0 | 1 => Duration::ZERO,
++            failures => Self::FIRST_WAIT.saturating_mul(1 << (failures - 2).min(6)),
++        };
++        let wait = wait.min(Self::LONGEST_WAIT);
++
++        if !wait.is_zero() {
++            warn!(
++                failures = self.failures,
++                ?wait,
++                "A sync keeps failing; waiting before starting again"
++            );
++        }
++
++        wait
++    }
++}
++
++/// smaltino: whether each sync took in an answer since the syncs were started (`Restarts`).
++#[derive(Debug, Default)]
++struct Answered {
++    room_list: Arc<AtomicBool>,
++    encryption: Arc<AtomicBool>,
++}
++
+ // Testing helpers, mostly.
+ #[doc(hidden)]
+ impl SyncService {
+diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controller/state_transaction.rs
+--- a/src/timeline/controller/state_transaction.rs
++++ b/src/timeline/controller/state_transaction.rs
+@@ -11,6 +11,11 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-01: the thread under an event is taken from the event's own
++// summary where the event cache's `ThreadInfo` counts no reply, or fewer replies
++// (`handle_remote_event`). See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino
++// repository.
+ 
+ use std::collections::{HashMap, HashSet};
+ 
+@@ -809,20 +814,35 @@
+             // Read the thread summary data from the `ThreadInfo` if it exists
+             // in the Event Cache, because they are the most
+             // up-to-date.
+-            if let Ok(Some(thread_info)) =
+-                self.meta.event_cache.thread_info(self.focus.room_id(), event_id).await
++            //
++            // smaltino: unless it counts no reply, or fewer than the event's own
++            // summary from the server. A thread's cache makes its `ThreadInfo`
++            // with no reply when the thread is opened, and counts the replies
++            // again only when a sync brings one: replies that came by
++            // back-paginating the thread (`/relations`), or that are older than
++            // what the cache holds, are not counted. Then the event's own
++            // summary knows better.
++            let cached = match self
++                .meta
++                .event_cache
++                .thread_info(self.focus.room_id(), event_id)
++                .await
+             {
+-                Some(SdkThreadSummary {
+-                    latest_reply: thread_info.latest_event.clone(),
+-                    num_replies: thread_info.number_of_replies,
+-                })
+-            }
++                Ok(Some(thread_info)) if thread_info.number_of_replies > 0 => {
++                    Some(SdkThreadSummary {
++                        latest_reply: thread_info.latest_event.clone(),
++                        num_replies: thread_info.number_of_replies,
++                    })
++                }
++                _ => None,
++            };
+             // Ah, the thread summary data don't exist in a `ThreadInfo` in the Event Cache.
+             // Theoretically, the Event Cache **MUST HAVE** populated the `ThreadInfo`, but, in case
+             // something bad happened, let's fallback to the `ThreadSummary` from the
+             // `TimelineEvent`. It can be outdated but it's better than nothing.
+-            else {
+-                event.thread_summary()
++            match (cached, event.thread_summary()) {
++                (Some(cached), Some(own)) if own.num_replies > cached.num_replies => Some(own),
++                (cached, own) => cached.or(own),
+             }
+         } else {
+             None
+diff -ruN a/src/timeline/date_dividers.rs b/src/timeline/date_dividers.rs
+--- a/src/timeline/date_dividers.rs
++++ b/src/timeline/date_dividers.rs
+@@ -15,6 +15,11 @@
+ //! Algorithm to adjust (insert/replace/remove) date dividers after new events
+ //! have been received from any source.
+ 
++// Changed for smaltino on 2026-12-03: the system's time zone is kept for a minute
++// (`system_time_zone`) instead of being asked of the browser for every date compared, in a
++// WebAssembly build. See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino
++// repository.
++
+ use std::{fmt::Display, sync::Arc};
+ 
+ use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
+@@ -39,11 +44,32 @@
+     }
+ }
+ 
++/// The system's time zone, as it was at most a minute ago.
++///
++/// Jiff keeps it for five minutes itself, but counts them on a monotonic clock,
++/// which it has none of in a browser: there every call made the browser a new
++/// `Intl.DateTimeFormat` to read the zone off, and the dates of all the items are
++/// compared at every change of a timeline (most of a WebAssembly core's time in
++/// a conversation of a few hundred messages that others were busy in).
++fn system_time_zone() -> TimeZone {
++    static KEPT: std::sync::Mutex<Option<(TimeZone, Timestamp)>> = std::sync::Mutex::new(None);
++    let now = Timestamp::now();
++    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    if let Some((zone, at)) = kept.as_ref()
++        && now.duration_since(*at).abs() < jiff::SignedDuration::from_secs(60)
++    {
++        return zone.clone();
++    }
++    let zone = TimeZone::system();
++    *kept = Some((zone.clone(), now));
++    zone
++}
++
+ /// Converts a timestamp since Unix Epoch to a year, month and day.
+ fn timestamp_to_date(ts: MilliSecondsSinceUnixEpoch) -> Date {
+     let date = ZonedDateTime::new(
+         Timestamp::from_millisecond(ts.0.into()).unwrap_or_else(|_| Timestamp::now()),
+-        TimeZone::system(),
++        system_time_zone(),
+     );
+ 
+     Date { month: date.month(), year: date.year(), day: date.day() }
+diff -ruN a/src/timeline/mod.rs b/src/timeline/mod.rs
+--- a/src/timeline/mod.rs
++++ b/src/timeline/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-11-26: `TimelineEventFocusThreadMode::Automatic` passes its
++// `hide_threaded_events` on to the event cache. See vendor/README.md and
++// vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ //! A high-level view into a room's contents.
+ //!
+@@ -203,7 +207,10 @@
+     fn from(val: TimelineEventFocusThreadMode) -> Self {
+         match val {
+             TimelineEventFocusThreadMode::ForceThread => EventFocusThreadMode::ForceThread,
+-            TimelineEventFocusThreadMode::Automatic { .. } => EventFocusThreadMode::Automatic,
++            // smaltino: the choice reaches the cache, which hid in-thread events whatever it was.
++            TimelineEventFocusThreadMode::Automatic { hide_threaded_events } => {
++                EventFocusThreadMode::Automatic { hide_thread_events: hide_threaded_events }
++            }
+         }
+     }
+ }
+diff -ruN a/src/timeline/tasks.rs b/src/timeline/tasks.rs
+--- a/src/timeline/tasks.rs
++++ b/src/timeline/tasks.rs
+@@ -62,8 +62,8 @@
+                 // The updates might have lagged, but the room event cache might
+                 // have events, so retrieve them and add them back again to the
+                 // timeline, after clearing it.
+-                let (initial_events, _) = match pinned_events_cache.subscribe().await {
+-                    Ok(initial_events) => initial_events,
++                let (initial_events, new_receiver) = match pinned_events_cache.subscribe().await {
++                    Ok(pair) => pair,
+                     Err(err) => {
+                         error!(
+                             ?err,
+@@ -73,6 +73,12 @@
+                     }
+                 };
+ 
++                // A lagged receiver is positioned at the oldest update still
++                // buffered in the channel, so those updates would be applied
++                // twice on top of the freshly reset timeline. Keep the new
++                // subscriber returned together with the initial events.
++                pinned_events_recv = new_receiver;
++
+                 timeline_controller
+                     .replace_with_initial_remote_events(initial_events, RemoteEventOrigin::Cache)
+                     .await;
+@@ -120,11 +126,16 @@
+                 // The updates might have lagged, but the room event cache might
+                 // have events, so retrieve them and add them back again to the
+                 // timeline, after clearing it.
+-                let Ok((initial_events, _)) = event_cache.subscribe().await else {
++                let Ok((initial_events, new_receiver)) = event_cache.subscribe().await else {
+                     error!("Failed to subscribe to the event-focused cache");
+                     break;
+                 };
+ 
++                // The initial events and the subscriber are obtained together,
++                // so use the new subscriber instead of the lagged one to avoid
++                // replaying updates that are already in the reset timeline.
++                event_focused_events_recv = new_receiver;
++
+                 timeline_controller
+                     .replace_with_initial_remote_events(initial_events, RemoteEventOrigin::Cache)
+                     .await;
+@@ -161,10 +172,21 @@
+             Err(RecvError::Lagged(num_skipped)) => {
+                 warn!(num_skipped, "Lagged behind event cache updates, resetting timeline");
+ 
+-                // The updates might have lagged, but the room event cache might
+-                // have events, so retrieve them and add them back again to the
+-                // timeline, after clearing it.
+-                _ = timeline_controller.init_with_thread_root(&event_cache).await;
++                // The updates might have lagged, but the thread event cache
++                // might have events, so retrieve them and add them back again
++                // to the timeline, after clearing it. `init_with_thread_root`
++                // also returns a fresh subscriber: keep it, otherwise the
++                // buffered updates would be applied a second time on top of
++                // the reset timeline.
++                match timeline_controller.init_with_thread_root(&event_cache).await {
++                    Ok((_, new_subscriber)) => {
++                        thread_event_cache_subscriber = new_subscriber;
++                    }
++                    Err(err) => {
++                        error!(?err, "Failed to reset the thread timeline after lagging");
++                        break;
++                    }
++                }
+ 
+                 continue;
+             }
+@@ -232,8 +254,12 @@
+                 // The updates might have lagged, but the room event cache might
+                 // have events, so retrieve them and add them back again to the
+                 // timeline, after clearing it.
+-                let initial_events = match room_event_cache.events().await {
+-                    Ok(initial_events) => initial_events,
++                // Subscribe again to get the initial events and a fresh
++                // subscriber in one step. The old subscriber would still
++                // deliver the buffered updates that caused the lag, which are
++                // already part of the reloaded events.
++                let (initial_events, new_subscriber) = match room_event_cache.subscribe().await {
++                    Ok(pair) => pair,
+                     Err(err) => {
+                         error!(
+                             ?err,
+@@ -243,6 +269,8 @@
+                     }
+                 };
+ 
++                room_event_cache_subscriber = new_subscriber;
++
+                 timeline_controller
+                     .replace_with_initial_remote_events(initial_events, RemoteEventOrigin::Cache)
+                     .await;
+diff -ruN a/src/timeline/tests/mod.rs b/src/timeline/tests/mod.rs
+--- a/src/timeline/tests/mod.rs
++++ b/src/timeline/tests/mod.rs
+@@ -71,6 +71,7 @@
+ mod redaction;
+ mod rtc;
+ mod shields;
++mod tasks;
+ mod virt;
+ 
+ /// A timeline instance used only for testing purposes in unit tests.
+diff -ruN a/src/timeline/tests/tasks.rs b/src/timeline/tests/tasks.rs
+--- a/src/timeline/tests/tasks.rs
++++ b/src/timeline/tests/tasks.rs
+@@ -0,0 +1,138 @@
++// Copyright 2026 The Matrix.org Foundation C.I.C.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++//! Regression tests for the long-lived timeline tasks.
++
++use std::time::Duration;
++
++use futures_util::StreamExt as _;
++use matrix_sdk::test_utils::mocks::MatrixMockServer;
++use matrix_sdk_test::{JoinedRoomBuilder, async_test, event_factory::EventFactory};
++use ruma::{room_id, user_id};
++use tokio::time::timeout;
++
++use crate::timeline::{
++    TimelineController, TimelineFocus, controller::TimelineSettings,
++    subscriber::TimelineSubscriber, tasks::room_event_cache_updates_task,
++};
++
++async fn event_count(controller: &TimelineController) -> usize {
++    controller.items().await.iter().filter(|item| item.as_event().is_some()).count()
++}
++
++/// Waits until the timeline contains at least `expected` events, using
++/// `subscriber` to be notified of timeline updates, and returns the event
++/// count. Panics if this doesn't happen in a reasonable amount of time.
++async fn wait_for_event_count(
++    controller: &TimelineController,
++    subscriber: &mut TimelineSubscriber,
++    expected: usize,
++) -> usize {
++    let wait = async {
++        loop {
++            let count = event_count(controller).await;
++            if count >= expected {
++                return count;
++            }
++            subscriber.next().await.expect("the timeline subscriber must not be closed");
++        }
++    };
++
++    match timeout(Duration::from_secs(5), wait).await {
++        Ok(count) => count,
++        Err(_) => panic!(
++            "timed out waiting for {expected} events, the timeline has {}",
++            event_count(controller).await
++        ),
++    }
++}
++
++/// After a subscriber has lagged, the update task resets the timeline with the
++/// events currently in the cache. It must also start listening again from that
++/// point, otherwise the buffered updates are applied a second time and events
++/// appear twice in the timeline.
++#[async_test]
++async fn test_lagged_room_cache_subscriber_does_not_replay_updates() {
++    const MESSAGE_COUNT: usize = 40;
++
++    let server = MatrixMockServer::new().await;
++    let client = server.client_builder().build().await;
++    let room_id = room_id!("!lagged:example.org");
++    let room = server.sync_joined_room(&client, room_id).await;
++
++    let event_cache = client.event_cache().expect("the event cache must be enabled");
++    let (room_event_cache, _drop_handle) = event_cache.room(room_id).await.unwrap();
++    let (initial_events, lagged_subscriber) = room_event_cache.subscribe().await.unwrap();
++    assert!(initial_events.is_empty());
++
++    let focus = TimelineFocus::Live { hide_threaded_events: false };
++    let controller = TimelineController::new(
++        room,
++        &focus,
++        event_cache,
++        None,
++        None,
++        false,
++        TimelineSettings::default(),
++    )
++    .await
++    .unwrap();
++    controller.init_focus(initial_events).await.unwrap();
++
++    // The room update channel holds 32 updates. Don't consume the subscriber
++    // while pushing more updates than that, so its first `recv()` returns
++    // `RecvError::Lagged`.
++    let factory = EventFactory::new().room(room_id).sender(user_id!("@alice:example.org"));
++    for i in 0..MESSAGE_COUNT {
++        server
++            .sync_room(
++                &client,
++                JoinedRoomBuilder::new(room_id)
++                    .add_timeline_event(factory.text_msg(format!("message {i}")).into_raw_sync()),
++            )
++            .await;
++    }
++
++    // Subscribe before spawning the task so no timeline update can be missed.
++    let (_, mut subscriber) = controller.subscribe().await;
++
++    let task = matrix_sdk_common::executor::spawn(room_event_cache_updates_task(
++        room_event_cache,
++        controller.clone(),
++        lagged_subscriber,
++        focus,
++    ));
++
++    // The lagged task must reload all cached events, without duplicating any.
++    let count = wait_for_event_count(&controller, &mut subscriber, MESSAGE_COUNT).await;
++    assert_eq!(
++        count, MESSAGE_COUNT,
++        "the reset timeline must contain each cached event exactly once"
++    );
++
++    // Updates sent after the resubscription must be applied exactly once too.
++    server
++        .sync_room(
++            &client,
++            JoinedRoomBuilder::new(room_id)
++                .add_timeline_event(factory.text_msg("after the lag").into_raw_sync()),
++        )
++        .await;
++
++    let expected_count = MESSAGE_COUNT + 1;
++    let count = wait_for_event_count(&controller, &mut subscriber, expected_count).await;
++    assert_eq!(count, expected_count, "an update after the reset must not be replayed");
++
++    task.abort();
++}

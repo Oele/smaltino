@@ -1,0 +1,142 @@
+//! Signing in at a server that leaves sign-ins to an authentication service (OAuth 2.0),
+//! against the lab server of scripts/lab-mas.sh, whose address is in `SMALTINO_MAS_URL`.
+//! Without it the tests pass without doing anything. What a browser does in between (the
+//! server's own page) is the browser tests' part: web/e2e.
+
+use smaltino_core::{App, SignInWays, StoreConfig, sign_in_ways};
+
+fn mas_url() -> Option<String> {
+    std::env::var("SMALTINO_MAS_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+}
+
+/// The servers say how one signs in: the one with an authentication service in the
+/// browser, the others with a password.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_says_how_one_signs_in() {
+    if let Some(mas) = mas_url() {
+        let ways = sign_in_ways(&mas).await.unwrap();
+        assert_eq!(
+            ways,
+            SignInWays {
+                password: false,
+                browser: true,
+                sso: false,
+            }
+        );
+    }
+    if let Ok(sso) = std::env::var("SMALTINO_SSO_URL") {
+        let ways = sign_in_ways(&sso).await.unwrap();
+        assert_eq!(
+            ways,
+            SignInWays {
+                password: false,
+                browser: false,
+                sso: true,
+            }
+        );
+    }
+    if let Ok(lab) = std::env::var("SMALTINO_LAB_URL") {
+        let ways = sign_in_ways(&lab).await.unwrap();
+        assert_eq!(
+            ways,
+            SignInWays {
+                password: true,
+                browser: false,
+                sso: false,
+            }
+        );
+    }
+}
+
+/// Beginning a sign-in makes the app known to the server and gives the address of the
+/// server's page, which asks for what a device of this app needs and comes back where
+/// the app said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_begins_at_the_servers_own_page() {
+    let Some(mas) = mas_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let begun = App::begin_oauth(
+        &store,
+        &mas,
+        "http://localhost:5173/oauth.html",
+        "http://localhost:5173/",
+        false,
+    )
+    .await
+    .unwrap();
+    let url = url::Url::parse(begun.url()).unwrap();
+    let asked: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+    assert_eq!(asked["response_type"], "code");
+    assert_eq!(asked["redirect_uri"], "http://localhost:5173/oauth.html");
+    assert_eq!(asked["code_challenge_method"], "S256");
+    assert!(
+        asked["scope"].contains("urn:matrix:org.matrix.msc2967.client:api:*")
+            || asked["scope"].contains("urn:matrix:client:api:*"),
+        "{}",
+        asked["scope"]
+    );
+    assert_ne!(asked["client_id"], "");
+    // Only the address that carries this sign-in's state answers it. Any other, made up
+    // by a link or another app, is passed over: it neither finishes the sign-in nor ends it.
+    let forged = "http://localhost:5173/oauth.html?state=other&code=none";
+    assert!(!begun.answers(forged));
+    assert!(begun.answers(&format!(
+        "http://localhost:5173/oauth.html?code=x&state={}",
+        asked["state"]
+    )));
+    let refused = begun.finish(forged).await;
+    assert!(
+        matches!(refused, Err(smaltino_core::Error::NotTheAnswer)),
+        "{:?}",
+        refused.err()
+    );
+}
+
+/// The older way through a browser (single sign-on) comes back with a token that signs in
+/// whoever hands it over, and with nothing of the server's that says which sign-in it
+/// answers. So the address it comes back to carries a word only this sign-in knows, and an
+/// address without it (a forged one, with someone else's token) is not taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_sign_on_answer_carries_the_word_its_sign_in_gave() {
+    let Ok(sso) = std::env::var("SMALTINO_SSO_URL") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let begun = App::begin_sso(&store, &sso, "net.oele.smaltino:/sso", "a test")
+        .await
+        .unwrap();
+    let url = url::Url::parse(begun.url()).unwrap();
+    let back = url
+        .query_pairs()
+        .find(|(name, _)| name == "redirectUrl")
+        .map(|(_, back)| back.into_owned())
+        .expect("where the browser comes back to");
+    let back = url::Url::parse(&back).unwrap();
+    let word = back
+        .query_pairs()
+        .find(|(name, _)| name == "smaltino_sso")
+        .map(|(_, word)| word.into_owned())
+        .expect("the word only this sign-in knows");
+    assert!(word.len() >= 16, "{word}");
+    let forged = "net.oele.smaltino:/sso?loginToken=someone-elses";
+    assert!(!begun.answers(forged));
+    assert!(begun.answers(&format!(
+        "net.oele.smaltino:/sso?smaltino_sso={word}&loginToken=x"
+    )));
+    let refused = begun.finish(forged).await;
+    assert!(
+        matches!(refused, Err(smaltino_core::Error::NotTheAnswer)),
+        "{:?}",
+        refused.err()
+    );
+}

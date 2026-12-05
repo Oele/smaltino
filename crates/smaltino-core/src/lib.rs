@@ -1,0 +1,142 @@
+//! The application core of smaltino.
+//!
+//! Everything a Matrix client does that is not drawing pixels lives here, on top of
+//! `matrix-rust-sdk`: signing in, syncing, the room list, timelines, sending. User interfaces
+//! (web through WebAssembly, Android and iOS through generated bindings) subscribe to plain
+//! data snapshots and call back into this crate; they hold no Matrix logic of their own.
+//!
+//! The crate builds for native targets (SQLite storage, tokio) and for the browser
+//! (`IndexedDB` storage, the page's event loop) from the same source.
+// The SDK's timeline futures nest deeply.
+#![recursion_limit = "256"]
+
+#[cfg(feature = "uniffi")]
+uniffi::setup_scaffolding!();
+
+mod account;
+#[cfg(target_os = "android")]
+pub mod android_tls;
+mod announcements;
+mod app;
+mod bidi;
+mod call_items;
+mod calls;
+mod commands;
+mod dates;
+mod details;
+mod devices;
+mod directory;
+mod emails;
+mod emoji_only;
+mod error;
+mod export;
+mod files;
+mod forwards;
+mod full_rooms;
+mod gifs;
+mod hearing;
+#[cfg(not(target_family = "wasm"))]
+mod http;
+mod identities;
+mod ignored;
+mod key_queries;
+mod knocks;
+mod left;
+mod links;
+mod live_locations;
+mod media;
+mod oauth;
+mod parental;
+mod pause;
+mod people;
+mod pictures;
+mod pins;
+mod places;
+mod previews;
+mod privacy;
+mod push;
+mod qrlogin;
+mod recent_emoji;
+mod renewals;
+mod restricted;
+mod ring_end;
+mod rings;
+mod rooms;
+mod search;
+mod security;
+mod session;
+mod settings;
+mod sources;
+mod status;
+mod stickers;
+mod subscription;
+mod tending;
+mod theme_choice;
+mod threads;
+mod timeline;
+mod timeline_change;
+mod turns;
+mod typing;
+mod unread_gaps;
+mod upgrades;
+mod verification;
+mod woken;
+
+pub use announcements::Announcement;
+pub use app::{App, StoreConfig, SyncState};
+pub use call_items::CallStanding;
+pub use calls::{CallHandle, CallKey, CallLeaver, CallMember, CallSfu, CallStatus, CallUpdate};
+pub use commands::{CommandHelp, Commanded, command_help};
+pub use details::{Banned, Member, Role, RoomDetails, Standing};
+pub use devices::Device;
+pub use directory::{Access, PublicRoom, RoomPreview};
+pub use emails::EmailAddresses;
+pub use error::{Error, Result};
+pub use export::{ExportPeriod, ExportProgress, ExportedEvent};
+pub use files::{RoomFile, RoomFiles};
+pub use forwards::ForwardedFrom;
+pub use gifs::Gif;
+pub use hearing::Hearing;
+#[cfg(not(target_family = "wasm"))]
+pub use http::{name_the_app, user_agent};
+pub use identities::IdentityChange;
+pub use knocks::JoinRequest;
+pub use left::LeftRoom;
+pub use links::LinkTarget;
+pub use live_locations::LocationShare;
+pub use oauth::{OAuthSignIn, SignInWays, sign_in_ways};
+pub use parental::Parental;
+pub use people::Person;
+pub use pictures::{PictureRules, ShowMedia};
+pub use pins::{Pinned, Pins};
+pub use places::{Place, place};
+pub use previews::{LinkPreview, first_link};
+pub use privacy::{Presence, Privacy};
+pub use qrlogin::{QrLogin, QrStep};
+pub use renewals::SessionKeeper;
+pub use restricted::AccountState;
+pub use ring_end::{RingEnd, ring_end};
+pub use rings::Ring;
+pub use rooms::{LatestEvent, Membership, RoomList, RoomListHandle, RoomSummary};
+pub use search::{SearchAbilities, SearchFilter, SearchHit, SearchKind, SearchResults};
+pub use security::{DeviceTrust, IdentityReset, RecoveryStatus, Security, SignOutRisk};
+pub use session::Session;
+pub use settings::{History, Joining, Levels, RoomSettings};
+pub use sources::{AccountDataSource, EventSource, RoomSources, StateSource};
+pub use status::Status;
+pub use stickers::{ImagePack, PackImage, PackUse};
+pub use subscription::{Callback, Subscription};
+pub use tending::{Notifying, Tending};
+pub use theme_choice::ThemeChoice;
+pub use threads::{MessageVersion, RoomThread};
+pub use timeline::{
+    Attachment, Effect, EventBody, MediaKind, Mention, PollAnswer, Reaction, Reader, ReplyPreview,
+    SendState, Shield, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem,
+};
+pub use timeline_change::TimelineChange;
+pub use verification::{Verification, VerificationEmoji};
+pub use woken::Woken;
+#[cfg(target_family = "wasm")]
+pub use woken::{Answer, answer_in_browser};
+#[cfg(not(target_family = "wasm"))]
+pub use woken::{announcement_for, pictures_for};

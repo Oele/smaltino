@@ -1,0 +1,19 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "net.oele.smaltino",
+      "sha256_cert_fingerprints": [
+        "C5:C4:50:99:CC:F4:A4:42:53:95:DD:C3:A9:33:B7:31:7B:E4:D6:2C:77:FB:C4:5F:E9:3C:BB:B5:E5:E6:4E:DD"
+      ]
+    },
+    "relation_extensions": {
+      "delegate_permission/common.handle_all_urls": {
+        "dynamic_app_link_components": [
+          { "/": "/oauth" }
+        ]
+      }
+    }
+  }
+]

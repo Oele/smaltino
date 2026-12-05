@@ -1,0 +1,466 @@
+import ImageIO
+import XCTest
+
+/// The account's screen, from the person over the rooms: one's own name and picture, the
+/// password changed and the account deleted, its email addresses, and its devices. As
+/// Android's AccountsTest, FilesTest (`changeOnesOwnNameAndPicture`) and TrustTest
+/// (`devicesAreGroupedAndSeveralSignedOutAtOnce`).
+final class AccountTests: AppTest {
+    func testOwnNameAndPictureAreChanged() async throws {
+        let lab = try Lab()
+        let me = "mirte\(Lab.run)"
+        // Mirte through the API as well, to see what the server has of her.
+        let mirte = try await lab.register(me, "mirte-secret-1", signedIn: true)
+
+        signIn(lab, me, "mirte-secret-1")
+        openAccount()
+        XCTAssertEqual(element("own-name-shown").label, me, "her name, before she gave one")
+        shot("account")
+
+        // A name of her own: shown here, and with the server.
+        element("change-name").tap()
+        let field = app.textFields["own-name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 30), "the field for the name")
+        field.tap()
+        // (Whatever the server gave her as a name goes first.)
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40) + "Mirte Slip")
+        app.buttons["own-name-save"].tap()
+        try await eventually("the new name on the server") {
+            try await mirte.profile()["displayname"] as? String == "Mirte Slip"
+        }
+        try await eventually("the new name on the screen") { element("own-name-shown").label == "Mirte Slip" }
+
+        // A picture of her own, from the library: a large photo goes out small.
+        tap(element("change-picture"), until: app.images.matching(identifier: "PXGGridLayout-Info").firstMatch, "the photo library")
+        app.images.matching(identifier: "PXGGridLayout-Info").firstMatch.tap()
+        try await eventually("the picture on the server", seconds: 60) {
+            try await mirte.profile()["avatar_url"] as? String != nil
+        }
+        let address = try await mirte.profile()["avatar_url"] as! String
+        let picture = try await mirte.media(address)
+        let (width, height) = size(of: picture)
+        XCTAssertEqual(max(width, height), 512, "at most 512 pixels a side (\(width) by \(height))")
+        XCTAssertTrue(element("own-name-shown").waitForExistence(timeout: 30), "the account's screen again")
+        shot("profile")
+    }
+
+    /// A status of one's own (MSC4426), under one's name and picture: chosen from the
+    /// suggestions, kept with the account (another device of it reads it there), and taken
+    /// away again.
+    func testAStatusOfOnesOwnIsSetAndCleared() async throws {
+        let lab = try Lab()
+        let me = "ann\(Lab.run)"
+        let ann = try await lab.register(me, "ann-secret-1", signedIn: true)
+
+        signIn(lab, me, "ann-secret-1")
+        let other = try await Peer.signIn(lab, me, "ann-secret-1")
+        openAccount()
+        let status = element("own-status")
+        XCTAssertTrue(status.label.contains("No status"), "none at first: \(status.label)")
+        status.tap()
+        let holiday = app.buttons["🌴 On holiday"]
+        XCTAssertTrue(holiday.waitForExistence(timeout: 30), "the suggestions")
+        shot("status")
+        holiday.tap()
+        app.buttons["save-status"].tap()
+        try await eventually("the status under her name") { status.exists && status.label.contains("🌴 On holiday") }
+        try await eventually("the status with the account") {
+            try await other.client.statusOf(userId: ann.userId) == Status(emoji: "🌴", text: "On holiday")
+        }
+
+        status.tap()
+        let clear = app.buttons["clear-status"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 30), "the way to take it away")
+        // (Plain: a status can be set again. Not danger.)
+        notRed(clear, "clearing the status")
+        clear.tap()
+        try await eventually("no status under her name") { status.exists && status.label.contains("No status") }
+        try await eventually("none with the account") { try await other.client.statusOf(userId: ann.userId) == nil }
+    }
+
+    /// The account's password changed after the one it has (a wrong one refused), and the
+    /// account deleted after its password, asked once more: the app goes back to signing in.
+    func testThePasswordIsChangedAndTheAccountDeleted() async throws {
+        let lab = try Lab()
+        let me = "olav\(Lab.run)"
+        try await lab.register(me, "olav-secret-1")
+
+        signIn(lab, me, "olav-secret-1")
+        openAccount()
+        reach(element("change-password"), "the way to another password")
+        element("change-password").tap()
+        write("not the password", in: "password-old")
+        write("olav-secret-2", in: "password-new")
+        write("olav-secret-2", in: "password-again")
+        shot("change-password")
+        app.buttons["password-change"].tap()
+        XCTAssertTrue(showing("not this account's password").waitForExistence(timeout: 30), "a wrong one refused")
+        let old = app.secureTextFields["password-old"]
+        old.tap()
+        old.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 20) + "olav-secret-1")
+        app.buttons["password-change"].tap()
+        XCTAssertTrue(app.buttons["password-change"].waitForNonExistence(timeout: 30), "the question, answered")
+        XCTAssertTrue(showing("Password changed.").waitForExistence(timeout: 30), "said so")
+        notNowToSavingThePassword(seconds: 3)
+        // The server takes the new one, and no longer the old.
+        let taken = await lab.takes(me, "olav-secret-2")
+        XCTAssertTrue(taken, "the new password signs in")
+        let stillTaken = await lab.takes(me, "olav-secret-1")
+        XCTAssertFalse(stillTaken, "the old password no longer does")
+
+        reach(element("delete-account"), "the way to deleting the account")
+        tap(element("delete-account"), until: showing("This cannot be undone"), "the question")
+        shot("delete-account")
+        write("olav-secret-2", in: "delete-password")
+        app.buttons["delete-confirm"].tap()
+        XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 60), "the sign-in form again")
+        XCTAssertFalse(app.buttons["account-close"].exists, "nothing of the account's screen left over it")
+        let gone = await lab.takes(me, "olav-secret-2")
+        XCTAssertFalse(gone, "nobody signs in to it again")
+    }
+
+    /// An email address on the account, as on Android and the web: added with the code from
+    /// its mail and the password (a wrong one refused), listed, and taken off again. The lab
+    /// asaroton writes its mail to files, which the lab proxy reads out; the lab Synapse
+    /// sends none.
+    func testAnEmailAddressIsAddedWithTheCodeFromItsMailAndTakenOff() async throws {
+        let lab = try Lab()
+        guard try await lab.sendsMail() else { throw XCTSkip("with a lab server that sends mail, and a lab proxy to read it through") }
+        let run = Lab.run
+        let me = "ezra\(run)"
+        let ezra = try await lab.register(me, "ezra-secret-1", signedIn: true)
+        let address = "ezra\(run)@example.org"
+
+        signIn(lab, me, "ezra-secret-1")
+        openAccount()
+        reach(element("add-email"), "the way to add an address")
+        XCTAssertTrue(showing("No email address is on your account yet.").exists, "none at first")
+        element("add-email").tap()
+        write(address, in: "email-address")
+        app.buttons["email-send"].tap()
+        XCTAssertTrue(showing("A mail is on its way to \(address)").waitForExistence(timeout: 30), "the mail on its way")
+        let mail = try await lab.mail(to: address)
+        let code = try XCTUnwrap(mail.firstMatch(of: #/The code is: (\d+)/#)?.1, "the code in the mail: \(mail)")
+        write(String(code), in: "email-code")
+        write("not the password", in: "email-password")
+        shot("email-code")
+        app.buttons["email-add"].tap()
+        XCTAssertTrue(showing("not this account's password").waitForExistence(timeout: 30), "a wrong password refused")
+        let password = app.secureTextFields["email-password"]
+        password.tap()
+        password.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 20) + "ezra-secret-1")
+        app.buttons["email-add"].tap()
+        XCTAssertTrue(app.buttons["email-add"].waitForNonExistence(timeout: 30), "the question, answered")
+        notNowToSavingThePassword(seconds: 3)
+        try await eventually("the address with the server") { try await ezra.emails() == [address] }
+        reach(element("email-\(address)"), "the address, listed")
+        // (Said under the list, which may be further down than the screen shows.)
+        reach(showing("\(address) is on your account now."), "said so")
+        shot("email-listed")
+
+        // Taken off again, asked first.
+        tap(element("email-remove"), until: showing("Remove this email address?"), "the question")
+        app.alerts.buttons["Remove"].tap()
+        XCTAssertTrue(showing("No email address is on your account yet.").waitForExistence(timeout: 30), "none left")
+        try await eventually("no address with the server") { try await ezra.emails().isEmpty }
+    }
+
+    /// The account's devices in three groups: this one, those the account vouches for, and
+    /// the others, each marked so; all that are not verified are chosen at once and signed
+    /// out together, with the account's password.
+    func testDevicesAreGroupedAndSeveralSignedOutAtOnce() async throws {
+        let lab = try Lab()
+        let me = "eva\(Lab.run)"
+        // The account's first device, which vouches for itself.
+        try await lab.register(me, "eva-secret-1")
+        let first = try await Peer.signIn(lab, me, "eva-secret-1")
+        try await eventually("the first device to vouch for itself", seconds: 60) { first.security?.device == .verified }
+
+        signIn(lab, me, "eva-secret-1")
+        XCTAssertTrue(element("notice Verify").waitForExistence(timeout: 60), "word that this device is not verified")
+        // Two more sign-ins, which nothing vouches for.
+        let more = [try await Peer.signIn(lab, me, "eva-secret-1"), try await Peer.signIn(lab, me, "eva-secret-1")]
+        openAccount()
+        tap(element("devices"), until: element("devices current"), "the devices")
+        let firstRow = element("device \(first.client.deviceId())")
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 60), "the first device, listed")
+        for other in more {
+            XCTAssertTrue(element("device \(other.client.deviceId())").waitForExistence(timeout: 60), "a further device, listed")
+        }
+        // Each under its heading, and marked.
+        XCTAssertEqual(element("devices verified").label, "Verified (1)")
+        XCTAssertEqual(element("devices unverified").label, "Not verified (2)")
+        XCTAssertTrue(firstRow.label.contains("Verified") && !firstRow.label.contains("Not verified"), "the first is vouched for: \(firstRow.label)")
+        for other in more {
+            let label = element("device \(other.client.deviceId())").label
+            XCTAssertTrue(label.contains("Not verified") && label.contains("test peer"), "a further one is not: \(label)")
+        }
+        let mine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'device ' AND label CONTAINS 'smaltino on'")).firstMatch
+        XCTAssertTrue(mine.label.contains("Not verified"), "this device is not vouched for yet: \(mine.label)")
+
+        element("select all").tap()
+        XCTAssertTrue(showing("2 devices selected").waitForExistence(timeout: 10), "both chosen")
+        shot("devices")
+        // The password is asked for.
+        app.buttons["sign out chosen"].tap()
+        let password = app.secureTextFields["sign-out password"]
+        XCTAssertTrue(password.waitForExistence(timeout: 30), "the password asked for")
+        password.tap()
+        password.typeText("not the password")
+        app.buttons["sign out confirm"].tap()
+        XCTAssertTrue(showing("not this account's password").waitForExistence(timeout: 30), "the password refused")
+        password.tap()
+        password.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 20) + "eva-secret-1")
+        app.buttons["sign out confirm"].tap()
+        // The two are gone; the one that vouches for itself, and this one, are left.
+        for other in more {
+            XCTAssertTrue(element("device \(other.client.deviceId())").waitForNonExistence(timeout: 60), "a further device, gone")
+        }
+        XCTAssertTrue(app.buttons["sign out chosen"].waitForNonExistence(timeout: 10), "nothing chosen any more")
+        XCTAssertTrue(firstRow.exists, "the first is still there")
+        XCTAssertTrue(showing("smaltino on").exists, "and so is this one")
+    }
+
+    /// A new sign-in is verified from the list of devices: the request goes out from its
+    /// row, and the emoji are compared on the security screen, which opens over the list.
+    func testANewDeviceIsVerifiedFromTheList() async throws {
+        let lab = try Lab()
+        let me = "finn\(Lab.run)"
+        try await lab.register(me, "finn-secret-1")
+
+        // The app is the account's first device, and vouches for itself.
+        signIn(lab, me, "finn-secret-1")
+        let newcomer = try await Peer.signIn(lab, me, "finn-secret-1")
+        openAccount()
+        tap(element("devices"), until: element("devices current"), "the devices")
+        let verify = app.buttons["verify \(newcomer.client.deviceId())"]
+        XCTAssertTrue(verify.waitForExistence(timeout: 90), "the way to verify the new device")
+        verify.tap()
+
+        // The new device is asked, and accepts; both show the same emoji.
+        try await eventually("the request at the new device", seconds: 60) {
+            if case .requested = newcomer.verification { return true }
+            return false
+        }
+        try await newcomer.client.acceptVerification()
+        XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 60), "the emoji, on the security screen")
+        try await eventually("the emoji at the new device") {
+            if case .comparing = newcomer.verification { return true }
+            return false
+        }
+        shot("verifying-a-device")
+        element("verification-match").tap()
+        try await newcomer.client.confirmVerification()
+        XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome")
+        element("verification-continue").tap()
+        try await eventually("the new device vouched for", seconds: 60) { newcomer.security?.device == .verified }
+
+        // Back on the list, it stands among the verified.
+        app.buttons["security-close"].tap()
+        let row = element("device \(newcomer.client.deviceId())")
+        try await eventually("the new device among the verified", seconds: 60) {
+            row.exists && !row.label.contains("Not verified")
+        }
+        XCTAssertFalse(verify.exists, "nothing left to verify")
+        shot("device-verified")
+    }
+}
+
+/// A picture's width and height in pixels.
+private func size(of picture: Data) -> (Int, Int) {
+    guard let source = CGImageSourceCreateWithData(picture as CFData, nil),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return (0, 0) }
+    return (properties[kCGImagePropertyPixelWidth] as? Int ?? 0, properties[kCGImagePropertyPixelHeight] as? Int ?? 0)
+}
+
+// What the tests of the account's screen and of the settings share.
+extension AppTest {
+    /// Opens the account's screen, from the person over the rooms.
+    func openAccount() {
+        let account = app.buttons["account"]
+        XCTAssertTrue(account.waitForExistence(timeout: 60), "the person over the rooms")
+        tap(account, until: element("sign-out"), "the account's screen")
+    }
+
+    /// Touches "Sign out" on the account's screen, which is open. Where signing out would
+    /// cost encrypted messages that is asked first, and answered with signing out all the same.
+    func signOutHere() {
+        app.buttons["sign-out"].tap()
+        let answer = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier IN %@", ["sign-out-anyway", "sign-out-confirm"])).firstMatch
+        // The question comes, or signing out goes ahead without it (the button says so, or the
+        // account's screen is gone already).
+        let until = Date().addingTimeInterval(30)
+        while Date() < until {
+            if answer.exists {
+                answer.tap()
+                return
+            }
+            let button = app.buttons["sign-out"]
+            if !button.exists || button.label == "Signing out…" { return }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+    }
+
+    /// Opens the settings, from the rooms.
+    func openSettings() {
+        openAccount()
+        // (Known by what is first on the page, whatever language it is in: the switch for
+        // notifications, or in a build without push the word that there is none.)
+        let first = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'notify' OR identifier == 'push'")).firstMatch
+        tap(element("settings"), until: first, "the settings")
+    }
+
+    /// Closes the account's screen, whatever page of it is open, and waits for the rooms.
+    func closeAccount() {
+        let close = app.buttons["account-close"]
+        if !close.exists {
+            // On a page behind its first: back from there. (The bar of the account's screen
+            // is the last one: the rooms under it have a bar too.)
+            let bars = app.navigationBars
+            bars.element(boundBy: bars.count - 1).buttons.firstMatch.tap()
+        }
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "the way out of the account's screen")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10), "the account's screen, gone")
+    }
+
+    /// Draws the page up under a finger until `element` is there to be touched.
+    func reach(_ element: XCUIElement, _ what: String) {
+        let window = app.windows.firstMatch
+        var drawn = false
+        for _ in 0..<24 {
+            // iOS's "Save Password?" sheet, come while the page is drawn, takes every drag:
+            // the page stood still under it to the last of them (SettingsTests, 2026-11-24).
+            notNowToSavingThePassword(seconds: 0)
+            // (Clear of the foot of the screen too: a switch half under it counts as there to
+            // be touched, and a touch at its middle, at the very bottom, is lost.)
+            if element.exists && element.isHittable && element.frame.midY < window.frame.maxY - 60 {
+                if drawn { stillAgain(element) }
+                return
+            }
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)))
+            drawn = true
+        }
+        XCTAssertTrue(element.exists && element.isHittable, what)
+    }
+
+    /// Waits until `element` stands still: a page that was drawn up goes on moving a moment,
+    /// and a touch while it moves only stops it (a switch touched then was not turned).
+    private func stillAgain(_ element: XCUIElement) {
+        var last = element.frame
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.2)
+            guard element.exists else { return }
+            let now = element.frame
+            if now == last { return }
+            last = now
+        }
+    }
+
+    /// The switch the tests know as `id`, found on the page.
+    func toggle(_ id: String) -> XCUIElement {
+        let toggle = app.switches[id]
+        reach(toggle, "the switch \(id)")
+        return toggle
+    }
+
+    /// Whether a switch is on.
+    func isOn(_ toggle: XCUIElement) -> Bool { toggle.value as? String == "1" }
+
+    /// Turns the switch the tests know as `id` over, and waits until it shows so. (A touch on
+    /// the middle of its row does nothing: the switch itself is at the row's end.)
+    func flip(_ id: String) {
+        let toggle = toggle(id)
+        let before = toggle.value as? String ?? ""
+        let turned = NSPredicate(format: "value != %@", before)
+        // Touched once more if nothing came of it in a while: on a Mac that several runs share,
+        // a touch was seen to come to nothing (2026-11-22), the switch in plain sight.
+        for wait in [8.0, 15.0] {
+            notNowToSavingThePassword(seconds: 0)
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: turned, object: toggle)], timeout: wait) == .completed { return }
+        }
+        XCTFail("the switch \(id), turned")
+    }
+
+    /// The colour of the screen at a point (in points), as red, green and blue up to 255.
+    func colour(at point: CGPoint) -> (red: Int, green: Int, blue: Int) {
+        colour(at: point, in: XCUIScreen.main.screenshot().image)
+    }
+
+    /// The same, in a picture of the screen that was taken already: for looking at several
+    /// points of one moment.
+    func colour(at point: CGPoint, in screenshot: UIImage) -> (red: Int, green: Int, blue: Int) {
+        guard let image = screenshot.cgImage else { return (-1, -1, -1) }
+        let scale = CGFloat(image.width) / screenshot.size.width
+        var pixel = [UInt8](repeating: 0, count: 4)
+        guard let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return (-1, -1, -1) }
+        let (x, y) = (Int(point.x * scale), Int(point.y * scale))
+        context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
+        return (Int(pixel[0]), Int(pixel[1]), Int(pixel[2]))
+    }
+}
+
+extension Lab {
+    /// Whether the server signs `name` in with `password`.
+    func takes(_ name: String, _ password: String) async -> Bool {
+        let answer = try? await call("POST", "/_matrix/client/v3/login", [
+            "type": "m.login.password", "identifier": ["type": "m.id.user", "user": name], "password": password,
+        ])
+        return answer?["access_token"] != nil
+    }
+
+    /// The lab proxy (scripts/lab-proxy.py), which scripts/ios.sh starts for a run: it reads
+    /// out the mail the lab server sent, which a test on the Mac cannot get at.
+    private var proxy: String? {
+        ProcessInfo.processInfo.environment["SMALTINO_PROXY"].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// What the lab proxy answers about the newest mail to `address`: its status, and the mail.
+    private func askForMail(to address: String) async throws -> (Int, String) {
+        guard let proxy, var asked = URLComponents(string: "\(proxy)/_proxy/mail") else { return (0, "") }
+        asked.queryItems = [URLQueryItem(name: "to", value: address)]
+        let (data, response) = try await URLSession.shared.data(from: asked.url!)
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, String(decoding: data, as: UTF8.self))
+    }
+
+    /// Whether the lab server sends mail that a test can read (the lab Synapse sends none).
+    func sendsMail() async throws -> Bool {
+        guard proxy != nil else { return false }
+        return try await askForMail(to: "nobody@example.org").0 != 501
+    }
+
+    /// The newest mail the lab server sent to `address`, once it is there.
+    func mail(to address: String) async throws -> String {
+        let until = Date().addingTimeInterval(20)
+        while Date() < until {
+            let (status, mail) = try await askForMail(to: address)
+            if status == 200 { return mail }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        throw LabError(what: "no mail to \(address)")
+    }
+}
+
+extension Someone {
+    /// Their name and picture, as the server has them.
+    func profile() async throws -> [String: Any] {
+        try await lab.call("GET", "/_matrix/client/v3/profile/\(quoted(userId))", token: token)
+    }
+
+    /// The email addresses on their account.
+    func emails() async throws -> [String] {
+        let answer = try await lab.call("GET", "/_matrix/client/v3/account/3pid", token: token)
+        return (answer["threepids"] as? [[String: Any]] ?? []).filter { $0["medium"] as? String == "email" }
+            .compactMap { $0["address"] as? String }
+    }
+
+    /// A part of an address, written so that it is one.
+    func quoted(_ part: String) -> String {
+        part.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
+    }
+}

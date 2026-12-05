@@ -1,0 +1,32 @@
+{
+  "made_by": "matrix-sdk-sqlite 0.20.0, libsqlite3-sys 0.39.1, SQLite 3.54.1",
+  "session": {
+    "homeserver": "http://localhost:38008/",
+    "store": "store",
+    "user_id": "@kept22e2ce75a6:smalt.lab",
+    "device_id": "UMKMHSAIGD",
+    "access_token": "not-a-token-the-test-runs-offline"
+  },
+  "ed25519": "oKc5tF5VQELNwUIC/vjNXsj+rkU3lOEGArgzAXbtG/Y",
+  "room": "!K9LCsbnqH9bCZmAVzVo-4DfFPoK6oeSuoDL1TUcWiu0",
+  "encrypted_event": {
+    "content": {
+      "algorithm": "m.megolm.v1.aes-sha2",
+      "ciphertext": "AwgBEqABExOv40flISXMI9/xHXBI/Fc+1ChAe2XGNCQTBHmAo+5GmRopycXaOYhARIN85TGVsHQYuBicNSKWbwNQ8Nwe+XbnusRCkwJvh5tx8M1skbcNQGDJNVKPEEOnjg7Q/JuhUazXBmOAlZg6YvdIaRXOkxDB/0xgh5EnR8TjOn9+nGpcn0PdQk8zjwo5RBvhAZs0d8G2/EI9dtWbuXQUQU6HIcrIw5LdhukffKD5BNcSgJsp4CFsziCa2dmIF4WsKIcJdEhPAhr8RAUqWa4MYV17sYPlLuBI4nS+7n7CKQf5qEUvSNr1zbgeDQ",
+      "device_id": "UMKMHSAIGD",
+      "sender_key": "NZUWel0F7edvS6KDuiIaigfR2KviR8tx5GYgyPK1+Xk",
+      "session_id": "LTLm1xWFUnLH7nvdODNj7xFKXMTmW3MacQzQB4HhodA"
+    },
+    "event_id": "$ksp51LLWgpj2222dxfNSPpKLiB3Wpc3Cwm72VubgWO8",
+    "origin_server_ts": 1796109734370,
+    "room_id": "!K9LCsbnqH9bCZmAVzVo-4DfFPoK6oeSuoDL1TUcWiu0",
+    "sender": "@kept22e2ce75a6:smalt.lab",
+    "type": "m.room.encrypted",
+    "unsigned": {
+      "age": 44,
+      "transaction_id": "fd107876206c4d1b81789ce6b0d6f4c0"
+    }
+  },
+  "encrypted_text": "a second, in the same room",
+  "picture": "mxc://smalt.lab/27QgyfdIWLbGXOyFa10XwaYw"
+}

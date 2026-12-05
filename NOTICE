@@ -1,0 +1,115 @@
+smaltino
+Copyright 2026 The smaltino authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE), except
+for the material listed below, which comes from others and keeps its own terms.
+
+vendor/matrix-sdk, vendor/matrix-sdk-base, vendor/matrix-sdk-common,
+vendor/matrix-sdk-crypto, vendor/matrix-sdk-indexeddb, vendor/matrix-sdk-sqlite,
+vendor/matrix-sdk-store-encryption, vendor/matrix-sdk-ui
+  Copies of crates of the Matrix Rust SDK (https://github.com/matrix-org/matrix-rust-sdk),
+  Copyright The Matrix.org Foundation C.I.C., under the Apache License, Version 2.0.
+  What smaltino changed in them is told in vendor/README.md.
+
+vendor/ruma-client-api
+  A copy of the ruma-client-api crate of Ruma (https://github.com/ruma/ruma), by the Ruma
+  contributors, under the MIT license, below. What smaltino changed in it is told in
+  vendor/README.md.
+
+web/public/bundled/stickers/openmoji
+  The sticker pictures are from OpenMoji 16.0.0 (https://openmoji.org/), unaltered.
+  All emojis designed by OpenMoji – the open-source emoji and icon project.
+  License: CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
+  (not the Apache License: these pictures stay under CC BY-SA 4.0).
+
+android/app/src/main/res/font, web/public/fonts, ios/Smaltino/fonts (a link to the first)
+  Inter, Roboto Flex, Roboto Serif, Roboto Mono and VT323: SIL Open Font License 1.1.
+  Fixedsys Excelsior 3.02: public domain (CC0 where that is not possible).
+  Their authors and full terms: android/app/src/main/assets/font-licences.txt and
+  web/public/fonts/LICENCES.txt.
+
+android/app/src/main/assets/emoji.txt, web/src/emoji-data.ts
+  The emoji, their names and their order are made (by scripts/make-emoji.py) from
+  Unicode's emoji-test.txt, version 15.1, under the Unicode License V3, below.
+
+android/gradlew, android/gradlew.bat, android/gradle/wrapper
+  Gradle's wrapper, Copyright © 2015 the original authors, under the Apache License,
+  Version 2.0.
+
+The iOS app's calls: LiveKit's Swift SDK and what it brings, built into the app (fetched
+when the app is built, not kept in this repository; the versions are those of
+ios/Smaltino.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved)
+  client-sdk-swift (https://github.com/livekit/client-sdk-swift), Copyright 2023 LiveKit,
+  Inc., under the Apache License, Version 2.0; with nanopb, Copyright (c) 2011 Petteri
+  Aimonen, under the zlib License.
+  livekit-ffi-xcframework (RustLiveKitFFI.framework), Copyright LiveKit, Inc., under the
+  Apache License, Version 2.0.
+  webrtc-xcframework (LiveKitWebRTC.framework): WebRTC as LiveKit builds it, Copyright (c)
+  2011, The WebRTC project authors, under the BSD 3-Clause License, with the libraries
+  WebRTC includes under their own terms (the framework's LICENSE and its sources name
+  them); the package that carries it is Copyright (c) 2021 WebRTC SDKs, under the MIT
+  License.
+
+----------------------------------------------------------------------------------------
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2023 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+----------------------------------------------------------------------------------------
+
+THE MIT LICENSE, AS RUMA GIVES IT
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

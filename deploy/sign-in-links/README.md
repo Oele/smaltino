@@ -1,0 +1,62 @@
+# Mobile sign-in at links.smaltino.org
+
+The HTTPS callback for Smaltino's native apps is `https://links.smaltino.org/oauth`.
+When a browser reaches this address, nginx serves one line asking the user to start sign-in
+again in the app. It discards the query. The two public association files identify the apps
+that can receive this address on the device.
+
+## Site setup
+
+1. Install the two files from `.well-known/` under `/var/www-smaltino-links/.well-known/`
+   on the host. Give nginx permission to traverse the directories and read the files
+   (for example 0755 for directories and 0644 for the two public files). Keep this
+   document root separate from the web client's publication directory.
+2. On cluephone.org, `stream.d/https.conf` selects the certificate for
+   `links.smaltino.org` by SNI. It terminates TLS and forwards HTTP with a PROXY
+   header to `127.0.0.1:10080`. The site includes the host's shared
+   `snippets/oele-https-listen.conf` so all sites on this listener agree on its options.
+   On port 80, `snippets/oele-acme.conf` serves ACME challenges from `/var/www-acme`.
+   Other HTTP requests receive 404. Use Certbot's webroot mode with that same directory
+   for issuance and renewal. The stream frontend owns port 443. Test the nginx
+   configuration before reloading and check renewal with `certbot renew --dry-run`.
+   Keep raw request URLs and referrers out of HTTP-layer proxy logs.
+   [nginx site](../links.smaltino.org.conf)
+3. Check both HTTPS URLs from outside. Each must return its committed JSON directly with
+   status 200 and content type `application/json`. Use a synthetic callback query to check
+   the static browser response and the logging configuration.
+
+```sh
+curl -i https://links.smaltino.org/.well-known/assetlinks.json
+curl -i https://links.smaltino.org/.well-known/apple-app-site-association
+curl -i 'https://links.smaltino.org/oauth?code=example&state=example'
+```
+
+For a local check, `scripts/test-sign-in-links.sh` runs nginx with its stream module,
+temporary Unix sockets and a test certificate. It checks TLS termination, PROXY forwarding,
+the HTTP challenge, JSON types and contents, host and path matching, the
+browser response and the logs. It requires nginx, OpenSSL, curl and jq.
+
+## App identities and rollout
+
+- **Android.** The site associates `net.oele.smaltino` with the signing certificate of the
+  APK distributed by this project. Verify the SHA-256 certificate digest with
+  `apksigner verify --print-certs RELEASE.apk` and the package name with
+  `aapt2 dump badging RELEASE.apk`. Android 15 and later can apply the site's dynamic
+  rule for the exact path `/oauth`. The app's verified intent filter must also restrict
+  the host and exact path for older devices. [Android website associations](https://developer.android.com/training/app-links/configure-assetlinks)
+- **iOS.** The signed main application has the application identifier
+  `Y5U8QWXW6P.net.oele.smaltino`.
+  Check the `application-identifier` entitlement of
+  `Payload/Smaltino.app` in a distribution export using
+  `codesign -d --entitlements - Payload/Smaltino.app`.
+  The site lists the exact universal-link path under `applinks` and the same app under
+  `webcredentials` for the HTTPS web authentication session. The matching app capability,
+  signing profile and entitlements for this host are needed before switching iOS sign-in.
+  [Apple associated domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
+- **Switching sign-in.** Verify the hosted files and reciprocal links on signed builds
+  before choosing the new callback for new sign-in attempts. Use the same exact redirect
+  URI throughout each OAuth attempt and a public Matrix client URI whose host is a common
+  base for the callback host. Keep existing installations, debug builds and iOS 17.0–17.3
+  on their existing callback. The web client uses its own `/oauth.html`.
+  [Matrix redirect validation](https://spec.matrix.org/latest/client-server-api/#redirect-uri-validation) ·
+  [Apple HTTPS callback availability](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession/callback/https%28host%3Apath%3A%29.md)

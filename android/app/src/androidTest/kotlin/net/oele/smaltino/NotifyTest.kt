@@ -1,0 +1,773 @@
+package net.oele.smaltino
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import org.xmlpull.v1.XmlPullParser
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.onRoot
+import net.oele.smaltino.ui.Appearance
+import net.oele.smaltino.ui.Brightness
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.Lifecycle
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.core.EventBody
+import java.util.concurrent.atomic.AtomicReference
+import android.os.Bundle
+import net.oele.smaltino.core.Notifying
+import net.oele.smaltino.core.SyncState
+import org.junit.After
+import androidx.compose.ui.semantics.getOrNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * What is said while the app is in the background is announced, and leads to its room; while
+ * it is in front too, but for the conversation on screen, as in Element X.
+ */
+@RunWith(AndroidJUnit4::class)
+class NotifyTest : AppTest() {
+    private val context get() = instrumentation.targetContext
+    private val manager get() = context.getSystemService(NotificationManager::class.java)
+
+    /** What Android shows for the app right now: title and text of each notification. */
+    private fun shown(): List<Pair<String?, String?>> = manager.activeNotifications.map {
+        val said = it.notification.extras
+        said.getCharSequence(Notification.EXTRA_TITLE)?.toString() to said.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+    }
+
+    /**
+     * Whether a notification shows the conversation of `room` with `text` from `sender` last:
+     * a message's notification is a conversation (MessagingStyle), whose title Android makes
+     * itself from the room and the sender.
+     */
+    private fun holds(room: String, sender: String, text: String): Boolean = manager.activeNotifications.any { shown ->
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification) ?: return@any false
+        val last = style.messages.lastOrNull() ?: return@any false
+        style.conversationTitle?.toString() == room && last.person?.name?.toString() == sender && last.text.toString() == text
+    }
+
+    @Before
+    fun allowed() {
+        // What the user would be asked, from Android 13 on.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        manager.cancelAll()
+    }
+
+    @After
+    fun notStaying() {
+        // Not left on for the tests that follow.
+        StayConnected.want(context, false)
+        Resting.after = 30_000
+    }
+
+    @Test
+    fun aMessageWhileTheAppIsInTheBackgroundIsAnnounced() {
+        val ole = register("ole$run", "ole-secret-1")
+        register("pam$run", "pam-secret-1")
+        val pam = peer("pam$run", "pam-secret-1")
+        signIn("ole$run", "ole-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { pam.createRoom("Wheel", listOf(ole), true, null) }
+        waitFor("the invitation in the list", hasText("Wheel"))
+        // In front, with the list on screen, the invitation is announced; opened, it is gone.
+        waitUntil("the invitation announced") { ("pam$run invited you" to "to Wheel") in shown() }
+        app.onNodeWithText("Wheel").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        waitUntil("the invitation's announcement gone, opened") { shown().isEmpty() }
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the room list", hasContentDescription("New chat, room or space"))
+        val pams = runBlocking {
+            pam.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = Unit
+                },
+            )
+        }
+
+        // In front with the list on screen, a message is announced as well: who and where,
+        // and what. (No conversation is on screen to show it.)
+        runBlocking { pams.sendText("is anyone there?") }
+        waitFor("the message in the list", hasText("is anyone there?", substring = true))
+        waitUntil("the announcement, in front") { holds("Wheel", "pam$run", "is anyone there?") }
+
+        // Behind something else, it announces what comes as well.
+        app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        runBlocking { pams.sendText("the wheel is free") }
+        waitUntil("the announcement") { holds("Wheel", "pam$run", "the wheel is free") }
+
+        // A touch on it brings the app back, at that room; and it is gone.
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        app.activityRule.scenario.onActivity {
+            it.startActivity(
+                Notifier.opening(it)
+                    .putExtra(Notifier.ROOM, room)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            )
+        }
+        waitFor("the conversation", hasTestTag("composer"))
+        waitFor("the announced message in it", hasText("the wheel is free"))
+        waitUntil("the announcement gone") { shown().isEmpty() }
+
+        // Away again with the room still open, and back without a touch on what was
+        // announced, as by the app's icon: the message is on screen, the announcement gone.
+        app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        runBlocking { pams.sendText("still free") }
+        waitUntil("the second announcement") { holds("Wheel", "pam$run", "still free") }
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor("the second message on screen", hasText("still free"))
+        waitUntil("the second announcement gone") { shown().isEmpty() }
+
+        // Read on another device while this one is away, from the room list: gone as well.
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the room list", hasContentDescription("New chat, room or space"))
+        app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        runBlocking { pams.sendText("last call") }
+        waitUntil("the third announcement") { holds("Wheel", "pam$run", "last call") }
+        val elsewhere = peer("ole$run", "ole-secret-1")
+        // Asked again until that device has the room and the message in it.
+        waitUntil("the third announcement gone, read elsewhere") {
+            runBlocking { runCatching { elsewhere.markRoomUnread(room, false) } }
+            shown().isEmpty()
+        }
+
+        // Answered from the notification, the app still away: the words reach the room, and
+        // the notification goes. As Android's own field would, the words are put into the
+        // intent of the action "Reply".
+        val atPam = AtomicReference<List<TimelineItem>>(emptyList())
+        val pamsView = runBlocking {
+            pam.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = atPam.set(items)
+                },
+            )
+        }
+        fun action(title: String): Notification.Action =
+            manager.activeNotifications.first { it.id == room.hashCode() }.notification.actions.first { it.title.toString() == title }
+        runBlocking { pams.sendText("tea?") }
+        waitUntil("the fourth announcement") { holds("Wheel", "pam$run", "tea?") }
+        // A conversation, as Android Auto reads it out in the car: what is still unread of
+        // the room, each message with who sent it, under the room's name.
+        runBlocking { pams.sendText("with honey?") }
+        waitUntil("the next one with it") { holds("Wheel", "pam$run", "with honey?") }
+        val held = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(
+            manager.activeNotifications.first { it.id == room.hashCode() }.notification,
+        )!!
+        assertEquals(listOf("tea?", "with honey?"), held.messages.map { it.text.toString() })
+        assertEquals(listOf("pam$run", "pam$run"), held.messages.map { it.person?.name.toString() })
+        assertEquals("Wheel", held.conversationTitle.toString())
+        assertTrue("a room of more than two", held.isGroupConversation)
+        // Answered (with words) and marked as read in the background, as a car asks for it.
+        val actions = manager.activeNotifications.first { it.id == room.hashCode() }.notification.let { shownNow ->
+            (0 until NotificationCompat.getActionCount(shownNow)).map { NotificationCompat.getAction(shownNow, it)!! }
+        }
+        assertEquals(
+            listOf(NotificationCompat.Action.SEMANTIC_ACTION_REPLY, NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ),
+            actions.map { it.semanticAction },
+        )
+        assertTrue("a field for the answer", actions[0].remoteInputs?.isNotEmpty() == true)
+        assertFalse("nothing opened", actions.any { it.showsUserInterface })
+        val reply = action("Reply")
+        val filled = Intent()
+        android.app.RemoteInput.addResultsToIntent(reply.remoteInputs, filled, Bundle().apply { putCharSequence("words", "yes, please") })
+        reply.actionIntent.send(context, 0, filled)
+        waitUntil("the answer at pam") {
+            atPam.get().any { (it as? TimelineItem.Event)?.let { event -> (event.body as? EventBody.Text)?.text } == "yes, please" }
+        }
+        waitUntil("the fourth announcement gone") { shown().isEmpty() }
+
+        // And one marked as read from it; what follows starts a conversation of its own.
+        runBlocking { pams.sendText("milk?") }
+        waitUntil("the fifth announcement") { holds("Wheel", "pam$run", "milk?") }
+        val after = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(
+            manager.activeNotifications.first { it.id == room.hashCode() }.notification,
+        )!!
+        assertEquals(listOf("milk?"), after.messages.map { it.text.toString() })
+        action("Mark as read").actionIntent.send()
+        waitUntil("the fifth announcement gone, read") { shown().isEmpty() }
+        pamsView.close()
+        pams.close()
+    }
+
+    /**
+     * In front, as in Element X: what comes in the conversation on screen is not announced,
+     * the user sees it there; what comes for another room is, and a touch on it leads there.
+     */
+    @Test
+    fun inFrontAnotherRoomIsAnnouncedNotTheConversationOnScreen() {
+        val ole = register("ole$run", "ole-secret-1")
+        register("pam$run", "pam-secret-1")
+        val pam = peer("pam$run", "pam-secret-1")
+        val kiln = runBlocking { pam.createRoom("Kiln", listOf(ole), true, null) }
+        val glaze = runBlocking { pam.createRoom("Glaze", listOf(ole), true, null) }
+        joinedBefore("ole$run", "ole-secret-1", kiln, glaze)
+        signIn("ole$run", "ole-secret-1")
+        waitFor("the Kiln in the list", hasText("Kiln"))
+        waitFor("the Glaze in the list", hasText("Glaze"))
+        val inKiln = timeline(pam, kiln)
+        val inGlaze = timeline(pam, glaze)
+        fun shownFor(room: String) = manager.activeNotifications.any { it.id == room.hashCode() }
+
+        // The Kiln on screen: what Pam writes there shows, and is not announced. What she
+        // writes in the Glaze is: who and where, and what.
+        app.onNodeWithText("Kiln").performClick()
+        waitFor("the Kiln's conversation", hasTestTag("composer"))
+        runBlocking { inKiln.sendText("the kiln is hot") }
+        waitFor("the Kiln's message on screen", hasText("the kiln is hot"))
+        runBlocking { inGlaze.sendText("the glaze is mixed") }
+        waitUntil("the Glaze's message announced") { holds("Glaze", "pam$run", "the glaze is mixed") }
+        assertFalse("the conversation on screen announced: ${shown()}", shownFor(kiln))
+
+        // Touched, the announcement leads to the Glaze, and goes.
+        manager.activeNotifications.first { it.id == glaze.hashCode() }.notification.contentIntent.send()
+        waitFor("the Glaze's message on screen", hasText("the glaze is mixed"))
+        waitUntil("the Glaze's announcement gone") { !shownFor(glaze) }
+
+        // Now the Kiln is the other room: what comes there is announced, and the Glaze's is not.
+        runBlocking { inGlaze.sendText("three coats") }
+        waitFor("the Glaze's second message on screen", hasText("three coats"))
+        runBlocking { inKiln.sendText("cone six") }
+        waitUntil("the Kiln's message announced") { holds("Kiln", "pam$run", "cone six") }
+        assertFalse("the conversation on screen announced: ${shown()}", shownFor(glaze))
+        inKiln.close()
+        inGlaze.close()
+    }
+
+    /** A timeline of `room` for `someone` to write in. */
+    private fun timeline(someone: Client, room: String) = runBlocking {
+        someone.openTimeline(
+            room,
+            object : TimelineListener {
+                override fun onUpdate(items: List<TimelineItem>) = Unit
+            },
+        )
+    }
+
+    /**
+     * Joins `rooms` as `name` through the lab server's API, from a device of no app, before
+     * the app signs in: they are there when it starts, and nothing of them is news there.
+     */
+    private fun joinedBefore(name: String, password: String, vararg rooms: String) {
+        val login = JSONObject()
+            .put("type", "m.login.password")
+            .put("identifier", JSONObject().put("type", "m.id.user").put("user", name))
+            .put("password", password)
+        val token = JSONObject(post("/_matrix/client/v3/login", login)).getString("access_token")
+        for (room in rooms) send("POST", "/_matrix/client/v3/join/${URLEncoder.encode(room, "UTF-8")}", JSONObject(), token)
+    }
+
+    /**
+     * What a launcher that shows a number puts on the app's icon: the numbers of the app's
+     * notifications added up, each counting at least one, without the summary of a group,
+     * what goes on a channel without a badge, or a notification that says nothing (as
+     * Android's own launcher, Launcher3, counts them). No launcher is asked: the emulator's
+     * draws a dot.
+     */
+    private fun onTheIcon(): Int = manager.activeNotifications.filter { shown ->
+        val notification = shown.notification
+        val said = notification.extras
+        notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 &&
+            manager.getNotificationChannel(notification.channelId)?.canShowBadge() != false &&
+            (!said.getCharSequence(Notification.EXTRA_TITLE).isNullOrEmpty() || !said.getCharSequence(Notification.EXTRA_TEXT).isNullOrEmpty())
+    }.sumOf { maxOf(1, it.notification.number) }
+
+    /** The numbers on the notifications of rooms, the smallest first. */
+    private fun numbers(): List<Int> = manager.activeNotifications
+        .filter { it.notification.extras.getString(Notifier.ROOM) != null }
+        .map { it.notification.number }
+        .sorted()
+
+    /**
+     * The number on the icon, where the launcher shows one, is the conversations with
+     * something new, as on iOS: those with a notification, and those without one too, while
+     * one shows. Each room's notification counts one, and one of them carries the rest.
+     */
+    @Test
+    fun theNumberOnTheIconIsTheConversationsWithSomethingNew() {
+        val ole = register("ole$run", "ole-secret-1")
+        register("pam$run", "pam-secret-1")
+        val pam = peer("pam$run", "pam-secret-1")
+        val kiln = runBlocking { pam.createRoom("Kiln", listOf(ole), true, null) }
+        val glaze = runBlocking { pam.createRoom("Glaze", listOf(ole), true, null) }
+        joinedBefore("ole$run", "ole-secret-1", kiln, glaze)
+        val inKiln = timeline(pam, kiln)
+        val inGlaze = timeline(pam, glaze)
+
+        // Something new in one room from before the app started: not announced, and so
+        // nothing on the icon.
+        runBlocking { inKiln.sendText("the kiln is hot") }
+        signIn("ole$run", "ole-secret-1")
+        waitFor("the Glaze in the list", hasText("Glaze"))
+        waitFor("the Kiln in the list", hasText("Kiln"))
+        val olesHere = account.everyone().single()
+        check(shown().isEmpty()) { "announced from before the start: ${shown()}" }
+
+        // Away: a message in a second room and an invitation to a third are announced. Three
+        // conversations have something new, two of them a notification: the icon says three.
+        app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        runBlocking { inGlaze.sendText("the glaze is mixed") }
+        waitUntil("the message announced") { holds("Glaze", "pam$run", "the glaze is mixed") }
+        runBlocking { pam.createRoom("Clay", listOf(ole), true, null) }
+        waitUntil("the invitation announced too, and three on the icon") { numbers().size == 2 && onTheIcon() == 3 }
+        assertEquals("one room's notification carries the room without one", listOf(1, 2), numbers())
+
+        // The first room read (on another device as well as here): two left, each with its own.
+        runBlocking { olesHere.markRoomUnread(kiln, false) }
+        waitUntil("two on the icon") { onTheIcon() == 2 }
+        assertEquals(listOf(1, 1), numbers())
+
+        // The second read: its notification goes, and the invitation is what is left.
+        runBlocking { olesHere.markRoomUnread(glaze, false) }
+        waitUntil("one on the icon") { numbers() == listOf(1) && onTheIcon() == 1 }
+        inKiln.close()
+        inGlaze.close()
+    }
+
+    /** The notifications of missed calls that stand: title and text of each. */
+    private fun missed(): List<Pair<String?, String?>> = manager.activeNotifications
+        .filter { it.notification.category == NotificationCompat.CATEGORY_MISSED_CALL }
+        .map {
+            val said = it.notification.extras
+            said.getCharSequence(Notification.EXTRA_TITLE)?.toString() to said.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        }
+
+    /**
+     * Calls missed in one room are said in one notification that counts them, as on the web
+     * and iOS, and as Android's own Phone app counts its
+     * missed calls: quietly when it counts on. It goes when the user answers for them, by
+     * opening the room or answering a call there; swiped away, the count starts again. A call
+     * that only rings leaves it as it is. Rung as a call app does, without joining a call: so
+     * no SFU is needed, and it is given up after some seconds.
+     */
+    @Test
+    fun callsMissedInARoomAreCountedInOneNotification() {
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ann = register("ann$run", "ann-secret-1")
+        register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        val token = JSONObject(bob.session()).getString("access_token")
+        signIn("ann$run", "ann-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val annsHere = account.everyone().single()
+        val room = runBlocking { bob.createRoom("Wheel", listOf(ann), false, null) }
+        waitUntil("ann in Wheel") { runBlocking { runCatching { annsHere.joinRoom(room) }.isSuccess } }
+        waitFor("the room in the list", hasText("Wheel"))
+        var rung = 0
+        fun ring() {
+            rung += 1
+            val word = JSONObject()
+                .put("m.mentions", JSONObject().put("user_ids", JSONArray().put(ann)))
+                .put("notification_type", "ring")
+                .put("m.call.intent", "audio")
+                .put("sender_ts", System.currentTimeMillis())
+                .put("lifetime", 60_000)
+            send("PUT", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/send/org.matrix.msc4075.rtc.notification/ring$run-$rung", word, token)
+            waitFor("ring $rung", hasTestTag("ring-told") and hasText("bob$run is calling, in Wheel"))
+        }
+        fun ringGone() = app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty()
+        val one = listOf("Missed call" to "bob$run in Wheel")
+
+        // Bob calls and gives up: a missed call, said so. The ring was its notice, and nothing
+        // else stands of it: it was announced as a message too ("bob in Wheel", "Call"), which
+        // stood beside the missed call, until 4 December 2026.
+        ring()
+        waitUntil("the first ring given up") { ringGone() }
+        waitUntil("the missed call said") { missed() == one }
+        val saidAsMessages = manager.activeNotifications.map { it.notification }
+            .filter { shown ->
+                shown.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() == "Call" ||
+                    NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown)
+                        ?.messages.orEmpty().any { it.text?.toString() == "Call" }
+            }
+            .map { it.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() }
+        assertEquals("the ring, said as a message too", emptyList<String?>(), saidAsMessages)
+        // He calls again: while it rings, the missed call stands as it was. Given up, the one
+        // notification counts both, without a sound this time.
+        ring()
+        assertEquals(one, missed())
+        waitUntil("the second ring given up") { ringGone() }
+        waitUntil("two missed calls said") { missed() == listOf("2 missed calls" to "bob$run in Wheel") }
+        val counted = manager.activeNotifications.single { it.notification.category == NotificationCompat.CATEGORY_MISSED_CALL }
+        assertTrue("quiet when it counts on", counted.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+
+        // Ann opens the room: it goes.
+        app.onNodeWithText("Wheel").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        waitUntil("the missed calls gone, the room opened") { missed().isEmpty() }
+
+        // With the room still open, a call missed now is one again; swiped away, and the next
+        // one is one as well.
+        ring()
+        waitUntil("the third ring given up") { ringGone() }
+        waitUntil("one missed call said again") { missed() == one }
+        manager.cancel(manager.activeNotifications.single { it.notification.category == NotificationCompat.CATEGORY_MISSED_CALL }.id)
+        waitUntil("swiped away") { missed().isEmpty() }
+        ring()
+        waitUntil("the fourth ring given up") { ringGone() }
+        waitUntil("one missed call said, not two") { missed() == one }
+
+        // Bob calls once more, and Ann answers: the missed call is answered for too.
+        ring()
+        app.onNodeWithTag("ring-answer").performClick()
+        waitUntil("the missed call gone, a call answered") { missed().isEmpty() }
+        waitUntil("the ring gone, answered") { ringGone() }
+    }
+
+    /**
+     * A ring heard out of sight, through a push that woke the syncing for it, goes as soon as
+     * the one who called gives up, however late, and "Missed call" takes its place. The
+     * syncing rested half a minute after the push, ringing or not: given up after that, the
+     * ring rang on until it was over by itself, up to a minute later. (An iPhone out of sight
+     * showed the same on 3 December 2026, for a reason of its own.) Here it rests a second
+     * after the push's work instead of half a minute; the push is the distributor's, given
+     * to the app as UnifiedPush would give it.
+     */
+    @Test
+    fun aRingOutOfSightGoesAtOnceWhenItsCallerGivesUpLate() {
+        val ann = register("ann$run", "ann-secret-1")
+        val bob = register("bob$run", "bob-secret-1")
+        val signedIn = JSONObject(
+            post(
+                "/_matrix/client/v3/login",
+                JSONObject()
+                    .put("type", "m.login.password")
+                    .put("identifier", JSONObject().put("type", "m.id.user").put("user", "bob$run"))
+                    .put("password", "bob-secret-1"),
+            ),
+        )
+        val token = signedIn.getString("access_token")
+        val device = signedIn.getString("device_id")
+        val room = JSONObject(
+            send("POST", "/_matrix/client/v3/createRoom", JSONObject().put("name", "Kiln").put("invite", JSONArray().put(ann)), token),
+        ).getString("room_id")
+        val inRoom = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}"
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the invitation", hasText("Kiln"))
+        val annsHere = account.everyone().single()
+        waitUntil("ann in Kiln") { runBlocking { runCatching { annsHere.joinRoom(room) }.isSuccess } }
+
+        // Bob in the room's call, as a call app puts him there; then ann's app out of sight,
+        // and its syncing at rest.
+        val his = "$inRoom/state/org.matrix.msc3401.call.member/" + URLEncoder.encode("_${bob}_$device", "UTF-8")
+        send(
+            "PUT",
+            his,
+            JSONObject()
+                .put("application", "m.call").put("call_id", "").put("scope", "m.room").put("device_id", device)
+                .put("expires", 3_600_000)
+                .put("focus_active", JSONObject().put("type", "livekit").put("focus_selection", "oldest_membership"))
+                .put(
+                    "foci_preferred",
+                    JSONArray().put(JSONObject().put("type", "livekit").put("livekit_service_url", "https://sfu.example").put("livekit_alias", room)),
+                ),
+            token,
+        )
+        Resting.after = 1_000
+        app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        fun resting() = account.sync.value.let { it is SyncState.Stopped || it is SyncState.Idle }
+        waitUntil("syncing at rest") { resting() }
+
+        // He rings, for a minute and a half; the push for it wakes the syncing, and the ring
+        // is heard and shown.
+        val word = JSONObject()
+            .put("m.mentions", JSONObject().put("user_ids", JSONArray().put(ann)))
+            .put("notification_type", "ring")
+            .put("m.call.intent", "audio")
+            .put("sender_ts", System.currentTimeMillis())
+            .put("lifetime", 90_000)
+        val ring = JSONObject(send("PUT", "$inRoom/send/org.matrix.msc4075.rtc.notification/late$run", word, token)).getString("event_id")
+        val pushed = JSONObject().put("notification", JSONObject().put("event_id", ring).put("room_id", room))
+        UnifiedPushing.messageArrived(context, pushed.toString().toByteArray())
+        fun ringShown() = manager.activeNotifications.any { it.id == ring.hashCode() }
+        waitUntil("the ring shown, out of sight") { ringShown() }
+
+        // Long after the push (whose work keeps the syncing awake for 18 seconds at most, and
+        // it rested a second after), he gives up.
+        Thread.sleep(21_000)
+        assertTrue("still ringing before he gave up", ringShown())
+        send("PUT", his, JSONObject(), token)
+        val gaveUp = System.currentTimeMillis()
+        while (ringShown() && System.currentTimeMillis() - gaveUp < 10_000) Thread.sleep(100)
+        val after = System.currentTimeMillis() - gaveUp
+        assertFalse("the ring still shown ${after / 1000} s after he gave up (syncing at rest: ${resting()})", ringShown())
+        waitUntil("the missed call said") { missed() == listOf("Missed call" to "bob$run in Kiln") }
+        android.util.Log.i("smaltino-test", "the ring went $after ms after he gave up")
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+
+    /**
+     * Everything the app's notifications say: titles, texts, and each message of a
+     * conversation with who said it. What is not to be shown is looked for in all of it.
+     */
+    private fun allSaid(): String = manager.activeNotifications.joinToString("\n") { shown ->
+        val said = shown.notification.extras
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification)
+        (
+            listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT, Notification.EXTRA_BIG_TEXT, Notification.EXTRA_SUB_TEXT, Notification.EXTRA_CONVERSATION_TITLE)
+                .mapNotNull { said.getCharSequence(it)?.toString() } +
+                style?.messages.orEmpty().map { "${it.person?.name}: ${it.text}" } +
+                listOfNotNull(style?.conversationTitle?.toString())
+            ).joinToString("\n")
+    }
+
+    /** The notification Android shows for `room`, by the ID the app gives it. */
+    private fun of(room: String): Notification? = manager.activeNotifications.firstOrNull { it.id == room.hashCode() }?.notification
+
+    /**
+     * What a notification shows is chosen on the device, in the settings, as in Signal and
+     * WhatsApp. With names only: who and where, and "New message" in the words' place, also
+     * in the conversation Android Auto reads out. With nothing: "New message", for a message
+     * and an invitation alike, without who, where or the answers (an answer would go to
+     * someone unseen); "Incoming call" for a ring, and a missed call without who called.
+     */
+    @Test
+    fun whatANotificationShowsIsChosenOnTheDevice() {
+        val ole = register("ole$run", "ole-secret-1")
+        register("pam$run", "pam-secret-1")
+        val pam = peer("pam$run", "pam-secret-1")
+        val token = JSONObject(pam.session()).getString("access_token")
+        val wheel = runBlocking { pam.createRoom("Wheel", listOf(ole), false, null) }
+        joinedBefore("ole$run", "ole-secret-1", wheel)
+        signIn("ole$run", "ole-secret-1")
+        waitFor("the Wheel in the list", hasText("Wheel"))
+        val notifier = (context.applicationContext as SmaltinoApplication).notifier
+        val inWheel = timeline(pam, wheel)
+        try {
+            // As it comes, until chosen otherwise: who, where and what.
+            assertEquals(NotificationShows.ALL, notifier.shows())
+            app.onNodeWithContentDescription("Account").performClick()
+            accountTab("settings")
+            waitFor("the choice", hasTestTag("notification-shows"))
+            waitFor("what it means as it comes", hasText("Notifications on this device say who wrote, where, and what."))
+            app.onNodeWithTag("notification-shows-all").performScrollTo().assertIsSelected()
+
+            // Names only.
+            app.onNodeWithTag("notification-shows-names").performScrollTo().performClick()
+            waitFor("what names only means", hasText("Notifications on this device say who wrote and where, but not what."))
+            app.onNodeWithTag("notification-shows-names").assertIsSelected()
+            assertEquals("kept on the device", "names", context.getSharedPreferences("smaltino", 0).getString("notification-shows", null))
+            shot("notification-shows")
+            app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            runBlocking { inWheel.sendText("the wheel is free") }
+            waitUntil("announced with names only") { holds("Wheel", "pam$run", "New message") }
+            assertFalse("the words, with names only: ${allSaid()}", "the wheel is free" in allSaid())
+            val withNames = of(wheel)!!
+            assertEquals("still answered from there", 2, NotificationCompat.getActionCount(withNames))
+
+            // Nothing: one more message in the Wheel takes the place of its notification.
+            app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            app.onNodeWithTag("notification-shows-nothing").performScrollTo().performClick()
+            waitFor("what nothing means", hasText("Notifications on this device say only “New message” or “Incoming call”."))
+            app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            runBlocking { inWheel.sendText("cone six") }
+            waitUntil("announced with nothing") {
+                of(wheel)?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() == "New message" &&
+                    NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(of(wheel)!!) == null
+            }
+            for (hidden in listOf("cone six", "pam$run", "Wheel")) assertFalse("$hidden, with nothing: ${allSaid()}", hidden in allSaid())
+            assertEquals("no answers", 0, NotificationCompat.getActionCount(of(wheel)!!))
+            // An invitation says nothing of who or where either.
+            val kiln = runBlocking { pam.createRoom("Kiln", listOf(ole), false, null) }
+            waitUntil("the invitation announced") { of(kiln) != null }
+            assertEquals("New message", of(kiln)!!.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+            for (hidden in listOf("Kiln", "pam$run", "invited")) assertFalse("$hidden, with nothing: ${allSaid()}", hidden in allSaid())
+
+            // A ring: "Incoming call". Given up, a missed call, without who.
+            val word = JSONObject()
+                .put("m.mentions", JSONObject().put("user_ids", JSONArray().put(ole)))
+                .put("notification_type", "ring")
+                .put("m.call.intent", "audio")
+                .put("sender_ts", System.currentTimeMillis())
+                .put("lifetime", 60_000)
+            send("PUT", "/_matrix/client/v3/rooms/${URLEncoder.encode(wheel, "UTF-8")}/send/org.matrix.msc4075.rtc.notification/ring$run", word, token)
+            fun ringing() = manager.activeNotifications.filter { it.notification.category == NotificationCompat.CATEGORY_CALL }
+            waitUntil("the ring's notification") { ringing().isNotEmpty() }
+            assertEquals("Incoming call", ringing().single().notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+            assertFalse("who calls, with nothing: ${allSaid()}", "pam$run" in allSaid())
+            waitUntil("the missed call said") { missed().isNotEmpty() }
+            assertEquals(listOf("Missed call" to null), missed())
+            for (hidden in listOf("pam$run", "Wheel")) assertFalse("$hidden, with nothing: ${allSaid()}", hidden in allSaid())
+        } finally {
+            // As it comes again, for the tests that follow.
+            notifier.show(NotificationShows.ALL)
+            inWheel.close()
+        }
+    }
+
+    /** Android Auto finds smaltino as an app whose notifications of messages it may read out. */
+    @Test
+    fun androidAutoFindsTheAppForMessages() {
+        val info = context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+        val described = info.metaData.getInt("com.google.android.gms.car.application")
+        assertTrue("described to Android Auto", described != 0)
+        val parser = context.resources.getXml(described)
+        val uses = mutableListOf<String>()
+        while (parser.next() != XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType == XmlPullParser.START_TAG && parser.name == "uses") uses += parser.getAttributeValue(null, "name")
+        }
+        assertEquals(listOf("notification"), uses)
+    }
+
+    /**
+     * "Stay connected" is a service that Android leaves running, with a notification that
+     * says so, for as long as the user wants it and is signed in.
+     */
+    @Test
+    fun stayingConnectedLastsWhileWantedAndSignedIn() {
+        fun saysSo() = shown().any { it.first == "smaltino stays connected" }
+        register("quin$run", "quin-secret-1")
+        signIn("quin$run", "quin-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        assertFalse("not asked for, not there", StayConnected.running.value || saysSo())
+
+        app.onNodeWithContentDescription("Account").performClick()
+        accountTab("settings")
+        waitFor("the choice", hasTestTag("stay-on"))
+        // Whether push works, said plainly: a test build has none, and so no test of it.
+        waitFor("what push does here", hasTestTag("push"))
+        waitFor("no push in this build", hasText("This version of smaltino has no push: staying connected is what brings notifications."))
+        assertTrue("no test without push", app.onAllNodes(hasTestTag("push-test")).fetchSemanticsNodes().isEmpty())
+        // What is heard of across the account: groups only for mentions and keywords, and a
+        // keyword of one's own; kept on the server, where another device of the account
+        // finds them.
+        app.onNode(hasText("Mentions and keywords") and hasAnyAncestor(hasTestTag("hearing-groups"))).performScrollTo().performClick()
+        app.onNodeWithTag("keyword-entry").performScrollTo().performTextReplacement("kiln")
+        // A touch on "Add" can be lost while the screen settles after the choice above: the
+        // word then still stood in the box, unlisted, and the test waited a minute for
+        // nothing (three times in a day, on either emulator, beside other work). Touched
+        // again until it is listed; a word added twice is one word.
+        val listed = hasText("kiln") and hasAnyAncestor(hasTestTag("keywords"))
+        for (attempt in 1..3) {
+            app.onNodeWithTag("keyword-add").performScrollTo().performClick()
+            try {
+                app.waitUntil(15_000) { app.onAllNodes(listed).fetchSemanticsNodes().isNotEmpty() }
+                break
+            } catch (_: ComposeTimeoutException) {
+                // Once more.
+            }
+        }
+        waitFor("the keyword listed", listed)
+        // (A chip that a touch takes out: a button, named by that.)
+        val chip = app.onNode(listed).fetchSemanticsNode().config
+        assertEquals(androidx.compose.ui.semantics.Role.Button, chip.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Role))
+        assertEquals(listOf("Remove kiln"), chip.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription))
+        val other = peer("quin$run", "quin-secret-1")
+        waitUntil("the same on another device") {
+            val heard = runBlocking { other.hearing() }
+            heard.groups == Notifying.MENTIONS && heard.keywords == listOf("kiln")
+        }
+        // A typeface of one's choice for conversations, from the list that drops down: put
+        // to use at once and kept; then Roboto, and back to Inter, which they come in.
+        fun canExpand() = app.onNodeWithTag("font-chat").fetchSemanticsNode().config.contains(androidx.compose.ui.semantics.SemanticsActions.Expand)
+        assertTrue("closed, to a screen reader", canExpand())
+        app.onNodeWithTag("font-chat").performScrollTo().performClick()
+        waitFor("the typefaces to choose from", hasTestTag("font-chat-fixedsys"))
+        assertFalse("open, to a screen reader", canExpand())
+        app.onNodeWithTag("font-chat-fixedsys").performClick()
+        waitUntil("the choice taken") { net.oele.smaltino.ui.Fonts.ofChat == net.oele.smaltino.ui.Typeface.FIXEDSYS }
+        waitFor("the choice shown", hasTestTag("font-chat") and hasText("Fixedsys Excelsior"))
+        assertTrue("the interface keeps its own", net.oele.smaltino.ui.Fonts.ofInterface == net.oele.smaltino.ui.Typeface.ROBOTO)
+        app.onNodeWithTag("font-chat").performClick()
+        waitFor("the typefaces again", hasTestTag("font-chat-roboto"))
+        app.onNodeWithTag("font-chat-roboto").performClick()
+        waitUntil("roboto taken") { net.oele.smaltino.ui.Fonts.ofChat == net.oele.smaltino.ui.Typeface.ROBOTO }
+        app.onNodeWithTag("font-chat").performClick()
+        waitFor("the typefaces once more", hasTestTag("font-chat-inter"))
+        app.onNodeWithTag("font-chat-inter").performClick()
+        waitUntil("back to what they come in") { net.oele.smaltino.ui.Fonts.ofChat == net.oele.smaltino.ui.Typeface.INTER }
+        // Light or dark as chosen, whatever the phone is set to: at once, and kept; and then
+        // as the phone has it again (light, on the emulator the tests run on).
+        fun darkNow(): Boolean {
+            val corner = app.onRoot().captureToImage().asAndroidBitmap().getPixel(4, 4)
+            return android.graphics.Color.luminance(corner) < 0.5f
+        }
+        assertFalse("light, as the phone is", darkNow())
+        app.onNodeWithTag("appearance-dark").performScrollTo().performClick()
+        waitUntil("dark taken") { Appearance.chosen == Brightness.DARK }
+        waitUntil("drawn dark") { darkNow() }
+        app.onNodeWithTag("appearance-dark").assertIsSelected()
+        shot("appearance")
+        assertEquals("kept", "dark", context.getSharedPreferences("appearance", 0).getString("brightness", null))
+        app.onNodeWithTag("appearance-light").performClick()
+        waitUntil("drawn light") { !darkNow() }
+        app.onNodeWithTag("appearance-system").performClick()
+        waitUntil("as the phone has it") { Appearance.chosen == Brightness.SYSTEM }
+        assertFalse("light again", darkNow())
+        // Black: dark, its surfaces pure black (dark's are a dark brown).
+        fun corner() = app.onRoot().captureToImage().asAndroidBitmap().getPixel(4, 4)
+        app.onNodeWithTag("appearance-black").performScrollTo().performClick()
+        waitUntil("black taken") { Appearance.chosen == Brightness.BLACK }
+        waitUntil("drawn black") { corner() == android.graphics.Color.BLACK }
+        shot("appearance-black")
+        app.onNodeWithTag("appearance-system").performClick()
+        waitUntil("as the phone has it again") { Appearance.chosen == Brightness.SYSTEM && !darkNow() }
+        // Larger text, everywhere, kept; and as it comes again.
+        // (Its own size: what is seen of it is nothing once it has scrolled out of view. The
+        // words' own, not their header's, which has room around them that does not grow.)
+        fun titleHeight() = app.onNode(hasText("Text size"), useUnmergedTree = true).fetchSemanticsNode().size.height.toFloat()
+        val asItComes = titleHeight()
+        app.onNodeWithTag("text-size-largest").performScrollTo().performClick()
+        waitUntil("larger") { titleHeight() > asItComes * 1.2f }
+        assertEquals("kept", "largest", context.getSharedPreferences("appearance", 0).getString("text-size", null))
+        app.onNodeWithTag("text-size-normal").performScrollTo().performClick()
+        waitUntil("as it comes") { kotlin.math.abs(titleHeight() - asItComes) < 1f }
+        // Notifications switched on bring staying connected with them, which they need;
+        // that can then be switched off by itself.
+        app.onNodeWithTag("notify-off").performScrollTo().performClick()
+        waitFor("notifications, off", hasTestTag("notify-on"))
+        assertFalse("still not staying connected", StayConnected.running.value)
+        app.onNodeWithTag("notify-on").performScrollTo().performClick()
+        waitFor("staying connected, switched on with them", hasTestTag("stay-off"))
+        waitUntil("the service, with the notifications") { StayConnected.running.value }
+        app.onNodeWithTag("stay-off").performScrollTo().performClick()
+        waitUntil("the service gone again") { !StayConnected.running.value }
+        waitFor("the choice again", hasTestTag("stay-on"))
+        app.onNodeWithTag("stay-on").performScrollTo().performClick()
+        waitUntil("the service") { StayConnected.running.value }
+        waitUntil("the notification that says so") { saysSo() }
+
+        app.onNodeWithTag("stay-off").performScrollTo().performClick()
+        waitUntil("the service gone") { !StayConnected.running.value }
+        waitUntil("its notification gone") { !saysSo() }
+
+        // Signing out ends it too: there is nobody left to stay connected for.
+        app.onNodeWithTag("stay-on").performScrollTo().performClick()
+        waitUntil("the service again") { StayConnected.running.value }
+        accountTab("profile")
+        signOutHere()
+        waitFor("the sign-in form", hasText("Sign in"))
+        waitUntil("the service gone with the account") { !StayConnected.running.value }
+        waitUntil("its notification gone with the account") { !saysSo() }
+    }
+}

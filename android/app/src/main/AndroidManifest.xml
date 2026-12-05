@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Asked for when the user turns notifications on, from Android 13. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Asked for when the user first records a voice message. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- For "Stay connected": a service that keeps the app running in the background, begun
+         again after the phone is started. See StayConnected.kt. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Calls: the camera (the microphone is asked for above), and a service that tells
+         Android a call is going on, so that it goes on while something else is on screen. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Where the device is, asked for only when the user chooses to send their location. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- The device's recent photos and videos, at the top of the attach panel (AttachPanel.kt):
+         asked for the first time the panel opens, never at the start. With Android 14 the user
+         may allow some of them only; before 13 it is the storage, as it was then. Nothing leaves
+         the device unless it is picked and sent. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Showing one's screen in a call: LiveKit's ScreenCaptureService, which its library's
+         manifest declares with the type mediaProjection, captures it (Calls.kt). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- Following the place while it is shared as it changes (LocationSharing.kt). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- To hand a newer version of itself to Android, which asks the user: Updater.kt. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- No backups: the app's files hold the access token and the keys to the user's
+         messages, which belong on this device only. From Android 12 on, the app's data is
+         moved to another device all the same, as the rules say (xml/data_extraction_rules). -->
+    <application
+        android:name=".SmaltinoApplication"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="smaltino"
+        android:theme="@style/Theme.Smaltino">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Back from a server's own sign-in page, in the browser: an address that only
+                 this app opens. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${oauthScheme}" />
+            </intent-filter>
+        </activity>
+
+        <!-- MainActivity as the app's own notifications open it. What a notification says
+             (which room, which account, "answer", the call's screen) is taken only from
+             this way in, which no other app can start (MainActivity.asked): any app could
+             otherwise answer a ring, with the microphone on. -->
+        <activity-alias
+            android:name=".Notified"
+            android:targetActivity=".MainActivity"
+            android:exported="false" />
+
+        <!-- "Share" in another app: words or one file, for a conversation chosen here.
+             Handed on at once to smaltino's own window, so that none is left in the other
+             app's (ShareActivity.kt). -->
+        <!-- The QR scanner (zxing-android-embedded) turns as the phone does, as the app does:
+             its own manifest holds it in landscape, sideways in a phone held upright. -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="fullSensor"
+            tools:replace="screenOrientation" />
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Firebase's knocks and new tokens (Push.kt). -->
+        <service
+            android:name=".Push$Service"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <!-- A UnifiedPush distributor's knocks and endpoints (UnifiedPushing.kt). -->
+        <service
+            android:name=".UnifiedPushing$Service"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".InCall"
+            android:exported="false"
+            android:foregroundServiceType="microphone|camera|mediaPlayback" />
+        <service
+            android:name=".LocationService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+        <service
+            android:name=".StayConnected"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the connection to the user's own Matrix homeserver open to announce new messages; the app has no push service." />
+        </service>
+        <!-- "Decline" on the notification of a ring. -->
+        <receiver android:name=".Ringing$Declined" android:exported="false" />
+        <!-- "Reply" and "Mark as read" on the notification of a message. -->
+        <receiver android:name=".Notifier$Answered" android:exported="false" />
+        <receiver android:name=".Notifier$Read" android:exported="false" />
+        <receiver
+            android:name=".StayConnected$Again"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".Updater$Answer"
+            android:exported="false" />
+        <!-- A message's file, shared with another app, is read through this. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_files" />
+        </provider>
+        <!-- Android Auto: messages are read out in the car and answered by voice, by way of
+             the notifications (res/xml/automotive_app_desc.xml; Notifier.conversation). -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+    </application>
+
+</manifest>

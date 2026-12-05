@@ -1,0 +1,2347 @@
+/* smaltino in Material 3. The colours are Material's roles, the icon's gold as the accent on
+   grey grounds (theme.css, by scripts/make-theme.sh; the Android app has the same); spacing,
+   corners, motion and elevation are the design system's tokens (tokens.css, by the same names
+   on Android and iOS). Here: the rest of its system as custom properties (type scale, state
+   layers), and the names the styles below have always used, now standing for those roles. */
+:root {
+  /* Type scale: Roboto, Material's sizes and line heights. */
+  --md-ref-typeface: "Roboto Variable", Roboto, system-ui, -apple-system, "Segoe UI", "Helvetica Neue", sans-serif, "Smaltino Emoji";
+  --md-sys-typescale-headline-small: 400 1.5rem/2rem var(--md-ref-typeface);
+  --md-sys-typescale-title-large: 400 1.375rem/1.75rem var(--md-ref-typeface);
+  --md-sys-typescale-title-medium: 500 1rem/1.5rem var(--md-ref-typeface);
+  --md-sys-typescale-title-small: 500 0.875rem/1.25rem var(--md-ref-typeface);
+  --md-sys-typescale-body-large: 400 1rem/1.5rem var(--md-ref-typeface);
+  --md-sys-typescale-body-medium: 400 0.875rem/1.25rem var(--md-ref-typeface);
+  --md-sys-typescale-body-small: 400 0.75rem/1rem var(--md-ref-typeface);
+  --md-sys-typescale-label-large: 500 0.875rem/1.25rem var(--md-ref-typeface);
+  --md-sys-typescale-label-medium: 500 0.75rem/1rem var(--md-ref-typeface);
+  --md-sys-typescale-label-small: 500 0.6875rem/1rem var(--md-ref-typeface);
+  /* State layers: how much of the content's colour lies over a thing that is hovered, focused or pressed. */
+  --md-sys-state-hover: 8%;
+  --md-sys-state-focus: 10%;
+  --md-sys-state-pressed: 10%;
+
+  /* The names used below, as roles. */
+  --bg: var(--md-sys-color-surface);
+  --panel: var(--md-sys-color-surface-container-low);
+  --line: var(--md-sys-color-outline-variant);
+  --fg: var(--md-sys-color-on-surface);
+  --muted: var(--md-sys-color-on-surface-variant);
+  --accent: var(--md-sys-color-primary);
+  --accent-fg: var(--md-sys-color-on-primary);
+  --link: var(--md-sys-color-primary);
+  --bubble: var(--md-sys-color-surface-container-high);
+  --bubble-own: var(--md-sys-color-primary-container);
+  --danger: var(--md-sys-color-error);
+  --hover: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), var(--md-sys-color-surface));
+  font-family: var(--md-ref-typeface);
+  font-size: 16px;
+  line-height: 1.375;
+  color-scheme: light dark;
+}
+/* Light or dark as chosen in the settings, for the browser's own parts too (scroll bars, fields). */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+/* Black (chosen in the settings): dark, with surfaces of pure black and the raised ones only
+   just lighter, for screens that light no black pixel. Here and not in theme.css, which
+   make-theme.sh writes; after it, so that these win. As on Android (Theme.kt). */
+:root[data-black] {
+  --md-sys-color-background: #000000;
+  --md-sys-color-surface: #000000;
+  --md-sys-color-surface-dim: #000000;
+  --md-sys-color-surface-bright: #222222;
+  --md-sys-color-surface-container-lowest: #000000;
+  --md-sys-color-surface-container-low: #0a0a0a;
+  --md-sys-color-surface-container: #111111;
+  --md-sys-color-surface-container-high: #1a1a1a;
+  --md-sys-color-surface-container-highest: #222222;
+}
+
+/* Said, not shown: for whoever has the page read to them. */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+/* The landmark around the conversation takes no part in the layout. */
+.pane { display: contents; }
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--fg); }
+h1, h2, p, ul, ol { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+input, textarea { font: inherit; color: inherit; }
+
+/* A button, unless something below says otherwise, is Material's filled button: 40px
+   high with its label, fully rounded. One that is meant as such says so (`filled`), for
+   its hover: a button without a class is also a tab, a chip, an emoji or a line in a
+   component, which has a hover of its own (the Material block below). Its 40 are a line of
+   20 with 10 over and under it (`--button-block`, Material's measure). */
+:root { --button-block: 0.625rem; }
+button {
+  border: 0; border-radius: var(--radius-full); padding: var(--button-block) var(--space-xl);
+  background: var(--accent); color: var(--accent-fg); font: var(--md-sys-typescale-label-large); letter-spacing: 0.00625rem; cursor: pointer;
+}
+button:disabled { opacity: 0.38; cursor: default; }
+/* Its text button: 40 high as the others (Material's), narrower at its sides. */
+button.link { background: none; color: var(--accent); padding: var(--button-block) var(--space-m); }
+:focus-visible { outline: 3px solid var(--md-sys-color-secondary); outline-offset: 2px; }
+
+.muted { color: var(--muted); }
+.center { min-height: 100%; display: grid; place-items: center; padding: var(--space-l); }
+
+/* Sign-in */
+.login { width: min(100%, 22rem); display: grid; gap: var(--space-l); }
+.login h1 { font-size: 2rem; letter-spacing: -0.02em; color: var(--accent); }
+/* An account that is locked (account.tsx): what happened, in place of everything else. */
+.account-locked .login { justify-items: center; text-align: center; }
+.account-locked h1 { font-size: 1.5rem; letter-spacing: 0; color: var(--md-sys-color-on-surface); }
+.account-locked .empty-state-icon { margin-bottom: 0; }
+.locked-reason { color: var(--md-sys-color-on-surface-variant); }
+
+/* Shell: room list beside the open room; one pane at a time on narrow screens. */
+/* The list is as wide as the user made it (Chat.tsx, --list-width), or as wide as suits the window.
+   Its one row is as high as the window, said so: left to be found (a row of `auto`), it was
+   measured at every layout by laying out the list and the conversation in full, all their
+   height, as if nothing scrolled. In a conversation hundreds of messages long that was most of
+   each layout, twice over all that is worked out from the conversation's width (cqw, below),
+   for each message that came in, each receipt and reaction: a tab left open in a busy room
+   took ever more of the processor. */
+.chat { height: 100%; display: grid; grid-template-columns: var(--list-width, minmax(16rem, 21rem)) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+/* (The list's pane itself, and the account's button in its bar: under "Top bars", below.) */
+.sidebar > header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-s); padding: var(--space-m) var(--space-l); }
+.me-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar > header .actions { flex: none; flex-wrap: nowrap; }
+
+/* The list's rooms are list rows (RoomRow.tsx, ListRow.tsx), its sections' names section
+   headers (SectionHeader.tsx): see "List rows" and "Section headers" below. */
+.avatar {
+  width: 2.4rem; height: 2.4rem; border-radius: 50%; display: grid; place-items: center;
+  background: var(--hue-bg, var(--accent)); color: var(--hue-fg, var(--accent-fg)); font-weight: 700;
+  line-height: 1;
+}
+/* Everyone's own colour (hue.ts): the name in it, and the letter of a missing picture in
+   it on a lighter ground. */
+.hue-1 { --hue-fg: #005c45; --hue-bg: #d9f4e7; }
+.hue-2 { --hue-fg: #0b55b3; --hue-bg: #dbe9ff; }
+.hue-3 { --hue-fg: #6b2fc5; --hue-bg: #ebe2ff; }
+.hue-4 { --hue-fg: #a80d55; --hue-bg: #ffe0ec; }
+.hue-5 { --hue-fg: #8a3b00; --hue-bg: #ffe5cc; }
+.hue-6 { --hue-fg: #00627a; --hue-bg: #d5f1f6; }
+/* In the dark: as the browser is set, unless light was chosen in the settings, or when dark
+   was chosen (data-theme on <html>, appearance.ts). :where() keeps these as strong as the
+   light ones. */
+@media (prefers-color-scheme: dark) {
+  :where(:root:not([data-theme="light"])) .hue-1 { --hue-fg: #6fe0b5; --hue-bg: #0f3d2e; }
+  :where(:root:not([data-theme="light"])) .hue-2 { --hue-fg: #8fbcff; --hue-bg: #12305c; }
+  :where(:root:not([data-theme="light"])) .hue-3 { --hue-fg: #c3a3ff; --hue-bg: #32205e; }
+  :where(:root:not([data-theme="light"])) .hue-4 { --hue-fg: #ff9cc2; --hue-bg: #521230; }
+  :where(:root:not([data-theme="light"])) .hue-5 { --hue-fg: #ffb980; --hue-bg: #4a2508; }
+  :where(:root:not([data-theme="light"])) .hue-6 { --hue-fg: #7fd9ec; --hue-bg: #0d3a45; }
+}
+:where(:root[data-theme="dark"]) .hue-1 { --hue-fg: #6fe0b5; --hue-bg: #0f3d2e; }
+:where(:root[data-theme="dark"]) .hue-2 { --hue-fg: #8fbcff; --hue-bg: #12305c; }
+:where(:root[data-theme="dark"]) .hue-3 { --hue-fg: #c3a3ff; --hue-bg: #32205e; }
+:where(:root[data-theme="dark"]) .hue-4 { --hue-fg: #ff9cc2; --hue-bg: #521230; }
+:where(:root[data-theme="dark"]) .hue-5 { --hue-fg: #ffb980; --hue-bg: #4a2508; }
+:where(:root[data-theme="dark"]) .hue-6 { --hue-fg: #7fd9ec; --hue-bg: #0d3a45; }
+.sender-name { color: var(--hue-fg); }
+/* The letter, in a box that is cut down to the capital itself, so that it is the capital
+   that stands in the middle and not its line: a line leaves room under a letter for tails
+   a capital does not have, and Chromium puts a line that is lower than its letters
+   too high in a small circle (seen with the 16 pixel circles of who has read). */
+.avatar .initial { display: block; text-box: trim-both cap alphabetic; }
+
+.room { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
+/* With no conversation open: an empty state's page, or a spinner while one opens, each 48 below
+   the top, across the middle (EmptyState.tsx, Loading.tsx). */
+.room.empty { position: relative; }
+.room.empty > .back { position: absolute; top: 0.75rem; left: 0.5rem; }
+.room.search-alone { display: flex; justify-content: center; }
+.room.search-alone .side { flex: 1; width: auto; max-width: 44rem; border-left: 0; }
+/* (A room's top bar: under "Top bars", below.) */
+.back { display: none; font-size: 1.6rem; line-height: 1; }
+.invitation { margin: auto; display: grid; gap: var(--space-l); justify-items: center; padding: var(--space-l); text-align: center; }
+
+/* Timeline, laid out like Element's: everyone on the left, full width. A run of messages from
+   one person starts with their picture and name; each message is a line with a 64px margin
+   where the picture sits and where its time shows while the pointer is over it. */
+/* (Nothing of a message is to be scrolled to sideways: what comes up over one stays inside.)
+   Its edges as on Android and iOS: 12 at the start, 16 at the end, 8 at the foot. It is the
+   container whose width (cqw) the measures below are taken in. */
+.messages {
+  flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0; padding: 0 var(--space-l) var(--space-s) var(--space-m);
+  container-type: inline-size;
+}
+/* The shield beside a message's time: red as a warning, grey as a doubt. As big as a finger
+   needs, and no taller than the time's line. */
+.shield-mark {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
+  margin: -4px -4px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--danger); cursor: pointer;
+}
+.shield-mark.doubt { color: var(--muted); }
+.shield-mark .icon { width: 14px; height: 14px; }
+.bubble.bare > .tail .shield-mark { color: #fff; }
+/* An effect a message asked for (effects.ts): over the messages, for the eye only. */
+.effect { position: fixed; z-index: 4; pointer-events: none; }
+/* While a message that was asked for is looked for: said in the same place, with a wheel
+   that turns. */
+.looking { position: sticky; top: 0.5rem; height: 0; z-index: 2; display: flex; justify-content: center; }
+.looking > span {
+  display: inline-flex; align-items: center; gap: var(--space-s); height: 2rem; padding: 0 var(--space-l); border-radius: var(--radius-full);
+  background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);
+  font: var(--md-sys-typescale-label-large); white-space: nowrap; box-shadow: var(--elevation-raised);
+}
+.spinner { flex: none; width: 1rem; height: 1rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: turn 0.8s linear infinite; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+/* The day of what is at the top of the view, over the conversation while the reader goes
+   through days gone by, as in WhatsApp; under the button to what is new when that is there. */
+.day-chip {
+  position: sticky; top: 0.5rem; height: 0; z-index: 2; display: flex; justify-content: center; align-items: flex-start;
+  pointer-events: none; visibility: hidden; opacity: 0;
+  transition: opacity var(--motion-medium), visibility var(--motion-medium);
+}
+.day-chip.below { top: 3.5rem; }
+.day-chip.shown { visibility: visible; opacity: 1; transition-duration: var(--motion-short); }
+.day-chip span {
+  display: block; height: 2rem; padding: 0 var(--space-l); border-radius: var(--radius-full); white-space: nowrap;
+  background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-label-large); line-height: 2rem; box-shadow: var(--elevation-raised);
+}
+/* The messages and what is laid over their foot (RoomView.tsx, Conversation). */
+.conversation-frame { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* A word on what was just done ("Link copied."), for a moment, over the foot of the
+   conversation (Toast.tsx): Material's snackbar, on the inverse surface, one at a time.
+   It takes no room among the messages, clicks go through to them, and it keeps clear of
+   the button to the latest message in the corner. Over the panel beside the conversation
+   where that panel covers it. */
+.toast-place {
+  position: absolute; left: 0; right: 0; bottom: var(--space-l); z-index: 3; display: flex; justify-content: center;
+  padding: 0 calc(var(--space-xxxl) + var(--space-xxl)); pointer-events: none;
+}
+.toast {
+  max-width: 30rem; margin: 0; padding: var(--space-m) var(--space-l); border-radius: var(--radius-xs);
+  background: var(--md-sys-color-inverse-surface); color: var(--md-sys-color-inverse-on-surface);
+  font: var(--md-sys-typescale-body-medium); box-shadow: var(--elevation-raised); overflow-wrap: anywhere;
+}
+.messages ol { display: flex; flex-direction: column; min-height: 100%; justify-content: flex-end; }
+/* What lights up under the pointer, and what marks a message (one that names you, one a
+   search led to), is a ground under the whole message, its sender's picture and name with
+   it, and not under its line alone: the picture reaches below the name, and on a ground
+   that began at the line it stood half on it and half off. So of the 18 pixels of room over
+   a message that begins a sender's run, 8 lie outside its box and stay empty, and the
+   ground begins 6 above the picture. */
+/* A message as Element X lays one out: on a ground of its own, as wide as what it
+   says up to 78% of the conversation's width, the time in the ground's bottom right corner.
+   Everyone else's on the left, with their picture over the corner of the first of a run and
+   their name over it; the user's own on the right, a step darker, without either. The words
+   begin --gutter in, a little inside the picture's right edge; the ground reaches
+   --halo-across past them on the left, --halo-end on the right, --halo-down above and below. */
+.messages {
+  --picture: 32px; --gutter: 29px; --halo-across: 12px; --halo-down: 5px; --halo-end: 8px; --ground-corner: 12px;
+  /* Over a run of one sender's messages, and between two of a run; how much further in the
+     name beside the picture starts than the words under it, and the room under the name;
+     how far the reactions reach up over a ground's foot; how much lower the time sits; how
+     far the name drops beside the picture (Android's NAME_DROP). */
+  --run-gap: 14px; --between: 2px; --name-clear: 7.5px; --name-gap: 8px; --reactions-over: 6px; --stamp-drop: 1px; --name-drop: 1px;
+  /* A line of narration's small picture; how far in from a picture's corner the pill with
+     the time or a video's length stands (Android's PILL_INSET); how far under a ground the
+     pictures of who has read it stand. */
+  --narration-picture: 14px; --pill-inset: 8px; --standing-top: calc(var(--halo-down) - 1px);
+  --ground: var(--md-sys-color-surface-container-high);
+  --found-ground: var(--md-sys-color-tertiary-container);
+  /* The widest a message's ground, or a picture that stands in for one, may be: 78% of the
+     conversation (in its own measure, cqw, worked out where it is used). */
+  --widest: 78cqw;
+}
+/* At a device's width, as on Android and iOS (GROUND_SHARE in Room.kt, MessageMeasure.widest):
+   78% of the whole width the conversation takes, its edges at the sides with it, which is
+   the screen's. (Without the room kept beside a ground for what can be done with it, which
+   comes up over the ground's top end here: a ground was little more than half the screen.) */
+@media (max-width: 40rem) {
+  .messages { --widest: calc((100cqw + var(--space-m) + var(--space-l)) * 0.78); }
+}
+.message { position: relative; margin-top: var(--run-gap); padding-right: 0; }
+/* (Two grounds of one run are 2 pixels apart.) */
+.message.continues { margin-top: var(--between); }
+.sender {
+  display: block; margin-left: calc(var(--gutter) + var(--name-clear)); padding: var(--name-drop) 0 0; margin-bottom: calc(var(--name-gap) - var(--halo-down));
+  min-height: 1.5rem; line-height: 1.5rem; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  /* A button, which looks like the name it is. */
+  border-radius: var(--radius-xs); background: none; text-align: left; max-width: calc(100% - var(--gutter) - var(--name-clear));
+}
+.sender:hover .sender-name { text-decoration: underline; }
+/* The picture lies over the corner of the ground beside it, ringed with the conversation's
+   own ground so that the two read apart. */
+.sender .avatar.small {
+  position: absolute; top: 2px; left: 0; z-index: 1; width: var(--picture); height: var(--picture); font-size: 0.8125rem;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+/* (reserve room beside each message for its actions when the details pane is open) */
+.speech { position: relative; display: flex; flex-direction: column; align-items: flex-start; width: fit-content; max-width: min(78%, calc(100cqw - 14rem - var(--gutter))); margin-left: calc(var(--gutter) - var(--halo-across)); }
+/* What can be done with a message comes up beside its ground, on the side away from the
+   edge it stands at; over the ground's top end where there is no room beside it. */
+.speech > .message-actions { top: 0; left: calc(100% + 0.25rem); right: auto; }
+.message.own .speech > .message-actions { left: auto; right: calc(100% + 0.25rem); }
+@media (max-width: 40rem) {
+  .speech { max-width: var(--widest); }
+  .speech > .message-actions, .message.own .speech > .message-actions { top: -2.5rem; left: auto; right: 0; }
+}
+.message.own .speech { align-items: flex-end; margin-left: auto; }
+.bubble {
+  display: flow-root; max-width: 100%; box-sizing: border-box; min-width: 2.5rem;
+  padding: var(--halo-down) var(--halo-end) var(--halo-down) var(--halo-across);
+  border-radius: var(--ground-corner); background: var(--ground);
+}
+.message.own .bubble { background: var(--own-ground); }
+/* The time, and "(edited)" before it, in the ground's bottom right corner. Under what the
+   message holds; where it ends in words, beside their last line if there is room there, as
+   in Element X: room is kept for it after the last word (as wide as the time's characters,
+   in --tail), which goes to a line of its own when the line is full, and the time is laid
+   over that room. A link's card that comes later goes under the words and the time both
+   (.worded, RoomView.tsx), so that neither moves; anything else after the words has the
+   time under all. */
+.tail {
+  position: absolute; right: var(--halo-end); bottom: calc(var(--halo-down) - var(--stamp-drop));
+  display: flex; align-items: flex-end; gap: var(--space-xs); -webkit-user-select: none; user-select: none;
+}
+.worded { position: relative; }
+.worded > .tail { right: 0; bottom: calc(-1 * var(--stamp-drop)); }
+/* (Under all: the room for it below what the message holds.) */
+.bubble:not(.words-end):not(.bare) { padding-bottom: calc(var(--halo-down) + 1rem + 2px); }
+/* A picture or a video in a message is as wide as a message's words may be, up to 400
+   pixels, and at most 360 high (a tall one is narrower): a width it asks for, in the
+   conversation's own measure (cqw), not only one it may take. By itself it stands without
+   a ground (.bare), over the room its ground would take, rounded as a ground is, with the
+   time in a dark pill in its corner, as Element X shows one. */
+.picture.sized, .video-tile {
+  width: min(calc(var(--widest) - var(--halo-across) - var(--halo-end)), 400px, calc(360px * var(--ratio)));
+  aspect-ratio: var(--ratio);
+}
+/* A video before it plays: its still picture, a round play button over it, its length in a
+   dark pill in a corner (Android's PILL_INSET from it); no higher than 324. */
+.video-tile { position: relative; display: block; max-width: 100%; max-height: 324px; padding: 0; border: 0; border-radius: var(--radius-s); overflow: hidden; background: #202020; cursor: pointer; }
+.video-tile .poster { display: block; width: 100%; height: 100%; object-fit: cover; margin: 0; max-width: none; max-height: none; border-radius: 0; }
+.video-tile .play-mark { position: absolute; inset: 0; margin: auto; width: 56px; height: 56px; border-radius: 50%; background: rgb(0 0 0 / 55%); color: #fff; display: grid; place-items: center; }
+.video-tile .play-mark .icon { width: 1.5rem; height: 1.5rem; }
+.video-tile:hover .play-mark, .video-tile:focus-visible .play-mark { background: rgb(0 0 0 / 75%); }
+/* While its file comes, the same tile, busy: after `medium` a view's spinner (40, a ring of 4)
+   turns in the play button's place, white on its dark disc as on the viewer's black, and fades
+   in at `short` (Loading.tsx, `.loading`). Nothing moves. */
+.video-tile[aria-busy="true"] { cursor: progress; }
+.video-tile .play-mark > .spinner { color: #fff; }
+.video-tile .length {
+  position: absolute; right: var(--pill-inset); bottom: var(--pill-inset); padding: 2px var(--space-s); border-radius: var(--radius-xs);
+  background: rgb(0 0 0 / 55%); color: #fff; font-size: 0.75rem; font-variant-numeric: tabular-nums;
+}
+/* (One's own too, over `.message.own .bubble`: its ground showed through a sticker's clear
+   parts as a grey box.) */
+.bubble.bare, .message.own .bubble.bare { padding: 0; background: none; border-radius: var(--ground-corner); }
+.bubble.bare .picture.sized, .bubble.bare .video-tile {
+  margin: 0; border-radius: var(--ground-corner); width: min(var(--widest), 400px, calc(360px * var(--ratio)));
+}
+.bubble.bare > .tail { right: var(--pill-inset); bottom: var(--pill-inset); padding: 2px 8px; border-radius: var(--radius-full); background: rgb(0 0 0 / 55%); }
+.bubble.bare > .tail .stamp, .bubble.bare > .tail .edited { color: #fff; }
+/* (Where the message's time is on a video, its length is in the other corner.) */
+.bubble.bare .video-tile .length { right: auto; left: var(--pill-inset); }
+/* A video playing here has its player's own controls at its foot, and a way to keep it
+   under it: on a ground, with the time in the ground's corner, as any message. As large as
+   its tile was, within the ground (not held to 324 wide as a player elsewhere is: in a wide
+   view it was 324 by 243 where its tile had been 400 by 300). */
+.messages video.player { width: min(calc(var(--widest) - var(--halo-across) - var(--halo-end)), 400px, calc(360px * var(--ratio, 1.7778))); aspect-ratio: var(--ratio, 16 / 9); max-width: 100%; max-height: none; }
+.bubble.bare:has(video) { padding: var(--halo-down) var(--halo-end) calc(var(--halo-down) + 1rem + 2px) var(--halo-across); background: var(--ground); }
+.message.own .bubble.bare:has(video) { background: var(--own-ground); }
+.bubble.bare:has(video) > .tail { right: var(--halo-end); bottom: calc(var(--halo-down) - var(--stamp-drop)); padding: 0; background: none; }
+.bubble.bare:has(video) > .tail .stamp, .bubble.bare:has(video) > .tail .edited { color: var(--muted); }
+.worded > .text:not(.formatted)::after,
+.worded > .text.formatted > :last-child:is(p, li, h1, h2, h3, h4, h5, h6)::after,
+.worded > .text.formatted:not(:has(> :last-child:is(p, ul, ol, blockquote, pre, div, h1, h2, h3, h4, h5, h6, table)))::after {
+  content: ""; display: inline-block; width: calc(var(--tail, 8) * 0.4rem + 10px); height: 1px;
+}
+.worded > .text.formatted > :last-child:is(ul, ol) > li:last-child::after {
+  content: ""; display: inline-block; width: calc(var(--tail, 8) * 0.4rem + 10px); height: 1px;
+}
+.stamp { font-size: 0.6875rem; line-height: 1rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* What is selected in a conversation, and copied out of it, is what was said. Not the time
+   and the buttons that come up beside a message under the pointer, nor the marks on it:
+   three clicks on a message select its block, which holds those too, and a browser wrote
+   an empty line into the copy for every button (six after one's own messages), or put the
+   time in front. */
+.stamp, .message-actions, .edited, .state, .receipt, .readers { -webkit-user-select: none; user-select: none; }
+.line.quiet .text { color: var(--muted); font-style: italic; }
+/* "/me": the whole line in italics, the name with it, as on Android. */
+.text.emote { font-style: italic; }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.edited, .state { margin-left: 0.5em; font-size: 0.8125rem; color: var(--muted); }
+.tail .edited { margin-left: 0; font-size: 0.6875rem; line-height: 1rem; }
+/* A message not sent says so in place, in the error role, as older messages that did not come do. */
+.state.failed { color: var(--md-sys-color-error); }
+.state.failed button { margin-left: 0.5em; font-size: inherit; }
+.message > .reactions, .message > .error-text { margin: var(--space-xs) 0 var(--space-xs) var(--gutter); }
+/* A day, and where the new begins: alike, a small grey word between two lines, as on Android. */
+.divider { display: flex; align-items: center; gap: var(--space-s); margin: var(--space-s) 0; font: var(--md-sys-typescale-body-small); color: var(--muted); }
+.divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+/* A day's line leads to other days: a button that looks like the words it was. */
+.divider .day-line { padding: var(--space-xxs) var(--space-s); margin: -0.125rem 0; border: 0; border-radius: 1rem; background: none; color: inherit; font: inherit; cursor: pointer; }
+.divider .day-line:hover, .divider .day-line:focus-visible { background: var(--hover); color: var(--fg); }
+
+/* (The box: its frame, its field and what is laid ready above it, under "The message box"
+   below; the formatting bar is a row of its own over it, the marks then the way to close it.) */
+.composer .error-text, .composer .preparing { flex-basis: 100%; }
+.composer .loading.inline { padding-inline: 0; }
+/* A picture or video that waits to be asked for (pictures.ts): a box of its own, as wide as
+   a small picture, with what it is. */
+.media-hidden {
+  display: grid; justify-items: start; gap: var(--space-xs); width: min(16rem, 100%); padding: var(--space-m) var(--space-l); margin: var(--space-xs) 0;
+  border: 1px dashed var(--line); border-radius: var(--radius-m); background: var(--hover); color: var(--fg); text-align: left; cursor: pointer;
+}
+.media-hidden .icon { width: 1.5rem; height: 1.5rem; }
+/* The keyboard shortcuts: each key, then what it does. */
+.shortcuts { display: grid; gap: var(--space-s); margin: 0; }
+.shortcuts > div { display: grid; grid-template-columns: minmax(9rem, auto) 1fr; gap: var(--space-m); align-items: baseline; }
+.shortcuts dd { margin: 0; }
+.shortcuts kbd { font: 600 0.8125rem/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; padding: var(--space-xxs) var(--space-s); border: 1px solid var(--line); border-radius: var(--radius-xs); background: var(--hover); white-space: nowrap; }
+.format-bar { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xxs); padding: 0 var(--space-xs); }
+.format-bar .format-close { margin-left: auto; }
+.composer .field { flex: 1; min-width: 0; display: flex; position: relative; }
+/* The people named in what is being written, as pills, as in the messages: the same words
+   on a layer behind the field, laid out as the field lays them out (RoomView takes that from
+   the field), the field's own letters clear over them. A pill's ground reaches a little past
+   its words, without moving them. */
+.composer .field-pills {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none; user-select: none;
+  white-space: pre-wrap; overflow-wrap: break-word; color: var(--fg);
+  scrollbar-width: thin; scrollbar-color: transparent transparent;
+}
+.composer .field-pills .pill {
+  padding: 0.0625rem 0.12em; margin: 0 -0.12em; border-radius: 1em; box-decoration-break: clone; -webkit-box-decoration-break: clone;
+  background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary);
+}
+/* (Placed too, so that it is over the layer, which comes before it.) */
+.composer .field textarea { position: relative; }
+.composer .field.named textarea { color: transparent; caret-color: var(--fg); }
+/* What is selected looks as it does in any field: the browser's own colours, both of them.
+   (With only the letters' colour given, Chromium drew no ground at all: a selection in a box
+   with a pill showed as letters a little darker, drawn over the layer's same letters.) */
+.composer .field.named textarea::selection { color: HighlightText; background-color: Highlight; }
+/* The buttons of the row are as high as one line of the box with its padding, and stand at
+   its foot: level with a single line, and beside the last line of a longer message. */
+.composer > button.icon-button, .composer .entry > button.icon-button, .composer .box > button.icon-button { width: 2.5rem; height: 2.5rem; }
+/* The row a message is written in, as WhatsApp has it, as on Android
+   (ComposerRow.kt) and iOS: the box, from the row's start to the button that sends or records,
+   which stands outside it, right of it, at its foot. The box only grows taller as lines are
+   added (RoomView.tsx, up to its limit; then its words scroll); the plus and the emoji stand
+   inside it at its foot, at its start and its end, and the words run between them. Nothing in
+   the row moves sideways as lines come and go. Each button's circle is 4 in from the box's
+   edge (its drawing 12 in), 4 up from its foot as the button that sends is: level with the
+   last line, the box 48 high for one. */
+.composer .entry { flex-basis: 100%; min-width: 0; display: flex; align-items: flex-end; gap: var(--space-s); }
+.composer .entry > button.icon-button { margin-bottom: var(--space-xs); }
+
+/* On a phone one pane fills the window: the list, or the conversation over it. Both lie in
+   the same place; the one that is not shown is moved aside and hidden. */
+@media (max-width: 44rem) {
+  .chat { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); overflow: hidden; }
+  .chat > .sidebar, .chat > .pane > .room { grid-area: 1 / 1; }
+  .chat > .pane > .room { z-index: 1; background: var(--bg); }
+  .chat[data-pane="room"] > .sidebar { visibility: hidden; transform: translateX(-25%); }
+  .chat[data-pane="list"] > .pane > .room { visibility: hidden; transform: translateX(100%); }
+  .back { display: block; }
+}
+/* And they slide, as in Element X: the conversation comes in from the right over the list,
+   which gives way a little, and leaves the same way (with the rest of the motion, at the end
+   of this file). */
+
+
+/* Small shared pieces */
+.actions { display: inline-flex; align-items: center; gap: var(--space-s); flex-wrap: wrap; }
+.stack { display: grid; gap: var(--space-l); }
+/* Choices of one among a few in a dialog, under their header: list rows with the choice at
+   their start, in line with the dialog's title (exporting a conversation, an emoji of one's
+   own: ListRow.tsx). */
+fieldset.choices { display: grid; min-width: 0; margin: 0; padding: 0; border: 0; }
+
+/* In dialogs: a key or numbers to copy or compare, emoji to compare. (The dialogs themselves:
+   "Dialogs", in the Material block below.) */
+.secret {
+  display: block; padding: var(--space-m); border: 1px dashed var(--line); border-radius: var(--radius-s); background: var(--panel);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 1rem; line-height: 1.6;
+  overflow-wrap: anywhere; user-select: all;
+}
+button.link.start { justify-self: start; padding-left: 0; }
+.emoji { display: grid; grid-template-columns: repeat(auto-fit, minmax(4.6rem, 1fr)); gap: var(--space-m); margin: 0; padding: 0; list-style: none; }
+.emoji li { display: grid; justify-items: center; gap: var(--space-xxs); font-size: 0.8rem; color: var(--muted); text-align: center; }
+.emoji .symbol { font-size: 2rem; line-height: 1.2; color: var(--fg); }
+
+/* People: who was found, and those invited as a room or space is made, are list rows
+   (ListRow.tsx, "List rows" below). */
+.picker { display: grid; gap: var(--space-s); }
+.avatar.small { width: 1.9rem; height: 1.9rem; font-size: 0.85rem; }
+img.avatar { object-fit: cover; }
+
+/* Message actions, answers, reactions as buttons */
+/* (What can be done with a message: with the icon buttons, in the Material block below.) */
+/* What a reply answers: a quoted block above it, the way Element shows a reply. */
+.quote {
+  display: block; margin: var(--space-xxs) 0 var(--space-s); padding-left: var(--space-s); border-left: 2px solid var(--muted);
+  font: var(--md-sys-typescale-body-small); color: var(--muted); max-width: 36rem;
+}
+.quote strong { display: block; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+/* Where a forwarded message was first written: a quiet line over what it says, in the colour
+   and size of a reply's quote, with the forward's drawing; a button where it leads to the
+   original. (As on Android and iOS: Forwarded.kt, Forwarded.swift.) */
+.forwarded {
+  display: flex; align-items: center; gap: var(--space-xs); margin: var(--space-xxs) 0 var(--space-xs);
+  font: var(--md-sys-typescale-label-medium); color: var(--muted); max-width: 36rem; text-align: start;
+}
+.forwarded .icon { width: 1rem; height: 1rem; }
+.forwarded strong { font-weight: 600; color: var(--fg); }
+.forwarded-words { min-width: 0; overflow-wrap: anywhere; }
+.forwarded-when::before { content: " · "; }
+button.forwarded { padding: 0; border: 0; background: none; cursor: pointer; }
+button.forwarded:hover .forwarded-words, button.forwarded:focus-visible .forwarded-words { text-decoration: underline; }
+/* Maps (map.ts): tiles laid side by side under a pin at the middle; the buttons and whose
+   map it is lie over it, beside the picture itself. */
+.map { position: relative; overflow: hidden; background: color-mix(in srgb, var(--fg) 6%, var(--bg)); border-radius: var(--radius-s); }
+.map-view { position: absolute; inset: 0; outline-offset: -3px; }
+.map.moving .map-view { cursor: grab; touch-action: none; }
+.map.moving .map-view:active { cursor: grabbing; }
+.map-tiles img { position: absolute; max-width: none; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+.map-pin { position: absolute; left: 50%; top: 50%; width: 28px; height: 36px; transform: translate(-50%, -100%); pointer-events: none; filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.4)); }
+.map-pin path { fill: var(--danger); stroke: #fff; stroke-width: 1.5; }
+.map-pin circle { fill: #fff; }
+.map-credit { position: absolute; right: 0; bottom: 0; padding: 0 var(--space-xs); font-size: 0.7rem; line-height: 1.4; color: #222; background: rgb(255 255 255 / 0.85); border-top-left-radius: var(--radius-xs); text-decoration: none; }
+.map-credit:hover, .map-credit:focus-visible { text-decoration: underline; }
+.map-zoom { position: absolute; right: 6px; top: 6px; display: grid; gap: 4px; }
+.map-zoom .icon-button, .map-locate { background: var(--bg); box-shadow: 0 1px 3px rgb(0 0 0 / 0.3); }
+/* The way back to where one is, on the map that a place is chosen on: in its corner, over
+   the credit. */
+.map-locate { position: absolute; right: 6px; bottom: 26px; }
+/* A place in a message: the map (or a pin by itself), and under it its name, degrees and a link. */
+.place-card { display: grid; gap: var(--space-s); margin: var(--space-xs) 0; width: min(18rem, 100%); }
+.place-map { aspect-ratio: 16 / 10; width: 100%; }
+.place-plain { display: grid; place-items: center; height: 4rem; border-radius: var(--radius-s); background: color-mix(in srgb, var(--fg) 6%, var(--bg)); color: var(--muted); }
+.place-plain .icon { width: 2rem; height: 2rem; }
+.place-card figcaption { display: grid; gap: var(--space-xxs); }
+.place-title { font-weight: 600; overflow-wrap: anywhere; }
+/* Choosing a place to send. */
+dialog:has(.location-form) { width: min(40rem, calc(100vw - 2rem)); }
+/* Sharing where one is as it changes: a choice of how long, beside the button for it. A
+   share that is over is greyed. (The banner over a room shared in is a Banner.) */
+.live-share { display: grid; gap: var(--space-s); margin: 0; padding: var(--space-s) var(--space-m) var(--space-m); border: 1px solid var(--line); border-radius: var(--radius-m); }
+.live-share legend { padding: 0 var(--space-xs); font-weight: 600; }
+.live-share p { margin: 0; }
+.live-share-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s); }
+.live-location.over .place-map { filter: grayscale(1); opacity: 0.6; }
+.location-map { position: relative; }
+.location-map .map { height: min(24rem, 55vh); }
+/* A status of one's own, and others'. */
+.own-status { display: grid; gap: var(--space-s); }
+.status-fields { display: flex; gap: var(--space-s); align-items: start; }
+/* (Level with the field beside it, under the field's label.) */
+button.status-emoji { min-height: 3.5rem; margin-top: calc(1rem + var(--space-xs)); font-size: 1.5rem; line-height: 1; padding: 0 var(--space-m); background: none; border: 1px solid var(--line); border-radius: var(--radius-s); }
+.person-status { margin: var(--space-xs) 0 0; overflow-wrap: anywhere; }
+/* Those who ask to join. */
+/* Each who asks is a list row; why, and the answers, stand under it in line with its words. */
+.join-requests { display: grid; gap: var(--space-s); }
+.join-requests .list-row-under > .actions, .join-requests .list-row-under > .refusing { justify-self: end; }
+.join-reason { font: var(--md-sys-typescale-body-medium); font-style: italic; color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
+/* Signing in with a QR code. */
+.qr-sign-in { align-items: center; text-align: center; }
+.qr-step { display: grid; justify-items: center; gap: var(--space-m); }
+.qr-code { background: #fff; border-radius: var(--radius-s); image-rendering: pixelated; max-width: 100%; height: auto; }
+.check-code { font-size: 2.5rem; font-weight: 700; letter-spacing: 0.2em; font-variant-numeric: tabular-nums; margin: 0; }
+.approval-code { font: 700 1.75rem/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: 0.15em; margin: 0; overflow-wrap: anywhere; }
+.poll { display: grid; gap: var(--space-s); max-width: 26rem; margin: var(--space-xs) 0; }
+button.poll-answer { position: relative; overflow: hidden; display: flex; gap: var(--space-s); align-items: baseline; text-align: left; padding: var(--space-s) var(--space-m); border: 1px solid var(--line); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; cursor: pointer; }
+button.poll-answer:disabled { cursor: default; opacity: 1; }
+button.poll-answer.own { border-color: var(--accent); font-weight: 600; }
+.poll-bar { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.poll-text { position: relative; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.poll-count { position: relative; font-variant-numeric: tabular-nums; color: var(--muted); }
+.poll-foot { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-m); }
+button.link.danger { background: none; color: var(--danger); }
+/* The answers at a dialog's foot, at its right, the one that acts last: as Android's. */
+.dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-s); }
+/* What is being answered or corrected: a card at the top of the box, inside it, its sender
+   over up to two lines of it and a cross that gives it up, as Element X has it (and Android:
+   DraftCard). The box then holds the card across its width, over the plus, the field and the
+   emoji, 8 in from its edge; on the conversation's own ground, set into the box's filled one.
+   Its corner is the box's, less the inset. (A row may be narrower than what it holds only if it says so: left to itself it grew
+   as wide as the message, past the window, and took the button that takes the answer back
+   with it.) */
+.composer .box:has(> .drafting) { flex-wrap: wrap; }
+.drafting {
+  flex-basis: 100%; min-width: 0; display: flex; align-items: flex-start; gap: var(--space-xs);
+  margin: var(--space-xs) var(--space-xs) 0; padding: var(--space-s) var(--space-xs) var(--space-s) var(--space-l); border-radius: calc(var(--radius-xl) - var(--space-s));
+  background: var(--bg);
+}
+.drafting-words { flex: 1; min-width: 0; display: flex; flex-direction: column; padding-top: 2px; }
+.drafting-words strong { font: var(--md-sys-typescale-label-large); color: var(--fg); }
+.drafting-words span {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  font-size: 0.875rem; line-height: 1.25rem; color: var(--muted); overflow-wrap: anywhere;
+}
+.drafting button { flex: none; }
+
+/* Formatted text. It arrives as HTML that the core has made safe. */
+.text a { color: var(--link); overflow-wrap: anywhere; }
+/* The line breaks of its source mean nothing; its own elements say where lines end. */
+.text.formatted { display: block; white-space: normal; }
+/* What stands by itself in a message keeps the distances that Element has (GitHub's, for
+   markdown): 16px under a paragraph, a list, a quote, a block of code or a table, none
+   under the last of them; a little between the things of a list. */
+.formatted p, .formatted ul, .formatted ol, .formatted pre, .formatted blockquote, .formatted table, .formatted dl, .formatted details { margin: 0 0 var(--space-l); }
+.formatted ul, .formatted ol { padding-left: 2em; }
+.formatted ul { list-style: disc; }
+.formatted ol { list-style: decimal; }
+.formatted li ul, .formatted li ol { margin-bottom: 0; }
+.formatted li + li { margin-top: 0.25em; }
+.formatted li > p { margin-top: var(--space-l); }
+.formatted h1, .formatted h2, .formatted h3, .formatted h4, .formatted h5, .formatted h6 { margin: var(--space-xl) 0 var(--space-l); font-size: 1.05em; line-height: 1.25; }
+/* (What a message holds stands one level down, in a span of its own: MessageText.tsx.) */
+.formatted > span > :first-child, .formatted blockquote > :first-child { margin-top: 0; }
+.formatted > span > :last-child, .formatted blockquote > :last-child { margin-bottom: 0; }
+.formatted code { padding: 0 0.25em; border-radius: var(--radius-xs); background: var(--line); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.9em; }
+/* Code among words copies itself with a click (MessageText.tsx, `INLINE_CODE`). Under a
+   mouse it says so as the pointer rests on it: the pointer of copying, and its ground lit by
+   the hover state, as a button's is. */
+@media (hover: hover) {
+  .formatted code[data-copies]:hover { cursor: copy; background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), var(--line)); }
+}
+/* A block of code keeps the lines its writer wrote, and a line too long for the message is
+   broken where it reaches the block's edge, anywhere in a word or an address if it must,
+   rather than scrolled sideways (as in Slack): all of it is in
+   sight at once, as on Android and iOS. In its top right corner the button that copies it
+   (MessageText.tsx, `CopyCode`), in room kept for it at the end of the block's lines, so
+   that it covers none of them: 2px from the corner, 32px, and 6px between it and the lines. */
+.formatted pre {
+  position: relative; padding: 0.5em 0.75em; padding-inline-end: calc(var(--space-xxl) + var(--space-s));
+  border-radius: var(--radius-xs); background: var(--line); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.formatted pre code { padding: 0; background: none; }
+.formatted pre > .code-place { position: absolute; top: var(--space-xxs); inset-inline-end: var(--space-xxs); display: flex; -webkit-user-select: none; user-select: none; }
+.formatted pre > .code-place button.icon-button { width: 2rem; height: 2rem; }
+.formatted pre > .code-place .icon { width: 1.25rem; height: 1.25rem; }
+.formatted blockquote { padding: 0 var(--space-m); border-left: 3px solid var(--line); color: var(--muted); }
+.formatted table { border-collapse: collapse; }
+.formatted th, .formatted td { padding: 0.125em 0.5em; border: 1px solid var(--line); }
+.formatted hr { margin: var(--space-xl) 0; border: 0; border-top: 1px solid var(--line); }
+
+/* Pictures and files */
+.picture {
+  display: grid; place-items: center; max-width: 100%; min-height: 3rem; padding: 0; margin: var(--space-xxs) 0;
+  border-radius: var(--radius-s); overflow: hidden; background: var(--line); color: var(--muted); font-weight: 400;
+}
+/* The grey is for the wait: behind a picture that is there it would show through a
+   sticker's clear parts. */
+.picture.shown { background: none; }
+.picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* One that does not say how large it is gets a box of the most room a picture takes
+   (see previewSize), 4:3, from the start, and is shown in it at its own shape and at most
+   its own size: the conversation does not move when it comes. */
+.picture.unsized { width: min(100%, 324px); aspect-ratio: 4 / 3; }
+.picture.unsized img { width: auto; height: auto; max-width: 100%; max-height: 100%; }
+/* By itself (.bare), as on Android: as high from the start as a usual photo (4:3) is as wide
+   as a picture by itself may be; once it is there, as wide as its own shape makes it at that
+   height (up to that width), and whole. Nothing above or below it moves when it comes. */
+.bubble.bare .picture.unsized {
+  --high: calc(min(var(--widest), 400px) * 3 / 4);
+  margin: 0; border-radius: var(--ground-corner); aspect-ratio: auto;
+  height: var(--high); width: min(var(--widest), 400px, calc(var(--high) * var(--ratio, 4 / 3)));
+}
+.bubble.bare .picture.unsized img { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: contain; }
+.file { display: grid; gap: var(--space-xxs); padding: var(--space-xs) 0; background: none; color: var(--fg); text-align: left; font-weight: 400; }
+.file-name { font-weight: 600; overflow-wrap: anywhere; }
+/* (A sound's play before its name: a drawing as high as the words.) */
+.file-name > .icon { width: 1rem; height: 1rem; margin-inline-end: var(--space-xs); vertical-align: -0.125rem; }
+/* A file in one line, in the accent, as on Android: "File: notes.txt (20 bytes)". */
+button.file-line { display: block; padding: var(--space-xs) 0; border-radius: var(--radius-s); background: none; color: var(--md-sys-color-primary); font: inherit; text-align: left; overflow-wrap: anywhere; }
+button.file-line:hover:not(:disabled) { background: none; box-shadow: none; text-decoration: underline; }
+/* A sound that is not a voice message: play, name and length, "Save" (as on Android). */
+.sound { display: flex; align-items: center; gap: var(--space-s); flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+
+/* A picture by itself: the whole window, dark in either theme, as in Element. */
+dialog.viewer {
+  width: 100vw; max-width: none; height: 100vh; max-height: none; margin: 0; border-radius: 0;
+  background: rgb(13 15 20 / calc(0.94 * var(--fade, 1))); color: #e8eaf0;
+}
+dialog.viewer[open] { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+dialog.viewer::backdrop { background: none; }
+/* It comes and goes in a moment (the motion token "short"), the picture a little smaller on
+   its way: not at once. (Carried or flung away, it leaves by its own movement: Viewer.tsx.) */
+@media (prefers-reduced-motion: no-preference) {
+  dialog.viewer[open] { animation: viewer-in var(--motion-short) var(--ease-enter); }
+  dialog.viewer[open] img { animation: picture-in var(--motion-short) var(--ease-enter); }
+  dialog.viewer.closing { animation: viewer-out var(--motion-short) var(--ease-exit) forwards; }
+  dialog.viewer.closing img { animation: picture-out var(--motion-short) var(--ease-exit) forwards; }
+}
+@keyframes viewer-in { from { opacity: 0; } }
+@keyframes picture-in { from { scale: 0.92; } }
+@keyframes viewer-out { to { opacity: 0; } }
+@keyframes picture-out { to { scale: 0.94; } }
+/* Its bar: level with the room's top bar, 64 high and 12 in at its sides. */
+.viewer > header { opacity: var(--fade, 1); display: flex; align-items: center; gap: var(--space-m); min-height: 4rem; padding: var(--space-s) var(--space-m); }
+.viewer > header .avatar { flex: none; }
+/* Back, named after where it leads, on the left of the bar; the rest on the right. */
+.viewer-back {
+  display: flex; align-items: center; gap: var(--space-m); flex: 0 1 auto; min-width: 0; margin-right: auto;
+  padding: var(--space-s) var(--space-l) var(--space-s) var(--space-s); border-radius: var(--radius-full); background: none; color: inherit; font: var(--md-sys-typescale-title-medium);
+}
+.viewer-back:hover { background: rgb(255 255 255 / 0.14); }
+.viewer-back svg { flex: none; width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.viewer-back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-tools button[aria-pressed="true"] { background: rgb(255 255 255 / 0.2); }
+/* Its details come up from below, as what can be done with a message does on Android. */
+.viewer-details {
+  position: fixed; left: 0; right: 0; bottom: 0; max-height: 60vh; overflow-y: auto; max-width: 40rem; margin: 0 auto;
+  padding: var(--space-l) var(--space-xl) var(--space-xl); border-radius: 1.75rem 1.75rem 0 0; box-sizing: border-box;
+  background: var(--md-sys-color-surface-container-low); color: var(--md-sys-color-on-surface); box-shadow: var(--elevation-overlay);
+}
+.viewer-details h2 { margin: 0 0 var(--space-s); font: var(--md-sys-typescale-title-medium); }
+/* A picture's or a video's details, there and in the dialog from its message's menu
+   (MediaDetails.tsx): what each is, over it. */
+.media-details { margin: 0; display: grid; gap: var(--space-m); }
+.media-details dt { font: var(--md-sys-typescale-label-medium); color: var(--md-sys-color-on-surface-variant); }
+.media-details dd { margin: 0; font: var(--md-sys-typescale-body-large); overflow-wrap: anywhere; }
+/* Developer mode (Sources.tsx): JSON as it came, monospaced, its lines kept and broken at the
+   block's edge, in a block that scrolls by itself past 60% of the window's height; what it is
+   and the way to copy it over it. The dialogs that show it are wider than others. */
+dialog:has(.source) { width: min(48rem, calc(100vw - 2rem)); }
+.source { display: grid; gap: var(--space-xs); min-width: 0; }
+.source-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-s); min-height: 2.5rem; }
+.source-head h3 { margin: 0; font: var(--md-sys-typescale-title-small); color: var(--md-sys-color-on-surface-variant); }
+.source-head > button { margin-inline-start: auto; }
+.source pre {
+  margin: 0; padding: var(--space-m); border-radius: var(--radius-s); background: var(--md-sys-color-surface-container-highest);
+  font: 0.8125rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 60vh; overflow: auto; -webkit-user-select: text; user-select: text;
+}
+.developer { display: grid; gap: var(--space-s); }
+.developer > .media-details { padding-top: var(--space-s); }
+.developer .source-none { margin: 0; padding: 0 var(--space-l) var(--space-s); font: var(--md-sys-typescale-body-medium); }
+.viewer-problem { position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); margin: 0; padding: var(--space-s) var(--space-l); border-radius: var(--radius-s); background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+.viewer-tools { display: flex; flex: none; gap: var(--space-xs); }
+.viewer-tools button { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0; border-radius: var(--radius-s); background: none; color: inherit; }
+.viewer-tools button:hover:not(:disabled) { background: rgb(255 255 255 / 0.14); }
+.viewer-tools button:disabled { opacity: 0.4; }
+.viewer-tools svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+.viewer-stage { display: grid; place-items: center; min-height: 0; overflow: hidden; padding: 0 var(--space-l) var(--space-l); }
+/* As large as fits, and no larger than it is. The window less the bar above and the edges. */
+.viewer-stage img { max-width: calc(100vw - 2rem); max-height: calc(100vh - 5rem); border-radius: var(--radius-xs); user-select: none; touch-action: none; }
+.viewer-stage img.sideways { max-width: calc(100vh - 5rem); max-height: calc(100vw - 2rem); }
+.viewer-stage img.zoomed { cursor: grab; }
+/* Files laid ready to be sent, above the box: a picture as itself, no higher than a few lines. */
+.composer .picked { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: var(--space-s); margin: 0; padding: 0; list-style: none; }
+.composer .picked img { max-width: 12rem; max-height: 7.5rem; border-radius: var(--radius-xs); display: block; }
+.composer .picked .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The preview of a link, under the message: the page's picture, small, beside what it says of itself. */
+/* A link's card, as on Android: on the conversation's ground over the message's, rounded, without an edge. */
+.link-card { display: flex; gap: var(--space-s); align-items: flex-start; max-width: 30rem; margin-top: var(--space-xs); padding: var(--space-s); border-radius: var(--radius-s); background: var(--bg); color: inherit; text-decoration: none; }
+.link-card:hover strong { text-decoration: underline; }
+/* The picture's place is kept from the moment the card is there, grey until the picture
+   comes: the words beside it do not move. */
+.link-card-picture { flex: none; width: 3.5rem; height: 3.5rem; overflow: hidden; border-radius: var(--radius-xs); background: var(--line); }
+.link-card-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.link-card-words { display: flex; flex-direction: column; min-width: 0; }
+.link-card-words .muted { font: var(--md-sys-typescale-label-small); }
+.link-card-words strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; }
+.link-card-about { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font: var(--md-sys-typescale-body-small); }
+/* One's own picture, and beside it the name over the Matrix ID and the ways to change them, as on Android. */
+.profile { display: flex; align-items: center; gap: var(--space-l); }
+.profile .avatar { width: 3.5rem; height: 3.5rem; font-size: 1.4rem; }
+.profile-text { min-width: 0; display: grid; }
+.profile-name { font: var(--md-sys-typescale-title-medium); overflow-wrap: anywhere; }
+.profile-text .muted { overflow-wrap: anywhere; }
+.profile-actions { display: flex; flex-wrap: wrap; margin-left: -0.75rem; }
+
+/* Who has read up to a message, and whether one's own has reached the server: under it,
+   at the right, off its ground, as in Element X; the pictures small
+   and lying a little over one another, each ringed with the conversation's ground. */
+.standing { display: flex; justify-content: flex-end; padding-right: 2px; line-height: 0; }
+/* Its place opens and closes (at "medium", where motion is wanted) as it comes to a message
+   and leaves it, rather than at once: the messages between slide. Closed, it is nothing
+   (the room above it with it, which is why that is the place's and not the row's). */
+.standing-place { display: grid; grid-template-rows: 0fr; }
+.standing-place.open { grid-template-rows: 1fr; padding-top: var(--standing-top); }
+.standing-place > .standing { min-height: 0; }
+.standing-place:not(.open) > .standing { overflow: hidden; }
+.readers { display: flex; align-items: center; height: 1.25rem; }
+.readers .avatar.tiny { box-shadow: 0 0 0 1px var(--bg); }
+.readers .avatar.tiny + .avatar.tiny { margin-left: -4px; }
+.readers .muted.small { margin-left: var(--space-s); line-height: 1rem; }
+button.readers { padding: 0 2px; border: 0; background: none; border-radius: var(--radius-full); cursor: pointer; font: inherit; color: inherit; }
+button.readers:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+/* In the readers' place until there are any: whether one's own message has reached the server. */
+.receipt { display: flex; align-items: center; height: 1.25rem; color: var(--muted); }
+.receipt svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+.avatar.tiny { width: 1rem; height: 1rem; font-size: 0.55rem; }
+
+/* (Who is typing: at the end of "the conversation and the box it is written in", below.) */
+/* The account's devices in three groups under their headers: this one, those the account
+   vouches for (green), and the others (red), which can all be chosen at once to be signed out
+   together; each a list row with its box, its trust as a mark under its name (ListRow.tsx). */
+:root { --good: #1d6b33; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --good: #8fd6a0; } }
+:root[data-theme="dark"] { --good: #8fd6a0; }
+.device-problem { padding-inline: var(--space-l); }
+/* The devices chosen to be signed out: how many, and the way to (asked in a dialog, with the
+   password), on a card that stays at the foot while the list scrolls. */
+.signing-out { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-s); padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-l); border-radius: var(--radius-m); background: var(--md-sys-color-surface-container-high); }
+.mark.good { background: var(--accent); color: var(--accent-fg); }
+
+/* Room details: a line each for name and topic, then the people. */
+.room-about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The words of the user's own that are heard of: chips with a way out, and a field for one more. */
+.keywords .row { display: flex; gap: var(--space-s); align-items: center; }
+.keywords .row > .text-input { flex: 1; }
+/* The room's people: the search, then list rows in groups under section headers (ListRow.tsx,
+   SectionHeader.tsx). */
+.members > .search-field { margin-bottom: var(--space-s); }
+.mark { margin-left: var(--space-s); padding: var(--space-xxs) var(--space-s); border-radius: var(--radius-full); background: var(--line); font-size: 0.7rem; font-weight: 500; }
+.title-button { all: unset; cursor: pointer; display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Video and sound: a line to ask for it, then the browser's own player. */
+.play .poster { display: block; max-width: min(100%, 324px); max-height: 324px; border-radius: var(--radius-s); margin-bottom: var(--space-xs); }
+.player { display: block; max-width: min(100%, 324px); border-radius: var(--radius-s); }
+video.player { width: 324px; max-height: 324px; background: #000; }
+audio.player { width: min(100%, 320px); }
+
+/* A text button at the list's foot, at its left as on Android. */
+.sidebar .more { display: block; margin: var(--space-xs) var(--space-s); }
+/* The list's "+": Material's floating action button, in the list's bottom right corner,
+   over it, as in Element X; the list leaves room under its last
+   row for it (`--under-fab`, on the pane: "Top bars", below). */
+.fab {
+  position: absolute; right: 1rem; bottom: 1rem; z-index: 3; width: 3.5rem; height: 3.5rem; padding: 0; display: grid; place-items: center;
+  border: 0; border-radius: var(--radius-l); background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);
+  box-shadow: var(--md-sys-elevation-3);
+}
+.fab:hover { background: color-mix(in srgb, var(--md-sys-color-on-primary-container) 8%, var(--md-sys-color-primary-container)); }
+.fab .icon { width: 1.5rem; height: 1.5rem; }
+
+/* Naming someone: the list of people while typing an @ (over the box, which it is placed in),
+   and how they look in a message. */
+/* Its people are list rows of two lines (ListRow.tsx), five of them in sight at most, the one
+   the keys are on lit as chosen. */
+.mention-list {
+  position: absolute; left: 1rem; bottom: calc(100% - 1px); z-index: 2; width: min(24rem, calc(100% - 2rem));
+  max-height: min(calc(5 * 4.5rem + var(--space-s)), 50vh); overflow-y: auto; margin: 0; padding: var(--space-xs) 0; list-style: none;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-l); box-shadow: 0 -4px 16px rgb(0 0 0 / 0.12);
+}
+.formatted a[href^="https://matrix.to/#/@"] {
+  display: inline-block; padding: 0 0.5em; border-radius: 1em; font-weight: 600; text-decoration: none;
+  /* In the theme's own colour at full strength: a pale tint of it was hardly to be told from
+     the grey of a message. Clear on a message's ground as on the
+     conversation's, its words as readable as any. As on Android. */
+  background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary);
+}
+/* As in Element: the person's picture at the start of the pill, near its edge (as Android's
+   Space.xxs); not copied with the words. A mention of the reader is in the colour of the
+   mentions badge. */
+.formatted a[href^="https://matrix.to/#/@"]:has(> .avatar) { padding-left: 0.125em; }
+.formatted a[href^="https://matrix.to/#/@"] > .avatar {
+  display: inline-grid; width: 1.2em; height: 1.2em; font-size: inherit; margin: 0 0.25em 0 0;
+  vertical-align: middle; user-select: none;
+}
+.formatted a[href^="https://matrix.to/#/@"] > .avatar .initial { font-size: 0.6em; }
+.formatted a[href^="https://matrix.to/#/@"].me { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
+/* Beside the conversation, as in Element: someone looked at closely, or a search. On a
+   narrow window the panel takes the conversation's place. */
+.room-body { position: relative; flex: 1; display: flex; min-height: 0; }
+.room-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* (Its padding at the sides is named, for what reaches over it to its edges: the page's gutter.
+   A line between it and the conversation.) */
+.side {
+  --side-padding: var(--space-l);
+  position: relative; flex: none; width: 20rem; overflow-y: auto; padding: var(--space-xxxl) var(--side-padding) var(--side-padding);
+  display: flex; flex-direction: column; gap: var(--space-s); border-left: 1px solid var(--md-sys-color-outline-variant);
+}
+/* A panel's header: its title in line with the panel's words (after the way back, on a page
+   behind the room's info, whose drawing is in line with them), 8 under the top and 40 high. A
+   thread's lies in its flow, over its conversation, 4 more under it and a line. The way to
+   close a panel at its top end, its drawing in line with the panel's words, with room kept for
+   it at the header's end (`--head-end`). */
+.side-head { --head-end: 3.5rem; position: absolute; top: var(--space-s); left: calc(var(--side-padding) - var(--space-s)); right: var(--head-end); display: flex; align-items: center; gap: var(--space-xs); min-height: 2.5rem; }
+.side-head h3 { margin: 0 0 0 var(--space-s); font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side.thread > .side-head {
+  position: static; box-sizing: content-box; padding: var(--space-s) var(--head-end) var(--space-xs) calc(var(--side-padding) - var(--space-s));
+  border-bottom: 1px solid var(--line);
+}
+.side-close { position: absolute; top: var(--space-m); right: calc(var(--side-padding) - var(--space-s)); }
+/* How a room is run: one choice under another, who may join and read as radio rows under their
+   headers, who may do what as selects (Choices.tsx). */
+.room-settings { display: grid; gap: var(--space-m); padding: var(--space-s) 0 var(--space-xs); }
+.room-address { display: grid; gap: var(--space-s); justify-items: start; }
+.room-address > .text-input { width: 100%; }
+.room-encryption { display: grid; gap: var(--space-s); margin: 0; }
+/* Who may do what: under its header, a select each, a field's room apart. */
+.room-settings fieldset:not(.choices) { display: grid; gap: var(--space-l); min-width: 0; margin: 0; padding: 0; border: 0; }
+.room-settings fieldset.choices > p { padding-top: var(--space-xs); }
+/* Someone's role, in the middle of their panel, as their name is. */
+.person-role { margin-inline: auto; }
+/* What a room keeps pinned: a list of buttons, each a line or two of the message. */
+.side.pinned ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-s); }
+.side.pinned li { display: grid; gap: var(--space-xxs); justify-items: start; }
+.pinned-message { display: grid; gap: var(--space-xxs); width: 100%; padding: var(--space-s) var(--space-m); border: 1px solid var(--line); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; text-align: left; cursor: pointer; }
+.pinned-message:hover { background: var(--hover); }
+.pinned-message > span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.pinned-message .edited { font-weight: 400; }
+/* A thread: a conversation of its own beside the room's, as wide as reading asks. */
+.side.thread { width: min(28rem, 45%); padding: 0; gap: 0; overflow: hidden; }
+.thread-under { display: flex; gap: var(--space-s); align-items: baseline; max-width: 100%; margin: var(--space-xxs) 0 var(--space-xs); padding: var(--space-xxs) var(--space-s); border: 1px solid var(--line); border-radius: var(--radius-s); background: none; color: var(--fg); font-size: 0.8125rem; font-weight: 400; text-align: left; cursor: pointer; }
+.thread-under:hover { background: var(--hover); }
+.thread-under strong { flex: none; color: var(--accent); font-weight: 600; }
+.thread-under .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The panel about one person. `.person` alone is a row of the list of people found. */
+.side.person { align-items: center; text-align: center; }
+.side.person > .avatar, .side.person > .own-picture .avatar { width: 6rem; height: 6rem; font-size: 2.5rem; }
+.side.person h3 { margin: var(--space-s) 0 0; font-size: 1.125rem; line-height: 1.5rem; overflow-wrap: anywhere; }
+.person-id { overflow-wrap: anywhere; user-select: all; }
+.person-marks { font: var(--md-sys-typescale-label-medium); }
+.person-actions { display: grid; gap: var(--space-s); justify-items: center; margin-top: var(--space-m); }
+/* What else can be done about them: rows of one line (ListRow.tsx) across the panel, their
+   drawings in line with the panel's words. */
+.person-rows { align-self: stretch; display: grid; margin-top: var(--space-s); text-align: start; }
+.person-actions:empty, .person-rows:empty { display: none; }
+/* The room's info, as Element has it: its picture, name and topic,
+   what can be done at once, the pages behind it, and leaving it. On a page behind it,
+   the way back beside the title. */
+.room-info-head { display: grid; justify-items: center; gap: var(--space-s); text-align: center; }
+/* A room looked at before it is joined: its picture, name, topic, people and who may join, centred. */
+/* (Called "seen", not "preview": the line under a room's name in the list is the room's
+   preview, and called the same this card's centring reached that line.) */
+.room-seen { display: grid; justify-items: center; gap: var(--space-xs); text-align: center; padding: var(--space-s) 0; }
+.room-seen .avatar { width: 4.5rem; height: 4.5rem; font-size: 1.75rem; }
+.room-seen h3 { margin: var(--space-xs) 0 0; font: var(--md-sys-typescale-title-medium); overflow-wrap: anywhere; }
+.room-seen p { margin: 0; overflow-wrap: anywhere; }
+.room-seen-topic { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.room-info-head .avatar { width: 6rem; height: 6rem; font-size: 2.5rem; }
+.room-info-head h4 { margin: var(--space-xs) 0 0; font-size: 1.125rem; line-height: 1.5rem; overflow-wrap: anywhere; }
+.room-info-topic { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.room-info-head .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
+.room-info-head .mark .icon { width: 0.875rem; height: 0.875rem; }
+.room-info-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-s); margin: var(--space-s) 0; }
+/* Edit, Invite, Copy link: Material's outlined buttons, as on Android. */
+/* The ways to the pages behind it, and what is done from here: rows of one line (ListRow.tsx),
+   each part under a line across the whole panel; the rows stand where the people's list has
+   them, their drawings in line with the panel's words. */
+.room-info-rows {
+  display: grid; margin: 0 calc(-1 * var(--side-padding)); padding: var(--space-s) calc(var(--side-padding) - var(--space-l));
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+/* How much is heard of the room: a header over three rows with a choice drawn where the
+   drawings of the rows above stand, as the room's menu in the list has them (its header 8 px
+   under the line, as there). */
+.room-info-rows > .section-header { padding-top: var(--space-s); }
+.room-info-choices { display: grid; }
+/* The room's threads: each a row of three lines (ListRow.tsx). */
+.room-threads { list-style: none; padding: 0; display: grid; }
+/* The versions of a corrected message, oldest first. */
+.versions { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-m); }
+.versions li { display: grid; gap: var(--space-xxs); }
+/* Messages being chosen to be forwarded together: a round box by each, filled when chosen. */
+.message.choosing { cursor: pointer; }
+.message.chosen .bubble { outline: 2px solid var(--accent); outline-offset: 1px; }
+.choose-mark {
+  position: absolute; left: 0.25rem; top: 50%; transform: translateY(-50%); z-index: 1;
+  display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; padding: 0;
+  border: 2px solid var(--muted); border-radius: 50%; background: var(--bg); color: var(--bg); box-shadow: none;
+}
+.message.chosen .choose-mark { border-color: var(--accent); background: var(--accent); }
+.choose-mark .icon { width: 1rem; height: 1rem; }
+/* A page of the room's info: in from the right when gone to, the info back in from the
+   left (as on Android; with the rest of the motion, at the end of this file). */
+.room-info { overflow-x: hidden; }
+.room-info-page { display: flex; flex-direction: column; gap: var(--space-s); }
+/* The files sent into the room: rows of two lines with a small picture, or a drawing of what
+   it is on a ground of its own (ListRow.tsx); under the words, the way to its message. */
+.room-files { list-style: none; padding: 0; display: grid; }
+.list-row-thumbnail > .room-file-thumb { display: grid; place-items: center; background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant); }
+.room-file-thumb > img { width: 100%; height: 100%; object-fit: cover; }
+.room-files .list-row-under { justify-items: start; }
+/* (Its words in line with the row's, its ground around them.) */
+.room-files .list-row-under > button.link { margin-inline-start: calc(-1 * var(--space-m)); }
+.hit-room { font-size: 0.75rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search ol { list-style: none; display: grid; gap: var(--space-xs); margin: var(--space-xs) -0.5rem; }
+.search .hit { display: grid; gap: var(--space-xxs); width: 100%; padding: var(--space-s); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; text-align: left; }
+.search .hit:hover { background: var(--hover); }
+.hit-from { display: flex; align-items: baseline; gap: var(--space-s); }
+.hit-from strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hit-from time { flex: none; font-size: 0.6875rem; color: var(--muted); }
+/* Not cut short: the core's excerpt is short already, and shows each place that matches. */
+.hit-text { overflow-wrap: anywhere; }
+.hit-text mark { background: color-mix(in srgb, var(--accent) 25%, transparent); color: inherit; border-radius: var(--radius-xs); }
+.search .where { margin-top: var(--space-s); }
+@media (max-width: 60rem) {
+  .room-body.with-side .room-main { display: none; }
+  .side, .side.thread { flex: 1; width: auto; }
+  /* (A thread's line goes; the other panels keep theirs, as they have since the line was
+     given them after this rule.) */
+  .side.thread { border-left: 0; }
+}
+/* A message that names the user: its ground in the theme's container colour; the message a
+   link, a search or what is pinned led to in another, whatever else it is, until the reader
+   moves away from it (RoomView.tsx, `shown`). */
+.message.highlighted .bubble { background: var(--mention-ground); }
+.message.found .bubble { background: var(--found-ground); }
+
+.forward-to { max-height: 60vh; overflow-y: auto; }
+/* The spaces the user is in, above the list, as choice chips: one of them narrows it down. One
+   row that moves sideways when the spaces are more than fit, as on Android. */
+/* (8 above them inside the row, which scrolls and so cuts off what lies outside it: a touch of
+   48 then reaches 8 above a chip as below it; the row 4 higher, so that the chips stand where
+   they stood.) */
+.spaces { margin-top: calc(-1 * var(--space-xs)); padding: var(--space-s) var(--space-m); }
+/* The rooms a server lists, as list rows (ListRow.tsx): a part of the dialog that scrolls. */
+.public-rooms { max-height: 45vh; overflow-y: auto; }
+/* The dots on a row of the list, and the menu behind them: an IconButton of 28 on the row's
+   ground, over its time and badges. */
+.rooms li { position: relative; }
+button.icon-button.room-more { position: absolute; top: 50%; right: var(--space-s); transform: translateY(-50%); display: none; width: 1.75rem; height: 1.75rem; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg); color: var(--fg); }
+.rooms li:hover .room-more, button.icon-button.room-more:focus-visible, button.icon-button.room-more[aria-expanded="true"] { display: inline-flex; }
+/* Where nothing hovers, the dots are always there, at the list's edge: the rows' time and
+   badges end before them, and a folded section's badge with them. */
+@media (hover: none) {
+  button.icon-button.room-more { display: inline-flex; border: 0; background: none; color: var(--muted); right: 0.125rem; top: 70%; }
+  .rooms .list-row { padding-inline-end: var(--space-xxl); }
+  .sidebar nav .section-header.folds > button { padding-inline-end: calc(var(--space-xxl) + var(--space-xs)); }
+}
+/* Under a menu over the page, which a click beside it closes (the menu itself: "Menus", below). */
+.menu-backdrop { position: fixed; inset: 0; z-index: 30; }
+/* What the writer hid: not read until it is clicked, as other clients have it. */
+.text [data-mx-spoiler] { border-radius: var(--radius-xs); background: var(--fg); color: transparent; cursor: pointer; user-select: none; }
+.text [data-mx-spoiler] * { visibility: hidden; }
+.text [data-mx-spoiler].shown { background: var(--hover); color: inherit; cursor: auto; user-select: auto; }
+.text [data-mx-spoiler].shown * { visibility: visible; }
+/* The list of commands that "/help" shows. */
+.commands { display: grid; grid-template-columns: auto 1fr; gap: var(--space-s) var(--space-l); margin: 0; align-items: baseline; }
+.commands dt code { white-space: nowrap; font-size: 0.875rem; }
+.commands dd { margin: 0; color: var(--muted); font-size: 0.875rem; }
+@media (max-width: 40rem) { .commands { grid-template-columns: 1fr; gap: var(--space-xxs); } .commands dd { margin-bottom: var(--space-s); } }
+/* The room's picture in its details. */
+.own-picture { flex: none; padding: 0; border-radius: 50%; background: none; line-height: 0; cursor: zoom-in; }
+.own-picture:hover { opacity: 0.85; }
+
+/* Voice messages: recording them, and playing them. */
+.recording { display: inline-flex; align-items: center; gap: var(--space-s); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+/* In the composer a recording takes the box's place, as high as its buttons. */
+.composer .recording { flex: 1; min-width: 0; min-height: 2.5rem; padding-left: var(--space-s); }
+.recording .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: #d1322b; animation: pulse 1s infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+.voice { display: inline-flex; align-items: center; gap: var(--space-s); min-width: min(14rem, 100%); max-width: 100%; padding: var(--space-xs) 0; font-variant-numeric: tabular-nums; }
+/* How fast it plays: a small text button after its length. */
+button.voice-speed { padding: var(--space-xxs) var(--space-s); border-radius: var(--radius-s); background: none; color: var(--md-sys-color-primary); font: var(--md-sys-typescale-label-medium); min-width: 2.5rem; }
+button.voice-speed:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); box-shadow: none; }
+.voice .voice-play { flex: none; }
+.voice .bars { display: flex; align-items: center; gap: 1px; height: 1.6rem; flex: 1; min-width: 0; overflow: hidden; }
+.voice .bars span { flex: 1; min-width: 1px; max-width: 4px; border-radius: 1px; background: var(--accent); opacity: 0.45; }
+.voice .bars span.played { opacity: 1; }
+.voice .bars { cursor: pointer; }
+.voice .bars:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+
+/* The way back to the list, from a conversation: only where one pane is shown at a time. (Icon
+   buttons themselves: in the Material block, below.) */
+button.icon-button.back { display: none; }
+@media (max-width: 44rem) { button.icon-button.back { display: inline-flex; } }
+
+/* A button beside a field stands level with it. */
+.picker .row { align-items: center; }
+
+/* How the list is arranged, in the middle above it. */
+.arranging { margin: var(--space-s) auto; max-width: calc(100% - 2 * var(--space-m)); }
+/* The four of the appearance in the settings share its width. */
+.appearance-choice .segmented { width: 100%; max-width: 20rem; }
+/* A theme's sample in the settings: its ground, edged so that one like the page's own still
+   shows, with a dot of its accent; round, and larger, as one of smaltino's accents to choose,
+   ringed in the words' colour where it is the one chosen. */
+.swatch { display: inline-grid; place-items: center; width: 2.5rem; height: 1.5rem; border-radius: var(--radius-s); box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant); }
+.swatch-accent { width: 0.75rem; height: 0.75rem; border-radius: var(--radius-full); }
+.swatch.round { width: 2.5rem; height: 2.5rem; border-radius: var(--radius-full); }
+.swatch.round .swatch-accent { width: 1.25rem; height: 1.25rem; }
+.swatches { display: flex; flex-wrap: wrap; gap: var(--space-m); }
+.swatches > button { padding: 0; background: none; border-radius: var(--radius-full); }
+.swatches > button[aria-checked="true"] .swatch { box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant), 0 0 0 2px var(--md-sys-color-surface-container), 0 0 0 4px var(--md-sys-color-on-surface); }
+/* What is chosen under the search's filters: who said it (the people picker), or two days. */
+.search-choices { display: grid; gap: var(--space-s); padding: var(--space-s) var(--space-m); border-radius: var(--radius-m); background: var(--md-sys-color-surface-container); }
+.search-choices .between { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-s); }
+.search-choices .between > button { margin-bottom: var(--space-s); }
+.search-choices > .link { justify-self: start; padding: 0; }
+
+
+/* (The emoji picker: under "Pickers", below.) */
+/* (The picture's label, over the browser's own button for a file.) */
+:where(.add-emoji-form) label:not(.list-row) { display: grid; gap: var(--space-xs); font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
+/* One in a message: as high as a line, as wide as its shape asks. */
+.text img[data-mxc] { height: 1.5em; width: auto; max-width: 4.5em; vertical-align: -0.375em; }
+/* A message of emoji and nothing else: three times the size of words, as Element shows one,
+   however many they are; an emoji of the sender's own grows along, sized as it is in the
+   letters' measure. */
+.text.emoji-only { font-size: 3em; line-height: 1.2; }
+/* One as a reaction. */
+.reaction .custom-emoji { display: inline-block; height: 1.25em; width: auto; max-width: 3em; min-width: 1.25em; vertical-align: -0.25em; object-fit: contain; }
+/* Stickers: larger than emoji, each in a square of its own, in the same kind of box. */
+.sticker-pack { display: flex; justify-content: space-between; align-items: center; gap: var(--space-s); }
+.sticker-pack button { font-size: 0.75rem; font-weight: 400; }
+.sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: var(--space-xs); }
+.sticker-cell { position: relative; display: grid; }
+.sticker-cell > button:first-child, .sticker-add { height: 4.5rem; padding: var(--space-xs); border-radius: var(--radius-s); background: none; display: grid; place-items: center; }
+.sticker-cell > button:first-child:hover, .sticker-cell > button:first-child:focus-visible, .sticker-add:hover { background: var(--hover); }
+.sticker-cell img { max-width: 100%; max-height: 4rem; object-fit: contain; }
+.sticker-waiting { width: 3rem; height: 3rem; border-radius: var(--radius-s); background: var(--hover); }
+.sticker-owed { margin: var(--space-xs) 0 0; font-size: 0.6875rem; }
+.sticker-add { border: 1px dashed var(--line); color: var(--muted); font-size: 0.8125rem; font-weight: 400; }
+/* (A plus over the word.) */
+.sticker-add { align-content: center; gap: var(--space-xs); }
+.sticker-remove { position: absolute; top: 0; right: 0; width: 1.25rem; height: 1.25rem; padding: var(--space-xxs); border-radius: 50%; background: var(--bg); border: 1px solid var(--line); opacity: 0; }
+.sticker-cell:hover .sticker-remove, .sticker-remove:focus-visible { opacity: 1; }
+.gif-grid { columns: 2; column-gap: var(--space-xs); }
+.gif-grid button { display: block; width: 100%; margin-bottom: var(--space-xs); padding: 0; border-radius: var(--radius-s); overflow: hidden; background: var(--hover); break-inside: avoid; }
+.gif-grid button[aria-busy="true"] { outline: 2px solid var(--accent); }
+.gif-grid img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.gif-grid .sticker-waiting { display: block; width: 100%; height: 100%; border-radius: 0; }
+.giphy-mark { margin: 0; text-align: right; letter-spacing: 0.04em; }
+
+/* The account dialog, as Android's account screen: its parts 16px apart, each a card under its
+   header (a section header in the primary, its words in line with the card's: Security.tsx,
+   `Part`). A card holds what belongs together 16px in and 12 apart; a card of rows (`rows`) has
+   them touch, 8px from its top and bottom, each reaching out over its padding (`outset`), with
+   a line between its groups (`setting-part`), 8px above and under it. */
+.account-parts { display: grid; gap: var(--space-l); }
+.account-part { display: grid; }
+.group.rows { display: block; padding: var(--space-s) var(--space-l); }
+.group p { margin: 0; }
+/* (Words between the rows of a card of rows, spaced from them.) */
+.group.rows p { padding-block: var(--space-s); }
+.setting-part + .setting-part { margin-top: var(--space-s); padding-top: var(--space-s); border-top: 1px solid var(--md-sys-color-outline-variant); }
+/* A choice among a few in the settings (chips, segmented buttons, a select) under its header,
+   in line with the rows' words: one column as wide as the card, whatever is in it (the field
+   for a keyword made it wider than a device's dialog). */
+.setting-choice { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-s); padding-bottom: var(--space-s); }
+/* A status of one's own: what it is, and the ways to change it. */
+.setting-text { flex: 1; min-width: 0; display: grid; gap: var(--space-xxs); }
+.setting-text .muted { font: var(--md-sys-typescale-body-medium); }
+.push-test-result { font: var(--md-sys-typescale-body-medium); }
+button.sign-out { width: 100%; }
+/* The account itself, where the server's own page does it all: what it says, and the way there. */
+.account-itself > a.button-link { justify-self: start; }
+a.button-link { display: inline-block; padding: var(--button-block) var(--space-xl); border-radius: var(--radius-full); background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); font: var(--md-sys-typescale-label-large); text-decoration: none; }
+
+/* (The other accounts of this browser, in the account's own screen, and its email addresses,
+   are list rows: ListRow.tsx.) */
+
+/* Files held over a conversation, about to be dropped: the place says what will happen. */
+.room.dropping::after, .side.thread.dropping::after {
+  content: attr(data-drop); position: absolute; inset: 0.5rem; z-index: 6; display: grid; place-items: center;
+  border: 2px dashed var(--accent); border-radius: var(--radius-m); background: color-mix(in srgb, var(--bg) 88%, transparent);
+  color: var(--accent); font-weight: 600; pointer-events: none;
+}
+.composer .picked .picked-sticker img { max-width: 4.5rem; max-height: 4.5rem; }
+
+/* A call going on: a mark on the room in the list. (The bar of the call one is in: "A call",
+   below.) */
+.in-call { display: inline-flex; color: var(--accent); }
+.in-call svg { width: 1rem; height: 1rem; }
+
+/* ───────────────────────── Material 3 components ─────────────────────────
+   What each kind of thing looks like in Material 3: after the rules above on purpose.
+   Those say where things stand and how they behave; these say their shape, size, colour
+   and type, from the tokens (tokens.css, and the top of this file). */
+
+/* Buttons: a state layer of the label's colour when hovered (and when pressed: see "Pressed"
+   below). The filled one's is for a button that says it is one: a button with no class of
+   its own (a tab, a chip, an emoji, a line of narration) took it, in the accent and raised,
+   over its component's own hover, which weighed less. */
+button.filled:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover), var(--md-sys-color-primary));
+  box-shadow: var(--md-sys-elevation-1);
+}
+button.link:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); }
+/* Its outlined button: its edge drawn inside it, so that it has the filled one's measures. */
+button.outlined { background: none; color: var(--md-sys-color-primary); box-shadow: inset 0 0 0 1px var(--md-sys-color-outline); }
+button.outlined:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); }
+/* The tonal button: a pill on the secondary container (Jump to first unread). */
+button.tonal { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+button.tonal:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container)); }
+/* A drawing of 18 before the words (Button.tsx's `icon`), 8 from them; the side it is on a
+   little narrower, as Material has it. */
+button.with-icon { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-s); }
+button.with-icon .icon { width: 1.125rem; height: 1.125rem; }
+button.with-icon:is(.filled, .tonal) { padding-inline: var(--space-l) var(--space-xl); }
+button.link.with-icon { padding-inline: var(--space-m) var(--space-l); }
+
+/* Banners (Banner.tsx): a band of one tone, full width with no corners, over the list or a
+   conversation, or in the box's place (`foot`). Its tone by Material's roles: info on
+   surface-container-high, its words on-surface, its drawing on-surface-variant and its actions
+   primary; warning on primary-container and error on error-container, all in their on-colour.
+   (Black keeps the dark tones, on its own raised surface.) 16 at the start and 8 above and
+   under; the drawing (24) 16 from the words; the words in body-medium, two lines at most; the
+   actions 8 from the words and 8 from the end, where a text button's own room takes over. One
+   line, 56 high, where the words fit beside the actions; else the actions on a line of their
+   own under the words, at the end, 8 under them (a flex line that wraps: the words and their
+   drawing are one item, as wide as the words want, so the actions go under exactly when the
+   words would not fit on one line beside them). */
+.banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-s);
+  margin: 0; padding: var(--space-s) var(--space-l);
+  background: var(--banner-ground); color: var(--banner-ink); font: var(--md-sys-typescale-body-medium);
+}
+.banner:has(> .banner-actions) { padding-inline-end: var(--space-s); }
+.banner.info {
+  --banner-ground: var(--md-sys-color-surface-container-high); --banner-ink: var(--md-sys-color-on-surface);
+  --banner-icon: var(--md-sys-color-on-surface-variant); --banner-action: var(--md-sys-color-primary);
+}
+.banner.warning {
+  --banner-ground: var(--md-sys-color-primary-container); --banner-ink: var(--md-sys-color-on-primary-container);
+  --banner-icon: var(--banner-ink); --banner-action: var(--banner-ink);
+}
+.banner.error {
+  --banner-ground: var(--md-sys-color-error-container); --banner-ink: var(--md-sys-color-on-error-container);
+  --banner-icon: var(--banner-ink); --banner-action: var(--banner-ink);
+}
+.banner-main { flex: 1 1 auto; display: flex; align-items: center; gap: var(--space-l); min-width: 0; }
+.banner-icon { flex: none; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; color: var(--banner-icon); }
+.banner-icon > .icon { width: 100%; height: 100%; }
+.banner-icon > .spinner { width: 1.25rem; height: 1.25rem; }
+.banner-words { flex: 1; min-width: 0; display: grid; gap: var(--space-xxs); }
+.banner-title { font: var(--md-sys-typescale-title-small); }
+.banner-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.banner-words > :is(.error-text, .error-text-retry) { padding-top: var(--space-xs); }
+.banner-actions { flex: none; display: flex; align-items: center; gap: var(--space-s); margin-inline-start: auto; }
+.banner button.link { color: var(--banner-action); }
+.banner button.link:hover:not(:disabled) { background: color-mix(in srgb, var(--banner-action) var(--md-sys-state-hover), transparent); }
+
+/* Empty states (EmptyState.tsx): a line in a list, in body-medium on-surface-variant, in line
+   with the rows' words; or a page's, across the middle and 48 below the top, at most 20rem
+   wide: a drawing of 48, the words in title-medium, what to do, one action. A view that could
+   not be had (ErrorText.tsx's ErrorView) is such a page, its drawing in the error colour. */
+.empty { margin: 0; padding: var(--space-xl) var(--space-l); font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); }
+.empty-state.page { display: grid; justify-items: center; max-width: 20rem; margin: var(--space-xxxl) auto 0; padding: 0 var(--space-l); text-align: center; }
+.empty-state-icon { width: 3rem; height: 3rem; margin-bottom: var(--space-l); color: var(--md-sys-color-on-surface-variant); }
+.empty-state-icon > .icon { width: 100%; height: 100%; }
+.empty-state-title { font: var(--md-sys-typescale-title-medium); color: var(--md-sys-color-on-surface); }
+.empty-state-words { margin-top: var(--space-s); font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); }
+.empty-state.page > button { margin-top: var(--space-xl); }
+.error-view .empty-state-icon { color: var(--md-sys-color-error); }
+.error-view .reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.error-view h1.empty-state-title { margin: 0; }
+
+/* What went wrong (ErrorText.tsx): in the error role, body-medium; under a field, body-small
+   (Material's supporting text). A part that could not be had has "Try again" after it. */
+.error-text { margin: 0; font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-error); overflow-wrap: anywhere; }
+.error-text.field { font: var(--md-sys-typescale-body-small); }
+.error-text-retry { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-s); }
+.error-text-retry > .error-text { flex: 1 1 auto; }
+/* In a list or a page: 16 at the sides, in line with the rows' words, 8 above and under. */
+:is(.error-text, .error-text-retry).inset { padding: var(--space-s) var(--space-l); }
+
+/* Loading (Loading.tsx): placeholder rows in their rows' shapes, on surface-container-highest
+   with bars of radius xs; a view's spinner (40, a ring of 4, primary) 48 below the top with
+   words under it; a part's small spinner (20, a ring of 2) beside its words. (Each comes after
+   `medium`, and fades in at `short`: the motion, below.) */
+.loading-rows { display: grid; }
+.list-row.placeholder { --placeholder: var(--md-sys-color-surface-container-highest); }
+.list-row.placeholder.three-line { --row-height: 5.25rem; }
+.placeholder-start { flex: none; width: var(--row-picture); height: var(--row-picture); border-radius: 50%; background: var(--placeholder); }
+.list-row.placeholder.thumbnail .placeholder-start { width: 3.5rem; height: 3.5rem; border-radius: var(--radius-s); }
+.placeholder-bars { flex: 1; min-width: 0; display: grid; gap: var(--space-s); }
+.placeholder-bars > span { display: block; height: 0.75rem; border-radius: var(--radius-xs); background: var(--placeholder); }
+.placeholder-bars > span + span { height: 0.625rem; }
+.loading.view { display: grid; justify-items: center; align-content: start; gap: var(--space-l); margin-top: var(--space-xxxl); padding: 0 var(--space-l); text-align: center; }
+/* A conversation that opens: the spinner where the messages will be, the box under it in its place. */
+.conversation-frame > .loading.view { flex: 1; }
+.loading.view > p { font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); }
+.loading.view.light, .loading.view.light > p { color: #ffffff; }
+.spinner.large { width: 2.5rem; height: 2.5rem; border-width: 4px; color: var(--md-sys-color-primary); }
+.loading.view.light .spinner.large { color: inherit; }
+.spinner.small { width: 1.25rem; height: 1.25rem; }
+.loading.inline { display: flex; align-items: center; gap: var(--space-s); margin: 0; padding: 0 var(--space-l); font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); }
+/* A part asked for anew while what it showed stays (LoadingBar): Material's indeterminate linear
+   indicator, 4 high along the top of what it is about and over it, so that nothing moves: a
+   stretch of the primary going across the secondary-container (the motion, below; still in the
+   middle without it). */
+.loading-bar { position: relative; z-index: 1; height: 0; }
+.loading-bar-track { position: absolute; top: 0; left: 0; right: 0; height: 0.25rem; overflow: hidden; background: var(--md-sys-color-secondary-container); }
+.loading-bar-track::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 40%; border-radius: var(--radius-full); background: var(--md-sys-color-primary); transform: translateX(75%); }
+/* The same layer on what had no hover at all: a danger text button, a link drawn as a
+   button, the dots on a row of the list, a poll's answers, the reactions. */
+button.link.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-error) var(--md-sys-state-hover), transparent); }
+a.button-link:hover { background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover), var(--md-sys-color-primary)); }
+@media (hover: hover) { button.icon-button.room-more:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), var(--bg)); color: var(--fg); } }
+button.poll-answer:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
+button.reaction:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), var(--bg)); }
+button.reaction.own:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container)); }
+
+/* Icon buttons: 40px, round, their drawing in the middle. Buttons that are a drawing: one set,
+   see Icon.tsx. What one does shows when the pointer rests on it (its title), and is its name
+   for a screen reader. */
+button.icon-button {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; width: 2.5rem; height: 2.5rem; padding: 0;
+  border-radius: var(--radius-full); background: none; color: var(--md-sys-color-on-surface-variant);
+}
+button.icon-button:hover:not(:disabled), button.icon-button[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) var(--md-sys-state-hover), transparent); color: var(--md-sys-color-on-surface-variant);
+}
+button.icon-button.filled { border-radius: 50%; background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); padding: 0; }
+button.icon-button.filled:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover), var(--md-sys-color-primary)); color: var(--md-sys-color-on-primary); filter: none;
+  box-shadow: none;
+}
+/* One that is a switch, on (IconButton's `selected`): on the tonal ground, as Android's
+   DrawnButton(selected) (the reading view). */
+button.icon-button.on { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+button.icon-button.on:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container)); color: var(--md-sys-color-on-secondary-container);
+}
+/* Icon buttons on a surface of their own keep it under the pointer, with the layer over it
+   (the hover above, of a clear ground, weighs more than their surfaces): the way down to
+   the latest, the map's zoom, taking a sticker out; a call's switch that is on keeps its
+   colour. */
+.jump-latest button.icon-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), var(--md-sys-color-surface-container-high)); color: var(--md-sys-color-on-surface);
+}
+.map-zoom button.icon-button:hover:not(:disabled), button.icon-button.sticker-remove:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), var(--bg));
+}
+.in-call-bar button.icon-button[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-error) var(--md-sys-state-hover), var(--md-sys-color-error)); color: var(--md-sys-color-on-error);
+}
+.in-call-bar button.icon-button.lit[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover), var(--md-sys-color-primary)); color: var(--md-sys-color-on-primary);
+}
+/* A drawing: 24, of lines. */
+.icon { flex: none; width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* What can be done with a message: icon buttons of 32 (drawings of 20) floating at the top right
+   of its line, over whatever is above it, as Element's action bar; there while the pointer or
+   the keys are on the message, or it was touched. */
+.message-actions {
+  display: none; position: absolute; top: -1.25rem; right: 0; z-index: 2; gap: var(--space-xxs); padding: var(--space-xxs);
+  border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg); font-size: 0.8125rem; line-height: 1.25rem;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.08);
+}
+.message:hover .message-actions, .message:focus-within .message-actions, .message[data-touched] .message-actions { display: flex; }
+.message-actions button.icon-button { width: 2rem; height: 2rem; padding: 0; border-radius: var(--radius-full); }
+.message-actions .icon { width: 1.25rem; height: 1.25rem; }
+
+input[type="checkbox"], input[type="radio"] { accent-color: var(--md-sys-color-primary); width: 1.125rem; height: 1.125rem; }
+
+/* ───────────────────────── Fields (TextInput.tsx) ─────────────────────────
+   What is written in: Material's outlined field, 56 high, its label above it (still, as on
+   iOS), the supporting line under it. What is sought in: Material's search bar, a pill of 48
+   (40 in the pickers) on a ground of its own, a magnifier at its start and our own × at its
+   end. Their measures are named here; the rest are the tokens. */
+.text-input {
+  --field-height: 3.5rem;
+  /* (Above and below one line of body-large, inside the edge: one line is the field's height.) */
+  --field-block: calc((var(--field-height) - 1.5rem - 2px) / 2);
+  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0;
+}
+.text-input > label { margin-bottom: var(--space-xs); font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
+.text-input :is(input, textarea, select) {
+  width: 100%; min-width: 0; min-height: var(--field-height); margin: 0; padding: var(--field-block) var(--space-l);
+  border: 1px solid var(--md-sys-color-outline); border-radius: var(--radius-xs); background: none;
+  color: var(--md-sys-color-on-surface); font: var(--md-sys-typescale-body-large); caret-color: var(--md-sys-color-primary);
+}
+.text-input :is(input, textarea, select):hover:not(:disabled, :focus) { border-color: var(--md-sys-color-on-surface); }
+.text-input :is(input, textarea, select):focus { outline: none; border-color: var(--md-sys-color-primary); box-shadow: inset 0 0 0 1px var(--md-sys-color-primary); }
+.text-input:focus-within > label { color: var(--md-sys-color-primary); }
+/* In error: its edge and label in the error colour, the error in the supporting line's place. */
+.text-input.invalid > :is(input, textarea), .text-input.invalid > :is(input, textarea):hover:not(:disabled) { border-color: var(--md-sys-color-error); }
+.text-input.invalid > :is(input, textarea):focus { box-shadow: inset 0 0 0 1px var(--md-sys-color-error); }
+.text-input.invalid > label, .text-input.invalid:focus-within > label { color: var(--md-sys-color-error); }
+.text-input.invalid > :is(input, textarea) { caret-color: var(--md-sys-color-error); }
+/* Disabled: its edge at 12% of the words' colour, all else at 38%. */
+.text-input :is(input, textarea, select):disabled { border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent); color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); opacity: 1; }
+.text-input.disabled > label, .text-input.disabled .text-input-under, .text-input.disabled .select-box > .icon { color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); }
+input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface-variant); opacity: 1; }
+/* Several lines: from one to as many as it may have, then it scrolls. */
+.text-input > textarea { display: block; max-height: calc(var(--lines) * 1.5rem + 2 * var(--field-block) + 2px); overflow-y: auto; resize: none; }
+.text-input.monospace > textarea { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+/* A code: its digits in the middle, each as wide as the next, the field as wide as they are. */
+.text-input[data-kind="code"] > input { text-align: center; font-variant-numeric: tabular-nums; letter-spacing: 0.1em; }
+.text-input.digits { justify-items: center; }
+.text-input.digits > input { width: calc(var(--digits) * 1.1em + 2 * var(--space-xxl)); max-width: 100%; }
+/* Under it: help or the error, and the count at its end, in line with the words above. */
+.text-input-under { display: flex; align-items: baseline; gap: var(--space-l); padding: var(--space-xs) var(--space-l) 0; }
+.text-input .text-input-supporting { flex: 1; margin: 0; font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
+.text-input-under > .error-text { flex: 1; }
+.text-input-count { flex: none; margin-inline-start: auto; font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); font-variant-numeric: tabular-nums; }
+/* The fields' places: beside a button, beside the status's emoji, side by side. */
+.export-days > .text-input, .search-choices .between > .text-input { flex: 1 1 10rem; }
+.status-fields > .text-input { flex: 1; }
+.poll-answer-field { display: flex; align-items: end; gap: var(--space-xs); }
+.poll-answer-field > .text-input { flex: 1; }
+.poll-answer-field > button.icon-button { margin-bottom: var(--space-s); }
+
+.search-field {
+  --search-height: 3rem;
+  /* (Room for the × at its end: an icon button.) */
+  --search-clear: 2.5rem;
+  --search-start: calc(2 * var(--space-l) + 1.5rem);
+  position: relative; display: flex; align-items: center; min-width: 0; color: var(--md-sys-color-on-surface-variant);
+}
+.search-field.compact { --search-height: 2.5rem; --search-start: calc(2 * var(--space-m) + 1.5rem); }
+.search-field > .icon { position: absolute; inset-inline-start: var(--space-l); pointer-events: none; }
+.search-field.compact > .icon { inset-inline-start: var(--space-m); }
+.search-field > input {
+  flex: 1; width: 100%; min-width: 0; min-height: var(--search-height); margin: 0;
+  padding-block: 0; padding-inline: var(--search-start) calc(var(--search-clear) + var(--space-xs));
+  border: 0; border-radius: var(--radius-full); -webkit-appearance: none; appearance: none;
+  background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface);
+  font: var(--md-sys-typescale-body-large); caret-color: var(--md-sys-color-primary);
+}
+.search-field > input:focus { outline: none; background: var(--md-sys-color-surface-container-highest); }
+/* (The browser's own ×, which Firefox has not: ours is every browser's.) */
+.search-field > input::-webkit-search-cancel-button, .search-field > input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
+.search-field > button.search-field-clear { position: absolute; inset-inline-end: var(--space-xs); }
+.search-field.compact > button.search-field-clear { inset-inline-end: 0; }
+.search-field:not(.typed) > button.search-field-clear { visibility: hidden; opacity: 0; transform: scale(0.8); }
+
+/* ───────────────────────── Choices (Choices.tsx) ─────────────────────────
+   A select: the field's look (above), its value in body-large, a `down` of 24 at its end, 12
+   from the edge, as Material's exposed dropdown; its list the browser's own. */
+.select-box { position: relative; display: grid; }
+.select-box > select { padding-inline-end: calc(var(--space-m) + 1.5rem + var(--space-l)); -webkit-appearance: none; appearance: none; cursor: pointer; text-overflow: ellipsis; }
+.select-box > select:disabled { cursor: default; }
+.select-box > .icon { position: absolute; inset-inline-end: var(--space-m); top: 50%; translate: 0 -50%; pointer-events: none; color: var(--md-sys-color-on-surface-variant); }
+/* (The list's own words in the page's colours, whatever the field's ground.) */
+.select-box option { background: var(--md-sys-color-surface-container); color: var(--md-sys-color-on-surface); }
+
+/* Segmented buttons: one of a few, side by side, as wide as each other (as the longest needs,
+   or sharing what there is, a longer one keeping the room its words need); 40 high, outlined,
+   fully round at the ends; the chosen one on the secondary container with a tick of 18 before
+   its words, on one line (in the account dialog on a device, words that do not fit go to a
+   second line inside their button: below). */
+.segmented { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: fit-content; max-width: 100%; }
+.segmented > button {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-s); min-height: 2.5rem; padding: var(--space-xs) var(--space-m);
+  border: 1px solid var(--md-sys-color-outline); border-radius: 0; background: none; color: var(--md-sys-color-on-surface); font: var(--md-sys-typescale-label-large);
+  text-align: center; white-space: nowrap;
+}
+.segmented > button + button { border-inline-start: 0; }
+.segmented > button:first-child { border-start-start-radius: var(--radius-full); border-end-start-radius: var(--radius-full); }
+.segmented > button:last-child { border-start-end-radius: var(--radius-full); border-end-end-radius: var(--radius-full); }
+.segmented > button[aria-checked="true"] { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+.segmented > button:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
+.segmented > button[aria-checked="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container));
+}
+/* Disabled: its edge at 12% of the words' colour, the words at 38% (Material's). */
+.segmented > button:disabled { opacity: 1; border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent); color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); }
+
+/* Chips: Material's, one look. 32 high, radius s, outlined in the outline-variant, label-large,
+   16 at their sides and 8 on a drawing's side (a tick of 18 at the start of a chosen one, a
+   `down` or a × of 18 at the end); chosen, on the secondary container without an edge. 8
+   apart, wrapping, or in one row that scrolls sideways. (What a chip says is cut short inside
+   it, so that nothing of the chip cuts off the larger area that takes a finger's touch.) */
+.chip-set { display: flex; flex-wrap: wrap; gap: var(--space-s); min-width: 0; }
+.chip-set.scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.chip-set > li { display: flex; min-width: 0; }
+.chip {
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-s); max-width: 100%; height: 2rem; padding: 0 var(--space-l);
+  border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--radius-s); background: none;
+  color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-label-large); white-space: nowrap;
+}
+.chip-set:not(.scroll) .chip { flex: 0 1 auto; }
+.chip > .chip-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chip .icon { flex: none; width: 1.125rem; height: 1.125rem; }
+.chip.filter { padding-inline-end: var(--space-s); }
+.chip.input { padding-inline-end: var(--space-xs); gap: var(--space-xxs); color: var(--md-sys-color-on-surface); }
+.chip.chosen { border-color: transparent; background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+button.chip:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) var(--md-sys-state-hover), transparent); }
+button.chip.chosen:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container)); }
+.chip:disabled, .chip.disabled { opacity: 1; border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent); color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); }
+/* An input chip's ×: the button that takes it out, a drawing of 18 in a circle of 24. */
+.chip > button.chip-remove {
+  display: inline-grid; place-items: center; flex: none; width: 1.5rem; height: 1.5rem; padding: 0; border-radius: var(--radius-full);
+  background: none; color: var(--md-sys-color-on-surface-variant);
+}
+.chip > button.chip-remove:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) var(--md-sys-state-hover), transparent); }
+.chip > button.chip-remove:disabled { opacity: 1; color: inherit; }
+
+/* Dialogs: as wide as there is room for, up to 26rem; on surface-container-high, rounded, raised. */
+dialog { width: min(92vw, 26rem); padding: 0; border: 0; color: var(--fg); }
+dialog:not(.viewer) { border-radius: var(--radius-xl); background: var(--md-sys-color-surface-container-high); box-shadow: var(--elevation-overlay); }
+dialog:not(.viewer)::backdrop { background: color-mix(in srgb, var(--md-sys-color-scrim) 32%, transparent); }
+/* A QR sign-in fills the window, step by step, as on Android: there is nothing beside it to
+   be clicked by mistake. (After the rule above, which it overrides.) */
+dialog.qr-screen {
+  width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border-radius: 0; box-shadow: none;
+  background: var(--md-sys-color-surface); color: var(--md-sys-color-on-surface);
+}
+dialog.qr-screen[open] { display: flex; flex-direction: column; }
+.qr-screen header { display: flex; align-items: center; gap: var(--space-s); padding: var(--space-s) var(--space-l) var(--space-xs) var(--space-s); }
+.qr-screen h2 { margin: 0; font: var(--md-sys-typescale-title-large); }
+/* Exporting a conversation: a stretch of days, and how far the gathering has come. */
+.export-days { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-s) var(--space-l); padding-top: var(--space-xs); }
+.export-progress { display: grid; gap: var(--space-xs); }
+.export-progress p { margin: 0; }
+.export-bar { display: flex; align-items: center; gap: var(--space-m); }
+.export-bar progress { flex: 1; height: 4px; accent-color: var(--md-sys-color-primary); }
+.qr-progress { display: grid; gap: var(--space-xs); padding: var(--space-xs) var(--space-l); }
+.qr-progress progress { width: 100%; height: 4px; accent-color: var(--md-sys-color-primary); }
+.qr-screen-body { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; padding: var(--space-xl) var(--space-l); }
+.qr-screen-body > * { width: min(32rem, 100%); text-align: center; justify-items: center; }
+.qr-screen footer { display: flex; justify-content: flex-end; padding: var(--space-m) var(--space-l) max(0.75rem, env(safe-area-inset-bottom)); }
+/* A dialog's body: 24 in, its parts 16 apart, in one column as wide as the dialog, whatever is in
+   it (by default the column took the width of its widest part, so a row that could not narrow
+   made the whole dialog wider than a device's screen, title and close button and all, and it
+   scrolled sideways). Its title in headline-small, beside the way to close it. */
+.dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-l); padding: var(--space-xl); }
+.dialog-body > header { display: flex; align-items: start; justify-content: space-between; gap: var(--space-l); }
+.dialog-body h2 { min-width: 0; font: var(--md-sys-typescale-headline-small); overflow-wrap: anywhere; }
+.dialog-body p { margin: 0; line-height: 1.45; }
+/* (Not what went wrong, which keeps its own look and the error colour: ErrorText.tsx.) */
+.dialog-body p:where(:not(.error-text)) { font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); }
+/* What waits in a dialog stands in line with its words; a view's spinner nearer the top. */
+.dialog-body .loading.inline { padding-inline: 0; }
+.dialog-body .loading.view { margin-top: var(--space-l); }
+/* The account's cards (above): on surface-container, as Android's. */
+.group { display: grid; gap: var(--space-m); padding: var(--space-l); border-radius: var(--radius-m); background: var(--md-sys-color-surface-container); }
+
+/* Tabs: primary tabs, 48px, with the indicator under the one that is open. Over what belongs to
+   one thing at a time, as in the account's dialog, at the size of their words: on a narrow
+   screen the row can be pushed sideways, without a bar of its own for that. In a picker
+   (`picker-tabs`), sharing its width. */
+.tabs, .picker-tabs { display: flex; gap: 0; box-shadow: inset 0 -1px 0 var(--md-sys-color-surface-variant); }
+.tabs { margin-bottom: var(--space-m); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs button, .picker-tabs button {
+  min-height: 3rem; padding: 0 var(--space-l); border: 0; border-radius: 0; background: none;
+  color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-title-small);
+}
+.tabs button { flex: none; }
+.picker-tabs button { flex: 1; display: flex; align-items: center; justify-content: center; }
+.tabs button:hover:not(:disabled), .picker-tabs button:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); color: var(--md-sys-color-on-surface); }
+.tabs button[aria-selected="true"], .picker-tabs button[aria-selected="true"] {
+  color: var(--md-sys-color-primary); border: 0; box-shadow: inset 0 -3px 0 var(--md-sys-color-primary);
+}
+/* The open one keeps its words' colour and its indicator under the pointer, as with the focus,
+   its hover's layer in the primary (Material's primary tabs). (The hover's rule above weighs
+   more than the open one's, and took both away while the pointer was on it.) */
+.tabs button[aria-selected="true"]:hover:not(:disabled), .picker-tabs button[aria-selected="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); color: var(--md-sys-color-primary);
+}
+
+/* The account's dialog where it is narrower than on a desktop (on a device's screen): what lies
+   side by side in it shares the width there is, rather than make the dialog wider (in the
+   settings, three segmented buttons of 6.5rem each made it 16px wider than a 390px screen).
+   Its tabs reach across its padding to its sides and share that width, as Android's primary
+   tabs do; the segmented buttons in the settings share their row by their words (the four of
+   the appearance in equal parts, as on a desktop, with less room at their sides). On a
+   desktop, where the dialog has its full width (23rem inside its padding), none of this
+   applies. */
+.dialog-body:has(> .tabs) { container: account / inline-size; }
+@container account (width < 23rem) {
+  .tabs { margin-inline: calc(-1 * var(--space-xl)); }
+  .tabs button { flex: 1 1 0; padding-inline: var(--space-s); }
+  .setting-part .segmented > button { padding-inline: var(--space-xs); white-space: normal; }
+  /* (Linking a device: its button under its words, which a narrow column made six lines.) */
+  .link-device .list-row { flex-wrap: wrap; row-gap: var(--space-s); }
+  .link-device .list-row-text { flex-basis: 100%; }
+}
+
+/* Reactions: pills, as on Android (Room.kt); the others' on the conversation's ground, the user's own
+   filled with the secondary container; both edged with the outline variant, as they lie over two
+   grounds. (No rule of their own elsewhere: an older one, of more weight, gave one's own an edge
+   in the accent, and the others none of the conversation's ground.) */
+/* Under a message they lie --reactions-over over the bottom of its ground, from where its
+   words begin, 8 apart (as on Android and iOS); those one touch away (QuickReactions) 4 apart. */
+.reactions { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.speech > .reactions.given { position: relative; z-index: 1; gap: var(--space-s); margin: calc(-1 * var(--reactions-over)) 0 0 var(--halo-across); }
+.message.own .speech > .reactions.given { align-self: flex-start; }
+/* (Its figures as wide as each other, so that a count that changes changes in place: after
+   the `font` shorthand, which would set them back to the font's own.) */
+.reaction { border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--radius-full); padding: var(--space-xs) var(--space-m); background: var(--bg); color: var(--md-sys-color-on-surface); font: var(--md-sys-typescale-label-large); font-variant-numeric: tabular-nums; }
+.reaction.own { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+/* The way to all the others, after the reactions one touch away: three dots drawn, as high
+   as an emoji's line. */
+.reaction > .icon { display: block; }
+
+/* List rows (ListRow.tsx): Material's list item, one for every list, as the Android app's
+   ListRow.kt. Two lines are 72px with a picture of 40, one line 56 with 40, compact 48 with
+   36, three lines 84 (in rem, as the tokens are: they grow with the text size); 16px at the
+   sides and between the parts. Lit under the pointer, pressed and chosen inside its own
+   shape: 4px in from its sides with the room list's corners, or across its whole width. */
+.list-row, .list-row-under { --row-picture: 2.5rem; }
+.list-row {
+  --row-height: 4.5rem; --row-inset: var(--space-xs);
+  display: flex; align-items: center; gap: var(--space-l); box-sizing: border-box;
+  width: calc(100% - 2 * var(--row-inset)); min-height: var(--row-height); margin: 0 var(--row-inset);
+  padding: var(--space-s) calc(var(--space-l) - var(--row-inset));
+  border: 0; border-radius: var(--radius-l); background: none; cursor: default;
+  color: var(--md-sys-color-on-surface); font: var(--md-sys-typescale-body-large); letter-spacing: normal; text-align: start;
+}
+.list-row.one-line { --row-height: 3.5rem; }
+.list-row.compact { --row-height: 3rem; --row-picture: 2.25rem; padding-block: var(--space-xs); }
+.list-row.bleed { --row-inset: 0px; border-radius: 0; }
+/* (Material's rows of three lines keep their start and end at the top.) */
+.list-row.tall { align-items: flex-start; }
+.list-row.tall .list-row-text { padding-top: var(--space-xs); }
+:where(button, label, [role="option"]).list-row { cursor: pointer; }
+.list-row > .avatar { flex: none; width: var(--row-picture); height: var(--row-picture); font-size: calc(var(--row-picture) * 0.4); }
+.list-row > .icon { flex: none; color: var(--md-sys-color-on-surface-variant); }
+/* A box to tick or a choice, in the room of a drawing (24px), so that the words after it begin
+   where they do after a drawing (as Android's). */
+.list-row-box { flex: none; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; }
+.list-row-box > input { margin: 0; }
+.list-row-thumbnail { flex: none; width: 3.5rem; height: 3.5rem; overflow: hidden; border-radius: var(--radius-s); }
+.list-row-thumbnail > * { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* A reaction where a picture stands (who reacted, "All"), as large as one: an emoji in
+   letters as large as the picture, which the emoji fonts draw about as wide and high as that
+   (the glyph's own room at its sides, a little wider, reaches over the box's sides, in the
+   middle of them); the picture of one of a room's own filling it. */
+.list-row-emoji {
+  flex: none; display: flex; align-items: center; justify-content: center; width: var(--row-picture); height: var(--row-picture);
+  font-size: var(--row-picture); line-height: 1; white-space: nowrap;
+}
+.list-row-emoji > .custom-emoji { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* Who reacted's tabs, the list right under them (with the dialog's own room between), and on
+   each reaction's tab the reaction as a tab's drawing is, 20px (an emoji of the room's own as
+   high), before how many gave it. */
+.reaction-tabs { margin-bottom: 0; }
+/* Its dialog as high whichever tab is open: as high as "All"'s list needs (WhoReacted.tsx holds
+   a reaction's tab to that), up to as high as a dialog may be; where the list is longer, it
+   scrolls under the title and the tabs, which stay. */
+dialog:has(> .dialog-body > .reaction-tabs)[open] { display: flex; flex-direction: column; }
+dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body { display: flex; flex-direction: column; min-height: 0; }
+dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list) { flex: none; }
+.reaction-list { min-height: 0; overflow-y: auto; }
+.reaction-tab { display: inline-flex; align-items: center; gap: var(--space-s); }
+.reaction-tab-key { font-size: 1.25rem; line-height: 1; }
+.reaction-tab-key > .custom-emoji { display: block; height: 1em; width: auto; min-width: 1em; max-width: 2em; object-fit: contain; }
+.list-row-text { flex: 1; min-width: 0; display: grid; }
+.list-row-headline { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* (A room in which something waits to be read.) */
+.list-row.emphasized .list-row-headline { font-weight: 600; }
+.list-row-supporting { font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-row-supporting.two { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
+/* Words that wrap (`wrap`): a setting and what it means, a choice in a form, said in full; what
+   stands at the start and end stays in the middle of them, with 12px above and under the words
+   (the row's own 8 and 4 more), as Android's. */
+.list-row.wrap .list-row-text { padding-block: var(--space-xs); }
+.list-row.wrap :is(.list-row-headline, .list-row-supporting) { white-space: normal; overflow-wrap: anywhere; }
+/* A mark under the headline (Android's RowMark): a drawing of 16 and a word, in a colour of their
+   own, the good green or the error colour (whether a device is verified). */
+.list-row-mark { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; font: var(--md-sys-typescale-body-medium); }
+.list-row-mark > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-row-mark > .icon { flex: none; width: 1rem; height: 1rem; }
+.list-row-mark.good { color: var(--good); }
+.list-row-mark.error { color: var(--md-sys-color-error); }
+/* At its end: a mark or a time over a badge; a control; the way further. (A time's figures
+   as wide as each other, so that a time that changes changes in place: after the `font`
+   shorthand, which would set them back to the font's own.) */
+.list-row-meta {
+  flex: none; max-width: 40%; display: grid; justify-items: end; gap: var(--space-xs);
+  font: var(--md-sys-typescale-label-small); font-variant-numeric: tabular-nums; color: var(--md-sys-color-on-surface-variant); text-align: end; overflow-wrap: anywhere;
+}
+/* A room's: a call going on in it and how much waits to be read, side by side under the time
+   (stacked, a row with both grew past its 72px). */
+.room-marks { display: flex; align-items: center; gap: var(--space-xs); }
+/* A room marked as unread with nothing new in it: a dot where its badge would be, in the
+   badge's colour, without a number (iOS's dot, as Mail has it; 10 px, as iOS's). */
+.room-marks .badge.dot { min-width: 0; width: 0.625rem; height: 0.625rem; padding: 0; }
+.list-row-control, .list-row-chevron { flex: none; display: flex; align-items: center; }
+/* A setting's switch (Material's), drawn at the end of its row, which is the switch: a track of
+   52 by 32 with a handle that grows when on. */
+.list-row-switch {
+  flex: none; position: relative; width: 3.25rem; height: 2rem; border: 2px solid var(--md-sys-color-outline); border-radius: var(--radius-full);
+  background: var(--md-sys-color-surface-container-highest);
+}
+.list-row-switch::before {
+  content: ""; position: absolute; top: 50%; left: 0.375rem; width: 1rem; height: 1rem; border-radius: 50%;
+  background: var(--md-sys-color-outline); transform: translateY(-50%);
+}
+.list-row-switch.on { border-color: var(--md-sys-color-primary); background: var(--md-sys-color-primary); }
+.list-row-switch.on::before { left: calc(100% - 1.75rem + 0.125rem); width: 1.5rem; height: 1.5rem; background: var(--md-sys-color-on-primary); }
+/* (What is known of the page it leads to, small, 8px before the chevron: "1 banned".) */
+.list-row-chevron { gap: var(--space-s); color: var(--md-sys-color-on-surface-variant); }
+.list-row-aside { font: var(--md-sys-typescale-label-small); white-space: nowrap; }
+/* A choice drawn where the drawings of the rows around it stand (a menu's): the ring in the
+   on-surface-variant, the one chosen in the primary, as Material's radio button. */
+.list-row-radio { flex: none; display: flex; color: var(--md-sys-color-on-surface-variant); }
+.list-row-radio.checked { color: var(--md-sys-color-primary); }
+/* What cannot be undone, takes the user or someone out, or tells on someone: its words and its
+   drawing in the error colour, and its state layers of that colour too. */
+.list-row.destructive, .list-row.destructive > .icon { color: var(--md-sys-color-error); }
+/* Its states: the content's colour at 8% under the pointer (at 10% pressed: "Pressed",
+   below); the secondary container when chosen. The keyboard's ring lies inside it, where a
+   list that scrolls does not cut it off. */
+:where(button, label, [role="option"], .stretched).list-row:hover:not(:disabled, .disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
+:where(button).list-row.destructive:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-error) var(--md-sys-state-hover), transparent); }
+.list-row.selected { background: var(--md-sys-color-secondary-container); }
+.list-row.selected:hover { background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container)); }
+.list-row.selected, .list-row.selected .list-row-supporting, .list-row.selected .list-row-meta { color: var(--md-sys-color-on-secondary-container); }
+.list-row:focus-visible, .list-row:has(.list-row-box > input:focus-visible) { outline: 3px solid var(--md-sys-color-secondary); outline-offset: -3px; }
+.list-row-box > input:focus-visible { outline: none; }
+/* Out of reach (`disabled`): faded as Material has it, and nothing lights up. (A row that is a
+   button fades as every button does.) */
+.list-row.disabled { opacity: 0.38; cursor: default; }
+/* A box at its start and a control of its own at its end (a device, and "Verify"): the box and
+   the words are a label that reaches over the rest of the row, under the control (and under
+   the box and words themselves, which take a click as theirs). */
+.list-row.stretched { position: relative; isolation: isolate; }
+.list-row-hit { flex: 1; min-width: 0; display: flex; align-items: inherit; gap: var(--space-l); cursor: pointer; }
+.list-row-hit::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; }
+/* What stands under a row of two lines, in line with its words: why someone asks to join,
+   and the answers to it; under a compact row (`compact`), in line with its words too: what
+   can be done about a room left; under a row with a thumbnail (`thumbnail`): the way to a
+   file's message. */
+.list-row-under { display: grid; gap: var(--space-xs); padding: 0 var(--space-l) var(--space-s) calc(2 * var(--space-l) + var(--row-picture)); }
+.list-row-under.compact { --row-picture: 2.25rem; }
+.list-row-under.thumbnail { --row-picture: 3.5rem; }
+/* The rooms left: each one's answers side by side at the end, the main one last. */
+.left-rooms .list-row-under { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); }
+/* A list or a header in something with padding of its own (a dialog, a panel, a card) reaches
+   out over that padding by 16px on either side: its pictures and words then line up with the
+   title and the fields there, and its highlight lies around them as in a list (Android's
+   Modifier.outset()). */
+.outset { margin-inline: calc(-1 * var(--space-l)); }
+/* (A row or a header by itself does so too, as Android's rows do: a row keeps its own 4px in
+   from what it reaches to.) */
+.list-row.outset { width: calc(100% + 2 * (var(--space-l) - var(--row-inset))); margin-inline: calc(var(--row-inset) - var(--space-l)); }
+.section-header.outset { margin-inline: calc(-1 * var(--space-l)); }
+
+/* Section headers (SectionHeader.tsx): title-small in the on-surface-variant (the primary for
+   a group of settings), 16px in from the sides and above, 4 under, as Android's
+   SectionHeader.kt; the count in the same words. One that folds is a button as tall as a
+   touch, its chevron turned while folded. */
+.section-header {
+  display: flex; align-items: center; gap: var(--space-s); margin: 0; padding: var(--space-l) var(--space-l) var(--space-xs);
+  font: var(--md-sys-typescale-title-small); color: var(--md-sys-color-on-surface-variant);
+}
+.section-header.primary { color: var(--md-sys-color-primary); }
+.section-header.at-top { padding-top: 0; }
+.section-header-title { min-width: 0; overflow-wrap: anywhere; }
+.section-header.folds { padding: 0; }
+.section-header.folds > button {
+  flex: 1; display: flex; align-items: flex-end; gap: var(--space-s); min-width: 0; min-height: 3rem;
+  padding: var(--space-l) var(--space-l) var(--space-xs); border-radius: 0; background: none; color: inherit; font: inherit; letter-spacing: normal; text-align: start;
+}
+.section-header.folds.at-top > button { padding-top: 0; }
+.section-header.folds > button:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
+.section-header .icon { flex: none; width: 1.25rem; height: 1.25rem; }
+.section-header button[aria-expanded="false"] .icon { transform: rotate(-90deg); }
+
+/* Badges: Material's, in the accent; red where the reader was named. */
+.badge { min-width: 1rem; height: 1rem; padding: 0 var(--space-xs); border-radius: var(--radius-full); background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); font: var(--md-sys-typescale-label-small); font-variant-numeric: tabular-nums; line-height: 1rem; text-align: center; }
+.badge.mention { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
+/* In the list a little larger (20 high), and its number heavier, as Android's (UnreadBadge in
+   Rooms.kt); a section's at the end of its header. (The way to the latest keeps Material's, as
+   Android's does.) */
+.room-marks .badge, .section-header .badge { height: auto; padding: var(--space-xxs) var(--space-s); font-weight: 600; }
+.section-header .badge { margin-inline-start: auto; }
+
+/* Menus over the page (ContextMenu.tsx, RoomMenu.tsx): Material's, on the surface container,
+   raised; as wide as their longest line, within bounds, and never higher than the window,
+   or they scroll. What is in one are list rows
+   (ListRow.tsx) of 48px, lit across the menu's width: a drawing of 24 at 16px and its words
+   at 56, as the rows of what can be done on a page (which are 56 high), red where those are.
+   Where some have a drawing and some not, those without keep its room, so that all the words
+   stand in line; the one of several that holds is ticked there, and a choice of how much is
+   heard is a ring there. Parts are set apart by a line, and may have a header
+   (SectionHeader.tsx). */
+.menu {
+  position: fixed; display: grid; gap: 0; box-sizing: border-box; width: max-content; min-width: 12rem; max-width: min(22rem, calc(100vw - 2 * var(--space-s)));
+  max-height: calc(100vh - 2 * var(--space-s)); overflow-y: auto; padding: var(--space-s) 0; border: 0; border-radius: var(--radius-xs);
+  background: var(--md-sys-color-surface-container); box-shadow: var(--md-sys-elevation-2);
+}
+.menu p { margin: var(--space-s) var(--space-l); }
+.menu [role="separator"] { height: 1px; margin: var(--space-s) 0; background: var(--md-sys-color-outline-variant); }
+.menu [aria-checked="true"] > .icon { color: var(--md-sys-color-primary); }
+/* (A header under a line: 16px from it, as Android's sheet has it, the line's own 8 with 8 more.) */
+.menu .section-header { padding-top: var(--space-s); }
+/* One thing in a menu is marked at a time: what the pointer is on or what the keys went
+   to. The mark is the focus, which follows the pointer (`useMenuMarks`), so it has the
+   look of the pointer's; the frame that shows where the keyboard is comes only while the
+   keys are in use, and what the pointer then still lies on is not marked beside it. */
+.menu:focus { outline: none; }
+.menu .list-row:focus { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
+.menu .list-row.destructive:focus { background: color-mix(in srgb, var(--md-sys-color-error) var(--md-sys-state-hover), transparent); }
+.menu .list-row:focus-visible { outline: none; }
+.menu[data-keys] .list-row:focus { outline: 3px solid var(--md-sys-color-secondary); outline-offset: -3px; }
+.menu[data-keys] .list-row:hover:not(:focus) { background: none; }
+
+/* What floats over the conversation: the way down (a small floating button), the way up to what is new.
+   Each in a place of no height that the conversation holds at its foot or top as it scrolls. */
+.jump-latest { position: sticky; bottom: 0.75rem; height: 0; z-index: 2; display: flex; justify-content: flex-end; align-items: flex-end; padding-right: var(--space-l); }
+.jump-unread { position: sticky; top: 0.5rem; height: 0; z-index: 2; display: flex; justify-content: center; }
+/* The way to the latest, as on Android: a small floating button on a high surface, its count in the accent. */
+.jump-latest button { position: relative; width: 2.5rem; height: 2.5rem; padding: 0; border: 0; border-radius: var(--radius-m); background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface); box-shadow: var(--md-sys-elevation-3); }
+.jump-latest .badge { position: absolute; top: -0.375rem; right: -0.375rem; line-height: 1rem; background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
+/* The way up to what is new: a tonal button (Button.tsx), raised over the conversation. (The
+   way back to the latest, in the bar under it, is a filled one, as on Android.) */
+.jump-unread button.tonal { box-shadow: var(--elevation-raised); }
+
+/* Top bars: the name of what is open, in the size of a title. A room's: its picture at the
+   conversation's edge (12, as the senders' pictures under it), its name, the lock where it is
+   encrypted, and what can be done at the end. */
+/* Thin lines between the parts of the page: between the columns and under the bars at their
+   tops, in the colour Material has for what merely divides. */
+.room > header {
+  display: flex; align-items: center; gap: var(--space-m); min-height: 4rem; padding: var(--space-s) var(--space-m);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface);
+}
+/* The room's name and picture in the bar: a medium title and 32px, as on Android; the lock
+   and the room's buttons at the bar's end, the name giving way first. Name, picture and the
+   line under the name are one way to the room's info, as wide as they are: the name's button,
+   whose area (its ::after) lies over all three and a little beyond, with a button's layers for
+   the pointer over it, a press and the keyboard's focus; the button's own pressed layer, on
+   the name alone, is left out. */
+.room > header h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--md-sys-typescale-title-medium); }
+.room > header .avatar { flex: none; width: 2rem; height: 2rem; font-size: 0.875rem; }
+.room-title { display: flex; min-width: 0; flex: 1; }
+.room-heading { position: relative; display: flex; align-items: center; gap: var(--space-m); min-width: 0; }
+.room-heading-words { display: grid; min-width: 0; }
+.room-heading .title-button::after { content: ""; position: absolute; inset: calc(-1 * var(--space-xs)) calc(-1 * var(--space-s)); border-radius: var(--radius-s); }
+.room-heading .title-button:hover::after { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
+.room-heading .title-button:active::after { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-pressed), transparent); }
+.room-heading .title-button:active { --pressed-layer: transparent !important; }
+.room-heading .title-button:focus-visible::after { outline: 2px solid var(--accent); }
+/* Whether the room is encrypted (RoomLock.tsx): a lock before its name, as a browser's before an
+   address, 16 across and in the name's colour; open where it is not encrypted. A button, whose
+   area reaches 8 around it (32 across), over the name's own area, with a button's layers for
+   the pointer and the keyboard's focus. Its panel, as the browser's "Connection is secure":
+   under the bar, its start in line with the lock (kept within the window), on a menu's ground;
+   its title, what that means, and rows that lead on. */
+.room-name-line { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; }
+.room-lock { all: unset; position: relative; z-index: 1; flex: none; display: inline-flex; color: var(--md-sys-color-on-surface); cursor: pointer; }
+.room-lock .icon { width: 1rem; height: 1rem; }
+.room-lock::after { content: ""; position: absolute; inset: calc(-1 * var(--space-s)); border-radius: var(--radius-full); }
+.room-lock:hover::after { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
+.room-lock:active::after { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-pressed), transparent); }
+.room-lock:focus-visible::after { outline: 2px solid var(--accent); }
+.lock-panel {
+  --lock-panel-width: min(20rem, calc(100vw - 2 * var(--space-s)));
+  position: fixed; inset: auto; box-sizing: border-box; width: var(--lock-panel-width);
+  top: calc(var(--lock-y, 0px) + var(--space-xs));
+  left: clamp(var(--space-s), var(--lock-x, 0px), calc(100vw - var(--lock-panel-width) - var(--space-s)));
+  margin: 0; padding: var(--space-l) 0 var(--space-s); border: 0; border-radius: var(--radius-l);
+  background: var(--md-sys-color-surface-container); color: var(--md-sys-color-on-surface); box-shadow: var(--elevation-overlay);
+}
+.lock-panel h3 { margin: 0 var(--space-l) var(--space-xs); font: var(--md-sys-typescale-title-medium); }
+.lock-panel p { margin: 0 var(--space-l) var(--space-s); font: var(--md-sys-typescale-body-medium); }
+.room > header .actions { margin-left: auto; }
+/* The list's pane: its bar, then the list, which scrolls, with room under its last row for the
+   floating "+" (`--under-fab`: its 56, 16 above and under it). */
+.sidebar {
+  --under-fab: calc(3.5rem + 2 * var(--space-l));
+  position: relative; display: flex; flex-direction: column; min-height: 0;
+  background: var(--md-sys-color-surface-container-low); border-right: 1px solid var(--md-sys-color-outline-variant);
+}
+.sidebar nav { flex: 1; overflow-y: auto; min-height: 0; padding-bottom: var(--under-fab); }
+/* The line between the list and the conversation is also where the list is made wider or
+   narrower: a strip over it to take hold of, which shows itself when it is touched. */
+.list-edge { position: absolute; top: 0; right: -5px; z-index: 3; width: 9px; height: 100%; cursor: col-resize; touch-action: none; }
+.list-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 3px; background: transparent; transition: background var(--motion-short); }
+.list-edge:hover::after, .list-edge:active::after, .list-edge:focus-visible::after { background: var(--md-sys-color-primary); }
+.list-edge:focus-visible { outline: none; }
+@media (max-width: 44rem) { .list-edge { display: none; } .sidebar { border-right: 0; } }
+/* The app's notices over the conversation, only where the list beside it is out of sight. */
+.room-notices:empty { display: none; }
+@media (min-width: 44.0625rem) { .room-notices { display: none; } }
+/* The account's button in the list's bar: its picture (32) and its name in a medium title, cut
+   short. (The account's button, and nothing else called "me": a mention of the reader in a
+   message is called that too, and cut off like this it stood above the line of its words.) */
+button.me {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-s); padding-left: 0;
+  color: var(--fg); font: var(--md-sys-typescale-title-medium); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+button.me .avatar { flex: none; width: 2rem; height: 2rem; font-size: 0.875rem; }
+
+/* The message box: fully rounded, a filled field on the conversation's ground (below). The
+   composer holds it, the button that sends beside it and what is laid ready over it; the
+   people to name are placed in it. The box is a frame with the round corners, and inside it
+   the plus, the field, which has neither, and the emoji: a long message scrolls within the
+   field, its thin bar between the words and the emoji, where the corners do not cut into it. */
+.composer {
+  position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-s);
+  padding: var(--space-s) var(--space-l) max(var(--space-s), env(safe-area-inset-bottom));
+}
+.composer .box { flex: 1; min-width: 0; display: flex; align-items: flex-end; border: 0; border-radius: var(--radius-xl); padding: var(--space-xs); }
+.composer textarea {
+  flex: 1; min-width: 0; resize: none; padding: var(--space-s) var(--space-xs);
+  border: 0; border-radius: 0; background: none; outline: none; color: var(--fg); font: var(--md-sys-typescale-body-large);
+  scrollbar-width: thin; scrollbar-color: var(--muted) transparent;
+}
+.composer .picked li {
+  display: flex; align-items: center; gap: var(--space-s); max-width: 100%; padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-s);
+  border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--radius-s); font-size: 0.85rem;
+}
+
+/* Pickers and other things that open over the page. The emoji picker: a box by the button
+   that opened it, over everything else; a click beside it, which lands on what lies under it
+   all, closes it. Its search, and beside it the way to add an emoji of one's own; the row of
+   groups; the list of them. */
+.emoji-backdrop { position: fixed; inset: 0; z-index: 30; }
+.emoji-picker {
+  position: fixed; display: flex; flex-direction: column; gap: var(--space-s); padding: var(--space-m);
+  border: 0; border-radius: var(--radius-l); background: var(--md-sys-color-surface-container-high); box-shadow: var(--md-sys-elevation-2);
+}
+/* The picker of emoji, GIFs and stickers (StickerPicker.tsx): on its top edge, Material's
+   handle for a sheet, a line 32 by 4 in a strip across it, which drags it taller or lower
+   (as a splitter, the arrow keys do). On a narrow window it stands under the box, in the flow
+   of the page and across it, in the keyboard's place as in the apps: the conversation over it
+   is that much lower, and a line parts the two. */
+.sticker-picker { padding-top: 0; }
+.picker-handle { flex: none; display: flex; align-items: center; justify-content: center; height: var(--space-l); cursor: ns-resize; touch-action: none; }
+.picker-handle::before { content: ""; width: 2rem; height: 0.25rem; border-radius: var(--radius-full); background: var(--md-sys-color-on-surface-variant); }
+.picker-handle:hover::before { background: var(--md-sys-color-on-surface); }
+.picker-handle:focus-visible { outline: none; }
+.picker-handle:focus-visible::before { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
+.picker-dock { flex: none; }
+.emoji-picker.docked {
+  position: relative; padding: 0 var(--space-m) var(--space-xs); border-top: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 0; background: var(--bg); box-shadow: none;
+}
+.emoji-search { display: flex; gap: var(--space-xs); align-items: center; }
+.emoji-search > .search-field { flex: 1; }
+.emoji-groups { display: flex; justify-content: space-between; padding-bottom: var(--space-xs); border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+.emoji-groups button, .emoji-grid button { padding: 0; border-radius: var(--radius-s); background: none; font-family: inherit; line-height: 1; }
+.emoji-groups button { width: 2rem; height: 2rem; font-size: 1.125rem; }
+.emoji-groups button:hover, .emoji-grid button:hover, .emoji-grid button:focus-visible { background: var(--hover); }
+.emoji-groups button[aria-selected="true"] { background: var(--md-sys-color-secondary-container); box-shadow: none; }
+.emoji-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.emoji-list h4 { margin: var(--space-s) 0 var(--space-xxs); font-size: 0.75rem; font-weight: 600; color: var(--muted); }
+.emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(2.25rem, 1fr)); }
+.emoji-grid button { height: 2.25rem; font-size: 1.375rem; }
+/* The room's own emoji (custom emoji): their pictures in their own shape, as big as the emoji
+   beside them; on the row of groups, a pack's first stands for it, as big as a group's sign. */
+.emoji-grid button.custom-emoji img, .emoji-grid button.custom-emoji .sticker-waiting,
+.emoji-groups button img, .emoji-groups button .sticker-waiting { display: block; margin: auto; object-fit: contain; border-radius: 0; }
+.emoji-grid button.custom-emoji img, .emoji-grid button.custom-emoji .sticker-waiting { width: 1.5rem; height: 1.5rem; }
+.emoji-groups button img, .emoji-groups button .sticker-waiting { width: 1.25rem; height: 1.25rem; }
+
+/* The attach panel (AttachPanel.tsx): round buttons with their names under them, four to a
+   row, as Android's and iOS's. On a narrow window a sheet from below, across the window (up to
+   40rem), Material's handle at its top, on surface-container-low over a dimmed page; on a
+   wide one a panel by the plus, on surface-container as a menu is, over a page left as it is.
+   Each button: its drawing on a tonal circle of 56, filled with the primary colour while what
+   it switches is on (the formatting bar); its name in label-medium; the two one target, with
+   the pressed layer over both. */
+dialog.attach-panel { width: auto; max-width: none; max-height: none; margin: 0; overflow: visible; }
+dialog.attach-panel.by-plus { position: fixed; inset: auto; width: 22rem; max-width: calc(100vw - 1rem); border-radius: var(--radius-l); background: var(--md-sys-color-surface-container); }
+dialog.attach-panel.by-plus::backdrop { background: none; }
+dialog.attach-panel.sheet {
+  position: fixed; inset: auto 0 0; width: 100%; max-width: 40rem; margin: 0 auto;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--md-sys-color-surface-container-low); touch-action: none;
+}
+.attach-body { display: grid; padding: var(--space-s); }
+.sheet .attach-body { padding-bottom: calc(var(--space-l) + env(safe-area-inset-bottom, 0px)); }
+.attach-handle {
+  justify-self: center; width: 2rem; height: 0.25rem; margin: var(--space-s) 0 var(--space-m);
+  border-radius: var(--radius-full); background: var(--md-sys-color-on-surface-variant);
+}
+.attach-buttons { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-xs); }
+button.attach-button {
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-s); min-width: 0; padding: var(--space-s) var(--space-xs);
+  border-radius: var(--radius-l); background: none; color: var(--md-sys-color-on-surface); font: var(--md-sys-typescale-label-medium);
+}
+.attach-round {
+  display: grid; place-items: center; width: 3.5rem; height: 3.5rem; border-radius: var(--radius-full);
+  background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container);
+}
+.attach-label { max-width: 100%; overflow-wrap: anywhere; text-align: center; }
+button.attach-button[aria-pressed="true"] .attach-round { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
+@media (hover: hover) {
+  button.attach-button:hover .attach-round { background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container)); }
+  button.attach-button[aria-pressed="true"]:hover .attach-round { background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover), var(--md-sys-color-primary)); }
+}
+
+/* What is read: Material's body, large for what is said and medium for what stands beside it. */
+body { font: var(--md-sys-typescale-body-large); }
+.line { position: relative; line-height: 1.5rem; }
+.muted.small, .small { font-size: 0.875rem; }
+/* A line of narration (who joined, what changed): medium, in the quiet role, its small picture
+   before its words, in the middle of their first line. */
+.narration {
+  position: relative; margin-top: 4px; padding: var(--space-xxs) 0 var(--space-xxs) calc(var(--gutter) + var(--narration-picture) + var(--space-xs));
+  font-size: 0.875rem; line-height: 1.25rem; color: var(--muted);
+}
+/* The line is a button, which looks like the line it is: it shows whom it is about. */
+.narration button { padding: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; text-align: left; }
+.narration button:hover { text-decoration: underline; }
+/* The way into a call that goes on, after its word: a small action, in the accent, beside the
+   line rather than under it. */
+.narration button.call-join { margin-left: var(--space-s); color: var(--accent); font-weight: 600; }
+.narration .avatar.tiny {
+  position: absolute; top: calc(var(--space-xxs) + (1.25rem - var(--narration-picture)) / 2); left: var(--gutter);
+  width: var(--narration-picture); height: var(--narration-picture); font-size: 0.5rem;
+}
+/* Older messages that did not come: said in the error role, the way to ask again looks like
+   the link it is. */
+.narration.older-failed { color: var(--md-sys-color-error); }
+.narration.older-failed button { color: var(--accent); text-decoration: underline; }
+/* Above what is drawn of a long conversation (RoomView.tsx, WINDOW): the way to have more of
+   it drawn, a link as the one above. */
+.narration.earlier button { color: var(--accent); text-decoration: underline; }
+
+/* A bar that comes and goes in the flow of the page (Unfold.tsx): open, or closed and faded
+   as it goes. (Before the motion below, whose starting style for a bar that has just come
+   would otherwise be outdone by these.) */
+.unfold { flex: none; display: grid; grid-template-rows: 1fr; }
+.unfold > * { min-height: 0; }
+.unfold.moving > * { overflow: hidden; }
+.unfold.going { grid-template-rows: 0fr; opacity: 0; }
+/* The two drawings of a button whose drawing changes (Icon.tsx), in one place. */
+.swapped { display: grid; }
+.swapped > * { grid-area: 1 / 1; display: grid; place-items: center; }
+.swapped > .going { opacity: 0; }
+
+/* Pressed: Material's pressed state, a layer of the content's own colour at 10% over the
+   ground of whatever is pressed, whatever its component made of that ground and whether
+   the pointer is also on it or not (Material's own web components lay the pressed layer
+   over the hovered one in the same way). One rule for everything that can be pressed: the
+   layer is the ground's image, which no component draws, and which a component's
+   `background` shorthand would take away again, but for the `!important`. It comes and
+   goes at `short` (the motion, below). Where a picture covers the ground the layer would
+   not be seen: a picture that is pressed is a tenth darker instead. The browser's own
+   flash on a touch is left out, as this is the feedback. */
+@property --pressed-layer { syntax: "<color>"; inherits: false; initial-value: transparent; }
+:where(button, a.button-link, a.link-card, summary, label.list-row:not(.disabled), .list-row[role="option"]):not(:disabled) {
+  background-image: linear-gradient(var(--pressed-layer), var(--pressed-layer)) !important;
+  -webkit-tap-highlight-color: transparent;
+}
+:where(button, a.button-link, a.link-card, summary, label.list-row:not(.disabled), .list-row[role="option"]):active:not(:disabled) {
+  --pressed-layer: color-mix(in srgb, currentColor var(--md-sys-state-pressed), transparent);
+}
+:where(.picture, .video-tile, .avatar-button, .gif-grid button):active:not(:disabled) { filter: brightness(0.9); }
+
+/* Touch: where the pointer is a finger, what can be touched takes a touch at least 48px
+   each way (Material's touch target), however small it is drawn. A pseudo-element around
+   it takes the touch for it; it takes no room and moves nothing. (Whatever sets its own
+   position keeps it: the rule that makes the rest the pseudo-element's frame weighs
+   nothing.) Where two such areas meet, the later one in the page takes the overlap. Where
+   things are packed closer than that, the area goes as far as there is room: the emoji in
+   the picker, each its own square; the lines of narration, each from the one above down
+   to its own end, across the conversation; a sticker's cross, which is not seen on a touch
+   screen, is left at its size, as it would take the sticker's own touches. */
+@media (pointer: coarse) {
+  :where(button.icon-button:not(.sticker-remove), button.link, button.filled, button.outlined, .voice-play, button.voice-speed, button.readers,
+    .avatar-button, .day-line, .shield-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
+    .emoji-groups button, .jump-unread button) {
+    position: relative;
+  }
+  :where(button.icon-button:not(.sticker-remove), button.link, button.filled, button.outlined, .voice-play, button.voice-speed, button.readers,
+    .avatar-button, .day-line, .shield-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
+    .emoji-groups button, .jump-unread button, .room-more, .choose-mark)::before {
+    content: ""; position: absolute; inset: min(0px, calc(50% - 24px));
+  }
+  /* (The dots on a row stand at the list's edge: their area stops there, or the list would
+     scroll sideways by what lies past it.) */
+  .room-more::before { right: calc(-1 * var(--space-xxs)); }
+  /* (The line, not the button, is the frame here.) */
+  .narration button::before { content: ""; position: absolute; inset: calc(-1 * var(--space-xs)) 0 0; }
+  /* (A call's Join has its own, over the line's, as any small button has.) */
+  .narration button.call-join { position: relative; }
+  .narration button.call-join::before { inset: min(0px, calc(50% - 24px)); }
+  /* The actions over a message lie far enough apart for each one's area to be its own. */
+  .message-actions { gap: var(--space-l); }
+  /* (Its name is cut short by itself, so that the area is not.) */
+  button.me { overflow: visible; }
+}
+
+/* ───────────────────────── Material 3 motion ─────────────────────────
+   Things come and go in Material's time and with its easing: what enters slows to a
+   stop, what is hovered or chosen changes at once but not abruptly. None of it for
+   whoever has asked their system for less motion. */
+@media (prefers-reduced-motion: no-preference) {
+  button, .list-row, .reaction, input, textarea, select, .composer .box {
+    transition: background-color var(--motion-short) var(--ease-standard),
+      border-color var(--motion-short) var(--ease-standard),
+      box-shadow var(--motion-short) var(--ease-standard),
+      color var(--motion-short) var(--ease-standard),
+      --pressed-layer var(--motion-short) var(--ease-standard);
+  }
+  a.button-link, a.link-card, summary { transition: --pressed-layer var(--motion-short) var(--ease-standard); }
+  /* A header's chevron turns as its part folds and opens. */
+  .section-header .icon { transition: transform var(--motion-short) var(--ease-standard); }
+  /* A dialog rises into place, and the page dims under it. */
+  dialog:not(.viewer)[open] { animation: dialog-in var(--motion-medium) var(--ease-enter); }
+  dialog:not(.viewer)[open]::backdrop { animation: scrim-in var(--motion-short) linear; }
+  /* What opens beside what was pressed grows out of it. */
+  .menu, .emoji-picker { animation: popup-in var(--motion-short) var(--ease-enter); transform-origin: top left; }
+  /* The attach panel grows out of the plus under it; as a sheet it comes up from below, and
+     drawn down and let go, it goes back up. */
+  dialog.attach-panel.by-plus[open] { animation: popup-in var(--motion-short) var(--ease-enter); transform-origin: bottom left; }
+  dialog.attach-panel.sheet[open] { animation: sheet-in var(--motion-medium) var(--ease-enter); transition: transform var(--motion-medium) var(--ease-standard); }
+  /* The picker comes to rest at its new height once its handle is let go; under the box it
+     is in the page, and does not grow out of the button. */
+  .sticker-picker:not(.dragged) { transition: height var(--motion-medium) var(--ease-standard), top var(--motion-medium) var(--ease-standard); }
+  .emoji-picker.docked { animation: none; }
+  .mention-list { animation: popup-in var(--motion-short) var(--ease-enter); transform-origin: bottom left; }
+  /* What floats over the conversation comes up, not on. */
+  .jump-latest button, .jump-unread button { animation: rise-in var(--motion-medium) var(--ease-enter); }
+  /* What is said for a moment rises and fades in, and fades out; who is typing fades in and out. */
+  .toast { animation: toast-in var(--motion-medium) var(--ease-enter); }
+  .toast.going { opacity: 0; transform: translateY(var(--space-s)); transition: opacity var(--motion-medium) var(--ease-exit), transform var(--motion-medium) var(--ease-exit); }
+  .typing > span { transition: opacity var(--motion-medium) var(--ease-standard); }
+  /* The place of who has read a message opens and closes. */
+  .standing-place { transition: grid-template-rows var(--motion-medium) var(--ease-standard), padding-top var(--motion-medium) var(--ease-standard); }
+  /* The panes of a narrow screen, and the panels beside a conversation. A pane is hidden once
+     it has gone. (The conversation is new on the page when it comes, so its coming is an
+     animation; everything else is there before and after, and moves by transition.) */
+  @media (max-width: 44rem) {
+    .chat > .sidebar, .chat > .pane > .room { transition: transform var(--motion-medium) var(--ease-standard), visibility 0s linear var(--motion-medium); }
+    .chat[data-pane="list"] > .sidebar { transition: transform var(--motion-medium) var(--ease-standard), visibility 0s; }
+    .chat[data-pane="room"] > .pane > .room { animation: pane-in var(--motion-medium) var(--ease-enter); }
+  }
+  /* Beside the list, one conversation takes the place of another: the new one fades in, quickly. */
+  @media (min-width: 44.0625rem) {
+    .chat > .pane > .room { animation: fade-in var(--motion-short) var(--ease-standard); }
+  }
+  .side { animation: side-in var(--motion-medium) var(--ease-enter); }
+  /* A page of a room's info comes in from the right; the info itself back from the left. */
+  .room-info-page.deeper { animation: page-deeper var(--motion-medium) var(--ease-enter); }
+  .room-info-page.back { animation: page-back var(--motion-medium) var(--ease-enter); }
+  /* The tab that is open: its line is drawn, not switched on. */
+  .tabs button, .picker-tabs button {
+    transition: box-shadow var(--motion-short) var(--ease-standard), color var(--motion-short) linear, background-color var(--motion-short) linear,
+      --pressed-layer var(--motion-short) var(--ease-standard);
+  }
+  /* A switch's handle goes across; a poll's bar grows to its new share. */
+  .list-row-switch { transition: background-color var(--motion-short) var(--ease-standard), border-color var(--motion-short) var(--ease-standard); }
+  .list-row-switch::before {
+    transition: left var(--motion-short) var(--ease-standard), width var(--motion-short) var(--ease-standard),
+      height var(--motion-short) var(--ease-standard), background-color var(--motion-short) var(--ease-standard);
+  }
+  .poll-bar { transition: width var(--motion-medium) var(--ease-standard); }
+  /* A field's help, error and count fade in as they come (in the place of what was there, or
+     as the line opens out: TextInput.tsx); a search's × grows in as it fades in, and goes the
+     same way, the field keeping its size. */
+  .text-input-under > * { animation: fade-in var(--motion-short) var(--ease-standard); }
+  .search-field > button.search-field-clear {
+    transition: opacity var(--motion-short) var(--ease-enter), transform var(--motion-short) var(--ease-enter),
+      background-color var(--motion-short) var(--ease-standard), color var(--motion-short) var(--ease-standard),
+      --pressed-layer var(--motion-short) var(--ease-standard);
+  }
+  .search-field:not(.typed) > button.search-field-clear {
+    transition: opacity var(--motion-short) var(--ease-exit), transform var(--motion-short) var(--ease-exit), visibility 0s linear var(--motion-short);
+  }
+  /* A bar over the list or the conversation opens out and fades in as it comes, and closes as
+     it goes (Unfold.tsx). */
+  .unfold { transition: grid-template-rows var(--motion-medium) var(--ease-standard), opacity var(--motion-medium) var(--ease-standard); }
+  @starting-style {
+    .unfold { grid-template-rows: 0fr; opacity: 0; }
+  }
+  /* A banner whose tone changes in place (catching up, offline, the sync failed): its ground
+     and its ink cross-fade at `short`; new words come in at `short` (and its height follows at
+     `medium`, Banner.tsx). */
+  .banner, .banner-icon, .banner button.link { transition: background-color var(--motion-short) var(--ease-standard), color var(--motion-short) var(--ease-standard); }
+  .banner-text { animation: fade-in var(--motion-short) var(--ease-standard); }
+  /* Loading comes in at `short` once it shows; placeholder rows pulse together, 1 to 0.6 and
+     back, each way twice `long`, with nothing that sweeps. */
+  .loading > *, .loading-rows > .list-row { animation: fade-in var(--motion-short) var(--ease-enter); }
+  .loading-rows > .list-row.placeholder { animation: fade-in var(--motion-short) var(--ease-enter), placeholder-pulse calc(2 * var(--motion-long)) var(--ease-standard) var(--motion-short) infinite alternate; }
+  /* The loading bar's stretch goes across, from out of sight at the start to out of sight at
+     the end, and again. */
+  .loading-bar-track { animation: fade-in var(--motion-short) var(--ease-enter); }
+  .loading-bar-track::after { animation: loading-bar calc(4 * var(--motion-long)) var(--ease-standard) infinite; }
+  /* An empty state fades in once the list is known to have nothing. */
+  .empty, .empty-state { animation: fade-in var(--motion-medium) var(--ease-enter); }
+  /* The composer's button that changes (the microphone, sending, saving): the one drawing
+     shrinks and fades as the other grows and fades in, in its place. */
+  .swapped > .coming { animation: swap-in var(--motion-short) var(--ease-enter); }
+  .swapped > .going { animation: swap-out var(--motion-short) var(--ease-exit); }
+}
+@keyframes dialog-in { from { opacity: 0; transform: translateY(1.5rem) scale(0.96); } }
+@keyframes scrim-in { from { opacity: 0; } }
+@keyframes popup-in { from { opacity: 0; transform: scale(0.9); } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(0.5rem) scale(0.8); } }
+@keyframes toast-in { from { opacity: 0; transform: translateY(var(--space-s)); } }
+@keyframes side-in { from { opacity: 0; transform: translateX(1.5rem); } }
+@keyframes pane-in { from { transform: translateX(100%); } }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes placeholder-pulse { to { opacity: 0.6; } }
+@keyframes loading-bar { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@keyframes page-deeper { from { transform: translateX(100%); } to { transform: none; } }
+@keyframes page-back { from { transform: translateX(-25%); opacity: 0.5; } to { transform: none; opacity: 1; } }
+@keyframes swap-in { from { opacity: 0; transform: scale(0.6); } }
+@keyframes swap-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: scale(0.6); } }
+
+/* Scroll bars: thin, and only there while the pointer is over what they scroll or the
+   keys go to it, as in Element. (Material says nothing of them.) */
+* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+* :hover, *:focus-within { scrollbar-color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent) transparent; }
+
+/* A call: the bar of the one this page is in (CallBar.tsx; a call others are in here is a
+   banner), on the secondary container, 56 high with its icon buttons; in the error container
+   when it failed. */
+.in-call-bar {
+  display: flex; align-items: center; gap: var(--space-m); padding: var(--space-s) var(--space-l);
+  background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); font: var(--md-sys-typescale-body-medium);
+}
+/* (The accent is for the bar's own mark only: an icon in a button takes the button's
+   colour, or it vanished into a pressed button of the accent's own colour.) */
+.in-call-bar svg { width: 1.125rem; height: 1.125rem; flex: none; }
+.in-call-bar > svg { color: var(--accent); }
+.in-call-bar .call-told { flex: 1; min-width: 0; }
+/* Words that lead somewhere, as on Android: to the call's room, or to the call's screen. */
+.in-call-bar button.call-told { padding: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.in-call-bar button.call-told:hover:not(:disabled) { background: none; box-shadow: none; text-decoration: underline; }
+.in-call-bar > button:not(.icon-button) { flex: none; padding: var(--space-s) var(--space-l); }
+.in-call-bar.error { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+.in-call-bar .icon-button { color: inherit; }
+.in-call-bar .icon-button[aria-pressed="true"] { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
+.in-call-bar .icon-button.lit[aria-pressed="true"] { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
+.in-call-bar .hang-up, .in-call-bar .hang-up:hover:not(:disabled) { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
+.in-call-bar .hang-up:hover:not(:disabled) { filter: brightness(1.1); }
+.sidebar .in-call-bar { flex-wrap: wrap; }
+
+/* Typefaces: the one of the interface is --md-ref-typeface, which the type scale is made
+   of; the one of conversations is its own, for what is said and for the box it is
+   written in. Both can be chosen in the settings (fonts.ts). */
+@font-face { font-family: "Fixedsys Excelsior"; src: url("/fonts/fixedsys_excelsior.ttf") format("truetype"); font-display: swap; }
+:root { --chat-typeface: var(--md-ref-typeface); }
+body { letter-spacing: var(--interface-spacing, normal); }
+/* A typeface may bring its own size, line and spacing for what is read (fonts.ts): Inter
+   comes as Element sets it. Without them, Material's body. */
+.messages, .composer textarea {
+  font-family: var(--chat-typeface); font-size: var(--chat-size, 1rem); line-height: var(--chat-line, 1.5rem);
+  letter-spacing: var(--chat-spacing, normal);
+}
+.messages .line { line-height: var(--chat-line, 1.5rem); }
+.messages button, .messages input { font-family: inherit; }
+/* What is shown in a call: cameras and screens side by side, a screen as wide as there is room. */
+/* Being called: over the page at its top, whatever is on it, until it is answered,
+   declined or over. */
+.ringing { position: fixed; top: 0.75rem; left: 50%; transform: translateX(-50%); z-index: 40; display: grid; gap: var(--space-s); width: min(30rem, calc(100vw - 1.5rem)); }
+.ring {
+  display: flex; align-items: center; gap: var(--space-m); padding: var(--space-m) var(--space-m) var(--space-m) var(--space-l); border-radius: var(--radius-l);
+  background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface); box-shadow: var(--elevation-overlay);
+}
+.ring p { flex: 1; min-width: 0; margin: 0; font: var(--md-sys-typescale-title-small); overflow-wrap: anywhere; }
+.ring button { flex: none; }
+/* Its answers drawn as a telephone's, round: green to answer or join, red to decline, as on
+   Android and iOS (the same green on all three). */
+.ring button.icon-button.answer, .ring button.icon-button.decline { width: 2.75rem; height: 2.75rem; }
+.ring button.icon-button.answer, .ring button.icon-button.answer:hover:not(:disabled) { background: #1e8e3e; color: #fff; }
+.ring button.icon-button.decline, .ring button.icon-button.decline:hover:not(:disabled) {
+  background: var(--md-sys-color-error); color: var(--md-sys-color-on-error);
+}
+.ring button.icon-button.answer:hover:not(:disabled), .ring button.icon-button.decline:hover:not(:disabled) { filter: brightness(1.1); }
+
+/* Each picture has the shape of what it shows (--shape, its width to its height, which
+   CallBar.tsx sets once it is known), and is as large as there is room for: the pictures
+   share the width, and none is higher than --tile-height. So nothing is cut off, and
+   nothing black stands beside a picture or under it. */
+.call-stage {
+  --tile-height: min(50vh, 24rem);
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: var(--space-s); padding: var(--space-s); max-height: 55vh; overflow: auto;
+  background: var(--md-sys-color-surface-container-highest);
+}
+.call-picture {
+  position: relative; margin: 0; flex: 1 1 10rem; min-width: 0; aspect-ratio: var(--shape, 1.7778); max-width: calc(var(--tile-height) * var(--shape, 1.7778));
+  border-radius: var(--radius-m); overflow: hidden; background: #000;
+}
+.call-picture.screen { flex-basis: 100%; }
+.call-picture video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.call-picture figcaption { position: absolute; left: 0.5rem; bottom: 0.5rem; padding: var(--space-xxs) var(--space-s); border-radius: var(--radius-full); background: rgb(0 0 0 / 0.6); color: #fff; font: var(--md-sys-typescale-label-medium); }
+
+/* The call with the whole page (CallScreen): dark, as a call is shown on a phone. The others
+   take what room there is, each in its own shape (as large as fits: width and height are
+   measured on the stage, cqw and cqh); our own camera is small in a corner over them. While
+   nobody shows anything, who is called stands in the middle. The call's bar is below. */
+.call-screen {
+  position: fixed; inset: 0; z-index: 30; display: grid; grid-template-rows: 1fr auto;
+  background: #16120e; color: #f1e8de;
+}
+.call-view { position: relative; min-height: 0; }
+.call-face { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--space-m); padding: var(--space-l); text-align: center; }
+.call-face .avatar { width: 8rem; height: 8rem; font-size: 3.5rem; }
+.call-face h2 { margin: 0; font: var(--md-sys-typescale-headline-small); overflow-wrap: anywhere; }
+.call-face p { margin: 0; font: var(--md-sys-typescale-body-large); opacity: 0.8; }
+.call-screen .call-stage {
+  position: absolute; inset: 0; container-type: size; max-height: none; overflow: hidden; padding: var(--space-m); gap: var(--space-m);
+  background: none; align-content: center;
+}
+.call-screen .call-stage.alone { pointer-events: none; }
+.call-screen .call-picture:not(.own) {
+  flex: none; max-width: none;
+  width: min(calc((100cqw - (var(--n) - 1) * 0.75rem) / var(--n)), calc(100cqh * var(--shape, 1.7778)));
+}
+.call-screen .call-picture.own {
+  position: absolute; right: 1rem; bottom: 1rem; flex: none; max-width: none;
+  width: min(30cqw, calc(28cqh * var(--shape, 1.7778)), 14rem); box-shadow: var(--md-sys-elevation-3);
+}
+/* On the call's screen, as on Android: what it is above, the buttons in a row under it, in the middle. */
+.call-screen .in-call-bar { justify-content: center; flex-wrap: wrap; }
+.call-screen .in-call-bar > .icon:first-child { display: none; }
+.call-screen .in-call-bar .call-told { flex-basis: 100%; text-align: center; }
+
+/* The conversation and the box it is written in, in the theme's colours for it (theme.css,
+   --in-chat-*, made by scripts/make-theme.sh): in smaltino's own black on white, and white on
+   black in dark mode, not its grey surfaces; in a known colour scheme the
+   scheme's own grounds and words, as the rest of the app (the design lead, 2026-11-28). The
+   accents in here (links, marks, buttons) are the theme's. The theme's surface roles are given
+   the conversation's values for these parts, and the names made from them are made again
+   here, since a custom property is worked out where it is declared. The same values as on
+   Android (InChatColours in Theme.kt) and iOS (InChat). The banners at the conversation's
+   foot (the identity notice, and those in the box's place) are in it too, as on Android:
+   their grounds are its surfaces. */
+.messages, .typing, .composer, :where(.banner.foot, .banner.identity-notice) {
+  --md-sys-color-surface: var(--in-chat-surface);
+  --md-sys-color-on-surface: var(--in-chat-on-surface);
+  --md-sys-color-surface-variant: var(--in-chat-surface-variant);
+  --md-sys-color-on-surface-variant: var(--in-chat-on-surface-variant);
+  --md-sys-color-outline: var(--in-chat-outline);
+  --md-sys-color-outline-variant: var(--in-chat-outline-variant);
+  --md-sys-color-surface-container-lowest: var(--in-chat-surface-container-lowest);
+  --md-sys-color-surface-container-low: var(--in-chat-surface-container-low);
+  --md-sys-color-surface-container: var(--in-chat-surface-container);
+  --md-sys-color-surface-container-high: var(--in-chat-surface-container-high);
+  --md-sys-color-surface-container-highest: var(--in-chat-surface-container-highest);
+  --md-sys-color-surface-bright: var(--in-chat-surface-bright);
+  --md-sys-color-surface-dim: var(--in-chat-surface-dim);
+  --bg: var(--md-sys-color-surface);
+  --panel: var(--md-sys-color-surface-container-low);
+  --line: var(--md-sys-color-outline-variant);
+  --fg: var(--md-sys-color-on-surface);
+  --muted: var(--md-sys-color-on-surface-variant);
+  --bubble: var(--md-sys-color-surface-container-high);
+  --hover: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), var(--md-sys-color-surface));
+}
+.messages, .typing, .composer { background: var(--bg); color: var(--fg); }
+/* One's own messages a step beyond everyone else's; one that names the user on the accent's
+   container (in smaltino's dark 60% of it over the black, where at full strength it glared). */
+.messages { --own-ground: var(--in-chat-own); --mention-ground: var(--in-chat-mention); }
+/* The box is a filled field on the conversation's ground, with no edge: the conversation's surface-container-high, a light grey on the white of light and a
+   dark grey on the black of dark and black, as on Android and iOS. The card of what is
+   answered or corrected in it is on the conversation's own ground (above). */
+.composer .box { background: var(--md-sys-color-surface-container-high); }
+/* Who is typing (RoomView.tsx, TypingLine): one line in Material's small body, at the
+   conversation's edge, in its quiet role at full strength, as on Android and iOS (after the
+   rule above, whose words are the conversation's own). Over the foot of the messages, in the
+   place they keep for it under the latest (one line high: `--typing-line`, below), so that
+   the conversation does not move when someone starts or stops, and no band stands between
+   the messages and the box while nobody types: only the words fade in and out. Scrolled up,
+   the messages pass under it, and its words keep the conversation's ground under them. Its
+   words 20 in (`--typing-inset`, a measure of the conversation's, by one name as on Android
+   and iOS), their ground 4 wider at either side, clear of the button to the latest. */
+.typing {
+  --typing-inset: 1.25rem;
+  position: absolute; left: calc(var(--typing-inset) - var(--space-xs)); right: calc(var(--space-l) + 2.5rem + var(--space-s)); bottom: 0;
+  height: var(--typing-line); margin: 0; pointer-events: none; background: none;
+  font: var(--md-sys-typescale-body-small); color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.typing > span { padding: 0 var(--space-xs); background: var(--bg); }
+.typing.quiet > span { opacity: 0; }
+/* The place under the latest message for the line of who is typing: one line of its words.
+   (In a thread, where it is not shown, the messages keep their own 8.) */
+.conversation-frame { --typing-line: 1rem; }
+.conversation-frame:has(> .typing) > .messages { padding-bottom: max(var(--space-s), var(--typing-line)); }
+.typing strong { font-weight: 600; }
+
+/* The reading view (RoomView.tsx, ReaderRow): the conversation as one column of words, as
+   an article; who speaks over what they say where someone else begins, the time after a
+   long quiet; no grounds, pictures of the senders, reactions or receipts. A little larger,
+   with more room between the lines, and no wider than is easy to read. */
+.messages.reading ol { width: 100%; max-width: 38rem; margin: 0 auto; }
+.messages.reading { font-size: calc(var(--chat-size, 1rem) * 1.125); line-height: 1.7; }
+.reading-entry { margin: 0; padding: var(--space-xxs) 0; overflow-wrap: anywhere; }
+.reading-entry + .reading-entry:has(> .reading-who) { margin-top: var(--run-gap); }
+.reading-entry.found { background: var(--md-sys-color-tertiary-container); border-radius: var(--radius-xs); }
+.reading-who { margin: 0 0 var(--space-xxs); font-size: 0.8em; font-weight: 600; letter-spacing: 0.02em; color: var(--hue-fg, inherit); }
+.reading-time { display: block; margin: var(--space-l) 0 var(--space-xs); text-align: center; font-size: 0.75em; color: var(--md-sys-color-on-surface-variant); }
+.reading-entry p { margin: 0 0 var(--space-xs); }
+.reading-entry img, .reading-entry video { max-width: 100%; height: auto; border-radius: var(--radius-s); margin: var(--space-xs) 0; }

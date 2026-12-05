@@ -1,0 +1,14 @@
+{
+  "_": "Example phrases Siri shows for the app's three intents for messages (scripts/ios-strings.py writes them into LANGUAGE.lproj/AppIntentVocabulary.plist, translated through web/src/i18n). App Store Connect asks for them in every language the app has. Each names the app.",
+  "INSendMessageIntent": [
+    "Send a message to Ada with Smaltino",
+    "Tell Ada on Smaltino that I am on my way"
+  ],
+  "INSearchForMessagesIntent": [
+    "Read my new messages in Smaltino",
+    "Read my Smaltino messages from Ada"
+  ],
+  "INSetMessageAttributeIntent": [
+    "Mark my Smaltino messages as read"
+  ]
+}

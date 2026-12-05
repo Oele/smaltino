@@ -1,0 +1,37 @@
+[package]
+name = "smaltino-ffi"
+description = "Kotlin and Swift bindings of the smaltino core, generated with UniFFI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[dependencies]
+smaltino-core = { path = "../smaltino-core", features = ["uniffi"] }
+# A recording of Apple's made into the Ogg file a voice message is (`voice_message`).
+smaltino-sound = { path = "../smaltino-sound" }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tracing = "0.1"
+uniffi = "0.32"
+
+# Android only: the app hands over its context through one JNI call, so that the HTTP
+# client can have the system check certificates (`android` in src/lib.rs). These two are in
+# the build already, as dependencies of the SDK's HTTP client.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+# What Android's certificate check says through the `log` crate: see `Heard` in lib.rs.
+log = "0.4"
+rustls-platform-verifier = "0.7"
+# The core's log in Android's own (logcat).
+paranoid-android = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "fmt"] }
+
+# iOS only: calls of the core get stack enough on Swift's small threads (`deep_enough`).
+[target.'cfg(target_os = "ios")'.dependencies]
+stacker = "0.1"
+
+[lints]
+workspace = true

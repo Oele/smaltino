@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the app offers other apps through its FileProvider: a message's file being shared,
+     kept for that among its passing files (rememberSharer). -->
+<paths>
+    <cache-path name="shared" path="shared/" />
+    <!-- And where the camera app writes a photo or video taken from the app (cameraFile). -->
+    <cache-path name="camera" path="camera/" />
+</paths>

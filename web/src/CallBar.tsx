@@ -1,0 +1,282 @@
+// The call one is in, as the page shows it: a bar with who is there, the microphone and
+// the way out. There is one call at a time, kept by Chat for as long as the page is open,
+// whatever conversation is looked at; a conversation shows the bar of the call that is
+// its own, and the list of rooms that of a call elsewhere.
+import { createContext, useContext, useEffect, useRef, type CSSProperties, useState } from "react";
+import { createPortal } from "react-dom";
+import { Avatar } from "./Avatar";
+import type { CallPicture, CallState } from "./call";
+import type { CallLeaver } from "./core/generated/CallLeaver";
+import type { Client, Person, RoomSummary } from "./core";
+import { overPage } from "./ContextMenu";
+import { localpart } from "./format";
+import { t } from "./i18n";
+import { Icon, IconButton } from "./Icon";
+import { Unfold } from "./Unfold";
+
+/** The call that is going on here, if any, and what can be done about calls. */
+export interface Calls {
+  state?: CallState;
+  /** Joins the call of a room, or starts it; leaves the one that was going on elsewhere. */
+  join(room: RoomSummary): void;
+  mute(muted: boolean): void;
+  /** Turns the camera on or off. */
+  film(on: boolean): void;
+  /** Shows the screen to the others, or stops showing it. */
+  share(on: boolean): void;
+  /** Plays what the others say, or not: the speaker on or off. */
+  listen(on: boolean): void;
+  leave(): void;
+  /** Takes away what is left to read of a call that is over. */
+  dismiss(): void;
+  /** Whether the call has the whole page (`CallScreen`), as against a bar over its conversation. */
+  screen: boolean;
+  showScreen(on: boolean): void;
+}
+
+const nothing = () => undefined;
+export const CallsContext = createContext<Calls>({
+  join: nothing,
+  mute: nothing,
+  film: nothing,
+  share: nothing,
+  listen: nothing,
+  leave: nothing,
+  dismiss: nothing,
+  screen: false,
+  showScreen: nothing,
+});
+
+/**
+ * That someone left the call, said where nobody else is in it any more: in a call of two,
+ * until it ends here a moment later (as on Android and iOS).
+ */
+function leftWords(left: CallLeaver): string {
+  return t("{who} left", { who: left.name ?? localpart(left.user_id) });
+}
+
+/** What the bar says of where the call stands. */
+function standing(state: CallState, people: Person[], ownId: string): string {
+  if (state.over) return state.problem ? t("The call ended: {problem}", { problem: state.problem }) : t("You left the call.");
+  if (state.status === "connecting" || state.status === "joining") return t("Joining the call…");
+  if (state.status === "disconnected") return t("The call lost its connection, and is trying to get it back…");
+  if (state.status === "leaving") return t("Leaving the call…");
+  const others = state.members.filter((m) => !m.own && m.user_id !== ownId);
+  const name = (userId: string) => people.find((p) => p.user_id === userId)?.display_name ?? localpart(userId);
+  const names = [...new Set(others.map((m) => name(m.user_id)))];
+  if (names.length === 0) return state.left ? leftWords(state.left) : t("You are in the call. Nobody else is yet.");
+  if (names.length === 1) return t("In the call with {name}.", { name: names[0]! });
+  return t("In the call with {names}.", { names: names.join(", ") });
+}
+
+/**
+ * The bar of the call that is going on. `room` is the room it is in, as far as the list
+ * knows it; `elsewhere` says the bar stands outside that room, and then names it.
+ */
+export function CallBar({
+  ownId,
+  room,
+  elsewhere,
+  onOpen,
+  inScreen,
+}: {
+  ownId: string;
+  room?: RoomSummary;
+  elsewhere?: boolean;
+  onOpen?: () => void;
+  /** On the call's own screen, where the way out is back to the conversation. */
+  inScreen?: boolean;
+}) {
+  const calls = useContext(CallsContext);
+  const state = calls.state;
+  // Over a conversation or the list it comes and goes as the other bars do; on the call's
+  // own screen it is simply there.
+  if (!state) return inScreen ? null : <Unfold>{null}</Unfold>;
+  const told = standing(state, room?.in_call ?? [], ownId);
+  // Whose sound has come through: said for who cannot hear whether it has.
+  const heard = !state.over && state.heard.length > 0;
+  const bar = (
+    <p className={state.over && state.problem ? "call-bar in-call-bar error" : "call-bar in-call-bar"} role="status" data-heard={heard ? "true" : undefined}>
+      <Icon name="call" />
+      {/* As on Android: the words lead somewhere themselves, to the call's room from
+          elsewhere, and to the call's own screen from its room. */}
+      {(() => {
+        const words = (
+          <>
+            {elsewhere && room && `${room.name || t("Unnamed room")}: `}
+            {told}
+            {!state.over && state.problem && ` ${state.problem}`}
+          </>
+        );
+        const go = elsewhere ? onOpen : !inScreen && !state.over ? () => calls.showScreen(true) : undefined;
+        return go ? (
+          <button type="button" className="call-told" title={elsewhere ? t("Open") : t("Show the call")} onClick={go}>
+            {words}
+          </button>
+        ) : (
+          <span className="call-told">{words}</span>
+        );
+      })()}
+      {state.over ? (
+        <IconButton icon="close" label={t("Close")} onClick={calls.dismiss} />
+      ) : (
+        <>
+          <IconButton
+            icon={state.muted ? "microphone-off" : "microphone"}
+            label={state.muted ? t("Unmute the microphone") : t("Mute the microphone")}
+            aria-pressed={state.muted}
+            onClick={() => calls.mute(!state.muted)}
+          />
+          {/* The camera, the sound and the screen are on the call's own screen, as on Android;
+              in a conversation's bar only the microphone, the way to the call, and leaving. */}
+          {inScreen && (
+            <>
+              <IconButton
+                icon={state.camera ? "call" : "camera-off"}
+                label={state.camera ? t("Turn the camera off") : t("Turn the camera on")}
+                aria-pressed={state.camera}
+                className="lit"
+                onClick={() => calls.film(!state.camera)}
+              />
+              <IconButton
+                icon={state.hearing ? "speaker" : "speaker-off"}
+                label={state.hearing ? t("Turn the sound off") : t("Turn the sound on")}
+                aria-pressed={!state.hearing}
+                onClick={() => calls.listen(!state.hearing)}
+              />
+              {/* Not where a browser cannot show its screen, as on most phones. */}
+              {"getDisplayMedia" in (navigator.mediaDevices ?? {}) && (
+                <IconButton
+                  icon="screen"
+                  label={state.screen ? t("Stop showing your screen") : t("Show your screen")}
+                  aria-pressed={state.screen}
+                  className="lit"
+                  onClick={() => calls.share(!state.screen)}
+                />
+              )}
+              <IconButton icon="thread" label={t("Back to the conversation")} onClick={() => calls.showScreen(false)} />
+            </>
+          )}
+          {!inScreen && !elsewhere && <IconButton icon="open" label={t("Show the call")} onClick={() => calls.showScreen(true)} />}
+          {/* The handset put down, as on iOS. */}
+          <IconButton icon="hang-up" label={t("Leave the call")} className="hang-up" onClick={calls.leave} />
+        </>
+      )}
+    </p>
+  );
+  return inScreen ? bar : <Unfold>{bar}</Unfold>;
+}
+
+/** One picture of a call, in a video element of the page. */
+function Picture({ picture, name, own }: { picture: CallPicture; name: string; own?: boolean }) {
+  const video = useRef<HTMLVideoElement>(null);
+  useEffect(() => (video.current ? picture.show(video.current) : undefined), [picture]);
+  // The shape of what is shown, its width to its height: known once the first of it has
+  // come, and another when a phone is turned. The picture on the page takes that shape,
+  // so that nothing is cut off and nothing black stands beside it (styles.css).
+  const [shape, setShape] = useState<number>();
+  useEffect(() => {
+    const element = video.current;
+    if (!element) return;
+    const measure = () => {
+      if (element.videoWidth > 0 && element.videoHeight > 0) setShape(element.videoWidth / element.videoHeight);
+    };
+    measure();
+    element.addEventListener("loadedmetadata", measure);
+    element.addEventListener("resize", measure);
+    return () => {
+      element.removeEventListener("loadedmetadata", measure);
+      element.removeEventListener("resize", measure);
+    };
+  }, [picture]);
+  const what = picture.screen ? t("Screen of {name}", { name }) : t("Camera of {name}", { name });
+  return (
+    <figure
+      className={["call-picture", picture.screen ? "screen" : "", own ? "own" : ""].join(" ").trim()}
+      style={shape ? ({ "--shape": shape } as CSSProperties) : undefined}
+    >
+      {/* Our own is not played back to us as sound: there is none in it, and it is muted to be sure. */}
+      <video ref={video} autoPlay playsInline muted aria-label={what} />
+      <figcaption>{name}</figcaption>
+    </figure>
+  );
+}
+
+/**
+ * What there is to see in the call that is going on: cameras and screens, side by side,
+ * above the conversation it is in. Nothing when nobody shows anything.
+ */
+export function CallStage({ ownId, room }: { ownId: string; room: RoomSummary }) {
+  const { state } = useContext(CallsContext);
+  if (!state || state.over || state.pictures.length === 0) return null;
+  const nameOf = (of: string) => {
+    if (of === "own") return t("You");
+    const member = state.members.find((m) => m.member_id === of);
+    if (!member) return t("Someone");
+    return room.in_call.find((p) => p.user_id === member.user_id)?.display_name ?? localpart(member.user_id);
+  };
+  return (
+    <div className="call-stage" role="group" aria-label={t("What is shown in the call")} data-own={ownId}>
+      {state.pictures.map((picture) => (
+        <Picture key={picture.id} picture={picture} name={nameOf(picture.of)} />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The call with the whole page, as a phone shows one: the others large (their camera, or
+ * who they are while they show nothing), our own camera small in a corner, and the bar of
+ * the call below. Opened when a call is started or answered; the bar's way back leads to
+ * the conversation, where the call goes on in its bar.
+ */
+export function CallScreen({ client, ownId, room }: { client: Client; ownId: string; room?: RoomSummary }) {
+  const calls = useContext(CallsContext);
+  const { state } = calls;
+  if (!state || !calls.screen) return null;
+  const nameOf = (of: string) => {
+    const member = state.members.find((m) => m.member_id === of);
+    if (!member) return t("Someone");
+    return room?.in_call.find((p) => p.user_id === member.user_id)?.display_name ?? localpart(member.user_id);
+  };
+  const theirs = state.pictures.filter((p) => p.of !== "own");
+  const ours = state.pictures.find((p) => p.of === "own" && !p.screen);
+  const others = state.members.filter((m) => !m.own && m.user_id !== ownId);
+  // Who is shown while nobody shows a picture: the other one of a conversation of two, else
+  // the room; and with nobody else there, that they are being called, while nobody has been
+  // yet; once someone was, who left last, until the call ends.
+  const name = room?.name || t("Unnamed room");
+  const two = (room?.member_count ?? 0) <= 2;
+  const waiting = !state.over && others.length === 0;
+  return createPortal(
+    <section className="call-screen" aria-label={t("The call")}>
+      <div className="call-view">
+        {theirs.length === 0 && (
+          <div className="call-face">
+            <Avatar client={client} id={room?.id ?? state.roomId} url={room?.avatar_url} name={name} />
+            <h2>{name}</h2>
+            {waiting && (
+              <p>{state.left ? leftWords(state.left) : two ? t("Calling {name}…", { name }) : t("Waiting for the others…")}</p>
+            )}
+          </div>
+        )}
+        {state.pictures.length > 0 && (
+          <div
+            className={theirs.length > 0 ? "call-stage" : "call-stage alone"}
+            role="group"
+            aria-label={t("What is shown in the call")}
+            data-own={ownId}
+            style={{ "--n": Math.max(1, theirs.length) } as CSSProperties}
+          >
+            {theirs.map((picture) => (
+              <Picture key={picture.id} picture={picture} name={nameOf(picture.of)} />
+            ))}
+            {ours && <Picture key={ours.id} picture={ours} name={t("You")} own />}
+          </div>
+        )}
+      </div>
+      <CallBar ownId={ownId} room={room} inScreen />
+    </section>,
+    overPage(),
+  );
+}

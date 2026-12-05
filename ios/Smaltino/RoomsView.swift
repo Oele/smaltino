@@ -1,0 +1,467 @@
+import SwiftUI
+
+/// The account's rooms, most recently active first; a room opens in a conversation.
+///
+/// Where the screen is wide (an iPad, in any of its sizes but the narrow ones of Split View
+/// and Slide Over; a large iPhone on its side, as iOS's own Messages and Mail have it there),
+/// the list and the open conversation stand side by side, as on the web: the list at the
+/// start, the conversation filling the rest, and in its place, while none is open, what to
+/// do. The open room is lit in the list. What the conversation leads to (its info, the search
+/// in it, its people, a thread) comes in over it, in its own column; the list's search takes
+/// that column too, until it is closed. The media viewer and the call take the whole screen,
+/// as on the web. Where the screen is narrow (an iPhone, an iPad's narrow window), the two
+/// are one stack, the conversation over the list, as it always was. From one to the other (a
+/// large iPhone turned, an iPad's window made narrower) the open room stays open, and what
+/// lies over the screen (a sheet, the call) stays there.
+struct RoomsView: View {
+    @Environment(Account.self) private var account
+    @Environment(\.scenePhase) private var scenePhase
+    /// Wide (regular) or narrow (compact): whether the list and the conversation are side by side.
+    @Environment(\.horizontalSizeClass) private var width
+    let session: Session
+
+    /// Whether the one search is open: conversations by name, and messages (SearchView.swift).
+    @State private var searching = false
+    /// The conversation that is open, if one is.
+    @State private var open: String?
+    /// The same, as the one stack's own path where the screen is narrow: none, or that one room.
+    /// Set with `open` (`path`), and `open` follows it back (the way back). A path of its own,
+    /// not one made from `open`: SwiftUI cannot tell such a binding from a new one at each
+    /// update, and a room opened while the list moved (an invitation accepted, its row going
+    /// to the rooms) was now and then not shown at all, the list left as it was ("Update
+    /// NavigationAuthority bound path tried to update multiple times per frame", one accepted
+    /// invitation in about twenty-five in the UI tests, 2 December 2026).
+    @State private var stack: [String] = []
+    @State private var securing = false
+    /// Whether the account's screen is open (AccountView.swift).
+    @State private var accounting = false
+    /// What is being started from the "+", while its form is open.
+    @State private var starting: Starting?
+
+    /// Whether the call has the whole screen: from when it is started or answered until the
+    /// way back to its conversation is taken (Calls.swift).
+    private var callScreen: Binding<Bool> {
+        Binding(get: { Calls.shared.screen && Calls.shared.state?.account == session.userId },
+                set: { Calls.shared.showScreen($0) })
+    }
+
+    /// Whether the list and the conversation stand side by side.
+    private var wide: Bool { width == .regular }
+
+    /// The open conversation, as a path: none, or that one room. What opens a room sets it
+    /// (the list, a notification, a link, the "+"), and the one stack's own path with it
+    /// (`stack`); emptied, the conversation goes. Side by side, a room opened puts the list's
+    /// search away.
+    private var path: Binding<[String]> {
+        Binding(get: { open.map { [$0] } ?? [] }, set: { rooms in
+            open = rooms.last
+            let one = open.map { [$0] } ?? []
+            if stack != one { stack = one }
+            if wide && !rooms.isEmpty { searching = false }
+        })
+    }
+
+    var body: some View {
+        Group {
+            if wide {
+                // Side by side: the list in a column of its own, about as wide as the web's (16
+                // to 21 rem), and nothing hides it, as on the web; beside it the conversation,
+                // the search or what to do, each in a stack of its own, so that what one led to
+                // (its info, a thread) goes with it when another room is chosen. (Two stacks
+                // side by side, not SwiftUI's split view: that one kept the room's info that was
+                // open over the next room chosen, its stack made anew or not.)
+                HStack(spacing: 0) {
+                    NavigationStack { rooms }
+                        .frame(width: 320)
+                    // (The line between the two, as the web's list has at its edge.)
+                    Rectangle().fill(Theme.outlineVariant).frame(width: 1).ignoresSafeArea()
+                    NavigationStack { beside }
+                        .environment(\.listBeside, true)
+                        .id(searching ? "search" : open ?? "")
+                }
+            } else {
+                // Narrow: one stack, as it always was. The conversation and the search are pages
+                // over the list.
+                NavigationStack(path: $stack) {
+                    rooms
+                        .navigationDestination(for: String.self) { conversation($0) }
+                        .navigationDestination(isPresented: $searching) { SearchView(session: session) }
+                }
+            }
+        }
+        // Back from the conversation in the one stack: none is open any more.
+        .onChange(of: stack) { _, now in
+            if open != now.last { open = now.last }
+        }
+        // What lies over either: it stays where a large iPhone is turned, from one to the other.
+        // The call with the whole screen, over whatever else is open (CallScreen.swift).
+        .fullScreenCover(isPresented: callScreen) {
+            if let state = Calls.shared.state { CallScreen(session: session, state: state) }
+        }
+        // (Behind parental control's code, while that holds: Parental.swift.)
+        .sheet(isPresented: $securing) { ParentalGate(session: session) { SecurityView(session: session) } }
+        .sheet(isPresented: $accounting) { ParentalGate(session: session) { AccountView(session: session) } }
+        .sheet(item: $starting) { kind in
+            NewChatView(session: session, kind: kind) { roomId in path.wrappedValue = [roomId] }
+        }
+        // A notification that was touched opens its room, whatever was open.
+        .onChange(of: Push.shared.opened, initial: true) { _, roomId in
+            guard let roomId else { return }
+            Push.shared.opened = nil
+            securing = false
+            accounting = false
+            starting = nil
+            searching = false
+            path.wrappedValue = [roomId]
+        }
+        // Something shared from another app waits for a conversation: the list, whatever
+        // was open, to choose one from (ShareInbox.swift).
+        .onChange(of: ShareInbox.shared.arrivals) {
+            securing = false
+            accounting = false
+            starting = nil
+            searching = false
+            path.wrappedValue = []
+        }
+        .onOpenURL { ShareInbox.shared.opened($0) }
+        .onAppear { ShareInbox.shared.look() }
+        // Parental control holds (again): back to the list of what it allows.
+        .onChange(of: ParentalControl.shared.locked) { _, locked in if locked { path.wrappedValue = [] } }
+        .modifier(UnreadOnIcon(session: session))
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Push.shared.cameBack()
+                ShareInbox.shared.look()
+            }
+            #if DEBUG
+            if phase == .background, let roomId = Push.announced { Push.shared.announce(roomId) }
+            #endif
+        }
+        // Being called, over the list and the conversations alike (Ringing.swift).
+        .overlay(alignment: .top) { RingingBar(session: session) }
+    }
+
+    /// An open conversation, in either place.
+    private func conversation(_ roomId: String) -> some View {
+        // (As asked for, while the user asked to join it: Knocking.swift.)
+        AskedOrRoom(session: session, roomId: roomId, back: { path.wrappedValue = [] }) {
+            FoundRoom(session: session, roomId: roomId) { path.wrappedValue = [] }
+        }
+        .id(roomId)
+    }
+
+    /// What stands beside the list: the open conversation, the search (closed by a button of
+    /// its own, as on the web), or while neither is, what to do (in the web's words).
+    @ViewBuilder private var beside: some View {
+        if searching {
+            SearchView(session: session)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { searching = false } label: { Image(systemName: "xmark") }
+                            .accessibilityLabel(t("Close"))
+                            .accessibilityIdentifier("search-close")
+                    }
+                }
+        } else if let open {
+            conversation(open)
+        } else {
+            EmptyState(text: t("Pick a conversation, or start a new one."), size: .page,
+                       symbol: "bubble.left.and.bubble.right", id: "pick-conversation")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .surfaces()
+        }
+    }
+
+    /// The list, with what stands over it and what it opens.
+    private var rooms: some View {
+        // The list itself, in its sections: RoomList.swift. (Nothing is sought in it
+        // here: finding a room by name is the search's, SearchView.swift.) Side by side,
+        // the open room lit.
+        RoomListView(session: session, sought: "", path: path, chosen: wide && !searching ? open : nil) { notices }
+        .navigationTitle(t("Rooms"))
+        // Placed as on Android: the account at the start of the bar, the search at its
+        // end, and what can be started from a "+" in the lower corner (where iOS's Mail
+        // and Notes have theirs). The bar's title ("Rooms") is the account's name there,
+        // as on Android: not shown, but still the bar's name to VoiceOver.
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
+            ToolbarItem(placement: .topBarLeading) {
+                // The account's screen: who is signed in, the settings (notifications
+                // among them), security, the devices, and signing out.
+                Button { accounting = true } label: {
+                    // (The user's own picture and name, as on Android: AccountPicture.swift.)
+                    AccountPicture(session: session, again: accounting)
+                }
+                .accessibilityLabel(t("Account"))
+                .accessibilityIdentifier("account")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                // (In the words' colour, as Android's: RoomBarButtons.swift.)
+                Button { searching = true } label: { Image(systemName: "magnifyingglass") }
+                    .tint(Theme.onSurface)
+                    .accessibilityLabel(t("Search"))
+                    .accessibilityIdentifier("search-open")
+            }
+            // (Not while parental control holds, and then no bar for it either: Parental.swift;
+            // nor while the account is suspended: nothing new can be started then.)
+            if !ParentalControl.shared.locked && session.account != .suspended {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Spacer()
+                    // (iOS's own menu, as the design inventory's 6.4 keeps it.)
+                    Menu {
+                        ForEach(Starting.allCases) { kind in
+                            Button { starting = kind } label: { Label(kind.title, systemImage: kind.symbol) }
+                                .accessibilityIdentifier("start-\(kind.rawValue)")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .accessibilityLabel(t("New chat, room or space"))
+                    }
+                    .accessibilityIdentifier("start")
+                }
+            }
+        }
+        // Something shared from another app waits for the conversation it is for: above
+        // the list, wherever that is scrolled to (ShareInbox.swift).
+        // (Each of the bars over the list comes and goes as a bar does: `View.bar`.)
+        .bar(.top, SharedWaits.waiting) { SharedWaits(arrival: $0) }
+        .syncLine(session, placement: .card)
+        // Suspended by the server's admin: said over the list for as long as it lasts.
+        .suspendedLine(session)
+        // A call that is going on, in whichever conversation: a touch leads there (Calls.swift).
+        // (Side by side, not the open conversation's: that one says it itself.)
+        .bar(.top, CallElsewhere.call(session, outside: wide ? open : nil)) {
+            CallBar(state: $0, people: [], ownId: session.userId, elsewhere: true)
+        }
+    }
+
+    /// What the user should know or do before anything else: someone who wants to compare
+    /// emoji, and what the safety of the account asks for. As on Android (ui/Rooms.kt).
+    /// Each a banner over the list (Banner.swift): its actions in words, "Not now" first and
+    /// the main one last.
+    @ViewBuilder private var notices: some View {
+        if case let .requested(userId, userName, isSelf, _, _) = session.verification {
+            notice(.info, !isSelf ? t("{name} asks to verify with you.", ["name": userName ?? localpart(userId)])
+                   : session.security?.device == .verified ? t("Another device asks to be verified.")
+                   : t("Another device offers to verify this one."),
+                   symbol: "checkmark.shield", action: t("Respond")) { securing = true }
+        }
+        // What the safety of the account asks for: something to act on, in amber.
+        if let security = session.security, let (text, action, symbol) = advice(security) {
+            notice(.warning, text, symbol: symbol, action: action) { securing = true }
+        }
+        // Asked once, and not of iOS before the user says so here.
+        if Push.shared.asks {
+            notice(.info, t("Hear of new messages while smaltino is in the background?"), symbol: "bell", action: t("Turn on"),
+                   dismiss: { Push.shared.turnOff() }) { Push.shared.turnOn() }
+        }
+    }
+
+    /// A notice over the list: a banner as a card, a row of the list; what it offers is
+    /// known to the tests as "notice ACTION", saying no to it as "dismiss ACTION".
+    private func notice(_ tone: BannerTone, _ text: String, symbol: String, action: String,
+                        dismiss: (() -> Void)? = nil, act: @escaping () -> Void) -> some View {
+        Banner(tone: tone, text: text, symbol: symbol, placement: .card,
+               dismiss: dismiss.map { BannerAction(title: t("Not now"), id: "dismiss \(action)", act: $0) },
+               actions: [BannerAction(title: action, id: "notice \(action)", main: true, act: act)])
+            .bannerRow()
+    }
+}
+
+/// How many conversations have something new: the number on the app's icon. A modifier of its
+/// own, which hears every change of the list: read in `RoomsView`'s body, each change had that
+/// evaluated again, and with it the open conversation, made anew there.
+private struct UnreadOnIcon: ViewModifier {
+    let session: Session
+
+    private var unread: Int {
+        session.rooms.filter { $0.membership == .invited || $0.unreadNotifications > 0 || $0.markedUnread }.count
+    }
+
+    func body(content: Content) -> some View {
+        content.onChange(of: unread, initial: true) { _, unread in Push.shared.count(unread) }
+    }
+}
+
+/// One room in a list of rooms (the room list, the search's conversations): its picture, its
+/// name, in weight 600 while something waits in it, and what was said last under it; at its
+/// end the time, and under it a call going on and what is unread side by side, counted in a
+/// badge (red where the user was named). A row of two lines (`ListRow`), also while nothing
+/// is said in it yet. A touch does `open`. As on Android (ui/Rooms.kt, `RoomRow`) and the web
+/// (RoomRow.tsx). `chosen`: the one that is open beside the list, lit as chosen (in the
+/// secondary container, as on the web).
+struct RoomRow: View {
+    let session: Session
+    let room: RoomSummary
+    var chosen = false
+    let open: () -> Void
+
+    var body: some View {
+        let name = room.name.isEmpty ? t("Unnamed room") : room.name
+        // (Two lines high whether anything was said in it yet or not: a row keeps its height
+        // as its first message comes.)
+        ListRow(name, supporting: latestLine, leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
+                trailing: trailing, density: .twoLine, emphasized: waiting, selected: chosen, action: open)
+    }
+
+    /// How much waits to be read: what would be announced, else every message.
+    private var unread: UInt64 { room.unreadNotifications > 0 ? room.unreadNotifications : room.unreadMessages }
+
+    /// Whether something in it waits to be read.
+    private var waiting: Bool { unread > 0 || room.markedUnread }
+
+    private var calling: Bool { !room.inCall.isEmpty }
+
+    /// The time, and the marks under it, where there is any of them.
+    private var trailing: Trailing {
+        let time = room.latest.map { recency($0.timestamp) }
+        guard time != nil || calling || waiting else { return .none }
+        return .meta(time, badge: calling || waiting ? AnyView(marks) : nil)
+    }
+
+    /// A call going on, and what waits to be read, side by side: the row stays two lines high
+    /// with both.
+    private var marks: some View {
+        HStack(spacing: Space.xs) {
+            InCallMark(room: room)
+            if unread > 0 {
+                Badge(text: unread > 99 ? "99+" : "\(unread)", named: room.unreadMentions > 0)
+                    .accessibilityLabel(t("{unread} unread", ["unread": unread]))
+            } else if room.markedUnread {
+                // (Marked as unread with nothing new in it: iOS's dot, as Mail has it.)
+                Circle().fill(Theme.primary).frame(width: 10, height: 10)
+                    .accessibilityLabel(t("{unread} unread", ["unread": 1]))
+            }
+        }
+    }
+
+    private var latestLine: String? {
+        if room.membership == .knocked { return t("Asked to join") }
+        guard let latest = room.latest else { return nil }
+        return "\(latest.isOwn ? t("You") : latest.sender): \(oneLine(latest.text))"
+    }
+}
+
+/// A count in a small round badge: in the theme's colour, red where someone was named (as on
+/// Android).
+struct Badge: View {
+    let text: String
+    var named = false
+    var body: some View {
+        Text(text)
+            .font(.labelSmall.monospacedDigit())
+            .foregroundStyle(named ? Theme.onError : Theme.onPrimary)
+            .padding(.horizontal, Space.s)
+            .padding(.vertical, Space.xxs)
+            .frame(minWidth: 18)
+            .background(Capsule().fill(named ? Theme.error : Theme.primary))
+    }
+}
+
+/// A room the user is invited to: a row (`ListRow`), its name in weight 600 and who the
+/// invitation is from under it, as Android's and the web's list has it; under that, their
+/// Matrix ID, which a look-alike name cannot borrow (as the web and Android show it under the
+/// words of an opened invitation), cut short in its middle where it is long, and copied with a
+/// long press; and under its words the choice to join or not.
+struct InvitationRow: View {
+    let session: Session
+    let room: RoomSummary
+    let joined: () -> Void
+    @State private var busy = false
+    @State private var problem: String?
+    /// Whether declining and ignoring was chosen, and is asked once more.
+    @State private var ignoring = false
+
+    var body: some View {
+        let name = room.name.isEmpty ? t("Unnamed room") : room.name
+        VStack(alignment: .leading, spacing: 0) {
+            // (Its picture only where the account lets invitations show one: PictureRules.swift.)
+            ListRow(name, supporting: from, thirdLine: room.inviter?.userId, thirdLineCut: .middle,
+                    leading: .picture(session, id: room.id, name: name, mxc: Shown.shared.invitationPicture(room.avatarUrl)),
+                    density: .twoLine, emphasized: true, selectable: true)
+                .accessibilityIdentifier("invitation \(room.name)")
+            VStack(alignment: .leading, spacing: Space.s) {
+                answers
+                // Suspended: accepting is joining, which is refused; declining still works. (In
+                // place of the refusal itself, which says the same.)
+                if session.account == .suspended {
+                    ErrorText(suspendedWords(), id: "invitation-suspended")
+                } else if let problem {
+                    ErrorText(problem, id: "invitation-problem")
+                }
+            }
+            .padding(.leading, Space.l + RowDensity.twoLine.words)
+            .padding(.trailing, Space.l)
+            .padding(.bottom, Space.s)
+        }
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .alert(t("Decline and ignore {name}?", ["name": inviterName ?? ""]), isPresented: $ignoring) {
+            Button(t("Decline and ignore"), role: .destructive) {
+                answer { try await session.client.declineAndIgnore(roomId: room.id) }
+            }
+            Button(t("Cancel"), role: .cancel) {}
+        } message: {
+            Text(t("Nothing they write is shown to you any more, in any room, and they cannot invite you again. They are not told."))
+        }
+    }
+
+    /// Declining and accepting at the end, as the answers of the rooms left are (and as a
+    /// dialog's are); declining with who sent it ignored at the start, in line with the words.
+    private var answers: some View {
+        HStack(spacing: Space.s) {
+            // As Element's "decline and block", and as on the web and Android: declined,
+            // and who sent it ignored from then on; asked once more.
+            if room.inviter != nil {
+                Button(role: .destructive) { ignoring = true } label: { Text(t("Decline and ignore")).touchArea() }
+                    .buttonStyle(.borderless)
+                    .font(.bodySmall)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .accessibilityIdentifier("decline-ignore \(room.name)")
+            }
+            Spacer(minLength: 0)
+            // (Not danger: the room can invite again. The way out, in words, before the answer.)
+            Button { answer(join: false) } label: { Text(t("Decline")).touchArea() }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("decline \(room.name)")
+            Button(t("Accept")) { answer(join: true) }
+                .buttonStyle(.borderedProminent)
+                .disabled(session.account == .suspended)
+                .accessibilityIdentifier("accept \(room.name)")
+        }
+        .disabled(busy)
+    }
+
+    private var inviterName: String? { room.inviter.map { $0.displayName ?? localpart($0.userId) } }
+
+    /// Who the invitation is from, as the list says it on Android and the web.
+    private var from: String {
+        inviterName.map { t("Invitation from {name}", ["name": $0]) } ?? t("Invitation")
+    }
+
+    private func answer(join: Bool) {
+        answer {
+            if join {
+                try await session.client.joinRoom(roomId: room.id)
+                joined()
+            } else {
+                try await session.client.leaveRoom(roomId: room.id)
+            }
+        }
+    }
+
+    private func answer(_ how: @escaping () async throws -> Void) {
+        busy = true
+        problem = nil
+        Task {
+            do {
+                try await how()
+            } catch {
+                problem = said(error)
+            }
+            busy = false
+        }
+    }
+}

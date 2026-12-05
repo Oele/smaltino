@@ -1,0 +1,101 @@
+//! Rooms the user has left (or was banned from), which the room list leaves out: listed as
+//! this device knows them, to join again where that is allowed, or to forget, which asks the
+//! server to let go of the room for the user, history and all (as Element offers it).
+//!
+//! Forgetting is the SDK's: it tells the server, and the device lets go of the room too, its
+//! state and the conversation it kept. A room joined again later is set up anew. (Before
+//! matrix-org/matrix-rust-sdk#7511, ported in vendor/, such a room had no conversation until
+//! the app started anew, so from 2026-11-19 to 2026-12-01 forgetting only told the server and
+//! marked the room on the device. The rooms marked then stay out of the list of rooms left
+//! until the user is in them again.)
+
+use std::collections::BTreeSet;
+
+use matrix_sdk::RoomState;
+use serde::Serialize;
+
+use crate::{App, Error, Result};
+
+/// A room the user is no longer in.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LeftRoom {
+    pub room_id: String,
+    pub name: String,
+    /// `mxc://` URI of its picture.
+    pub avatar_url: Option<String>,
+    pub is_direct: bool,
+    /// Whether the user was banned from it, rather than left it.
+    pub banned: bool,
+}
+
+/// Where the rooms forgotten by the versions that only marked them are kept, by ID.
+const STORE_KEY: &[u8] = b"smaltino.forgotten";
+
+impl App {
+    async fn forgotten(&self) -> BTreeSet<String> {
+        match self.client.state_store().get_custom_value(STORE_KEY).await {
+            Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    async fn keep_forgotten(&self, forgotten: &BTreeSet<String>) -> Result<()> {
+        self.client
+            .state_store()
+            .set_custom_value(STORE_KEY, serde_json::to_vec(forgotten)?)
+            .await
+            .map_err(matrix_sdk::Error::from)?;
+        Ok(())
+    }
+
+    /// The rooms the user has left or was banned from, as this device knows them, by name;
+    /// not those forgotten.
+    pub async fn left_rooms(&self) -> Result<Vec<LeftRoom>> {
+        let mut forgotten = self.forgotten().await;
+        // A forgotten room the user is in again is no longer forgotten: left once more, it
+        // is listed again.
+        let before = forgotten.len();
+        forgotten.retain(|id| {
+            <&matrix_sdk::ruma::RoomId>::try_from(id.as_str())
+                .ok()
+                .and_then(|id| self.client.get_room(id))
+                .is_some_and(|room| matches!(room.state(), RoomState::Left | RoomState::Banned))
+        });
+        if forgotten.len() != before {
+            self.keep_forgotten(&forgotten).await?;
+        }
+        let mut left = Vec::new();
+        for room in self.client.rooms().into_iter().filter(|room| {
+            matches!(room.state(), RoomState::Left | RoomState::Banned)
+                && !forgotten.contains(room.room_id().as_str())
+        }) {
+            let name = match room.display_name().await {
+                Ok(name) => name.to_string(),
+                Err(_) => room.room_id().to_string(),
+            };
+            left.push(LeftRoom {
+                room_id: room.room_id().to_string(),
+                name,
+                avatar_url: room.avatar_url().map(|url| url.to_string()),
+                is_direct: room.is_direct().await.unwrap_or(false),
+                banned: room.state() == RoomState::Banned,
+            });
+        }
+        left.sort_by_key(|room| room.name.to_lowercase());
+        Ok(left)
+    }
+
+    /// Forgets a room the user is no longer in: the server lets go of it for them, and so
+    /// does this device, which no longer lists it among the rooms left nor keeps what it
+    /// held of it.
+    pub async fn forget_room(&self, room_id: &str) -> Result<()> {
+        let room = self.room(room_id)?;
+        if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
+            return Err(Error::NotLeft);
+        }
+        room.forget().await?;
+        Ok(())
+    }
+}

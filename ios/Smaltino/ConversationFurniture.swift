@@ -1,0 +1,785 @@
+import Observation
+import SwiftUI
+
+// A conversation's own furniture, around its messages: the day of what is at the top while
+// the reader moves through days gone by, the way from a day's line to another day, the
+// button that leads up to the line above what is new, where the reader left the
+// conversation (told to the core, which puts that line there), the button in the corner that
+// leads back down to the latest, the effects played over the messages, the bar that says
+// one's place is shared here, and the forms for a poll and a place from the "+" beside the
+// box. As on Android (ui/Room.kt, `Messages`) and the web.
+//
+// RoomView hands its conversation to `ConversationFurniture` and knows no more of it.
+
+/// The room whose conversation is shown, for what is drawn deep inside one of its
+/// messages: a link's card asks the homeserver about it, a place's map depends on it.
+struct ConversationRoom: Equatable {
+    var id = ""
+    /// Whether it is encrypted (as one is taken to be until known otherwise).
+    var sealed = true
+}
+
+private struct ConversationRoomKey: EnvironmentKey {
+    static let defaultValue = ConversationRoom()
+}
+
+extension EnvironmentValues {
+    var conversationRoom: ConversationRoom {
+        get { self[ConversationRoomKey.self] }
+        set { self[ConversationRoomKey.self] = newValue }
+    }
+}
+
+/// What the "+" beside the box makes besides files: a poll, or a place.
+enum Making: String, CaseIterable, Identifiable {
+    case poll, location
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .poll: t("Poll")
+        case .location: t("Location")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .poll: "chart.bar"
+        case .location: "mappin.and.ellipse"
+        }
+    }
+}
+
+/// The moment it is, as the days of a conversation are told by.
+enum Days {
+    #if DEBUG
+    /// For the tests, which cannot wait for midnight: started with `--a-day-later`, the app
+    /// takes it to be a day later than it is, and what was said today was said yesterday.
+    private static let later = ProcessInfo.processInfo.arguments.contains("--a-day-later")
+    #endif
+
+    static var now: Date {
+        #if DEBUG
+        if later { return Date().addingTimeInterval(24 * 60 * 60) }
+        #endif
+        return Date()
+    }
+
+    /// The words for the day of `timestamp` (milliseconds), over the conversation.
+    static func label(_ timestamp: UInt64) -> String {
+        #if DEBUG
+        // ("Yesterday" is told from the device's own clock otherwise.)
+        if later {
+            let calendar = Calendar.current
+            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date(timestamp)), to: calendar.startOfDay(for: now)).day
+            if days == 1 { return t("Yesterday") }
+        }
+        #endif
+        return dayLabel(timestamp, now: now)
+    }
+
+    /// The start of the day `daysBack` days before today, and `monthsBack` months, here: in
+    /// milliseconds.
+    static func start(daysBack: Int = 0, monthsBack: Int = 0) -> UInt64 {
+        let calendar = Calendar.current
+        var day = calendar.startOfDay(for: now)
+        day = calendar.date(byAdding: .day, value: -daysBack, to: day) ?? day
+        day = calendar.date(byAdding: .month, value: -monthsBack, to: day) ?? day
+        return UInt64(max(0, day.timeIntervalSince1970 * 1000))
+    }
+}
+
+extension Conversation {
+    /// Asks something of the open room for one of its messages (a vote, the end of a
+    /// poll); what goes wrong is said above the conversation.
+    func ask(_ work: (Timeline) async throws -> Void) async {
+        guard let timeline else { return }
+        do {
+            try await work(timeline)
+        } catch {
+            tell(said(error))
+        }
+    }
+
+    /// The last of its messages that the server has, by event ID: up to where it was read
+    /// when it is left.
+    var lastWithServer: String? {
+        items.last { $0.message?.eventId != nil }?.message?.eventId
+    }
+}
+
+/// One stay in a room, over the parts of it that are opened in turn (`FoundRoom`): the room
+/// as it goes on, and a part of it around an older message.
+final class RoomStay {
+    /// Whether the reader is going to an older part of the room, or is in one: that is not
+    /// leaving the conversation, and what they had read up to stays as it was noted.
+    var inOlderPart = false
+}
+
+private struct RoomStayKey: EnvironmentKey {
+    static let defaultValue: RoomStay? = nil
+}
+
+extension EnvironmentValues {
+    var roomStay: RoomStay? {
+        get { self[RoomStayKey.self] }
+        set { self[RoomStayKey.self] = newValue }
+    }
+}
+
+/// What the furniture of one conversation knows, for the parts of it that stand among the
+/// messages (a day's line, the line above what is new).
+@Observable @MainActor
+final class Furniture {
+    /// Whether the line above what is new has been on screen: what is under it was seen then.
+    private(set) var seenLine = false
+    @ObservationIgnored private var lineInSight = false
+    /// Whether the conversation has been laid out, at its latest message: before that, what
+    /// is said to be in sight may be what stood there for a moment as it was laid out.
+    private(set) var settled = false
+    /// Goes to the room's first message from a moment on (milliseconds), for a day's line;
+    /// with none, has a day chosen first.
+    @ObservationIgnored var toDate: ((UInt64?) -> Void)?
+    /// The items in sight, by their IDs (told from iOS 18 on).
+    var inSight: [String] = []
+    /// Whether the reader is moving the conversation with a finger, or it still moves from that.
+    var moving = false
+    /// Whether the conversation moves at all: so, or on its way to a message it is taken to
+    /// (told from iOS 18 on; only looked at, by `AsksForOlder`).
+    @ObservationIgnored var goes = false
+    /// Whether the reader has moved up from the end by more than a little (`awayFromEnd`):
+    /// then a button in the corner leads back down (`ToLatest`).
+    var away = false
+
+    func sight(ofLine inSight: Bool) {
+        lineInSight = inSight
+        if settled && inSight { seenLine = true }
+    }
+
+    func settle() {
+        settled = true
+        if lineInSight { seenLine = true }
+    }
+
+    /// The reader left the conversation without closing it (the app was put away with it
+    /// open): the line they come back to is a new one, not yet seen.
+    func leftAgain() {
+        seenLine = false
+    }
+}
+
+/// Around the messages of a conversation: see the top of this file.
+struct ConversationFurniture: ViewModifier {
+    let session: Session
+    let roomId: String
+    let conversation: Conversation
+    /// Whether this is a part of the room around an older message, not the room as it goes on.
+    let around: Bool
+    /// Whether a message is being looked for: that is said where the buttons here stand.
+    let looking: Bool
+    let scroller: ScrollViewProxy
+    /// What is being made from the "+" beside the box.
+    @Binding var making: Making?
+    /// Called when a poll or a place was sent: the reader is brought to the latest.
+    let sent: () -> Void
+    /// Says something for a moment, as the conversation's toast (Toast.swift).
+    let tell: (String) -> Void
+    /// Opens the room at a message that is not among those at hand.
+    let onAt: (String?) -> Void
+
+    @State private var furniture = Furniture()
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.roomStay) private var stay
+    /// Where the reader left the room the last time, by event ID; it need not be loaded.
+    @State private var leftAt: String?
+    /// Up to where the room was told to be read, when it was last left from here.
+    @State private var noted: String?
+    /// The day of what is at the top, and whether it shows.
+    @State private var topDay: UInt64?
+    @State private var dayShown = false
+    @State private var hiding: Task<Void, Never>?
+    /// Whether a day is being chosen to go to.
+    @State private var choosingDay = false
+    @State private var day = Days.now
+    /// The effect that plays over the messages.
+    @State private var playing: Playing?
+
+    private var room: RoomSummary? { session.watch(roomId).room }
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(ScrollWatched(furniture: furniture))
+            .environment(furniture)
+            .environment(conversation)
+            .environment(\.conversationRoom, ConversationRoom(id: roomId, sealed: room?.isEncrypted ?? true))
+            .overlay { EffectLayer(playing: playing) { playing = nil } }
+            .overlay(alignment: .top) { over }
+            .safeAreaInset(edge: .top, spacing: 0) { SharingHereBar(session: session, roomId: roomId) }
+            .task(id: conversation.isEmpty) {
+                guard !conversation.isEmpty else { return }
+                // (What it holds can be told a moment before the room itself is at hand.)
+                for _ in 0..<50 where conversation.timeline == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                leftAt = conversation.timeline?.leftAt()
+                // (Once it is laid out, at its latest message.)
+                try? await Task.sleep(for: .milliseconds(700))
+                if !Task.isCancelled { furniture.settle() }
+            }
+            .task { await LiveSharing.shared.follow(session) }
+            .onAppear {
+                furniture.toDate = { from in
+                    if let from {
+                        go(from: from)
+                    } else {
+                        day = Days.now
+                        choosingDay = true
+                    }
+                }
+            }
+            .onChange(of: furniture.inSight) { if furniture.moving { showDay() } }
+            .onChange(of: furniture.moving) { _, moving in
+                if moving { showDay() } else { hideDaySoon() }
+            }
+            .onChange(of: conversation.newest) { before, _ in play(after: before) }
+            // Where the reading stopped is noted as the conversation is left, and when the
+            // app is put away, which is leaving it too as far as reading goes.
+            .onDisappear { left() }
+            .onChange(of: phase) { was, now in
+                if was == .active { left() }
+                if now == .active { Task { await LiveSharing.shared.cameBack() } }
+            }
+            .sheet(isPresented: $choosingDay) {
+                DayToGoTo(day: $day) { go(from: UInt64(max(0, Calendar.current.startOfDay(for: day).timeIntervalSince1970 * 1000))) }
+            }
+            .sheet(item: $making) { kind in
+                switch kind {
+                case .poll: PollSheet(conversation: conversation, sent: sent)
+                case .location: PlaceSheet(session: session, roomId: roomId, conversation: conversation, sent: sent)
+                }
+            }
+    }
+
+    /// Over the messages, at their top: the way to what is new, and the day of what is at
+    /// the top. (What there is to tell is said over their foot, as a toast.)
+    @ViewBuilder private var over: some View {
+        VStack(spacing: Space.s) {
+            if !looking {
+                UnreadAbove(conversation: conversation, furniture: furniture, leftAt: leftAt, around: around, go: toUnread)
+            }
+            if dayShown, let topDay {
+                // (In the role of a chip's words, as Android's day chip: as high as a chip, by
+                // its height, the words in its middle.)
+                Text(Days.label(topDay))
+                    .font(.labelLarge)
+                    .padding(.horizontal, Space.l)
+                    .frame(minHeight: MessageMeasure.dayChip)
+                    .background(.regularMaterial, in: Capsule())
+                    .elevation(.raised)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("day-chip")
+            }
+            #if DEBUG
+            // For the tests, which cannot catch an effect while it moves: those played, in turn.
+            if Effects.told {
+                Color.clear.frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityLabel(Effects.played.joined(separator: ","))
+                    .accessibilityIdentifier("effects-played")
+            }
+            #endif
+        }
+        .padding(.top, Space.s)
+    }
+
+    // MARK: The line above what is new
+
+    /// Leads up to the line above what is new; or, where the place the reader left at is
+    /// further back than what is loaded, opens the room there.
+    private func toUnread() {
+        if let line = conversation.newLine {
+            // A third of the way down from the top, with what is new under it.
+            withAnimation { scroller.scrollTo(line, anchor: UnitPoint(x: 0.5, y: 0.33)) }
+        } else if let leftAt {
+            onAt(leftAt)
+        }
+    }
+
+    /// Notes that the conversation was read up to its last message, and is being left: the
+    /// line above what is new stands after that message when the reader comes back. A look
+    /// at an older part of the room moves nothing, and going to one is not leaving: the
+    /// line is to stand where it stood when the reader gets there.
+    private func left() {
+        guard !around, stay?.inOlderPart != true, let timeline = conversation.timeline,
+              let last = conversation.lastWithServer, last != noted else { return }
+        noted = last
+        Task {
+            // (Not told: then the line stays where it was.)
+            guard (try? await timeline.markLeftAt(eventId: last)) != nil else { return }
+            // Put away with the conversation open, it is come back to: what is new begins
+            // where it was left now, and the way to it leads there, as in a conversation
+            // opened anew.
+            let now = timeline.leftAt()
+            if now != leftAt {
+                leftAt = now
+                furniture.leftAgain()
+            }
+        }
+    }
+
+    // MARK: Days
+
+    /// The day of what is at the top of the view, today too, where the reader is not at the
+    /// latest message; none where that day's own line is at the top.
+    private func dayAtTop() -> UInt64? {
+        let items = conversation.items
+        let inSight = Set(furniture.inSight)
+        guard let last = items.last, !inSight.contains(last.id),
+              let top = items.firstIndex(where: { inSight.contains($0.id) }) else { return nil }
+        if case .dateDivider = items[top] { return nil }
+        // (A line that is not a message belongs to the day of what comes under it.)
+        for item in items[top...] {
+            if let message = item.message { return message.timestamp }
+            if case let .dateDivider(_, timestamp) = item { return timestamp }
+        }
+        return nil
+    }
+
+    /// Shows the day of what is at the top while the reader moves: "Today" as well, over what
+    /// was said today, where nothing looked the same as its not working.
+    private func showDay() {
+        hiding?.cancel()
+        let day = dayAtTop()
+        if let day { topDay = day }
+        withAnimation(.easeInOut(duration: 0.2)) { dayShown = day != nil }
+    }
+
+    /// It goes again a moment after the reader stops.
+    private func hideDaySoon() {
+        hiding?.cancel()
+        hiding = Task {
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.3)) { dayShown = false }
+        }
+    }
+
+    /// Goes to the room's first message at or after `from` (milliseconds): among those at
+    /// hand it is brought into view, else the room is opened at it.
+    private func go(from: UInt64) {
+        Task {
+            do {
+                guard let found = try await session.client.eventAt(roomId: roomId, timestamp: from) else {
+                    tell(t("Nothing was said from then on."))
+                    return
+                }
+                if let atHand = conversation.items.first(where: { $0.message?.eventId == found }) {
+                    withAnimation { scroller.scrollTo(atHand.id, anchor: UnitPoint(x: 0.5, y: 0.2)) }
+                } else {
+                    onAt(found)
+                }
+            } catch {
+                tell(said(error))
+            }
+        }
+    }
+
+    // MARK: Effects
+
+    /// A message that arrives while the conversation is open, or is sent from here, and
+    /// asks for an effect plays it over the messages: once, and only if it is new, not one
+    /// that was there when the conversation was opened or that is loaded from further back.
+    private func play(after before: String?) {
+        guard let before, !around else { return }
+        let events = conversation.items.filter { $0.message != nil }
+        guard let at = events.firstIndex(where: { $0.id == before }) else { return }
+        let now = Date().timeIntervalSince1970 * 1000
+        let asked = events[(at + 1)...].last { item in
+            guard item.effect != nil, let message = item.message else { return false }
+            return now - Double(message.timestamp) < Effects.fresh
+        }?.effect
+        if let asked, Effects.wanted { playing = Playing(effect: asked) }
+    }
+}
+
+/// Over the messages, at their top, where what is new begins further up than what is on
+/// screen: the way up to it. A view of its own, which reads the conversation's items: the
+/// furniture around it is not evaluated again at every change to them.
+private struct UnreadAbove: View {
+    let conversation: Conversation
+    let furniture: Furniture
+    /// Where the reader left the room the last time, by event ID; it need not be loaded.
+    let leftAt: String?
+    /// Whether this is a part of the room around an older message.
+    let around: Bool
+    /// Leads up to what is new.
+    let go: () -> Void
+
+    /// With much that is new, the place the reader left at is further back than what is
+    /// loaded: the core puts no line then, and all the more reason for the button. (As on
+    /// Android, which looks for it among the events that are not drawn too; those are
+    /// gone from here, but where one of them is the place, the core's line stands after it.)
+    private var notLoaded: Bool {
+        guard let leftAt, !around, !conversation.isEmpty, conversation.newLine == nil else { return false }
+        return !conversation.items.contains { $0.message?.eventId == leftAt }
+    }
+
+    /// Whether the line above what is new lies further up than what is on screen (where
+    /// iOS does not tell what is on screen, it is taken to: a conversation opens at its end).
+    private var lineAbove: Bool {
+        guard let line = conversation.newLine else { return false }
+        let items = conversation.items
+        let inSight = Set(furniture.inSight)
+        guard let top = items.firstIndex(where: { inSight.contains($0.id) }),
+              let at = items.firstIndex(where: { $0.id == line }) else { return true }
+        return at < top
+    }
+
+    /// Whether what is new begins further up than what is on screen. Once the line above
+    /// it has been on screen, what is under it has been seen: the button is not offered
+    /// again as the conversation moves on. Also where the place is no longer loaded then:
+    /// at a sync answer that says "limited" the SDK lets go of all but the latest messages
+    /// (full_rooms.rs in the core), and the button then led up to what had been read
+    /// (2 December 2026).
+    private var unreadAbove: Bool {
+        furniture.settled && !furniture.seenLine && (notLoaded || lineAbove)
+    }
+
+    var body: some View {
+        if unreadAbove {
+            // (A drawing of an arrow before the words, as on Android and the web: no glyph.)
+            Button(action: go) { Label(t("Jump to first unread"), systemImage: "arrow.up") }
+                .font(.labelLarge)
+                .padding(.horizontal, Space.l)
+                .padding(.vertical, Space.s)
+                .background(.regularMaterial, in: Capsule())
+                .elevation(.raised)
+                .accessibilityIdentifier("jump-unread")
+        }
+    }
+}
+
+/// How far from the end, in points, the reader is taken to have moved away from it (as on
+/// the web, in its pixels).
+private let awayFromEnd: CGFloat = 240
+
+/// On the stack of messages: iOS is to tell which of them are in sight (from iOS 18 on,
+/// which is where `ScrollWatched` hears it). Before that, the foot of the stack tells how
+/// far it is from the foot of what is on screen (`EndWatched`).
+struct MessagesInSight: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.scrollTargetLayout()
+        } else {
+            content.overlay(alignment: .bottom) { EndWatched() }
+        }
+    }
+}
+
+/// On the scroll view of the messages: what the reader reads stays where it is as older
+/// messages load above it. With `defaultScrollAnchor(.bottom)` alone the conversation follows
+/// the latest at its end, and further up stands still for what comes below; but there it kept
+/// its distance from the top, so each page of older messages moved what was read down by the
+/// page's height. The spinner over them was then near again, and page after page took the
+/// reader on toward the room's beginning in a moment (ConversationTests, 4 December 2026).
+/// So where the content grew by what came above, and the reader is not at the end, the
+/// conversation is moved down by as much (from iOS 18 on, which tells the scroll view's
+/// measures and takes a place to go to; before it, as before).
+///
+/// (`scrollPosition(id:)` changed nothing: it keeps a message in sight, not in its place. And
+/// a position that knows the messages' ids keeps the one it last knew in sight: after a way
+/// down that went by `ScrollViewReader`, the next change of size took the reader back up to
+/// it. So the position here knows no ids, only the place it is told to go to.)
+struct HoldsThePlaceRead: ViewModifier {
+    let conversation: Conversation
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.modifier(PlaceHeld(conversation: conversation))
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct PlaceHeld: ViewModifier {
+    let conversation: Conversation
+    @State private var position = ScrollPosition()
+
+    /// What is measured of the scroll view: how high its content is, how far down it is
+    /// scrolled (as `scrollTo(y:)` counts it), and how far its end lies below what is in sight.
+    struct Measures: Equatable {
+        var high: CGFloat
+        var down: CGFloat
+        var toEnd: CGFloat
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: Measures.self) { geometry in
+                Measures(high: geometry.contentSize.height, down: geometry.contentOffset.y + geometry.contentInsets.top,
+                         toEnd: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
+            } action: { was, now in
+                // Only for what came above just now (older messages), and not at the end,
+                // which iOS keeps to.
+                guard let grew = conversation.grewAbove, Date().timeIntervalSince(grew) < 1 else { return }
+                let grown = now.high - was.high
+                guard grown > 0, was.toEnd > 1 else { return }
+                conversation.grewAbove = nil
+                let to = now.down + grown
+                position.scrollTo(y: to)
+                // (Once more after this pass: in it, iOS at times went by the top's inset further.)
+                DispatchQueue.main.async { position.scrollTo(y: to) }
+            }
+    }
+}
+
+/// On the spinner over the messages: older messages are asked for, page after page, for as
+/// long as it is there, until the start; one that could not be had again after a while,
+/// longer after each failure in a row. Each page once the conversation stands still: iOS
+/// takes no place to go to from the app while the reader's finger moves it, or it still moves
+/// from that, so a page that came then moved what was read by its height after all
+/// (`HoldsThePlaceRead`); and one that came on the way up to the line above what is new, as
+/// the spinner passed, had the conversation put back by its height from a place on the way,
+/// short of the line (UnreadAwayTests).
+struct AsksForOlder: ViewModifier {
+    let conversation: Conversation
+    /// A thread can return the replies it has cached in many small pages, so it asks sooner.
+    let inThread: Bool
+    @Environment(Furniture.self) private var furniture: Furniture?
+
+    func body(content: Content) -> some View {
+        content.task(id: inThread) {
+            var againAfter = 0.0
+            while !Task.isCancelled && !conversation.atStart {
+                if furniture?.goes == true {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    continue
+                }
+                await conversation.older()
+                if conversation.olderFailed {
+                    againAfter = inThread ? 3 : min(max(againAfter * 2, 1), 15)
+                    try? await Task.sleep(for: .seconds(againAfter))
+                } else {
+                    againAfter = 0
+                    try? await Task.sleep(for: .milliseconds(inThread ? 100 : 500))
+                }
+            }
+        }
+    }
+}
+
+/// Hears which messages are in sight, whether the reader moves them, and whether they have
+/// moved away from the end, where iOS tells (from iOS 18 on; before that, no day shows over
+/// the conversation, and `EndWatched` tells the last).
+private struct ScrollWatched: ViewModifier {
+    let furniture: Furniture
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.05) { ids in
+                    if ids != furniture.inSight { furniture.inSight = ids }
+                }
+                .onScrollPhaseChange { _, phase in
+                    let moving = phase == .interacting || phase == .decelerating
+                    if moving != furniture.moving { furniture.moving = moving }
+                    furniture.goes = phase != .idle
+                }
+                // How much of the conversation lies below what is on screen: at the end, none.
+                // (What is on screen reaches under the box, as far as its inset: the end of the
+                // messages stands that far above its foot. Not the container's size, which is
+                // what lies between the insets.)
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    let below = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
+                    return below > awayFromEnd
+                } action: { _, away in
+                    if away != furniture.away { furniture.away = away }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// At the foot of the stack of messages, before iOS 18: whether it lies further below the
+/// foot of what is on screen than `awayFromEnd`. (Measured from the scroll view's own foot,
+/// which lies under the box: the reader is away a box's height later than from iOS 18 on.)
+private struct EndWatched: View {
+    @Environment(Furniture.self) private var furniture: Furniture?
+
+    var body: some View {
+        Color.clear
+            .frame(height: 0)
+            .onGeometryChange(for: Bool.self) { proxy in
+                // (The scroll view's bounds, in this foot's own space: above it while away.)
+                -(proxy.bounds(of: .scrollView)?.maxY ?? 0) > awayFromEnd
+            } action: { away in
+                if let furniture, away != furniture.away { furniture.away = away }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// In the bottom corner of the conversation while the reader has moved up from the end by
+/// more than a little: a round button that leads back down to the latest message, as
+/// sending one does, with how many messages others have said since they left the end
+/// counted on it (up to 99, then "99+"). Over the messages, so that it takes no room among
+/// them and nothing moves for it; above the box and what stands on it. Not in a part of the
+/// room around an older message, which has its own way back under it (`OlderPart`), unless
+/// the box stands there instead (an answer written there): then all along. As on
+/// Android (ui/Room.kt, "jump-latest") and the web (RoomView.tsx, `.jump-latest`).
+struct ToLatest: View {
+    /// Whether this is a part of the room around an older message.
+    let around: Bool
+    /// Whether the box stands under such a part, in the place of the banner that leads back:
+    /// then this button does, all along.
+    var downInstead = false
+    /// Brings the reader to the latest message.
+    let go: () -> Void
+
+    @Environment(Furniture.self) private var furniture: Furniture?
+    @Environment(Conversation.self) private var conversation: Conversation?
+    /// The last message that was there while the reader was at the end: what others have
+    /// said after it has come in below, and is counted on the button.
+    @State private var lastAtEnd: String?
+
+    /// The newest message, by its ID in the conversation.
+    private var newest: String? { conversation?.newest }
+
+    /// How many messages others have said since the reader left the end. (None where the
+    /// last that was there is no longer among those at hand.)
+    private var newBelow: Int {
+        guard let items = conversation?.items, let lastAtEnd,
+              let at = items.firstIndex(where: { $0.id == lastAtEnd }) else { return 0 }
+        return items[(at + 1)...].filter { $0.message?.isOwn == false }.count
+    }
+
+    var body: some View {
+        let away = furniture?.away == true
+        ZStack {
+            if (away && !around) || downInstead {
+                button.transition(.grow, taking: Motion.medium)
+            }
+        }
+        .padding(.trailing, Space.m)
+        .padding(.bottom, Space.m)
+        // While the reader is at the end, what comes is followed, and is not new below.
+        .onChange(of: newest, initial: true) { if !away { lastAtEnd = newest } }
+        .onChange(of: away) { if !away { lastAtEnd = newest } }
+    }
+
+    private var button: some View {
+        let count = newBelow
+        let name = t("Jump to the latest message")
+        return Button {
+            lastAtEnd = newest
+            go()
+        } label: {
+            // (A drawing, not words: kept outside the type roles.)
+            Image(systemName: "chevron.down")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Theme.onSurface)
+                .frame(width: Touch.least, height: Touch.least)
+                .background(.regularMaterial, in: Circle())
+                .elevation(.raised)
+                .overlay(alignment: .topTrailing) {
+                    if count > 0 {
+                        // (Over the button's corner, a little out from it.)
+                        Badge(text: count > 99 ? "99+" : "\(count)")
+                            .offset(x: Space.xs, y: -Space.xs)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressed)
+        // (The count is said as a word of its own after the button's name, as on the web.)
+        .accessibilityLabel(count > 0 ? "\(name), \(t("{unread} unread", ["unread": count]))" : name)
+        .accessibilityIdentifier("jump-latest")
+    }
+}
+
+/// A day's line among the messages leads to other days, where the conversation has its
+/// furniture (as on the web, and in Element): yesterday, a week or a month back, the
+/// beginning, or a day chosen.
+struct DayLineLeads: ViewModifier {
+    @Environment(Furniture.self) private var furniture: Furniture?
+    /// Whether it is being asked where to go from this line.
+    @State private var asking = false
+
+    func body(content: Content) -> some View {
+        if let furniture {
+            // (Touched over 44 points: into the gap above it, not the message over that.)
+            Button { asking = true } label: { content.touchArea(rising: Space.xxs) }
+                .buttonStyle(.pressed)
+                .accessibilityHint(t("Go to a date"))
+                .accessibilityIdentifier("day-line")
+                .confirmationDialog(t("Go to a date"), isPresented: $asking, titleVisibility: .visible) {
+                    Button(t("Yesterday")) { furniture.toDate?(Days.start(daysBack: 1)) }
+                    Button(t("A week ago")) { furniture.toDate?(Days.start(daysBack: 7)) }
+                    Button(t("A month ago")) { furniture.toDate?(Days.start(monthsBack: 1)) }
+                    Button(t("The beginning")) { furniture.toDate?(0) }
+                    Button(t("Choose a date…")) { furniture.toDate?(nil) }
+                    Button(t("Cancel"), role: .cancel) {}
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// The line above what is new, among the messages: it tells the furniture when it is on
+/// screen.
+struct NewLineWatched: ViewModifier {
+    @Environment(Furniture.self) private var furniture: Furniture?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("new-line")
+                .onScrollVisibilityChange(threshold: 0.5) { furniture?.sight(ofLine: $0) }
+        } else {
+            content
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("new-line")
+                .onAppear { furniture?.sight(ofLine: true) }
+                .onDisappear { furniture?.sight(ofLine: false) }
+        }
+    }
+}
+
+/// Choosing a day to go to, up to today.
+private struct DayToGoTo: View {
+    @Binding var day: Date
+    let go: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            DatePicker(t("Go to a date"), selection: $day, in: ...Days.now, displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .environment(\.locale, Locale(identifier: Language.current))
+                .padding(.horizontal)
+                .frame(maxHeight: .infinity, alignment: .top)
+                // (A sheet that is no list: its ground, out to the sheet's edges.)
+                .surfaces()
+                .navigationTitle(t("Go to a date"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(t("Cancel")) { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(t("Go")) {
+                            dismiss()
+                            go()
+                        }
+                        .accessibilityIdentifier("date-go")
+                    }
+                }
+        }
+        .presentationDetents([.height(520), .large])
+    }
+}

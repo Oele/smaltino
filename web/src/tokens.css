@@ -1,0 +1,45 @@
+/* The design system's tokens: spacing, corner radii, motion and elevation, by the same
+   short names (xxs to xxxl, xs to full, short/medium/long, ...) as in the Android and iOS
+   apps. Colours are Material's roles (theme.css); type is Material's scale (the top of
+   styles.css).
+
+   A size that is not one of these is a choice to be made again (scripts/check-design.py
+   counts them per file and lets none be added), except the conversation's own measures,
+   which are named on `.messages` in styles.css as they are in the other two apps. */
+:root {
+  /* Spacing, in rem, so that it grows with the text size chosen in the settings
+     (textSize.ts), as the rest of the layout does. At the size the text comes in:
+     2, 4, 8, 12, 16, 24, 32 and 48 px. */
+  --space-xxs: 0.125rem; /* a line and its underline, hairline offsets */
+  --space-xs: 0.25rem; /* two lines of one row, an icon and its label in a chip */
+  --space-s: 0.5rem; /* between controls; a chip's or a small card's padding */
+  --space-m: 0.75rem; /* a picture and its words in a compact row; a card's padding */
+  --space-l: 1rem; /* the page's gutter; a row's picture and its words */
+  --space-xl: 1.5rem; /* a dialog's or a sheet's padding; between sections */
+  --space-xxl: 2rem; /* between groups on a page that scrolls */
+  --space-xxxl: 3rem; /* empty states, space at the level of the page */
+
+  /* Corner radii, in px (Material's corner sizes). An inner corner is the outer one less
+     the inset. */
+  --radius-xs: 4px; /* fields, code, a link card's picture */
+  --radius-s: 8px; /* cards in a message, thumbnails, chips, a poll's answers */
+  --radius-m: 12px; /* a message's ground, cards, banners as cards */
+  --radius-l: 16px; /* row highlights, settings cards, the floating button */
+  --radius-xl: 28px; /* dialogs, the composer, the tops of sheets */
+  --radius-full: 9999px; /* pills, avatars, badges, buttons */
+
+  /* Motion: how long, and how. */
+  --motion-short: 150ms; /* a state changes (hovered, pressed, chosen), an icon is swapped */
+  --motion-medium: 300ms; /* something comes or goes inside a screen */
+  --motion-long: 400ms; /* the screen changes */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1); /* moves within the screen */
+  --ease-enter: cubic-bezier(0.05, 0.7, 0.1, 1); /* what comes in (Material's emphasized decelerate) */
+  --ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15); /* what goes, at short (emphasized accelerate) */
+
+  /* Elevation, as the shadows of Material's levels, and the two the design system names. */
+  --md-sys-elevation-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 1px 3px 1px rgb(0 0 0 / 0.15);
+  --md-sys-elevation-2: 0 1px 2px rgb(0 0 0 / 0.3), 0 2px 6px 2px rgb(0 0 0 / 0.15);
+  --md-sys-elevation-3: 0 1px 3px rgb(0 0 0 / 0.3), 0 4px 8px 3px rgb(0 0 0 / 0.15);
+  --elevation-raised: var(--md-sys-elevation-2); /* floats over content: jump buttons, the day, a toast */
+  --elevation-overlay: var(--md-sys-elevation-3); /* menus, dialogs, sheets, the ringing card */
+}

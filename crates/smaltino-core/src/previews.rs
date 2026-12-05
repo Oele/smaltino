@@ -1,0 +1,339 @@
+//! Previews of links: what a page says of itself, shown under the message that names it.
+//!
+//! The homeserver fetches the page, not this device, so the site learns nothing about the
+//! user. The homeserver, however, learns the link. In a room it can read anyway that tells
+//! it nothing new; in an encrypted room it would, so there the server is asked only when
+//! the user has said so.
+
+use matrix_sdk::ruma::api::client::authenticated_media::get_media_preview;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{App, Result};
+
+/// What a page says of itself.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LinkPreview {
+    /// The link the preview is of, as it stands in the message; one written from `www.`
+    /// on has `https://` before it.
+    pub url: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    /// The name of the site, where the page gives one. The page chooses it: a page can
+    /// call itself anything, so it is shown beside `host`, never in its place.
+    pub site: Option<String>,
+    /// Where the link really leads: its host, in lowercase and in ASCII (a name in other
+    /// scripts as punycode, so that one that only looks like another's shows as different),
+    /// without a port or a user.
+    pub host: String,
+    /// The page's picture as the homeserver keeps it, an `mxc://` URI: for
+    /// [`App::avatar`], which gives a small version of it.
+    pub image: Option<String>,
+}
+
+/// How much of a description is passed on; pages write essays there.
+const DESCRIPTION: usize = 300;
+
+/// The first link in `text` that a preview could be of: an `http` or `https` address, or
+/// one written from `www.` on, which is taken to be `https` (as the clients show it),
+/// without what merely stands around it (a bracket, the full stop of the sentence). Links
+/// to Matrix itself, which is what naming a person makes, are passed over.
+pub fn first_link(text: &str) -> Option<String> {
+    for word in text.split_whitespace() {
+        let Some(start) = word
+            .find("https://")
+            .or_else(|| word.find("http://"))
+            .or_else(|| www_at(word))
+        else {
+            continue;
+        };
+        let mut link = &word[start..];
+        // A Markdown link, `[words](address)`, ends at its bracket; so does `<address>`.
+        if start > 0 {
+            let closing = match word.as_bytes()[start - 1] {
+                b'(' => Some(')'),
+                b'<' => Some('>'),
+                b'[' => Some(']'),
+                _ => None,
+            };
+            if let Some(end) = closing.and_then(|closing| link.find(closing)) {
+                link = &link[..end];
+            }
+        }
+        let link = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'', ')', ']', '>']);
+        let link = if link.starts_with("www.") {
+            format!("https://{link}")
+        } else {
+            link.to_owned()
+        };
+        let host = link.split_once("://").map_or("", |(_, rest)| {
+            rest.split(['/', '?', '#']).next().unwrap_or("")
+        });
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        if host.is_empty() || !host.contains('.') || host.eq_ignore_ascii_case("matrix.to") {
+            continue;
+        }
+        return Some(link);
+    }
+    None
+}
+
+/// Where an address written from `www.` on begins in `word`: at its start, or after an
+/// opening bracket or quote; not inside another word or address. It needs a dot after the
+/// `www.` with something on both sides of it.
+fn www_at(word: &str) -> Option<usize> {
+    let start = word.find("www.")?;
+    let before = word[..start].chars().next_back();
+    if before.is_some_and(|before| !matches!(before, '(' | '<' | '[' | '"' | '\'')) {
+        return None;
+    }
+    let host = word[start + 4..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let (name, rest) = host.split_once('.')?;
+    let rest = rest.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'', ')', ']', '>']);
+    (!name.is_empty() && !rest.is_empty()).then_some(start)
+}
+
+fn said(preview: &Value, key: &str) -> Option<String> {
+    let words = preview
+        .get(key)?
+        .as_str()?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!words.is_empty()).then_some(words)
+}
+
+/// The host of `url` as [`LinkPreview::host`] has it.
+fn host_of(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default()
+}
+
+/// The first link that a formatted message shows: the address of a link in it (`<a
+/// href>`, over `http` or `https`), or an address written out in its words and not inside
+/// a link, as the apps make a link of it. What a link's words say is not where it leads,
+/// and the preview is of where it leads. Links to Matrix itself are passed over, as in
+/// [`first_link`].
+pub fn first_shown_link(html: &str) -> Option<String> {
+    use matrix_sdk::ruma::html::{Html, NodeRef};
+    let html = Html::parse(html);
+    // In document order: each node, then its children, then its next sibling.
+    let mut nodes: Vec<NodeRef> = html.children().collect();
+    nodes.reverse();
+    while let Some(node) = nodes.pop() {
+        if let Some(element) = node.as_element()
+            && element.name.local.as_ref() == "a"
+        {
+            let href = element
+                .attrs
+                .borrow()
+                .iter()
+                .find(|attribute| attribute.name.local.as_ref() == "href")
+                .map(|attribute| attribute.value.to_string());
+            if let Some(href) = href {
+                let lower = href.trim().to_ascii_lowercase();
+                if (lower.starts_with("https://") || lower.starts_with("http://"))
+                    && let Some(link) = first_link(href.trim())
+                {
+                    return Some(link);
+                }
+            }
+            // A link's own words are its words, not another link.
+            continue;
+        }
+        if let Some(text) = node.as_text()
+            && let Some(link) = first_link(&text.borrow())
+        {
+            return Some(link);
+        }
+        let mut children: Vec<NodeRef> = node.children().collect();
+        children.reverse();
+        nodes.extend(children);
+    }
+    None
+}
+
+/// The link a message's preview is of: the first one it shows, formatted (`html`) or not.
+fn previewed_link(text: &str, html: Option<&str>) -> Option<String> {
+    match html {
+        Some(html) => first_shown_link(html),
+        None => first_link(text),
+    }
+}
+
+fn read(url: &str, preview: &Value) -> Option<LinkPreview> {
+    let description = said(preview, "og:description").map(|all| {
+        if all.chars().count() > DESCRIPTION {
+            all.chars().take(DESCRIPTION).collect::<String>() + "…"
+        } else {
+            all
+        }
+    });
+    let found = LinkPreview {
+        url: url.to_owned(),
+        title: said(preview, "og:title"),
+        description,
+        site: said(preview, "og:site_name"),
+        host: host_of(url),
+        image: said(preview, "og:image").filter(|image| image.starts_with("mxc://")),
+    };
+    // A page that says nothing of itself has no preview.
+    (found.title.is_some() || found.description.is_some() || found.image.is_some()).then_some(found)
+}
+
+impl App {
+    /// The preview of the first link in `text`, a message of the room `room_id`; `None`
+    /// when there is no link, when the page says nothing of itself, or when the server
+    /// may not be asked. Where the message is formatted, `html` is its formatting (as the
+    /// core gave it), and the preview is of the first link shown in that
+    /// ([`first_shown_link`]): the words of a message and what it shows can differ, and the
+    /// card belongs with what is shown.
+    ///
+    /// The homeserver is asked about a link from a room it can read. About a link from an
+    /// encrypted room, or from one not known for certain to be unencrypted, it is asked
+    /// only with `sealed_too`: the user's word that the server may learn such links.
+    /// An answer is kept for as long as the app runs, also the answer that there is none.
+    pub async fn link_preview(
+        &self,
+        room_id: &str,
+        text: &str,
+        html: Option<&str>,
+        sealed_too: bool,
+    ) -> Result<Option<LinkPreview>> {
+        let Some(url) = previewed_link(text, html) else {
+            return Ok(None);
+        };
+        let room = self.room(room_id)?;
+        if !sealed_too && !crate::search::server_can_read(&room).await {
+            return Ok(None);
+        }
+        if let Some(known) = self.previews.lock().expect("not poisoned").get(&url) {
+            return Ok(known.clone());
+        }
+        let request = get_media_preview::v1::Request::new(url.clone());
+        let found = match self.client.send(request).await {
+            Ok(answer) => answer
+                .data
+                .and_then(|data| serde_json::from_str::<Value>(data.get()).ok())
+                .and_then(|preview| read(&url, &preview)),
+            // The server's "no" (it could not fetch the page, or does not make previews)
+            // is an answer; a request that never got one is tried again next time.
+            Err(e) if e.as_client_api_error().is_some() => None,
+            Err(_) => return Ok(None),
+        };
+        self.previews
+            .lock()
+            .expect("not poisoned")
+            .insert(url, found.clone());
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_link, previewed_link, read};
+    use serde_json::json;
+
+    /// A formatted message whose words name one page and whose link leads to another: the
+    /// preview is of where the link leads, which is what the message shows and opens.
+    #[test]
+    fn the_preview_is_of_the_link_the_message_shows() {
+        let text = "pay at https://bank.example.org/pay";
+        let html =
+            "pay at <a href=\"https://evil.example.net/pay\">https://bank.example.org/pay</a>";
+        assert_eq!(
+            previewed_link(text, Some(html)),
+            Some("https://evil.example.net/pay".into())
+        );
+        // A link written out in the formatted words, not inside a link, as the apps show it.
+        assert_eq!(
+            previewed_link("x", Some("<p>see <em>www.example.org/glass</em>.</p>")),
+            Some("https://www.example.org/glass".into())
+        );
+        // Matrix's own links (a mention) and other schemes are passed over.
+        assert_eq!(
+            previewed_link(
+                "x",
+                Some(
+                    "<a href=\"https://matrix.to/#/@a:b.c\">Ada</a>: <a href=\"mailto:a@b.c\">mail</a> <a href=\"http://example.org/a\">here</a>"
+                )
+            ),
+            Some("http://example.org/a".into())
+        );
+        // Words in a link are not a link of their own.
+        assert_eq!(
+            previewed_link(
+                "x",
+                Some("<a href=\"mailto:a@b.c\">https://bank.example.org</a>")
+            ),
+            None
+        );
+        // Without formatting, the words.
+        assert_eq!(
+            previewed_link(text, None),
+            Some("https://bank.example.org/pay".into())
+        );
+    }
+
+    /// The card says where the link leads beside what the page calls itself.
+    #[test]
+    fn a_preview_names_the_host_it_is_from() {
+        let page = json!({ "og:title": "Your bank", "og:site_name": "bank.example.org" });
+        let preview = read("https://user@Evil.Example.NET:8443/pay", &page).expect("a preview");
+        assert_eq!(preview.site.as_deref(), Some("bank.example.org"));
+        assert_eq!(preview.host, "evil.example.net");
+        // A name in another script, as punycode: it cannot pass for its look-alike.
+        let preview = read("https://bаnk.example.org/", &page).expect("a preview");
+        assert_eq!(preview.host, "xn--bnk-6cd.example.org");
+    }
+
+    #[test]
+    fn the_first_link_of_a_message() {
+        let link = |text| first_link(text);
+        assert_eq!(link("no link here"), None);
+        assert_eq!(
+            link("see https://example.org/glass."),
+            Some("https://example.org/glass".into())
+        );
+        assert_eq!(
+            link("(as on http://example.org/a)"),
+            Some("http://example.org/a".into())
+        );
+        assert_eq!(
+            link("[prices](https://example.org/p?x=1) and more"),
+            Some("https://example.org/p?x=1".into())
+        );
+        assert_eq!(
+            link("<https://example.org/>"),
+            Some("https://example.org/".into())
+        );
+        assert_eq!(
+            link("https://matrix.to/#/@a:b.c then https://example.org"),
+            Some("https://example.org".into())
+        );
+        assert_eq!(link("http://localhost/x"), None);
+        assert_eq!(
+            link("https://user@example.org/x"),
+            Some("https://user@example.org/x".into())
+        );
+        // Written from www. on, as people do; taken to be https, as the clients show it.
+        assert_eq!(
+            link("see www.example.org/glass."),
+            Some("https://www.example.org/glass".into())
+        );
+        assert_eq!(
+            link("(www.example.org)"),
+            Some("https://www.example.org".into())
+        );
+        assert_eq!(link("www.example"), None);
+        assert_eq!(link("awww.example.org"), None);
+        assert_eq!(link("www."), None);
+    }
+}

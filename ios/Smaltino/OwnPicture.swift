@@ -1,0 +1,294 @@
+import ImageIO
+import SwiftUI
+
+/// The longer side, in pixels, of a picture someone or a room goes by, as it is kept at the
+/// server; as on Android.
+private let ownSide = 512
+
+/// A picture chosen to be someone's or a room's own, brought down to a size that suits one:
+/// a JPEG, upright, `ownSide` pixels at most. Nil for what is no picture.
+func ownPicture(_ data: Data) -> Data? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: ownSide,
+    ]
+    guard let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+    return UIImage(cgImage: small).jpegData(compressionQuality: 0.82)
+}
+
+/// Someone's or a room's picture where it is told about: a touch shows it by itself, whole
+/// and as large as the screen allows. Without a picture there is only the letter, and
+/// nothing to touch. As on Android (ui/RoomDetails.kt, OwnPicture).
+struct OwnPicture: View {
+    let session: Session
+    let id: String
+    let name: String
+    let mxc: String?
+    var size: CGFloat = 72
+    @State private var large = false
+
+    var body: some View {
+        if let mxc {
+            ZStack {
+                Avatar(session: session, id: id, name: name, mxc: mxc, size: size)
+            }
+            .contentShape(Circle())
+            .onTapGesture { large = true }
+            .accessibilityElement()
+            .accessibilityLabel(t("Picture of {name}", ["name": name]))
+            .accessibilityHint(t("Show picture"))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("own-picture")
+            .fullScreenCover(isPresented: $large) {
+                PictureAlone(session: session, shown: .own(mxc: mxc), name: name)
+            }
+        } else {
+            Avatar(session: session, id: id, name: name, mxc: nil, size: size)
+        }
+    }
+}
+
+/// What a picture by itself shows: someone's or a room's own picture, by its address at the
+/// server; or a message's, by its body as the timeline gave it, with who sent it and when (for
+/// its details).
+enum Alone {
+    case own(mxc: String)
+    case media(EventBody, sender: String, sent: UInt64)
+}
+
+private struct PictureBackToKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+    /// Where back leads from a message's picture by itself, by name: the conversation it is
+    /// in. Set where a room's messages or files are shown.
+    var pictureBackTo: String? {
+        get { self[PictureBackToKey.self] }
+        set { self[PictureBackToKey.self] = newValue }
+    }
+}
+
+/// A picture by itself, on black, as large as the screen: two fingers make it larger, a
+/// double tap makes it larger or brings back the size that fits, one finger moves it about
+/// when it is larger, and at the size that fits carries it off the screen, which closes it.
+/// The small version that was at hand stands in until the whole picture is there; a picture
+/// that moves plays (Moving.swift).
+///
+/// Over it a bar, as Android's and the web's viewer have it (as in Element X): back, named after where it leads (`backTo`: the conversation, or whose picture
+/// it is); and what can be done with it: turn it a quarter left or right, and a message's
+/// picture also share it (iOS's sheet, which also keeps it among the photos or the files) and
+/// look at its details. Turned, it turns in sight (`Motion.standard`), and on its side it is
+/// as large as fits that way, as on the web; only as it is shown here, so that it is upright
+/// again when it is looked at anew.
+struct PictureAlone: View {
+    let session: Session
+    let shown: Alone
+    /// What it is called: its words or file name, or whose picture it is.
+    let name: String
+    /// Where back leads, by name; without it, back to `name`.
+    var backTo: String?
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: UIImage?
+    /// Whether `image` is a picture that moves, and is played.
+    @State private var moves = false
+    @State private var failed = false
+    /// How much larger than fitting it is shown, now and when the fingers last let go.
+    @State private var scale: CGFloat = 1
+    @State private var settledScale: CGFloat = 1
+    /// How far it was moved from the middle, now and when the finger last let go.
+    @State private var moved: CGSize = .zero
+    @State private var settledMove: CGSize = .zero
+    /// Quarter turns, clockwise, from the bar.
+    @State private var turns = 0
+    /// A message's file, fetched, to be shared.
+    @State private var file: URL?
+    @State private var detailing = false
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let image {
+                GeometryReader { area in
+                    drawn(image, in: area.size)
+                        .frame(width: area.size.width, height: area.size.height)
+                }
+            } else {
+                Text(failed ? t("This picture could not be loaded.") : t("Loading…"))
+                    .foregroundStyle(.white)
+            }
+        }
+        .overlay(alignment: .top) { bar }
+        .task { await load() }
+        .sheet(isPresented: $detailing) {
+            if case let .media(body, sender, sent) = shown {
+                NavigationStack {
+                    MediaDetails(session: session, sender: sender, sent: sent, media: body)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(t("Close")) { detailing = false }.accessibilityIdentifier("details-close")
+                            }
+                        }
+                }
+            }
+        }
+    }
+
+    /// The picture, as large as fits in `area` either way up, turned, zoomed and moved.
+    private func drawn(_ image: UIImage, in area: CGSize) -> some View {
+        Group {
+            if moves {
+                MovingPicture(image: image, fills: false)
+            } else {
+                Image(uiImage: image).resizable()
+            }
+        }
+        .aspectRatio(image.size, contentMode: .fit)
+        .frame(maxWidth: area.width, maxHeight: area.height)
+        .scaleEffect(scale * (turns.isMultiple(of: 2) ? 1 : sidewaysFit(area, image.size)))
+        .rotationEffect(.degrees(Double(turns) * 90))
+        // (Turned in sight; zoomed and moved by the fingers at once.)
+        .motion(Motion.standard(), value: turns)
+        .offset(moved)
+        // Fainter the further it is carried off.
+        .opacity(scale > 1 ? 1 : max(0.3, 1 - abs(moved.height) / 600))
+        .gesture(drag.simultaneously(with: magnify))
+        .onTapGesture(count: 2) {
+            withAnimation(.snappy) {
+                scale = scale > 1 ? 1 : 2.5
+                settledScale = scale
+                moved = .zero
+                settledMove = .zero
+            }
+        }
+        .accessibilityLabel(t("{name}, full size", ["name": name]))
+        .accessibilityAddTraits(.isImage)
+        .accessibilityIdentifier("picture-alone")
+    }
+
+    /// Back, named after where it leads, and what can be done with the picture, in white on a
+    /// dark band over its top.
+    private var bar: some View {
+        HStack(spacing: 0) {
+            Button { dismiss() } label: {
+                HStack(spacing: Space.s) {
+                    Image(systemName: "chevron.backward").font(.titleLarge.weight(.semibold))
+                    Text(backTo ?? name).font(.titleMedium).lineLimit(1)
+                }
+                .frame(minHeight: Touch.least)
+                .padding(.horizontal, Space.s)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(t("Back to {name}", ["name": backTo ?? name]))
+            .accessibilityIdentifier("picture-close")
+            Spacer(minLength: Space.s)
+            tool(t("Turn left"), "rotate.left", id: "picture-turn-left") { turns -= 1 }
+            tool(t("Turn right"), "rotate.right", id: "picture-turn-right") { turns += 1 }
+            if case .media = shown {
+                if let file {
+                    ShareLink(item: file) { Image(systemName: "square.and.arrow.up").toolSized() }
+                        .accessibilityLabel(t("Share"))
+                        .accessibilityIdentifier("picture-share")
+                } else {
+                    // (Once its file is here, as the web's Share waits for it.)
+                    Image(systemName: "square.and.arrow.up").toolSized().opacity(0.38)
+                        .accessibilityLabel(t("Share"))
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityIdentifier("picture-share")
+                }
+                tool(t("Details"), "info.circle", id: "picture-details") { detailing = true }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, Space.xs)
+        .padding(.vertical, Space.xs)
+        .background(.black.opacity(0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("picture-bar")
+    }
+
+    private func tool(_ label: String, _ symbol: String, id: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol).toolSized() }
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(id)
+    }
+
+    /// The small version first, which the page under this one has shown already; then the
+    /// whole of it, as it was given to the server; and a message's file, to be shared.
+    private func load() async {
+        switch shown {
+        case let .own(mxc):
+            if image == nil { image = await session.avatar(mxc, size: 88) }
+            guard let source = try? JSONSerialization.data(withJSONObject: ["url": mxc]),
+                  let whole = await session.picture(String(decoding: source, as: UTF8.self)) else {
+                failed = image == nil
+                return
+            }
+            image = whole
+        case let .media(body, _, _):
+            guard case let .media(_, _, _, filename, source, thumbnail, mime, _, _, _, _, _, _) = body else { return }
+            if image == nil, let thumbnail { image = await session.picture(thumbnail) }
+            if mayMove(mime), let playing = await session.moving(source) {
+                image = playing
+                moves = true
+            } else if let whole = await session.picture(source) {
+                image = whole
+            } else {
+                failed = image == nil
+            }
+            file = await session.file(source, named: filename)
+        }
+    }
+
+    private var magnify: some Gesture {
+        MagnifyGesture()
+            .onChanged { scale = min(max(settledScale * $0.magnification, 1), 6) }
+            .onEnded { _ in
+                settledScale = scale
+                if scale <= 1 {
+                    withAnimation(.snappy) { moved = .zero }
+                    settledMove = .zero
+                }
+            }
+    }
+
+    /// (Measured on the screen, not on the picture, which may be turned and zoomed.)
+    private var drag: some Gesture {
+        DragGesture(coordinateSpace: .global)
+            .onChanged { value in
+                if scale > 1 {
+                    moved = CGSize(width: settledMove.width + value.translation.width,
+                                   height: settledMove.height + value.translation.height)
+                } else {
+                    moved = value.translation
+                }
+            }
+            .onEnded { value in
+                if scale > 1 {
+                    settledMove = moved
+                } else if abs(value.translation.height) > 120 || abs(value.predictedEndTranslation.height) > 500 {
+                    dismiss()
+                } else {
+                    withAnimation(.snappy) { moved = .zero }
+                }
+            }
+    }
+}
+
+/// How many times its size as it fits upright a picture of `size` is shown on its side, to be
+/// as large as fits in `area` that way (as the web's viewer has it, `.sideways`).
+func sidewaysFit(_ area: CGSize, _ size: CGSize) -> CGFloat {
+    guard size.width > 0, size.height > 0, area.width > 0, area.height > 0 else { return 1 }
+    let upright = min(area.width / size.width, area.height / size.height)
+    let onItsSide = min(area.width / size.height, area.height / size.width)
+    return onItsSide / upright
+}
+
+private extension View {
+    /// A tool's drawing on the bar over a picture by itself, as large as a touch needs.
+    func toolSized() -> some View {
+        font(.titleLarge).frame(width: Touch.least, height: Touch.least).contentShape(Rectangle())
+    }
+}

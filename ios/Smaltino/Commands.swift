@@ -1,0 +1,59 @@
+import SwiftUI
+
+// What "/help" shows, and the way from a message's quick reactions to every emoji there is:
+// two small things the conversation shows over itself.
+
+/// Every command there is, as "/help" lists them: how each is written, and what it does.
+struct CommandList: View {
+    let commands: [CommandHelp]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(commands, id: \.usage) { command in
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(command.usage).font(.bodyMedium.monospaced())
+                    Text(t(command.does)).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("command")
+                .raised()
+            }
+            .surfaces()
+            .navigationTitle(t("Commands"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // (The way out of what only shows something, where every sheet has its own.)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("commands-close")
+                }
+            }
+        }
+    }
+}
+
+/// After the reactions that are one touch away: the way to all the others. What is picked
+/// there (an emoji, or the address of one of the room's own) goes to `react`.
+struct MoreReactions: View {
+    let react: (String) -> Void
+    @Environment(\.emojiHome) private var home
+    @State private var picking = false
+
+    var body: some View {
+        // (The way to more reactions: a drawing, not words, kept outside the type roles.)
+        Button { picking = true } label: {
+            Image(systemName: "ellipsis").font(.title3).frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.borderless)
+        // (In the sheet of what can be done with a message: the theme's words, as its rows.)
+        .foregroundStyle(Theme.onSurface)
+        .accessibilityLabel(t("More reactions"))
+        .accessibilityIdentifier("react-more")
+        .sheet(isPresented: $picking) {
+            EmojiPickerSheet(home: home) { key in
+                picking = false
+                react(key)
+            }
+        }
+    }
+}

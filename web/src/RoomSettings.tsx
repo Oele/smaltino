@@ -1,0 +1,250 @@
+import { t } from "./i18n";
+import { useCallback, useEffect, useId, useState } from "react";
+import type { Client, History, Joining, Levels, Role, RoomSettings } from "./core";
+import { Button } from "./Button";
+import { ConfirmDialog } from "./Dialog";
+import { ListRow } from "./ListRow";
+import { SectionHeader } from "./SectionHeader";
+import { ErrorText } from "./ErrorText";
+import { LoadingView } from "./Loading";
+import { TextInput } from "./TextInput";
+import { Select } from "./Choices";
+
+const JOINING: [Joining, string][] = [
+  ["invited", t("Only people who are invited")],
+  ["anyone", t("Anyone who has the address or finds the room")],
+  ["asking", t("Anyone may ask; someone in the room lets them in")],
+];
+
+const HISTORY: [History, string][] = [
+  ["since_joined", t("Members, from when they joined")],
+  ["since_invited", t("Members, from when they were invited")],
+  ["everything", t("Members, all of it")],
+  ["anyone", t("Anyone, without being in the room")],
+];
+
+const ROLES: [Role, string][] = [
+  ["member", t("Everyone")],
+  ["moderator", t("Moderators and admins")],
+  ["admin", t("Admins only")],
+];
+
+const LEVELS: [keyof Levels, string][] = [
+  ["say", t("Write messages")],
+  ["invite", t("Invite people")],
+  ["remove", t("Remove people")],
+  ["ban", t("Ban people")],
+  ["delete", t("Delete what others wrote")],
+  ["describe", t("Change name, topic and picture")],
+  ["settings", t("Change these settings")],
+];
+
+/**
+ * How a room is run: who may come in, who may read what was said before, its address,
+ * encryption, and what it takes to do each thing. Each choice is made at once; what the
+ * user may not change is shown and cannot be touched.
+ */
+export function RoomSettingsSection({ client, roomId, onOpenRoom }: { client: Client; roomId: string; onOpenRoom?: (roomId: string) => void }) {
+  const [settings, setSettings] = useState<RoomSettings>();
+  const [problem, setProblem] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [address, setAddress] = useState("");
+  const [encrypting, setEncrypting] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+  const levels = useId();
+  const joiningHead = useId();
+  const historyHead = useId();
+  const load = useCallback(
+    () =>
+      client.roomSettings(roomId).then((now) => {
+        setSettings(now);
+        setAddress(now.address ?? "");
+      }),
+    [client, roomId],
+  );
+  useEffect(() => {
+    load().catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
+  }, [load]);
+  /**
+   * What was just chosen, shown as chosen while the server is asked: a radio or a select
+   * showed the choice before it until the server had answered.
+   */
+  const [asked, setAsked] = useState<Partial<Pick<RoomSettings, "joining" | "history" | "levels">>>({});
+  // One change at a time, and the settings are read again after each.
+  const change = (what: Promise<void>, chosen: typeof asked = {}) => {
+    setBusy(true);
+    setAsked(chosen);
+    setProblem(undefined);
+    what
+      .then(load)
+      .catch((e) => {
+        setProblem(e instanceof Error ? e.message : String(e));
+        return load().catch(() => undefined);
+      })
+      .finally(() => {
+        setBusy(false);
+        setAsked({});
+      });
+  };
+  if (!settings) {
+    // Not had at all: said, with the way to ask again; until then a spinner.
+    const again = () => {
+      setProblem(undefined);
+      load().catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
+    };
+    return problem ? <ErrorText text={problem} onRetry={again} /> : <LoadingView />;
+  }
+  const typed = address.trim();
+  const shown = { ...settings, ...asked };
+  return (
+    <div className="room-settings" aria-busy={busy}>
+      {problem && <ErrorText text={problem} assertive />}
+      {/* Who may join and who may read what was said: each choice a sentence, so radio rows
+          under their header, all of them seen at once, as on iOS (and Export's period on all
+          three); a menu would hide them. The arrows go through them, choosing, as radios do. */}
+      <fieldset className="choices" disabled={busy || !settings.may_set_joining} aria-labelledby={joiningHead}>
+        <SectionHeader className="outset" id={joiningHead} title={t("Who may join")} tone="primary" atTop />
+        {JOINING.map(([value, label]) => (
+          <Choice
+            key={value}
+            name={joiningHead}
+            checked={shown.joining === value}
+            disabled={busy || !settings.may_set_joining}
+            onChoose={() => change(client.setJoining(roomId, value), { joining: value })}
+            label={label}
+          />
+        ))}
+        {/* (A rule set elsewhere is said, and cannot be chosen here.) */}
+        {settings.joining === "other" && <Choice name={joiningHead} checked={shown.joining === "other"} disabled onChoose={() => undefined} label={t("A rule of another kind, set elsewhere")} />}
+      </fieldset>
+      <fieldset className="choices" disabled={busy || !settings.may_set_history} aria-labelledby={historyHead} aria-describedby={`${historyHead}-holds`}>
+        <SectionHeader className="outset" id={historyHead} title={t("Who may read what was said before")} tone="primary" />
+        {HISTORY.map(([value, label]) => (
+          <Choice
+            key={value}
+            name={historyHead}
+            checked={shown.history === value}
+            disabled={busy || !settings.may_set_history}
+            onChoose={() => change(client.setHistory(roomId, value), { history: value })}
+            label={label}
+          />
+        ))}
+        <p id={`${historyHead}-holds`} className="muted small">
+          {t("A change holds for what is said from now on.")}
+        </p>
+      </fieldset>
+      <form
+        className="room-address"
+        onSubmit={(e) => {
+          e.preventDefault();
+          change(client.setAddress(roomId, typed || undefined));
+        }}
+      >
+        <TextInput
+          label={t("Address")}
+          value={address}
+          onChange={setAddress}
+          placeholder={t("#name:your.server")}
+          disabled={busy || !settings.may_set_address}
+          aria-label={t("Room address")}
+        />
+        {settings.may_set_address && typed !== (settings.address ?? "") && (
+          // Not why the page is there: outlined, as on Android.
+          <Button kind="outlined" type="submit" disabled={busy}>
+            {typed ? t("Save address") : t("Remove address")}
+          </Button>
+        )}
+      </form>
+      {/* A box the whole row ticks, reaching out over the page's padding: its box in line with the field. */}
+      <ListRow
+        className="outset"
+        wrap
+        leading={{ check: { checked: settings.listed, onChange: (listed) => change(client.setListed(roomId, listed)) } }}
+        disabled={busy || !settings.may_set_address}
+        headline={t("Listed in the server's room directory")}
+      />
+      <div className="room-encryption">
+        {settings.encrypted ? (
+          <p>{t("Encrypted end to end. That cannot be switched off.")}</p>
+        ) : !settings.may_encrypt ? (
+          <p>{t("Not encrypted.")}</p>
+        ) : (
+          <>
+            <p>{t("Not encrypted.")}</p>
+            <ListRow className="outset" leading={{ icon: "lock" }} headline={t("Switch encryption on…")} disabled={busy} onClick={() => setEncrypting(true)} />
+          </>
+        )}
+      </div>
+      {/* Asked in a dialog, as upgrading is and as on Android and iOS (it was asked in the page,
+          its answer first and filled). It cannot be undone, but takes nothing away: a plain
+          answer. */}
+      {encrypting && settings.may_encrypt && !settings.encrypted && (
+        <ConfirmDialog
+          title={t("Switch encryption on?")}
+          text={t("It cannot be switched off again, and what was said before stays unencrypted.")}
+          action={t("Switch on")}
+          danger={false}
+          onConfirm={() =>
+            client.encryptRoom(roomId).then(() => {
+              setEncrypting(false);
+              change(Promise.resolve());
+            })
+          }
+          onCancel={() => setEncrypting(false)}
+        />
+      )}
+      {/* Its version, and the way to a newer one for those who may: a new room in its place. */}
+      <div className="room-version">
+        {settings.version && <p>{t("Room version {version}.", { version: settings.version })}</p>}
+        {settings.upgrade_to && settings.may_upgrade && (
+          <ListRow
+            className="outset"
+            leading={{ icon: "upgrade" }}
+            headline={t("Upgrade to version {version}…", { version: settings.upgrade_to })}
+            disabled={busy}
+            onClick={() => setUpgrading(true)}
+          />
+        )}
+      </div>
+      {/* Asked in a dialog, as on Android and iOS; a plain answer, as it takes nothing away. */}
+      {upgrading && settings.upgrade_to && settings.may_upgrade && (
+        <ConfirmDialog
+          title={t("Upgrade this room?")}
+          text={t("Upgrade to version {version}? A new room is made in its place, and its members are invited to it. This room stays, with what was said in it, and leads to the new one.", { version: settings.upgrade_to })}
+          action={t("Upgrade")}
+          danger={false}
+          onConfirm={() =>
+            client.upgradeRoom(roomId).then((newRoom) => {
+              setUpgrading(false);
+              onOpenRoom?.(newRoom);
+            })
+          }
+          onCancel={() => setUpgrading(false)}
+        />
+      )}
+      {/* Who may do what, under its header in the primary, as a group of settings has it. */}
+      <fieldset disabled={busy || !settings.may_set_levels} aria-labelledby={levels}>
+        <SectionHeader className="outset" id={levels} title={t("Who may…")} tone="primary" />
+        {/* Each a select (Choices.tsx): three values, each a few words, in a form. */}
+        {LEVELS.map(([what, label]) => (
+          <Select
+            key={what}
+            label={label}
+            value={shown.levels[what]}
+            options={ROLES.map(([value, name]) => ({ value, label: name }))}
+            disabled={busy || !settings.may_set_levels}
+            onChange={(role) => {
+              const levels = { ...settings.levels, [what]: role };
+              change(client.setLevels(roomId, levels), { levels });
+            }}
+          />
+        ))}
+      </fieldset>
+    </div>
+  );
+}
+
+/** One of a few, each a sentence: a list row with its choice at its start, its words in full. */
+function Choice({ name, checked, disabled, onChoose, label }: { name: string; checked: boolean; disabled: boolean; onChoose: () => void; label: string }) {
+  return <ListRow className="outset" wrap leading={{ radio: { name, checked, onChange: onChoose } }} disabled={disabled} headline={label} />;
+}

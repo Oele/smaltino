@@ -1,0 +1,216 @@
+diff -ruN a/src/cross_process_lock.rs b/src/cross_process_lock.rs
+--- a/src/cross_process_lock.rs
++++ b/src/cross_process_lock.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-11-26: `CrossProcessLock::let_go` gives the lease back at
++// once, for a client that is about to close its stores. See vendor/README.md and
++// vendor/matrix-sdk-common.patch in the smaltino repository.
+ 
+ //! A cross-process lock implementation.
+ //!
+@@ -601,6 +605,34 @@
+     pub fn lock_holder(&self) -> Option<&str> {
+         self.config.holder_name()
+     }
++
++    /// (smaltino) Gives the lease back now, if no guard of this lock is held:
++    /// stops the task that renews it, and takes the lock with a lease of no
++    /// length, as that task does when it finds no holders left. That task
++    /// does so only at its next renewal, `EXTEND_LEASE_EVERY_MS` and two
++    /// writes after the last guard went; a store closed before that keeps
++    /// the lease, and another process out, until the lease runs out.
++    ///
++    /// Returns false if a guard is still held: then the lease is kept.
++    pub async fn let_go(&self) -> Result<bool, L::LockError> {
++        let CrossProcessLockConfig::MultiProcess { holder_name } = &self.config else {
++            return Ok(true);
++        };
++        // (Taking the lock waits for this, so no holder comes in between.)
++        let _attempt = self.locking_attempt.lock().await;
++        if Self::count_holders(&self.inner) > 0 {
++            return Ok(false);
++        }
++        // No task: the lock was not taken since it was last let go of.
++        let Some(renewing) = self.inner.renew_task.lock().await.take() else {
++            return Ok(true);
++        };
++        // Stopped first. A renewal it has under way still gets written, before
++        // what is written here: a store writes one thing at a time.
++        drop(renewing);
++        self.locker.try_lock(0, &self.lock_key, holder_name).await?;
++        Ok(true)
++    }
+ }
+ 
+ /// Represent a successful result of a locking attempt, either by
+diff -ruN a/src/task_monitor.rs b/src/task_monitor.rs
+--- a/src/task_monitor.rs
++++ b/src/task_monitor.rs
+@@ -12,6 +12,9 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
++// Changed for smaltino on 2026-12-04: unregister a monitored task when its future is
++// dropped, including cancellation before the first poll. See vendor/matrix-sdk-common.patch.
++
+ //! This module provides a [`TaskMonitor`] for spawning and monitoring
+ //! long-running background tasks. Tasks spawned through the monitor are
+ //! monitored for panics, errors, and unexpected termination.
+@@ -151,12 +154,20 @@
+     pub reason: BackgroundTaskFailureReason,
+ }
+ 
+-/// Internal entry for tracking an active task.
+-#[derive(Debug)]
+-struct ActiveTask {
+-    /// The tokio's handle to preemptively abort the task.
+-    // TODO: might be useful to abort on drop?
+-    _abort_handle: AbortHandle,
++/// Register before spawning so a task that finishes immediately cannot leave a stale
++/// entry. The future owns this guard even before its first poll: cancellation drops it
++/// as well as ordinary completion or a panic.
++struct TaskRegistration {
++    id: TaskId,
++    handles: ActiveTaskHandles,
++}
++
++type ActiveTaskHandles = Arc<RwLock<HashMap<TaskId, Option<AbortHandle>>>>;
++
++impl Drop for TaskRegistration {
++    fn drop(&mut self) {
++        self.handles.write().remove(&self.id);
++    }
+ }
+ 
+ /// Default capacity for the failure broadcast channel.
+@@ -198,7 +209,7 @@
+     failure_sender: broadcast::Sender<BackgroundTaskFailure>,
+ 
+     /// Map of active tasks by ID.
+-    active_task_handles: Arc<RwLock<HashMap<TaskId, ActiveTask>>>,
++    active_task_handles: ActiveTaskHandles,
+ }
+ 
+ impl Default for TaskMonitor {
+@@ -214,6 +225,17 @@
+         Self { failure_sender, active_task_handles: Default::default() }
+     }
+ 
++    fn register(&self, id: TaskId) -> TaskRegistration {
++        self.active_task_handles.write().insert(id, None);
++        TaskRegistration { id, handles: self.active_task_handles.clone() }
++    }
++
++    fn set_abort_handle(&self, id: TaskId, abort_handle: &AbortHandle) {
++        if let Some(slot) = self.active_task_handles.write().get_mut(&id) {
++            *slot = Some(abort_handle.clone());
++        }
++    }
++
+     /// Subscribe to failure notifications.
+     ///
+     /// Returns a broadcast receiver that will receive [`BackgroundTaskFailure`]
+@@ -295,17 +317,15 @@
+ 
+         let intentionally_aborted = Arc::new(AtomicBool::new(false));
+ 
+-        let active_tasks = self.active_task_handles.clone();
++        let registration = self.register(task_id);
+         let failure_sender = self.failure_sender.clone();
+         let aborted_flag = intentionally_aborted.clone();
+ 
+         let wrapped = async move {
++            let _registration = registration;
+             // SAFETY: see module-level documentation about unwind safety.
+             let result = AssertUnwindSafe(future).catch_unwind().await;
+ 
+-            // Remove the task from the list of active ones.
+-            active_tasks.write().remove(&task_id);
+-
+             // Don't report if intentionally aborted.
+             if aborted_flag.load(Ordering::Acquire) {
+                 return;
+@@ -339,10 +359,7 @@
+         let join_handle = spawn(wrapped);
+         let abort_handle = join_handle.abort_handle();
+ 
+-        // Register the task.
+-        self.active_task_handles
+-            .write()
+-            .insert(task_id, ActiveTask { _abort_handle: abort_handle.clone() });
++        self.set_abort_handle(task_id, &abort_handle);
+ 
+         BackgroundTaskHandle { abort_on_drop: false, abort_handle, intentionally_aborted }
+     }
+@@ -379,15 +396,14 @@
+ 
+         let intentionally_aborted = Arc::new(AtomicBool::new(false));
+ 
+-        let active_tasks = self.active_task_handles.clone();
++        let registration = self.register(task_id);
+         let failure_sender = self.failure_sender.clone();
+         let aborted_flag = intentionally_aborted.clone();
+ 
+         let wrapped = async move {
++            let _registration = registration;
+             let result = AssertUnwindSafe(future).catch_unwind().await;
+ 
+-            active_tasks.write().remove(&task_id);
+-
+             // Don't report if intentionally aborted.
+             if aborted_flag.load(Ordering::Acquire) {
+                 return;
+@@ -416,10 +432,7 @@
+         let join_handle = spawn(wrapped);
+         let abort_handle = join_handle.abort_handle();
+ 
+-        // Register the task.
+-        self.active_task_handles
+-            .write()
+-            .insert(task_id, ActiveTask { _abort_handle: abort_handle.clone() });
++        self.set_abort_handle(task_id, &abort_handle);
+ 
+         BackgroundTaskHandle { abort_on_drop: false, abort_handle, intentionally_aborted }
+     }
+@@ -645,6 +658,37 @@
+     }
+ 
+     #[async_test]
++    async fn test_cancelled_tasks_leave_the_active_list() {
++        let monitor = TaskMonitor::new();
++        let (started, running) = tokio::sync::oneshot::channel();
++        let dropped = monitor
++            .spawn_infinite_task("read a room", async move {
++                started.send(()).unwrap();
++                std::future::pending().await
++            })
++            .abort_on_drop();
++        running.await.unwrap();
++        let cancelled = monitor.spawn_fallible_task(
++            "load a room",
++            std::future::pending::<Result<(), std::io::Error>>(),
++        );
++        assert_eq!(monitor.active_task_handles.read().len(), 2);
++
++        drop(dropped);
++        cancelled.abort();
++        timeout(
++            async {
++                while !monitor.active_task_handles.read().is_empty() {
++                    sleep(Duration::from_millis(5)).await;
++                }
++            },
++            Duration::from_secs(2),
++        )
++        .await
++        .expect("cancelled tasks must leave the active list");
++    }
++
++    #[async_test]
+     async fn test_abort_on_drop_does_not_report_failure() {
+         let monitor = TaskMonitor::new();
+         let mut failures = monitor.subscribe();

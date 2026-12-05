@@ -1,0 +1,190 @@
+{
+ "pack": "OpenMoji",
+ "version": "16.0.0",
+ "size": 618,
+ "attribution": "All emojis designed by OpenMoji – the open-source emoji and icon project. License: CC BY-SA 4.0",
+ "source": "https://openmoji.org/",
+ "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+ "images": [
+  {
+   "file": "1F600.png",
+   "name": "openmoji_grinning_face",
+   "body": "Grinning face"
+  },
+  {
+   "file": "1F602.png",
+   "name": "openmoji_face_with_tears_of_joy",
+   "body": "Face with tears of joy"
+  },
+  {
+   "file": "1F923.png",
+   "name": "openmoji_rolling_on_the_floor_laughing",
+   "body": "Rolling on the floor laughing"
+  },
+  {
+   "file": "1F60A.png",
+   "name": "openmoji_smiling_face_with_smiling_eyes",
+   "body": "Smiling face with smiling eyes"
+  },
+  {
+   "file": "1F60D.png",
+   "name": "openmoji_smiling_face_with_heart_eyes",
+   "body": "Smiling face with heart-eyes"
+  },
+  {
+   "file": "1F618.png",
+   "name": "openmoji_face_blowing_a_kiss",
+   "body": "Face blowing a kiss"
+  },
+  {
+   "file": "1F609.png",
+   "name": "openmoji_winking_face",
+   "body": "Winking face"
+  },
+  {
+   "file": "1F60E.png",
+   "name": "openmoji_smiling_face_with_sunglasses",
+   "body": "Smiling face with sunglasses"
+  },
+  {
+   "file": "1F914.png",
+   "name": "openmoji_thinking_face",
+   "body": "Thinking face"
+  },
+  {
+   "file": "1F644.png",
+   "name": "openmoji_face_with_rolling_eyes",
+   "body": "Face with rolling eyes"
+  },
+  {
+   "file": "1F62D.png",
+   "name": "openmoji_loudly_crying_face",
+   "body": "Loudly crying face"
+  },
+  {
+   "file": "1F622.png",
+   "name": "openmoji_crying_face",
+   "body": "Crying face"
+  },
+  {
+   "file": "1F621.png",
+   "name": "openmoji_enraged_face",
+   "body": "Enraged face"
+  },
+  {
+   "file": "1F631.png",
+   "name": "openmoji_face_screaming_in_fear",
+   "body": "Face screaming in fear"
+  },
+  {
+   "file": "1F634.png",
+   "name": "openmoji_sleeping_face",
+   "body": "Sleeping face"
+  },
+  {
+   "file": "1F92F.png",
+   "name": "openmoji_exploding_head",
+   "body": "Exploding head"
+  },
+  {
+   "file": "1F973.png",
+   "name": "openmoji_partying_face",
+   "body": "Partying face"
+  },
+  {
+   "file": "1F97A.png",
+   "name": "openmoji_pleading_face",
+   "body": "Pleading face"
+  },
+  {
+   "file": "1F60F.png",
+   "name": "openmoji_smirking_face",
+   "body": "Smirking face"
+  },
+  {
+   "file": "1F92A.png",
+   "name": "openmoji_zany_face",
+   "body": "Zany face"
+  },
+  {
+   "file": "1F917.png",
+   "name": "openmoji_smiling_face_with_open_hands",
+   "body": "Smiling face with open hands"
+  },
+  {
+   "file": "1F62C.png",
+   "name": "openmoji_grimacing_face",
+   "body": "Grimacing face"
+  },
+  {
+   "file": "1F937.png",
+   "name": "openmoji_person_shrugging",
+   "body": "Person shrugging"
+  },
+  {
+   "file": "1F926.png",
+   "name": "openmoji_person_facepalming",
+   "body": "Person facepalming"
+  },
+  {
+   "file": "1F44D.png",
+   "name": "openmoji_thumbs_up",
+   "body": "Thumbs up"
+  },
+  {
+   "file": "1F44E.png",
+   "name": "openmoji_thumbs_down",
+   "body": "Thumbs down"
+  },
+  {
+   "file": "1F44F.png",
+   "name": "openmoji_clapping_hands",
+   "body": "Clapping hands"
+  },
+  {
+   "file": "1F64F.png",
+   "name": "openmoji_folded_hands",
+   "body": "Folded hands"
+  },
+  {
+   "file": "1F4AA.png",
+   "name": "openmoji_flexed_biceps",
+   "body": "Flexed biceps"
+  },
+  {
+   "file": "1F44B.png",
+   "name": "openmoji_waving_hand",
+   "body": "Waving hand"
+  },
+  {
+   "file": "1F440.png",
+   "name": "openmoji_eyes",
+   "body": "Eyes"
+  },
+  {
+   "file": "1F480.png",
+   "name": "openmoji_skull",
+   "body": "Skull"
+  },
+  {
+   "file": "1F389.png",
+   "name": "openmoji_party_popper",
+   "body": "Party popper"
+  },
+  {
+   "file": "2764.png",
+   "name": "openmoji_red_heart",
+   "body": "Red heart"
+  },
+  {
+   "file": "1F525.png",
+   "name": "openmoji_fire",
+   "body": "Fire"
+  },
+  {
+   "file": "1F4AF.png",
+   "name": "openmoji_hundred_points",
+   "body": "Hundred points"
+  }
+ ]
+}

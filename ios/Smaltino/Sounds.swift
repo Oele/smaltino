@@ -1,0 +1,280 @@
+import AVFoundation
+import Observation
+import SwiftUI
+
+/// The sound of messages, voice messages among them. One is in the player at a time: it
+/// plays, or waits paused where it was, until another is played or the room is left. As on
+/// Android (ui/Sounds.kt).
+///
+/// iOS's own player plays what it knows as it is. A voice message is Opus in an Ogg file,
+/// which that player refuses while iOS's file reader takes it (from iOS 18.4 on): such a
+/// sound is read into plain samples first, and those are played. Where the reader does not
+/// take it either, the sound cannot be played here, and that is said.
+@Observable @MainActor
+final class Sounds: NSObject, AVAudioPlayerDelegate {
+    static let shared = Sounds()
+
+    /// The speeds a voice message can play at, in the order a touch goes through them.
+    static let speeds: [Float] = [1, 1.5, 2, 0.5]
+    private static let speedKey = "voiceSpeed"
+
+    /// The sound in the player, by what it is fetched with; nil when there is none.
+    private(set) var current: String?
+    /// The sound that is being fetched and made ready.
+    private(set) var readying: String?
+    private(set) var isPlaying = false
+    /// How far it has played, and how long it is, in seconds.
+    private(set) var position: TimeInterval = 0
+    private(set) var length: TimeInterval = 0
+    /// The speed voice messages play at, kept across starts.
+    private(set) var speed: Float = {
+        let kept = UserDefaults.standard.float(forKey: speedKey)
+        return speeds.contains(kept) ? kept : 1
+    }()
+
+    @ObservationIgnored private var player: AVAudioPlayer?
+    @ObservationIgnored private var ticking: Timer?
+
+    /// Plays the sound, or pauses it if it is the one playing. Returns what went wrong, in
+    /// words for the user, if something did.
+    func toggle(_ session: Session, source: String, filename: String, voice: Bool) async -> String? {
+        if current == source, let player {
+            if player.isPlaying { pause() } else { play(player) }
+            return nil
+        }
+        stop()
+        readying = source
+        defer { readying = nil }
+        guard let fetched = await session.file(source, named: filename) else {
+            return t("That sound could not be fetched.")
+        }
+        // Reading a long sound into samples takes a moment: not on the screen's thread.
+        let ready = await Task.detached { Self.playable(fetched) }.value
+        guard let ready, let player = try? AVAudioPlayer(contentsOf: ready), player.prepareToPlay() else {
+            return t("That sound could not be played.")
+        }
+        // Another was asked for meanwhile: that one has the player.
+        guard readying == source else { return nil }
+        player.delegate = self
+        player.enableRate = true
+        player.rate = voice ? speed : 1
+        self.player = player
+        current = source
+        length = player.duration
+        position = 0
+        play(player)
+        return nil
+    }
+
+    private func play(_ player: AVAudioPlayer) {
+        // Heard with the ring switch off too, as a voice message is meant to be; during a
+        // call, in the call's sound as it is set (Calls.swift), which this must not undo.
+        if !Calls.shared.going {
+            try? AVAudioSession.sharedInstance().setCategory(.playback)
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+        #if DEBUG
+        // For the tests: played as ever, and not heard. A simulator's sound comes out of
+        // the speaker of the Mac it runs on.
+        if ProcessInfo.processInfo.arguments.contains("--mute") { player.volume = 0 }
+        #endif
+        player.play()
+        isPlaying = true
+        ticking?.invalidate()
+        ticking = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let player = self.player else { return }
+                self.position = player.currentTime
+            }
+        }
+    }
+
+    func pause() {
+        player?.pause()
+        isPlaying = false
+        ticking?.invalidate()
+        position = player?.currentTime ?? 0
+    }
+
+    /// Lets go of what is in the player: the room is left, or another sound is asked for.
+    func stop() {
+        ticking?.invalidate()
+        player?.stop()
+        player = nil
+        current = nil
+        isPlaying = false
+        position = 0
+        length = 0
+    }
+
+    /// Moves to a place in the sound, from 0 (its start) to 1 (its end).
+    func seek(to place: Double) {
+        guard let player else { return }
+        player.currentTime = max(0, min(1, place)) * player.duration
+        position = player.currentTime
+    }
+
+    /// The next of the speeds, for voice messages from now on.
+    func nextSpeed() {
+        let at = Self.speeds.firstIndex(of: speed) ?? 0
+        speed = Self.speeds[(at + 1) % Self.speeds.count]
+        UserDefaults.standard.set(speed, forKey: Self.speedKey)
+        player?.rate = speed
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in
+            guard self.player === player else { return }
+            self.ticking?.invalidate()
+            self.isPlaying = false
+            self.position = 0
+            player.currentTime = 0
+        }
+    }
+
+    /// A file iOS's player takes, for the sound in `file`: the file itself where the player
+    /// takes it, else its samples, read by iOS's file reader and written beside it.
+    nonisolated private static func playable(_ file: URL) -> URL? {
+        if let player = try? AVAudioPlayer(contentsOf: file), player.prepareToPlay() { return file }
+        guard let reader = try? AVAudioFile(forReading: file), reader.length > 0 else { return nil }
+        let format = reader.processingFormat
+        let plain = file.deletingLastPathComponent().appending(path: "samples.caf")
+        do {
+            let writer = try AVAudioFile(forWriting: plain, settings: format.settings)
+            guard let some = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1 << 16) else { return nil }
+            while reader.framePosition < reader.length {
+                try reader.read(into: some)
+                if some.frameLength == 0 { break }
+                try writer.write(from: some)
+            }
+        } catch {
+            return nil
+        }
+        return plain
+    }
+}
+
+/// A speed as it is written on its button: "1×", "1.5×".
+func speedText(_ speed: Float) -> String {
+    (speed == speed.rounded() ? String(Int(speed)) : String(speed)) + "×"
+}
+
+/// Minutes and seconds, as a player shows them.
+func played(_ seconds: TimeInterval) -> String {
+    let whole = Int(seconds.rounded(.down))
+    return String(format: "%d:%02d", whole / 60, whole % 60)
+}
+
+/// A sound in a message. A voice message is drawn as its loudness, which fills with colour
+/// as it plays and is touched or dragged to move through it; another sound is a button that
+/// plays it, with its name and length. As on Android (ui/Sounds.kt) and the web.
+struct SoundView: View {
+    let session: Session
+    let source: String
+    let filename: String
+    /// How long its sender said it is, in milliseconds.
+    let duration: UInt64?
+    let voice: Bool
+    let waveform: [UInt16]
+    /// What a long press on it does.
+    var held: () -> Void = {}
+
+    @State private var problem: String?
+
+    private var sounds: Sounds { Sounds.shared }
+    private var mine: Bool { sounds.current == source }
+    private var playing: Bool { mine && sounds.isPlaying }
+    /// The sound's length: the player's own once it has the sound, else the sender's word.
+    private var length: TimeInterval { mine && sounds.length > 0 ? sounds.length : TimeInterval(duration ?? 0) / 1000 }
+    private var done: Double { mine && sounds.length > 0 ? sounds.position / sounds.length : 0 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.s) {
+                Button {
+                    Task { problem = await sounds.toggle(session, source: source, filename: filename, voice: voice) }
+                } label: {
+                    ZStack {
+                        // (Its drawing in the colour that goes on the theme's, as Android's filled
+                        // button: white on the dark gold by day, dark on the light gold by night.)
+                        Circle().fill(Theme.primary).frame(width: 40, height: 40)
+                        if sounds.readying == source {
+                            ProgressView().tint(Theme.onPrimary)
+                        } else {
+                            Image(systemName: playing ? "pause.fill" : "play.fill").foregroundStyle(Theme.onPrimary)
+                        }
+                    }
+                    .accessibilityLabel(playing ? t("Pause") : t("Play"))
+                    .touchArea()
+                }
+                .buttonStyle(.pressed)
+                .accessibilityIdentifier("sound-play")
+                if voice {
+                    GeometryReader { space in
+                        Bars(levels: waveform, played: done)
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance: 0).onChanged { touch in
+                                if mine, space.size.width > 0 { sounds.seek(to: touch.location.x / space.size.width) }
+                            })
+                    }
+                    .frame(minWidth: 120, maxWidth: 220, minHeight: 32, maxHeight: 32)
+                    .accessibilityElement()
+                    .accessibilityLabel([t("Voice message"), length > 0 ? played(length) : nil].compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityIdentifier("voice-bars")
+                } else {
+                    Text(filename).lineLimit(2)
+                }
+                if length > 0 {
+                    Text(played(mine && sounds.position > 0 ? sounds.position : length))
+                        .font(.labelMedium.monospacedDigit())
+                        .foregroundStyle(InChat.onSurfaceVariant)
+                        .accessibilityIdentifier("sound-time")
+                }
+                if voice {
+                    Button(speedText(sounds.speed)) { sounds.nextSpeed() }
+                        .font(.labelMedium.monospacedDigit())
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel(t("Playback speed: {speed}", ["speed": speedText(sounds.speed)]))
+                        .accessibilityIdentifier("voice-speed")
+                }
+            }
+            if let problem {
+                // (In its place, small as the sound's own words are; in the error role.)
+                Text(problem).font(.bodySmall).foregroundStyle(Theme.error).accessibilityIdentifier("sound-problem")
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.4) { held() }
+    }
+}
+
+/// Loudness over time as bars, as many as fit, each the loudest of its stretch: coloured as
+/// far as `played` (0 to 1), in the conversation's outline after (iOS's grey at 45% before
+/// design step 9, 2:1 on white; the time beside them says how far it played). Without
+/// measured loudness, a low even line.
+private struct Bars: View {
+    let levels: [UInt16]
+    let played: Double
+
+    var body: some View {
+        Canvas { context, size in
+            let step: CGFloat = 4
+            let count = max(1, Int(size.width / step))
+            for bar in 0..<count {
+                // The loudest of the values that fall to this bar.
+                var level: CGFloat = 0.08
+                if !levels.isEmpty {
+                    let from = bar * levels.count / count
+                    let upto = max(from + 1, (bar + 1) * levels.count / count)
+                    let loudest = levels[from..<min(upto, levels.count)].max() ?? 0
+                    level = max(0.08, min(1, CGFloat(loudest) / 1024))
+                }
+                let height = max(2, size.height * level)
+                let box = CGRect(x: CGFloat(bar) * step, y: (size.height - height) / 2, width: step - 1.5, height: height)
+                let reached = Double(bar) + 0.5 <= played * Double(count)
+                // (Kept as written: the drawing's own geometry, as the web's `.voice .bars`.)
+                context.fill(Path(roundedRect: box, cornerRadius: 1),
+                             with: .color(reached ? Theme.primary : InChat.outline))
+            }
+        }
+    }
+}

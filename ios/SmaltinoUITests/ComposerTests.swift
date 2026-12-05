@@ -1,0 +1,790 @@
+import ImageIO
+import UIKit
+import UniformTypeIdentifiers
+import XCTest
+
+/// The box a message is written in: its form, the formatting bar, someone named standing as
+/// a pill, commands, a photo or a video taken from the app, a picture pasted in, and a HEIC
+/// photo that goes as JPEG. The other side
+/// acts through the API, and what the app sent is looked for there.
+final class ComposerTests: RoomTest {
+    /// The formatting bar, from the panel behind the plus: a mark around what is selected, and
+    /// away again; a list made of lines; a link with its address to type. What is sent is
+    /// formatted.
+    func testTheFormattingBarMarksWhatIsSelected() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "bea\(run)"
+        let mine = try await lab.register(me, "bea-secret-1", signedIn: true)
+        let cal = try await lab.register("cal\(run)", "cal-secret-1", signedIn: true)
+        let room = "Marks \(run)"
+        let roomId = try await cal.createRoom(named: room, invite: [mine.userId])
+        try await cal.send("how do I fire it?", to: roomId)
+
+        signIn(lab, me, "bea-secret-1")
+        accept(room, saying: "how do I fire it?")
+        let composer = element("composer")
+        let typed = { composer.value as? String ?? "" }
+
+        tap(element("attach"), until: element("attach-formatting"), "the panel behind the plus")
+        tap(element("attach-formatting"), until: element("format-bar"), "the formatting bar")
+        composer.tap()
+        composer.typeText("glaze the kiln")
+        // The bar stands between the box and the keyboard.
+        XCTAssertGreaterThanOrEqual(element("format-bold").frame.minY, composer.frame.maxY - 1, "the bar under the box")
+        // A word selected (two touches on it), and a mark around it.
+        selectFirstWord(of: composer)
+        element("format-bold").tap()
+        try await eventually("bold") { typed() == "**glaze** the kiln" }
+        shot("formatting")
+        // Chosen again: away again, the word still selected, so that another mark can follow.
+        element("format-bold").tap()
+        try await eventually("bold no more") { typed() == "glaze the kiln" }
+        element("format-italic").tap()
+        try await eventually("italic") { typed() == "_glaze_ the kiln" }
+        element("format-italic").tap()
+        element("format-strike").tap()
+        try await eventually("struck through") { typed() == "~~glaze~~ the kiln" }
+        element("format-strike").tap()
+        element("format-code").tap()
+        try await eventually("code") { typed() == "`glaze` the kiln" }
+        element("format-code").tap()
+        try await eventually("as it was") { typed() == "glaze the kiln" }
+        // A link: the words as the link's, and the address selected, to type over.
+        element("format-link").tap()
+        try await eventually("a link, its address to type") { typed() == "[glaze](https://) the kiln" }
+        composer.typeText("https://example.org/glaze")
+        try await eventually("the address typed over") { typed() == "[glaze](https://example.org/glaze) the kiln" }
+        app.buttons["send"].tap()
+        try await eventually("sent as a link") {
+            try await cal.events(in: roomId).contains { formattedBody($0).contains("<a href=\"https://example.org/glaze\">glaze</a> the kiln") }
+        }
+
+        // With nothing selected a mark stands where the cursor is, to write between.
+        composer.tap()
+        composer.typeText("fire it ")
+        element("format-bold").tap()
+        try await eventually("marks to write between") { typed() == "fire it ****" }
+        composer.typeText("slowly")
+        try await eventually("written between them") { typed() == "fire it **slowly**" }
+        app.buttons["send"].tap()
+        try await eventually("sent formatted") {
+            try await cal.events(in: roomId).contains { formattedBody($0).contains("fire it <strong>slowly</strong>") }
+        }
+        XCTAssertTrue(message("fire it slowly").waitForExistence(timeout: 30), "and shown formatted here: the marks gone")
+
+        // Lists and a quotation are made of lines: the line the cursor is on, or every line
+        // that what is selected touches.
+        composer.tap()
+        composer.typeText("cobalt\npotash")
+        element("format-quote").tap()
+        try await eventually("the cursor's line, quoted") { typed() == "cobalt\n> potash" }
+        element("format-quote").tap()
+        try await eventually("and not") { typed() == "cobalt\npotash" }
+        selectAll(of: composer)
+        element("format-bullets").tap()
+        try await eventually("a list of both lines") { typed() == "- cobalt\n- potash" }
+        shot("formatting-list")
+        element("format-bullets").tap()
+        try await eventually("no list") { typed() == "cobalt\npotash" }
+        element("format-numbers").tap()
+        try await eventually("a numbered list") { typed() == "1. cobalt\n2. potash" }
+        app.buttons["send"].tap()
+        try await eventually("sent as a numbered list") {
+            try await cal.events(in: roomId).contains {
+                let sent = formattedBody($0).replacingOccurrences(of: "\n", with: "")
+                return sent.contains("<ol><li>cobalt</li><li>potash</li></ol>")
+            }
+        }
+
+        // The bar is put away where it came from, or by its own cross.
+        tap(element("attach"), until: element("attach-formatting"), "the panel behind the plus, again")
+        XCTAssertTrue(element("attach-formatting").isSelected, "Formatting, lit while the bar is up")
+        element("attach-formatting").tap()
+        XCTAssertTrue(element("format-bar").waitForNonExistence(timeout: 10), "the bar gone")
+    }
+
+    /// Someone named in the message being written stands as a pill there too, as in the
+    /// message, wherever the cursor stood; and the mention in the message shows their picture.
+    func testSomeoneNamedStandsAsAPillInTheBoxAndWithTheirPictureInTheMessage() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "dov\(run)"
+        let mine = try await lab.register(me, "dov-secret-1", signedIn: true)
+        let hal = try await lab.register("hal\(run)", "hal-secret-1", signedIn: true)
+        // Hal's picture: of one loud colour, to be found by.
+        try await hal.setPicture(pngOf(.magenta, width: 64, height: 64), mime: "image/png")
+        let room = "Lids \(run)"
+        let roomId = try await hal.createRoom(named: room, invite: [mine.userId])
+        try await hal.send("who shut the lid?", to: roomId)
+
+        signIn(lab, me, "dov-secret-1")
+        accept(room, saying: "who shut the lid?")
+        let composer = element("composer")
+        // The colour of a pill, as the theme has it by day.
+        let pill = UIColor(red: 0x7e / 255.0, green: 0x57 / 255.0, blue: 0x0f / 255.0, alpha: 1)
+
+        // Written first, and the name put before it: what counts is where the cursor stands.
+        composer.tap()
+        composer.typeText("shut it")
+        XCTAssertFalse(showsColour(pill, in: composer.frame, places: 12), "no pill in the box yet")
+        composerCursor(toEnd: false)
+        composer.typeText("@ha")
+        let offered = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'person hal'")).firstMatch
+        XCTAssertTrue(offered.waitForExistence(timeout: 30), "Hal offered")
+        offered.tap()
+        composerHolds("@hal\(run) shut it", "named in full, before what was written")
+        try await eventually("as a pill in the box") { self.showsColour(pill, in: composer.frame, places: 12) }
+        shot("pill-in-the-box")
+        // The cursor stands behind the name: what is typed now goes there.
+        composer.typeText("surely ")
+        composerHolds("@hal\(run) surely shut it", "written behind the name")
+        app.buttons["send"].tap()
+        XCTAssertFalse(showsColour(pill, in: composer.frame, places: 12), "the box empty again, no pill")
+        try await eventually("Hal pointed at") {
+            try await hal.events(in: roomId).contains { event in
+                let content = event["content"] as? [String: Any]
+                let pointed = (content?["m.mentions"] as? [String: Any])?["user_ids"] as? [String] ?? []
+                return (content?["body"] as? String)?.contains("surely shut it") == true && pointed == [hal.userId]
+            }
+        }
+        // In the message: the pill, with Hal's picture before it. (One's own message has no
+        // sender's picture beside it: what is found is the mention's.)
+        let said = message("surely shut it")
+        XCTAssertTrue(said.waitForExistence(timeout: 30), "the message here")
+        try await eventually("the mention as a pill") { self.showsColour(pill, in: said.frame, places: 12) }
+        try await eventually("with Hal's picture") { self.showsColour(.magenta, in: said.frame) }
+        // By the name alone, as on Android and the web: the "@" it was written with is not shown.
+        XCTAssertTrue(said.label.contains("hal\(run)") && !said.label.contains("@hal\(run)"), "read out by the name: \(said.label)")
+        shot("pill-in-the-message")
+    }
+
+    /// A name typed out in full and never chosen is a mention where it stands for one person;
+    /// one chosen from those offered stays a pill, and a mention, when the conversation is
+    /// left with it in the box and opened again. Looked for in the events as the server has them.
+    func testANameTypedInFullIsAMentionAndAChosenOneStaysOne() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ivo\(run)"
+        let mine = try await lab.register(me, "ivo-secret-1", signedIn: true)
+        let kit = try await lab.register("kit\(run)", "kit-secret-1", signedIn: true)
+        let kiln = "Kiln7\(run)"
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(kit.userId)/displayname", ["displayname": kiln], token: kit.token)
+        let room = "Kilns \(run)"
+        let roomId = try await kit.createRoom(named: room, invite: [mine.userId])
+        try await kit.send("the kiln is hot", to: roomId)
+        signIn(lab, me, "ivo-secret-1")
+        accept(room, saying: "the kiln is hot")
+        let composer = element("composer")
+        // The colour of a pill, as the theme has it by day.
+        let pill = UIColor(red: 0x7e / 255.0, green: 0x57 / 255.0, blue: 0x0f / 255.0, alpha: 1)
+        func pointsAtKit(_ words: String) async throws -> Bool {
+            try await kit.events(in: roomId).contains { event in
+                let content = event["content"] as? [String: Any]
+                let pointed = (content?["m.mentions"] as? [String: Any])?["user_ids"] as? [String] ?? []
+                let linked = (content?["formatted_body"] as? String)?.contains("https://matrix.to/#/\(kit.userId)") == true
+                return content?["body"] as? String == words && pointed == [kit.userId] && linked
+            }
+        }
+
+        // Typed through the keyboard, the people offered left be.
+        composer.tap()
+        composer.typeText("@\(kiln) hello")
+        composerHolds("@\(kiln) hello", "the name typed out")
+        app.buttons["send"].tap()
+        try await eventually("the typed name pointing at Kit") { try await pointsAtKit("@\(kiln) hello") }
+
+        // Chosen, then out of the conversation and into it again.
+        composer.typeText("ask @Kil")
+        let offered = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'person Kiln7'")).firstMatch
+        XCTAssertTrue(offered.waitForExistence(timeout: 30), "Kit offered")
+        offered.tap()
+        composer.typeText("about it")
+        composerHolds("ask @\(kiln) about it", "the name chosen, and words after it")
+        try await eventually("a pill in the box") { self.showsColour(pill, in: composer.frame, places: 12) }
+        back()
+        touch(app.buttons["room \(room)"], until: element("composer"), "the conversation again")
+        composerHolds("ask @\(kiln) about it", "the words still in the box")
+        try await eventually("still a pill in the box") { self.showsColour(pill, in: element("composer").frame, places: 12) }
+        shot("pill-kept")
+        app.buttons["send"].tap()
+        try await eventually("the chosen name pointing at Kit") { try await pointsAtKit("ask @\(kiln) about it") }
+    }
+
+    /// A name typed out in full is a pill in the box as soon as it is done, from the first
+    /// time, the people offered left be. The app starts anew and opens the room with nothing named in it
+    /// before; the name is not the first part of the ID. The message points at that person.
+    func testANameTypedOutIsAPillAsSoonAsItIsDone() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ula\(run)"
+        let mine = try await lab.register(me, "ula-secret-1", signedIn: true)
+        let kit = try await lab.register("kit\(run)", "kit-secret-1", signedIn: true)
+        let lee = try await lab.register("lee\(run)", "lee-secret-1", signedIn: true)
+        let kiln = "kiln8\(run)".lowercased()
+        let shouted = kiln.uppercased()
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(kit.userId)/displayname", ["displayname": kiln], token: kit.token)
+        let room = "Typed \(run)"
+        let roomId = try await kit.createRoom(named: room, invite: [mine.userId, lee.userId])
+        try await lee.join(roomId)
+        try await kit.send("the kiln is hot", to: roomId)
+        signIn(lab, me, "ula-secret-1")
+        accept(room, saying: "the kiln is hot")
+        let composer = element("composer")
+        // The colour of a pill, as the theme has it by day.
+        let pill = UIColor(red: 0x7e / 255.0, green: 0x57 / 255.0, blue: 0x0f / 255.0, alpha: 1)
+
+        // Still being written, the name is no pill: it might go on.
+        composer.tap()
+        composer.typeText("@\(kiln)")
+        composerHolds("@\(kiln)", "the name typed out")
+        XCTAssertFalse(showsColour(pill, in: composer.frame, places: 12), "no pill while the name is written")
+        // The space after it makes it one; so does the name in other capitals, where it
+        // still stands for one person, with a stop after it.
+        composer.typeText(" and @\(shouted), see")
+        composerHolds("@\(kiln) and @\(shouted), see", "both names typed out")
+        try await eventually("a pill in the box") { self.showsColour(pill, in: composer.frame, places: 12) }
+        shot("typed-name-pill")
+        app.buttons["send"].tap()
+        try await eventually("the typed names pointing at Kit") {
+            try await kit.events(in: roomId).contains { event in
+                let content = event["content"] as? [String: Any]
+                let pointed = (content?["m.mentions"] as? [String: Any])?["user_ids"] as? [String] ?? []
+                let links = (content?["formatted_body"] as? String)?.components(separatedBy: "https://matrix.to/#/\(kit.userId)").count ?? 1
+                return content?["body"] as? String == "@\(kiln) and @\(shouted), see" && pointed == [kit.userId] && links == 3
+            }
+        }
+    }
+
+    /// Commands at the start of a message: those that act on the room are done and not
+    /// sent; what one may not do is said, and what was written is back in the box; "/help"
+    /// lists them; "/join" leads to a room and "/part" out of one.
+    func testCommandsAreDoneAndNotSent() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "eve\(run)"
+        let mine = try await lab.register(me, "eve-secret-1", signedIn: true)
+        let finn = try await lab.register("finn\(run)", "finn-secret-1", signedIn: true)
+        let gia = try await lab.register("gia\(run)", "gia-secret-1", signedIn: true)
+        let room = "Orders \(run)"
+        let roomId = try await finn.createRoom(named: room, invite: [mine.userId])
+        try await finn.send("the room is yours to run", to: roomId)
+        let elsewhere = "Annex \(run)"
+        let annexId = try await finn.createPublicRoom(named: elsewhere, alias: "annex\(run)")
+
+        signIn(lab, me, "eve-secret-1")
+        accept(room, saying: "the room is yours to run")
+        let composer = element("composer")
+        func command(_ words: String) {
+            composer.tap()
+            composer.typeText(words)
+            app.buttons["send"].tap()
+        }
+
+        // Not hers to change yet: said, and what was written is back in the box.
+        command("/topic Stoneware only")
+        try await eventually("the refusal said, the words back in the box", seconds: 30) {
+            composer.value as? String == "/topic Stoneware only"
+        }
+        let topicBefore = try await finn.state("m.room.topic", in: roomId)
+        XCTAssertNil(topicBefore?["topic"], "nothing changed")
+        shot("command-refused")
+        // Once she may, the same words are done.
+        try await finn.promote(mine.userId, in: roomId)
+        try await eventually("the topic set, the box empty", seconds: 60) {
+            if composer.value as? String == "/topic Stoneware only" { self.app.buttons["send"].tap() }
+            return try await finn.state("m.room.topic", in: roomId)?["topic"] as? String == "Stoneware only"
+        }
+        try await eventually("the box empty") { (composer.value as? String ?? "").isEmpty }
+        let saidAfter = try await finn.messages(in: roomId)
+        XCTAssertFalse(saidAfter.contains { $0.contains("/topic") }, "done, not said: \(saidAfter)")
+
+        // Someone invited.
+        command("/invite \(gia.userId)")
+        try await eventually("Gia invited") { try await finn.invited(in: roomId).contains(gia.userId) }
+
+        // What changes what is sent still does.
+        command("/me opens the kiln")
+        try await eventually("said as something done") {
+            try await finn.events(in: roomId).contains { event in
+                let content = event["content"] as? [String: Any]
+                return content?["msgtype"] as? String == "m.emote" && content?["body"] as? String == "opens the kiln"
+            }
+        }
+
+        // "/help" lists them all.
+        command("/help")
+        let listed = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'command' AND label BEGINSWITH '/topic'")).firstMatch
+        XCTAssertTrue(app.navigationBars["Commands"].waitForExistence(timeout: 30), "the list of commands")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "command").count >= 5, "command after command")
+        shot("commands")
+        _ = listed.exists
+        // Closed at the bar's start, where every sheet has its way out.
+        let bar = app.navigationBars["Commands"]
+        let close = app.buttons["commands-close"]
+        looks(close.frame.maxX < bar.frame.midX, "Close at the start of the bar: \(close.frame), the bar \(bar.frame)")
+        close.tap()
+        XCTAssertTrue(app.navigationBars["Commands"].waitForNonExistence(timeout: 10), "the list closed")
+
+        // "/join" leads to the room it joined.
+        command("/join #annex\(run):\(finn.server)")
+        try await eventually("in the other room, at the server", seconds: 60) { try await finn.joined(in: annexId).contains(mine.userId) }
+        XCTAssertTrue(app.staticTexts[elsewhere].waitForExistence(timeout: 30), "and the app shows it")
+        // "/part" leaves it, and its conversation with it.
+        try await eventually("the box of the room joined") { self.element("composer").exists }
+        command("/part")
+        try await eventually("out of the room, at the server", seconds: 60) { try await !finn.joined(in: annexId).contains(mine.userId) }
+        XCTAssertTrue(app.buttons["room \(room)"].waitForExistence(timeout: 30), "the list of rooms again")
+    }
+
+    /// A photo and a video taken from the app, from the panel behind the plus; and a picture
+    /// pasted in. (A simulator has no camera: started with `--camera-stand-in` the app makes
+    /// what a camera would hand it, a photo lying on its side and a second of video at 1920
+    /// by 1080, and everything after the camera's own screen is as on a device.)
+    func testAPhotoAndAVideoAreTakenAndAPictureIsPastedIn() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ines\(run)"
+        let mine = try await lab.register(me, "ines-secret-1", signedIn: true)
+        let jos = try await lab.register("jos\(run)", "jos-secret-1", signedIn: true)
+        let room = "Shots \(run)"
+        let roomId = try await jos.createRoom(named: room, invite: [mine.userId])
+        try await jos.send("show me the shelf", to: roomId)
+
+        app.launchArguments += ["--camera-stand-in"]
+        signIn(lab, me, "ines-secret-1")
+        accept(room, saying: "show me the shelf")
+        let composer = element("composer")
+        let media = { (kind: String) in
+            try await jos.events(in: roomId).compactMap { $0["content"] as? [String: Any] }.filter { $0["msgtype"] as? String == kind }
+        }
+
+        // A photo: laid ready as a picked file is, by a name of its own; sent upright, as
+        // its orientation note says (it lay on its side, 64 by 48).
+        tap(element("attach"), until: element("attach-photo"), "the panel behind the plus")
+        element("attach-photo").tap()
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 30), "the photo, ready above the box")
+        XCTAssertTrue(showing("photo-").exists, "by a name of its own")
+        shot("photo-taken")
+        app.buttons["send"].tap()
+        try await eventually("the photo at Jos, upright") {
+            try await media("m.image").contains { sent in
+                let info = sent["info"] as? [String: Any]
+                return (sent["body"] as? String)?.hasPrefix("photo-") == true && info?["w"] as? Int == 48 && info?["h"] as? Int == 64
+            }
+        }
+
+        // A video: the same way; larger than 720p, it goes as 720p, as an MP4.
+        tap(element("attach"), until: element("attach-video"), "the panel behind the plus")
+        element("attach-video").tap()
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 60), "the video, ready above the box")
+        XCTAssertTrue(showing("video-").exists, "by a name of its own")
+        app.buttons["send"].tap()
+        try await eventually("the video at Jos, with its shape, its length and its still picture", seconds: 60) {
+            try await media("m.video").contains { sent in
+                let info = sent["info"] as? [String: Any]
+                guard (sent["body"] as? String)?.hasPrefix("video-") == true else { return false }
+                XCTAssertEqual(info?["mimetype"] as? String, "video/mp4")
+                XCTAssertEqual(info?["w"] as? Int, 1280)
+                XCTAssertEqual(info?["h"] as? Int, 720)
+                XCTAssertTrue((500...1500).contains(info?["duration"] as? Int ?? 0), "about a second: \(String(describing: info?["duration"]))")
+                XCTAssertNotNil(info?["thumbnail_info"], "its still picture")
+                return true
+            }
+        }
+
+        // A picture pasted in: taken like a file that was picked, and sent as what it is.
+        UIPasteboard.general.setData(turningGif, forPasteboardType: UTType.gif.identifier)
+        paste()
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 30), "the pasted picture, ready above the box")
+        XCTAssertTrue(showing(".gif").exists, "as the GIF it is")
+        shot("pasted")
+        composer.typeText("pasted in")
+        app.buttons["send"].tap()
+        try await eventually("the GIF at Jos, with its words") {
+            try await media("m.image").contains { sent in
+                let info = sent["info"] as? [String: Any]
+                return sent["body"] as? String == "pasted in" && info?["mimetype"] as? String == "image/gif"
+                    && info?["w"] as? Int == 32 && info?["h"] as? Int == 24
+            }
+        }
+
+        // With an answer or a correction no picture goes: the panel behind the plus has the
+        // formatting bar alone. (The message just sent is answered: Jos's is out of sight above.)
+        XCTAssertTrue(message("pasted in").waitForExistence(timeout: 30), "the pasted picture's words here")
+        press(message("pasted in"), until: element("action-reply"), "what can be done with the message")
+        element("action-reply").tap()
+        XCTAssertTrue(element("drafting").waitForExistence(timeout: 10), "answering")
+        tap(element("attach"), until: element("attach-formatting"), "the panel behind the plus, while answering")
+        XCTAssertFalse(element("attach-photo").exists, "no photo with an answer")
+        XCTAssertFalse(element("attach-pictures").exists, "nor a picture from the library")
+    }
+
+    /// With "Send pictures smaller" switched off a picture goes as it is, but for a HEIC
+    /// photo, which Chrome and Firefox cannot show: it goes as JPEG, at its full size,
+    /// upright, without the camera's notes. (Pasted in: the simulator's library has no HEIC
+    /// photo, and what comes of a photo is the same whichever way it came.)
+    func testAHeicPhotoGoesAsJpegWhenPicturesGoAsTheyAre() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "kai\(run)"
+        let mine = try await lab.register(me, "kai-secret-1", signedIn: true)
+        let lena = try await lab.register("lena\(run)", "lena-secret-1", signedIn: true)
+        let room = "Field \(run)"
+        let roomId = try await lena.createRoom(named: room, invite: [mine.userId])
+        try await mine.join(roomId)
+        try await lena.send("a photo of the field?", to: roomId)
+        let heic = try XCTUnwrap(sidewaysHeic(), "a HEIC photo, made here")
+
+        signIn(lab, me, "kai-secret-1")
+        openSettings()
+        flip("send-smaller")
+        XCTAssertFalse(isOn(toggle("send-smaller")), "pictures go as they are")
+        closeAccount()
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, in the list")
+        tap(row, until: message("a photo of the field?"), "Lena's message")
+
+        UIPasteboard.general.setData(heic, forPasteboardType: UTType.heic.identifier)
+        paste()
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 30), "the photo, ready above the box")
+        XCTAssertTrue(showing(".jpg").exists, "named as the JPEG it goes as")
+        shot("heic-ready")
+        app.buttons["send"].tap()
+        var address = ""
+        try await eventually("the photo at Lena, as JPEG, upright, at its full size", seconds: 60) {
+            guard let sent = try await lena.events(in: roomId).compactMap({ $0["content"] as? [String: Any] })
+                .first(where: { $0["msgtype"] as? String == "m.image" }) else { return false }
+            let info = sent["info"] as? [String: Any] ?? [:]
+            XCTAssertEqual(info["mimetype"] as? String, "image/jpeg")
+            XCTAssertEqual(info["w"] as? Int, 48, "upright: as wide as it was high")
+            XCTAssertEqual(info["h"] as? Int, 64)
+            XCTAssertTrue((sent["body"] as? String)?.hasSuffix(".jpg") == true, "\(String(describing: sent["body"]))")
+            address = sent["url"] as? String ?? ""
+            return true
+        }
+        // The file itself: a JPEG of 48 by 64 that needs no turning, and says nothing of
+        // where it was taken.
+        let file = try await lena.media(address)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(file as CFData, nil))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.jpeg.identifier)
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
+        XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int, 48)
+        XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int, 64)
+        XCTAssertEqual(properties[kCGImagePropertyOrientation] as? Int ?? 1, 1, "no turning left to do")
+        XCTAssertNil(properties[kCGImagePropertyGPSDictionary], "no place: \(properties)")
+    }
+
+    /// Typed into fast while things move around the box: the button that sends cross-fading
+    /// in at the first letter and back to the microphone at the last one taken away, the box
+    /// growing to where it scrolls, and messages coming in. SwiftUI draws such an animation on
+    /// a thread of its own, which can have the box measured in the middle of a keystroke:
+    /// that was a crash in UIKit's text layout (ComposerBox.sizeThatFits, 27 Nov 2026). The
+    /// app stays, and the box holds what was typed.
+    func testTypingFastWhileTheBoxAndItsButtonsMove() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "lars\(run)"
+        let mine = try await lab.register(me, "lars-secret-1", signedIn: true)
+        let nell = try await lab.register("nell\(run)", "nell-secret-1", signedIn: true)
+        let room = "Kilns \(run)"
+        let roomId = try await nell.createRoom(named: room, invite: [mine.userId])
+        try await nell.send("is the kiln cool yet?", to: roomId)
+
+        signIn(lab, me, "lars-secret-1")
+        accept(room, saying: "is the kiln cool yet?")
+        let composer = element("composer")
+        composer.tap()
+        // Seven lines: one more than the box grows to before it scrolls.
+        let words = "glaze the kiln\nfire it\nlet it cool\nopen it\nlook\nwait\nagain"
+        let away = String(repeating: XCUIKeyboardKey.delete.rawValue, count: (words as NSString).length + 2)
+        for round in 0..<12 {
+            // (A message from Nell comes in while the next words are typed.)
+            if round % 3 == 0 { try await nell.send("still warm \(round)", to: roomId) }
+            composer.typeText(words)
+            composer.typeText(away)
+            XCTAssertEqual(app.state, .runningForeground, "the app, still there after round \(round)")
+        }
+        XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 10), "the microphone back, the box empty")
+        composer.typeText("cool enough")
+        composerHolds("cool enough", "what was typed last, in the box")
+        app.buttons["send"].tap()
+        try await eventually("sent") { try await nell.messages(in: roomId).contains("cool enough") }
+    }
+
+    /// The box under a conversation in WhatsApp's form (ComposerRow.swift): one filled box from the row's start (12 in) to just before the filled
+    /// button, 4 from it, which stands outside the box with its square 8 from the screen's
+    /// edge; the plus and the emoji inside the box at its foot, the plus at its start and the
+    /// emoji at its end, the words between them. The box only grows taller as lines are
+    /// added, up to where its words scroll, and is back at one line when they are taken
+    /// away: nothing moves sideways and the foot stays where it is. Its ground is the
+    /// conversation's surfaceContainerHigh (#ECECEC by day, #242424 by night and in black),
+    /// with no edge; the card of what is answered at its top, 8 in, on the conversation's
+    /// own ground. Pictures of one line, four lines and an answer in each look
+    /// (`composer-one-line-light`, `composer-four-lines-dark`, `composer-reply-black`, …).
+    func testTheBoxOnlyGrowsTallerItsPlusAndEmojiInsideItAtItsFoot() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "lou\(run)"
+        let mine = try await lab.register(me, "lou-secret-1", signedIn: true)
+        let mo = try await lab.register("mo\(run)", "mo-secret-1", signedIn: true)
+        let room = "Letters \(run)"
+        let roomId = try await mo.createRoom(named: room, invite: [mine.userId])
+        try await mo.send("how did the firing go?", to: roomId)
+
+        signIn(lab, me, "lou-secret-1")
+        accept(room, saying: "how did the firing go?")
+        let window = app.windows.firstMatch.frame
+        let composer = element("composer")
+        let box = element("composer-box")
+        let plus = element("attach")
+        let emoji = element("emoji-button")
+        let end = { self.app.buttons["send"].exists ? self.app.buttons["send"] : self.app.buttons["record"] }
+        let asked = message("how did the firing go?")
+
+        /// Where the parts stand now: the box, the words, the plus, the emoji, the filled button.
+        struct Parts {
+            let box, words, plus, emoji, end: CGRect
+        }
+        /// The parts in their places, as said above: one box, its buttons inside it at its
+        /// foot, the words between them, the filled button beside it.
+        func inPlace(_ what: String) async throws -> Parts {
+            var parts = Parts(box: .zero, words: .zero, plus: .zero, emoji: .zero, end: .zero)
+            try await eventually("\(what): the plus and the emoji inside the box at its foot, the filled button beside it") {
+                parts = Parts(box: box.frame, words: composer.frame, plus: plus.frame, emoji: emoji.frame, end: end().frame)
+                let (b, w) = (parts.box, parts.words)
+                let buttons = [parts.plus, parts.emoji, parts.end]
+                return abs(b.minX - 12) <= 1 && abs(window.maxX - parts.end.maxX - 8) <= 1
+                    && abs(parts.end.minX - b.maxX - 4) <= 1
+                    && abs(parts.plus.minX - b.minX) <= 1 && abs(parts.emoji.maxX - b.maxX) <= 1
+                    && w.minX >= parts.plus.maxX - 0.5 && w.maxX <= parts.emoji.minX + 0.5
+                    && buttons.allSatisfy { abs($0.width - 48) <= 0.5 && abs($0.height - 48) <= 0.5 && abs($0.maxY - b.maxY) <= 1 }
+                    && b.height >= 48 - 0.5 && w.minY >= b.minY && w.maxY <= b.maxY
+            }
+            return parts
+        }
+        /// That nothing moved sideways from `was`, and the box's foot stayed.
+        func sideways(_ now: Parts, _ was: Parts, _ what: String) {
+            let said = "\(what): \(now) after \(was)"
+            for (a, b, name) in [(now.box, was.box, "box"), (now.words, was.words, "words"), (now.plus, was.plus, "plus"),
+                                 (now.emoji, was.emoji, "emoji"), (now.end, was.end, "filled button")] {
+                XCTAssertEqual(a.minX, b.minX, accuracy: 0.5, "\(said): the \(name) not moved sideways")
+                XCTAssertEqual(a.width, b.width, accuracy: 0.5, "\(said): the \(name) as wide")
+            }
+            XCTAssertEqual(now.box.maxY, was.box.maxY, accuracy: 0.5, "\(said): the box's foot where it was")
+        }
+        /// The colour of the screen at `point`, as 0xRRGGBB.
+        func hex(_ point: CGPoint) -> UInt32 {
+            let seen = colour(at: point)
+            return UInt32(seen.red) << 16 | UInt32(seen.green) << 8 | UInt32(seen.blue)
+        }
+        /// That the screen at `point` is `wanted`, within a step or two of each part.
+        func shows(_ wanted: UInt32, at point: CGPoint) -> Bool {
+            let seen = hex(point)
+            return [16, 8, 0].allSatisfy { abs(Int((seen >> $0) & 0xFF) - Int((wanted >> $0) & 0xFF)) <= 3 }
+        }
+        /// The box's ground, filled, with no edge: inside it at its top, and on its very edge.
+        func filled(_ look: String) async throws {
+            let ground: UInt32 = look == "light" ? 0xECECEC : 0x242424
+            try await eventually("\(look): the box filled, no edge") {
+                let b = box.frame
+                return shows(ground, at: CGPoint(x: b.midX, y: b.minY + 4)) && shows(ground, at: CGPoint(x: b.midX, y: b.minY + 0.5))
+            }
+        }
+        /// The card of what is answered at the top of the box, 8 points inside it, on the
+        /// conversation's own ground; the words under it, the buttons still at the foot.
+        func answering(_ look: String) async throws {
+            press(asked, until: element("action-reply"), "\(look): what can be done with the message")
+            element("action-reply").tap()
+            let drafting = element("drafting")
+            XCTAssertTrue(drafting.waitForExistence(timeout: 10), "\(look): the card of what is answered")
+            composer.typeText("and an answer")
+            composerHolds("and an answer", "\(look): the answer")
+            let parts = try await inPlace("\(look): answering")
+            let cross = element("draft-cancel").frame
+            let said = "\(look): card \(drafting.frame), cross \(cross), box \(parts.box), words \(parts.words)"
+            XCTAssertEqual(cross.maxX, parts.box.maxX - 8, accuracy: 1, "\(said): the card 8 inside the box's end")
+            XCTAssertEqual(cross.minY, parts.box.minY + 8 + 8, accuracy: 1, "\(said): and 8 under its top")
+            XCTAssertEqual(drafting.frame.minX, parts.box.minX + 8 + 16, accuracy: 1, "\(said): its words 16 into the card")
+            XCTAssertGreaterThanOrEqual(parts.words.minY, max(drafting.frame.maxY, cross.maxY), "\(said): the words under it")
+            let ground: UInt32 = look == "light" ? 0xFFFFFF : 0x000000
+            let box: UInt32 = look == "light" ? 0xECECEC : 0x242424
+            let level = drafting.frame.midY
+            XCTAssertTrue(shows(ground, at: CGPoint(x: drafting.frame.minX - 8, y: level)),
+                          "\(said): the card on the conversation's ground, \(String(hex(CGPoint(x: drafting.frame.minX - 8, y: level)), radix: 16))")
+            XCTAssertTrue(shows(box, at: CGPoint(x: parts.box.minX + 4, y: level)),
+                          "\(said): the box's ground round it, \(String(hex(CGPoint(x: parts.box.minX + 4, y: level)), radix: 16))")
+            settle()
+            shot("composer-reply-\(look)")
+            element("draft-cancel").tap()
+            XCTAssertTrue(drafting.waitForNonExistence(timeout: 10), "\(look): the answer given up")
+            composer.tap()
+            composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 20))
+            composerHolds("", "\(look): empty again")
+        }
+
+        // Empty: one line high, the microphone in the filled button's place.
+        let empty = try await inPlace("empty")
+        XCTAssertEqual(empty.box.height, 48, accuracy: 0.5, "the box one line high: \(empty)")
+        XCTAssertTrue(app.buttons["record"].exists, "the microphone, with nothing written")
+        try await filled("light")
+
+        // One line: as high, its words in the middle of it, level with the buttons.
+        composer.tap()
+        composer.typeText("A line that fits.")
+        composerHolds("A line that fits.", "one line")
+        let one = try await inPlace("one line")
+        XCTAssertEqual(one.box.height, 48, accuracy: 0.5, "one line: the box 48 high: \(one)")
+        XCTAssertEqual(one.words.midY, one.box.midY, accuracy: 1, "its words in its middle: \(one)")
+        settle()
+        shot("composer-one-line-light")
+
+        // Four lines: taller only, the buttons beside the last line.
+        composer.typeText("\ntwo\nthree\nfour")
+        composerHolds("A line that fits.\ntwo\nthree\nfour", "four lines")
+        try await eventually("the box four lines high") { box.frame.height > 48 + 40 }
+        let four = try await inPlace("four lines")
+        sideways(four, one, "four lines")
+        XCTAssertEqual(four.box.height, four.words.height + 2 * 12, accuracy: 1, "the words 12 inside it over and under: \(four)")
+        XCTAssertEqual(four.plus.midY, four.words.maxY - 12, accuracy: 3, "the plus beside the last line: \(four)")
+        settle()
+        shot("composer-four-lines-light")
+
+        // Twelve lines: no higher than the box grows, its words scrolling; fourteen the same.
+        composer.typeText("\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve")
+        try await Task.sleep(for: .seconds(1))
+        let twelve = try await inPlace("twelve lines")
+        sideways(twelve, one, "twelve lines")
+        XCTAssertGreaterThan(twelve.box.height, four.box.height + 10, "taller than four lines: \(twelve)")
+        composer.typeText("\nthirteen\nfourteen")
+        try await Task.sleep(for: .seconds(1))
+        let fourteen = try await inPlace("fourteen lines")
+        sideways(fourteen, one, "fourteen lines")
+        XCTAssertEqual(fourteen.box.height, twelve.box.height, accuracy: 0.5, "no higher than it grows: \(fourteen)")
+
+        // Emptied: one line again, where it was.
+        let written = composer.value as? String ?? ""
+        composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (written as NSString).length + 2))
+        composerHolds("", "emptied")
+        let cleared = try await inPlace("emptied")
+        sideways(cleared, one, "emptied")
+        XCTAssertEqual(cleared.box.height, 48, accuracy: 0.5, "one line high again: \(cleared)")
+
+        // A long line that wraps: the same, taller only.
+        let long = "The kiln went up to cone 6 overnight and the cobalt came out a deep even blue, "
+            + "with none of the crawling we had on the last batch."
+        composer.typeText(long)
+        composerHolds(long, "a long line")
+        try await eventually("the long line on several lines") { box.frame.height > 48 + 15 }
+        let wrapped = try await inPlace("a long line")
+        sideways(wrapped, one, "a long line")
+        composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (long as NSString).length + 2))
+        composerHolds("", "emptied again")
+
+        try await answering("light")
+
+        // By night and in black: the same box on the dark grey, and its pictures.
+        for look in ["dark", "black"] {
+            startAgain(in: look)
+            tap(app.buttons["room \(room)"], until: composer, "\(look): the conversation")
+            try await filled(look)
+            composer.tap()
+            composer.typeText("A line that fits.")
+            composerHolds("A line that fits.", "\(look): one line")
+            let one = try await inPlace("\(look): one line")
+            settle()
+            shot("composer-one-line-\(look)")
+            composer.typeText("\ntwo\nthree\nfour")
+            composerHolds("A line that fits.\ntwo\nthree\nfour", "\(look): four lines")
+            try await eventually("\(look): the box four lines high") { box.frame.height > 48 + 40 }
+            let four = try await inPlace("\(look): four lines")
+            sideways(four, one, "\(look): four lines")
+            settle()
+            shot("composer-four-lines-\(look)")
+            composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
+            composerHolds("", "\(look): empty")
+            try await answering(look)
+        }
+    }
+
+    /// Pastes what is on the pasteboard into the box, from iOS's menu.
+    private func paste() {
+        let composer = element("composer")
+        composer.tap()
+        let paste = app.menuItems["Paste"]
+        for _ in 0..<4 where !paste.exists {
+            composer.tap()
+            _ = paste.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(paste.exists, "Paste, in iOS's menu")
+        paste.tap()
+        allowPasting()
+    }
+
+    /// iOS asks before an app reads what another app copied, where it does: allowed.
+    private func allowPasting() {
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for place in [app!, system] {
+            let allow = place.buttons["Allow Paste"]
+            if allow.waitForExistence(timeout: 2) {
+                allow.tap()
+                return
+            }
+        }
+    }
+
+    /// Selects the first word in the box: two touches on it, as a hand would.
+    private func selectFirstWord(of composer: XCUIElement) {
+        composer.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 18, dy: 10)).doubleTap()
+    }
+
+    /// Selects all that is in the box, two lines of it, from the menu iOS shows at the
+    /// cursor: a touch at the far end of the last line puts the cursor there, and a second
+    /// touch on it, a moment later, brings the menu. (The menu for a word that is selected
+    /// has no "Select All": Cut, Copy, Paste, Replace….)
+    private func selectAll(of composer: XCUIElement) {
+        let end = composer.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.75))
+        end.tap()
+        Thread.sleep(forTimeInterval: 0.8)
+        let all = app.menuItems["Select All"]
+        for _ in 0..<3 where !all.exists {
+            end.tap()
+            _ = all.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(all.exists, "Select All, in iOS's menu: \(app.menuItems.allElementsBoundByIndex.map(\.label))")
+        all.tap()
+    }
+}
+
+/// The formatted form of a message, as it was sent; empty for one without.
+private func formattedBody(_ event: [String: Any]) -> String {
+    (event["content"] as? [String: Any])?["formatted_body"] as? String ?? ""
+}
+
+/// A photo as a device's camera writes it: HEIC, lying on its side with a note that says to
+/// turn it a quarter (64 by 48, to be shown 48 by 64), and a note of where it was taken.
+@MainActor private func sidewaysHeic() -> Data? {
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let drawn = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 48), format: format).image { context in
+        UIColor(red: 60 / 255, green: 140 / 255, blue: 40 / 255, alpha: 1).setFill()
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+    }
+    let out = NSMutableData()
+    guard let pixels = drawn.cgImage,
+          let destination = CGImageDestinationCreateWithData(out, UTType.heic.identifier as CFString, 1, nil) else { return nil }
+    let notes: [CFString: Any] = [
+        // 6: the picture is to be turned a quarter clockwise to stand upright.
+        kCGImagePropertyOrientation: 6,
+        kCGImagePropertyGPSDictionary: [
+            kCGImagePropertyGPSLatitude: 52.09, kCGImagePropertyGPSLatitudeRef: "N",
+            kCGImagePropertyGPSLongitude: 5.12, kCGImagePropertyGPSLongitudeRef: "E",
+        ],
+    ]
+    CGImageDestinationAddImage(destination, pixels, notes as CFDictionary)
+    guard CGImageDestinationFinalize(destination) else { return nil }
+    // (Only where the note of the place went in does its absence at the other side say anything.)
+    let written = CGImageSourceCreateWithData(out, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+    guard written?[kCGImagePropertyGPSDictionary] != nil else { return nil }
+    return out as Data
+}

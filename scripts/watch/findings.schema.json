@@ -1,0 +1,114 @@
+{
+  "type": "object",
+  "required": [
+    "headline",
+    "digest",
+    "findings",
+    "watching"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "headline": {
+      "type": "string",
+      "description": "One sentence, in Dutch: the most important thing this run found, or that nothing needs attention."
+    },
+    "digest": {
+      "type": "string",
+      "description": "Markdown, in Dutch, at most 200 words: what changed out there and what it means for smaltino. Do not list the findings; they are appended."
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "source",
+          "kind",
+          "severity",
+          "confidence",
+          "body",
+          "existing",
+          "comment"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{4,60}$",
+            "description": "Stable slug naming the underlying matter, not this week's symptom, so that a later run gives the same key."
+          },
+          "title": {
+            "type": "string",
+            "description": "English, under 80 characters, stating the matter."
+          },
+          "source": {
+            "enum": [
+              "sdk",
+              "spec",
+              "synapse",
+              "element",
+              "deps",
+              "deadlines",
+              "soak"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "bug",
+              "security",
+              "vendor-patch",
+              "spec-change",
+              "server-change",
+              "dependency",
+              "deadline",
+              "flaky-test",
+              "feature-idea"
+            ]
+          },
+          "severity": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "confidence": {
+            "enum": [
+              "confirmed",
+              "likely",
+              "unverified"
+            ],
+            "description": "confirmed: you read the smaltino code and it is so. likely: the evidence points to it. unverified: worth a look, not checked."
+          },
+          "body": {
+            "type": "string",
+            "description": "English Markdown with the sections What, Evidence (links, quotes), Where in smaltino (file:line), Suggested action."
+          },
+          "existing": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key of a finding in known.md that already covers this, or null."
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only with existing: what is new this week, or null when nothing is."
+          }
+        }
+      }
+    },
+    "watching": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "At most five lines, in Dutch, each under 30 words: things that need no action yet (a proposal entering review, a release to come). It is read in a chat room: leave out what is merely fine.",
+      "maxItems": 5
+    }
+  }
+}

@@ -1,0 +1,1022 @@
+import XCTest
+
+/// The settings and the forms that choose, drawn as the other lists are (ListRow,
+/// SectionHeader), as Android's SettingsLookTest has them: the account's page, its security,
+/// its settings and its devices; a room's settings, exporting it, a poll, an emoji of one's
+/// own, a new room, and what parental control allows. Each is kept as a picture
+/// (`settings-…`) and measured (ListLook.swift): a setting is one switch, the whole of its
+/// row, which a touch on its words turns, its words where the card's begin and what it means
+/// under them; what does something is a row of one line (56 points) with its drawing, red
+/// where it cannot be undone; what is known is a row with its value under it; a choice is a
+/// row with its mark where the drawings are; and every header is in the primary colour, its
+/// words in line with the rows' (or their drawings').
+final class SettingsLookTests: RoomTest {
+    func testTheAccountsPages() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "pia\(run)"
+        // The account's first device, which vouches for itself, with a recovery key.
+        try await lab.register(me, "pia-secret-1")
+        let first = try await Peer.signIn(lab, me, "pia-secret-1")
+        try await eventually("the first device to vouch for itself", seconds: 60) { first.security?.device == .verified }
+        let key = try await first.client.newRecoveryKey()
+        try await eventually("recovery to be set up", seconds: 60) { first.security?.recovery == .enabled }
+
+        // Signed in on the app as a second device: told it is not verified, and taken there.
+        signIn(lab, me, "pia-secret-1")
+        let verify = element("notice Verify")
+        XCTAssertTrue(verify.waitForExistence(timeout: 60), "word that this device is not verified")
+        tap(verify, until: showing("This device is not verified yet."), "the security screen")
+        let reset = element("reset-identity")
+        reach(reset, "the way to start over")
+        settle()
+        shot("settings-security-unverified")
+        // (Where the page's words begin: its rows' drawings stand there.)
+        let page = showing("This device is not verified yet.").frame.minX
+        actionRow("verify-with-device", drawingAt: page)
+        actionRow("reset-identity", drawingAt: page)
+        danger("reset-identity", "starting over")
+        plain(element("verify-with-device"), "verifying with another device")
+
+        // Starting over asks once more, in an alert (as Android's and the web's dialog): the
+        // way out first, the answer last in red words. Left there.
+        tap(reset, until: showing("people who verified you are told"), "the question whether to start over")
+        settle()
+        shot("settings-start-over")
+        // (An alert's button is found twice, the one in the other: the first of them.)
+        let asked = app.alerts.firstMatch
+        let starting = asked.buttons["reset-start"].firstMatch
+        let cancel = asked.buttons["Cancel"].firstMatch
+        check(asked.exists && starting.exists, "starting over asked in an alert")
+        if starting.exists {
+            answers(cancel, then: starting, "starting over's answers")
+            redWords(starting, "starting over, in the alert")
+            cancel.tap()
+        } else if app.buttons["Cancel"].exists {
+            app.buttons["Cancel"].tap()
+        }
+        XCTAssertTrue(showing("people who verified you are told").waitForNonExistence(timeout: 10), "the question, gone")
+
+        // Verified with the recovery key: a new one is offered.
+        let entry = element("recovery-key-entry")
+        reach(entry, "the field for the key")
+        entry.tap()
+        entry.typeText(key)
+        reach(element("verify-with-key"), "the way to verify with the key")
+        element("verify-with-key").tap()
+        XCTAssertTrue(element("device-verified").waitForExistence(timeout: 60), "this device verified")
+        let newKey = labelled("new-recovery-key", "Create a new recovery key")
+        reach(newKey, "the way to a new recovery key")
+        settle()
+        shot("settings-security")
+        actionRow(newKey, "a new recovery key", drawingAt: element("device-verified").frame.minX)
+        app.buttons["security-close"].tap()
+        XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "the security screen, gone")
+
+        // The account's page: who is signed in, the ways to its pages, the other accounts,
+        // the account itself, and what this is.
+        openAccount()
+        settle()
+        shot("settings-account")
+        // (Security has what the account's safety asks for under it, where it asks for something.)
+        let places = ["settings", "security", "devices"]
+        for id in places { actionRow(id, least: id == "security") }
+        inLine(places, "the ways to the account's pages")
+        // One's name and status, each on a sheet whose answer is at its bar's end.
+        sheet(element("change-name"), answer: "own-name-save", "settings-name", "the sheet for one's name")
+        sheet(element("own-status"), answer: "save-status", "settings-status", "the sheet for one's status")
+        reach(element("add-account"), "the accounts")
+        settle()
+        shot("settings-account-accounts")
+        actionRow("add-account")
+        // (Where its drawing's place begins: 40 before its words, 24 for the drawing and 16 to
+        // the words. Not from the middle of its drawing's ink, as the other headers are: a
+        // person with a plus at the side has that 2 points right of its place's middle, and the
+        // header, in line, was found 2.17 off it, 28 November.)
+        header("Accounts", "accounts-head", at: measured["add-account"].map { $0.words - 40 })
+        let deleting = element("delete-account")
+        reach(deleting, "the account itself")
+        settle()
+        shot("settings-account-itself")
+        let itself = ["change-password", "delete-account"]
+        for id in itself { actionRow(id) }
+        inLine(itself, "the account's rows")
+        danger("delete-account", "deleting the account")
+        plain(element("change-password"), "changing the password")
+        header("Account", "account-head", at: measured["change-password"].map { $0.drawing - 12 })
+        sheet(element("change-password"), answer: "password-change", "settings-change-password", "the sheet for another password")
+        if element("add-email").exists {
+            reach(element("add-email"), "the way to add an email address")
+            actionRow("add-email")
+            header("Email addresses", "emails-head", at: measured["add-email"].map { $0.drawing - 12 })
+            // (Where there is none yet: its words in a row over the way to add one.)
+            let none = showing("No email address is on your account yet.")
+            if none.exists {
+                rowsTouch(from: none, to: element("add-email"), "the card of email addresses")
+            }
+            sheet(element("add-email"), answer: "email-send", "settings-add-email", "the sheet to add an email address")
+        }
+
+        // Deleting it asks once more: what was sent forgotten too, a switch the whole row turns;
+        // its answer a red row at the form's end, as iOS's own settings have it, not in the bar.
+        tap(deleting, until: element("delete-password"), "the question")
+        settle()
+        shot("settings-delete-account")
+        let field = element("delete-password")
+        if there(field, "the password's field") {
+            switchRow("delete-erase", "Also ask the server to forget what you sent", words: field.frame.minX, least: 56, turned: true)
+        }
+        notInTheBar(app.buttons["delete-confirm"], "deleting the account, its answer")
+        app.buttons["cancel"].tap()
+        XCTAssertTrue(element("delete-password").waitForNonExistence(timeout: 10), "the question, gone")
+
+        let version = labelled("about-version", "Version")
+        reach(version, "what this is")
+        settle()
+        shot("settings-account-about")
+        let facts = ["about-account", "about-device", "about-version"]
+        for id in facts { rowHeight(element(id), least: 72, id) }
+        let known = facts.compactMap { wordsBegin(element($0)) }
+        note("what is known: words from \(known)")
+        if let inCard = known.first {
+            check(known.count == facts.count && known.allSatisfy { abs($0 - inCard) < 2 }, "what is known, in line: \(known)")
+            header("About", "about-head", at: inCard)
+        }
+        closeAccount()
+
+        // The settings, a part at a time.
+        openSettings()
+        let push = element("push")
+        XCTAssertTrue(push.waitForExistence(timeout: 30), "whether push works")
+        settle()
+        shot("settings-notifications")
+        // (Where a card's words begin: what is known of push, with nothing before it.)
+        let inCard = wordsBegin(push) ?? 0
+        note("a card's words from \(inCard)")
+        rowHeight(push, least: 72, "push")
+        header("Notifications", "notifications-head", at: inCard)
+        header("Conversations of two", "one-to-one-head", at: inCard)
+        header("Groups", "groups-head", at: inCard)
+        // What is heard of, chosen with chips (Choices.swift): 32 high, from where the card's
+        // words begin, 8 apart.
+        let heard = [app.buttons["hearing-one-to-one-all"], app.buttons["hearing-one-to-one-mentions"]]
+        reach(heard[1], "the chips of what is heard")
+        chips(heard, from: inCard, "what is heard of, in conversations of two")
+        reach(element("keyword-entry"), "the keywords")
+        settle()
+        shot("settings-hearing")
+        for (id, title) in [("room-mentions", "Messages to everyone (@room)"), ("invitations", "Invitations")] {
+            switchRow(id, title, words: inCard)
+        }
+        header("Keywords", "keywords-head", at: inCard)
+        // (Each row measured on the way down the page, before what comes after it is reached: a
+        // list draws only the rows on the screen, and `reach` goes down alone.)
+        for (id, title) in [("read-receipts", "Read receipts"), ("online-status", "Online status"),
+                            ("previews", "Link previews in encrypted rooms"), ("maps", "Maps in encrypted rooms")] {
+            switchRow(id, title, words: inCard, turned: id == "previews")
+        }
+        reach(app.segmentedControls["show-media"], "when pictures show")
+        settle()
+        shot("settings-privacy")
+        header("Pictures and videos", "pictures-head", at: inCard)
+        header("Show pictures and videos", "show-media-head", at: inCard)
+        for (id, title) in [("invite-pictures", "Pictures in invitations"), ("send-smaller", "Send pictures smaller")] {
+            switchRow(id, title, words: inCard)
+        }
+        // The language; then the theme and smaltino's accent, which lie between it and the rest
+        // of how the app looks (ThemesTests has what they do). The themes are a card of eight
+        // rows: its header is measured on the way down, as by the accents it has gone out of
+        // sight above, where a list no longer draws it.
+        reach(app.buttons["language-nl"], "the languages")
+        header("Language", "language-head", at: inCard)
+        chips([app.buttons["language-device"], app.buttons["language-nl"]], from: inCard, "the languages")
+        reach(element("theme-head"), "the themes")
+        header("Theme", "theme-head", at: inCard)
+        reach(element("accent-green"), "smaltino's accents")
+        settle()
+        shot("settings-theme")
+        header("Accent colour", "accent-head", at: inCard)
+        reach(app.segmentedControls["text-size"], "how the app looks")
+        settle()
+        shot("settings-appearance")
+        for (title, id) in [("Appearance", "appearance-head"), ("Text size", "text-size-heading")] {
+            header(title, id, at: inCard)
+        }
+        for (id, title) in [("effects", "Effects"), ("app-lock", "App lock")] {
+            switchRow(id, title, words: inCard)
+        }
+        // The lock's code, chosen on a sheet whose answer is at its bar's end. Left there.
+        app.switches["app-lock"].coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        let lockNext = app.buttons["lock-next"]
+        XCTAssertTrue(lockNext.waitForExistence(timeout: 15), "the sheet for the lock's code")
+        settle()
+        shot("settings-lock-code")
+        inTheBar(lockNext, wayOut: app.buttons["cancel"], "the lock's code, its answer")
+        app.buttons["cancel"].tap()
+        XCTAssertTrue(lockNext.waitForNonExistence(timeout: 10), "the lock's sheet, gone")
+        // Parental control, once it has a code (each step's answer at the bar's end): the
+        // switch, what is allowed, the code.
+        setParentalCode(looked: true)
+        reach(element("parental-change-code"), "the way to another code")
+        settle()
+        shot("settings-parental")
+        header("Parental control", "parental", at: inCard)
+        switchRow("parental", "Parental control on", words: inCard)
+        let allowed = element("parental-choose")
+        rowHeight(allowed, high: 56, "what is allowed")
+        check(wordsBegin(allowed).map { abs($0 - inCard) < 2 } == true, "what is allowed: its words in the card's line")
+        check(allowed.label.hasPrefix("Allowed"), "what is allowed: \(allowed.label)")
+        actionRow("parental-change-code")
+        closeAccount()
+
+        // The devices: this one, the first (which the account vouches for), and two more that
+        // nothing vouches for, all chosen at once.
+        let more = [try await Peer.signIn(lab, me, "pia-secret-1"), try await Peer.signIn(lab, me, "pia-secret-1")]
+        openAccount()
+        tap(element("devices"), until: element("devices current"), "the devices")
+        for other in more + [first] {
+            XCTAssertTrue(element("device \(other.client.deviceId())").waitForExistence(timeout: 90), "a device, listed")
+        }
+        let all = element("select all")
+        reach(all, "the way to choose them all")
+        all.tap()
+        XCTAssertTrue(showing("2 devices selected").waitForExistence(timeout: 10), "both chosen")
+        settle()
+        shot("settings-devices")
+        // Signing them out, in the bar under the list: red words, never a red ground.
+        redWords(app.buttons["sign out chosen"], "signing the chosen devices out")
+        let linking = element("link-device")
+        rowHeight(linking, least: 72, "linking a device")
+        let deviceWords = wordsBegin(linking) ?? inCard
+        check(abs(deviceWords - inCard) < 2, "linking a device: its words from \(deviceWords)")
+        for (id, title) in [("devices current", "This device"), ("devices verified", "Verified (1)"),
+                            ("devices unverified", "Not verified (2)")] {
+            header(title, id, at: inCard)
+        }
+        check(element("devices verified").label == "Verified (1)", "the verified, counted: \(element("devices verified").label)")
+        actionRow(all, "choosing all")
+        let firstRow = element("device \(first.client.deviceId())")
+        rowHeight(firstRow, least: 84, "the first device")
+        markedRow(firstRow, "the first device", box: measured["choosing all"], words: measured["choosing all"]?.words)
+        check(firstRow.label.contains("Verified"), "the first device, its trust said: \(firstRow.label)")
+        // This one, without a box: its words where the card's begin.
+        let mine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'device ' AND label CONTAINS 'smaltino on'")).firstMatch
+        rowHeight(mine, least: 72, "this device")
+        check(wordsBegin(mine).map { abs($0 - inCard) < 2 } == true, "this device: its words from \(wordsBegin(mine) ?? -1)")
+        let last = element("device \(more[1].client.deviceId())")
+        reach(last, "the last device")
+        settle()
+        shot("settings-devices-chosen")
+        var outlined = 0
+        for other in more {
+            let row = element("device \(other.client.deviceId())")
+            rowHeight(row, least: 84, "a device not verified")
+            markedRow(row, "a device not verified", box: measured["choosing all"], words: measured["choosing all"]?.words)
+            check(row.isSelected, "a device not verified, chosen")
+            let verify = app.buttons["verify \(other.client.deviceId())"]
+            check(verify.exists, "the way to verify it, at its end")
+            // (Outlined: a ground of its own, as on Android and the web. Where it is clear of the
+            // bar under the list, which the list goes on under.)
+            if verify.exists && verify.frame.maxY < app.buttons["sign out chosen"].frame.minY - 16 {
+                looks(ownGround(verify) != nil, "verifying a device: outlined, a ground of its own")
+                outlined += 1
+            }
+        }
+        looks(outlined > 0, "verifying a device: one of them clear of the bar, to be seen")
+
+        // Signing them out asks for the password, on a sheet whose answer, which cannot be
+        // undone, is a red row at its end, not in its bar.
+        let signOut = app.buttons["sign out chosen"]
+        tap(signOut, until: app.secureTextFields["sign-out password"], "the password asked for")
+        settle()
+        shot("settings-sign-out-devices")
+        notInTheBar(app.buttons["sign out confirm"], "signing the chosen devices out, its answer")
+        app.buttons["cancel"].tap()
+        XCTAssertTrue(app.secureTextFields["sign-out password"].waitForNonExistence(timeout: 10), "the question, gone")
+    }
+
+    // Signing in, the lock, the account's screen and its pages in the theme's roles (design
+    // step 9d), pictured in light, dark and black as `step9d-<what>-<look>`, before and after.
+
+    /// The sign-in page, the lock, the account's screen and its pages, the settings and
+    /// parental control in each look, each started anew in it: words in the quiet role in
+    /// the theme's on-surface-variant, not iOS's paler grey (one's Matrix ID, the step of a QR
+    /// sign-in), and the wordmark in headline medium. First, while this device is not yet
+    /// verified: the sign-in page and the first step of a QR sign-in, the security screen
+    /// with its hints, the card that starts over with a new identity and the emoji compared
+    /// with another device, and the lock's code being chosen (two that differ). Then, with
+    /// the device verified and the lock on: the lock's screen, the rooms with one's name
+    /// over them, the account's screen, one's status, a new recovery key shown, another
+    /// password (two that differ), an email address to add, the settings, parental control's
+    /// code in its steps and set, and the devices.
+    func testTheAccountsPagesInEachLook() async throws {
+        // (Every look pictured, even where something before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ivy\(run)"
+        let looks = ["light", "dark", "black"]
+
+        // The sign-in page, with nobody signed in, and the first step of a QR sign-in.
+        for look in looks {
+            app.terminate()
+            app.launchArguments = ["--forget-everything", "--mute", "-brightness", look]
+            app.launch()
+            XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 30), "\(look): the sign-in form")
+            let mark = app.staticTexts["smaltino"].firstMatch
+            settle()
+            shot("step9d-sign-in-\(look)")
+            // (Headline medium, 28 points of weight 400: some 106 wide in Roboto, where the
+            // large title's 34 of 600 was some 130.)
+            check(mark.exists && mark.frame.width < 120, "\(look): the wordmark in headline medium, \(mark.frame.width) wide")
+            tap(app.buttons["sign-in-qr"], until: element("qr-stage"), "\(look): a QR sign-in")
+            settle()
+            shot("step9d-qr-\(look)")
+            quietInk(element("qr-stage"), day: look == "light", "\(look): the step of a QR sign-in")
+            app.buttons["qr-cancel"].tap()
+            XCTAssertTrue(element("qr-stage").waitForNonExistence(timeout: 10), "\(look): the QR sign-in, left")
+        }
+
+        // The account's first device, which vouches for itself, with a recovery key; this one
+        // signed in on the app, not verified yet.
+        let mine = try await lab.register(me, "ivy-secret-1")
+        let first = try await Peer.signIn(lab, me, "ivy-secret-1")
+        try await eventually("the first device to vouch for itself", seconds: 60) { first.security?.device == .verified }
+        let key = try await first.client.newRecoveryKey()
+        try await eventually("recovery to be set up", seconds: 60) { first.security?.recovery == .enabled }
+        app.terminate()
+        app.launchArguments = ["--forget-everything", "--mute"]
+        signIn(lab, me, "ivy-secret-1")
+        XCTAssertTrue(element("notice Verify").waitForExistence(timeout: 60), "word that this device is not verified")
+
+        let unverified = showing("This device is not verified yet.")
+        for (n, look) in looks.enumerated() {
+            relaunch(in: look)
+            openAccount()
+            tap(element("security"), until: unverified, "\(look): the security screen, not verified")
+            reach(element("reset-identity"), "\(look): the way to start over")
+            settle()
+            shot("step9d-security-unverified-\(look)")
+
+            // Starting over, begun: the password asked for on a card of its own. Left there.
+            element("reset-identity").tap()
+            let starting = app.alerts.buttons["reset-start"].firstMatch
+            XCTAssertTrue(starting.waitForExistence(timeout: 10), "\(look): starting over, asked")
+            starting.tap()
+            let password = app.secureTextFields["reset-password"]
+            XCTAssertTrue(password.waitForExistence(timeout: 30), "\(look): the password asked for, on its card")
+            settle()
+            shot("step9d-security-reset-\(look)")
+            if look == "black" { onBlacksRaised(at: password.frame.midY, x: 24, "\(look): the card that starts over") }
+            app.buttons["Cancel"].firstMatch.tap()
+            XCTAssertTrue(password.waitForNonExistence(timeout: 15), "\(look): starting over, left")
+
+            // Emoji compared with the first device; that they do not match, said.
+            reach(element("verify-with-device"), "\(look): the way to verify with another device")
+            element("verify-with-device").tap()
+            XCTAssertTrue(element("verification-waiting").waitForExistence(timeout: 30), "\(look): word to accept on the other device")
+            try await eventually("\(look): the request at the first device") {
+                if case .requested = first.verification { return true }
+                return false
+            }
+            try await first.client.acceptVerification()
+            XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 30), "\(look): the emoji")
+            settle()
+            shot("step9d-verification-emoji-\(look)")
+            element("verification-no-match").tap()
+            try await eventually("\(look): the verification called off at the first device") {
+                if case .cancelled = first.verification { return true }
+                return false
+            }
+            await first.client.endVerification()
+            // (Its word that it was called off closed here too, back to what verifies. Its
+            // "Close" has no name of its own; the security screen's and the account's do.)
+            let over = app.buttons.matching(NSPredicate(format: "label == 'Close' AND NOT (identifier ENDSWITH '-close')")).firstMatch
+            XCTAssertTrue(over.waitForExistence(timeout: 30), "\(look): word that the verification was called off")
+            tap(over, until: element("verify-with-device"), "\(look): the verification called off, closed")
+            app.buttons["security-close"].tap()
+            XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "\(look): the security screen, gone")
+
+            // The lock's code, chosen twice and not the same; the last time chosen for good.
+            tap(element("settings"), until: app.navigationBars["Settings"], "\(look): the settings")
+            let lock = toggle("app-lock")
+            clearOfTheFoot(lock)
+            lock.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            enterWithKeyboard("1234", in: secureField("lock-new-code", look))
+            app.buttons["lock-next"].tap()
+            enterWithKeyboard("1243", in: secureField("lock-new-code-again", look))
+            app.buttons["lock-next"].tap()
+            XCTAssertTrue(element("lock-differ").waitForExistence(timeout: 10), "\(look): told the two differ")
+            settle()
+            shot("step9d-lock-code-\(look)")
+            if n == looks.count - 1 {
+                enterWithKeyboard("1234", in: secureField("lock-new-code", look))
+                app.buttons["lock-next"].tap()
+                enterWithKeyboard("1234", in: secureField("lock-new-code-again", look))
+                app.buttons["lock-next"].tap()
+                try await eventually("\(look): the lock on") { self.isOn(lock) }
+            } else {
+                app.buttons["cancel"].tap()
+                XCTAssertTrue(app.buttons["lock-next"].waitForNonExistence(timeout: 10), "\(look): the lock's sheet, gone")
+            }
+            closeAccount()
+        }
+
+        // Verified with the recovery key.
+        openAccount()
+        tap(element("security"), until: unverified, "the security screen, to verify")
+        let entry = element("recovery-key-entry")
+        reach(entry, "the field for the key")
+        entry.tap()
+        entry.typeText(key)
+        reach(element("verify-with-key"), "the way to verify with the key")
+        element("verify-with-key").tap()
+        XCTAssertTrue(element("device-verified").waitForExistence(timeout: 60), "this device verified")
+        app.buttons["security-close"].tap()
+        XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "the security screen, gone")
+        closeAccount()
+
+        var codeSet = false
+        for look in looks {
+            relaunch(in: look, lock: "1234")
+            let day = look == "light"
+            settle()
+            shot("step9d-rooms-\(look)")
+
+            // The account's screen: one's name, and one's Matrix ID in the quiet role.
+            openAccount()
+            settle()
+            shot("step9d-account-\(look)")
+            quietInk(app.staticTexts[mine.userId].firstMatch, day: day, "\(look): one's Matrix ID")
+            tap(element("own-status"), until: app.buttons["save-status"], "\(look): one's status")
+            settle()
+            shot("step9d-status-\(look)")
+            app.buttons["cancel"].tap()
+            XCTAssertTrue(app.buttons["save-status"].waitForNonExistence(timeout: 10), "\(look): the status's sheet, gone")
+
+            // A new recovery key, shown.
+            tap(element("security"), until: element("device-verified"), "\(look): the security screen, verified")
+            reach(element("new-recovery-key"), "\(look): the way to a new recovery key")
+            element("new-recovery-key").tap()
+            XCTAssertTrue(element("recovery-key").waitForExistence(timeout: 60), "\(look): the new key, shown")
+            settle()
+            shot("step9d-security-key-\(look)")
+            if look == "black" { onBlacksRaised(at: element("recovery-key").frame.midY, x: 22, "\(look): the new key's ground") }
+            app.buttons["I have saved it"].tap()
+            app.buttons["security-close"].tap()
+            XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "\(look): the security screen, gone")
+
+            // Another password, given twice and not the same.
+            let changing = element("change-password")
+            reach(changing, "\(look): the way to another password")
+            tap(changing, until: app.secureTextFields["password-old"], "\(look): the sheet for another password")
+            enterWithKeyboard("ivy-secret-1", in: app.secureTextFields["password-old"])
+            enterWithKeyboard("glaze-and-fire", in: app.secureTextFields["password-new"])
+            enterWithKeyboard("glaze-and-fir", in: app.secureTextFields["password-again"])
+            XCTAssertTrue(element("password-differ").waitForExistence(timeout: 10), "\(look): told the two differ")
+            settle()
+            shot("step9d-change-password-\(look)")
+            app.buttons["cancel"].tap()
+            XCTAssertTrue(app.secureTextFields["password-old"].waitForNonExistence(timeout: 10), "\(look): the sheet, gone")
+            // An email address to add, where the server has them (under the account's rows).
+            reach(element("delete-account"), "\(look): the account's rows")
+            if element("add-email").waitForExistence(timeout: 5) {
+                reach(element("add-email"), "\(look): the way to add an email address")
+                tap(element("add-email"), until: element("email-address"), "\(look): the sheet to add an email address")
+                settle()
+                shot("step9d-add-email-\(look)")
+                app.buttons["cancel"].tap()
+                XCTAssertTrue(element("email-address").waitForNonExistence(timeout: 10), "\(look): the sheet, gone")
+            }
+
+            // The settings: at their top, and where the typefaces are chosen. (From the
+            // account's screen opened anew, at its top.)
+            closeAccount()
+            openAccount()
+            tap(element("settings"), until: app.navigationBars["Settings"], "\(look): the settings")
+            settle()
+            shot("step9d-settings-top-\(look)")
+            reach(element("font-chat"), "\(look): the typefaces")
+            settle()
+            shot("step9d-settings-\(look)")
+
+            // Parental control's code, in its steps, and set; what it does, under it.
+            let way = element(codeSet ? "parental-change-code" : "parental-setup")
+            reach(way, "\(look): the way to a code for parental control")
+            clearOfTheFoot(way)
+            way.tap()
+            for field in ["parental-new-code", "parental-new-code-again"] {
+                let box = secureField(field, look)
+                if field == "parental-new-code" {
+                    settle()
+                    shot("step9d-parental-step-\(look)")
+                }
+                enterWithKeyboard("24680", in: box)
+                app.buttons[field == "parental-new-code" ? "parental-next" : "parental-set-code"].tap()
+            }
+            XCTAssertTrue(element("parental-code-set").waitForExistence(timeout: 30), "\(look): the code set")
+            codeSet = true
+            settle()
+            shot("step9d-parental-code-set-\(look)")
+            app.buttons["parental-done"].tap()
+            XCTAssertTrue(element("parental-code-set").waitForNonExistence(timeout: 15), "\(look): the code's sheet, gone")
+            reach(element("parental-means"), "\(look): what parental control does")
+            settle()
+            shot("step9d-parental-\(look)")
+
+            // The devices: this one and the first, which the account vouches for.
+            closeAccount()
+            openAccount()
+            tap(element("devices"), until: element("devices current"), "\(look): the devices")
+            XCTAssertTrue(element("device \(first.client.deviceId())").waitForExistence(timeout: 60), "\(look): the first device, listed")
+            settle()
+            shot("step9d-devices-\(look)")
+            closeAccount()
+        }
+    }
+
+    /// The app started again in `look` (light, dark or black), still signed in; with the lock
+    /// on, its screen pictured (`step9d-lock-<look>`) and opened with `code`. At the rooms.
+    private func relaunch(in look: String, lock code: String? = nil) {
+        app.terminate()
+        app.launchArguments = ["--mute", "-brightness", look]
+        app.launch()
+        if let code {
+            let locked = element("app-locked")
+            XCTAssertTrue(locked.waitForExistence(timeout: 60), "\(look): the lock's screen")
+            settle()
+            shot("step9d-lock-\(look)")
+            enterWithKeyboard(code, in: secureField("lock-code", look))
+            XCTAssertTrue(locked.waitForNonExistence(timeout: 15), "\(look): open")
+        }
+        XCTAssertTrue(app.buttons["account"].waitForExistence(timeout: 60), "\(look): the rooms")
+    }
+
+    /// The field for a code that the tests know as `id`, once it is there.
+    private func secureField(_ id: String, _ look: String) -> XCUIElement {
+        let field = app.secureTextFields[id]
+        XCTAssertTrue(field.waitForExistence(timeout: 30), "\(look): the field \(id)")
+        return field
+    }
+
+    /// That `words` are in the quiet role, the theme's on-surface-variant (#474747 by day,
+    /// #C6C6C6 by night), and not iOS's paler grey (its secondary label: some #8A8A8E on white
+    /// by day, some #8D8D93 by night): by day some point of them darker than iOS's grey ever
+    /// is, by night some point lighter.
+    private func quietInk(_ words: XCUIElement, day: Bool, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard words.waitForExistence(timeout: 10) else { return XCTFail("\(what): not there", file: file, line: line) }
+        let inked = anyPixel(in: words.frame) { day ? max($0.red, $0.green, $0.blue) < 0x6A : min($0.red, $0.green, $0.blue) > 0xB0 }
+        check(inked, "\(what): in the quiet role (on-surface-variant), not iOS's grey", file: file, line: line)
+    }
+
+    /// That a card the security screen draws itself (the one that starts over, a new recovery
+    /// key's ground) is, on black, black's raised surface (Palette.raised, 0x11: a grey of no
+    /// colour, give or take a picture's noise) as every card of the app's own is there, and
+    /// not iOS's dark grey (#1C1C1E, #2C2C2E: a touch of blue); the page beside it pure black.
+    /// `x` points in from the screen's edge (within the card's own padding), on the line `y`
+    /// points down; the page 8 in. (The design sweep, dsrest.)
+    private func onBlacksRaised(at y: CGFloat, x: CGFloat, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        let page = pixel(at: CGPoint(x: 8, y: y))
+        let card = pixel(at: CGPoint(x: x, y: y))
+        let said = { (colour: Colour?) in colour.map { "\($0.red),\($0.green),\($0.blue)" } ?? "none" }
+        note("\(what): the page \(said(page)), the card \(said(card))")
+        let black = page.map { max($0.red, $0.green, $0.blue) <= 2 } ?? false
+        let raised = card.map { [$0.red, $0.green, $0.blue].allSatisfy { (14...20).contains($0) } && abs($0.blue - $0.red) <= 1 } ?? false
+        check(black && raised, "\(what): on black's raised surface (0x11), not iOS's dark grey: the page \(said(page)), the card \(said(card))",
+              file: file, line: line)
+    }
+
+    func testTheRoomsSettingsAndTheFormsThatChoose() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let ada = try await lab.register("ada\(run)", "ada-secret-1", signedIn: true)
+        let pia = try await lab.register("pia\(run)", "pia-secret-1", signedIn: true)
+        // Hers, with Ada in it, not encrypted (so that it can be); and a space to put rooms in.
+        let kiln = try await pia.createRoom(named: "Kiln club", invite: [ada.userId])
+        try await ada.join(kiln)
+        try await ada.send("The kiln is at 1200 degrees", to: kiln)
+        _ = try await pia.createSpace(named: "Pottery", children: [])
+
+        signIn(lab, "pia\(run)", "pia-secret-1")
+        let room = app.buttons["room Kiln club"]
+        XCTAssertTrue(room.waitForExistence(timeout: 60), "the room in the list")
+        tap(room, until: element("composer"), "the conversation")
+
+        // The room's settings, a page of its info.
+        touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+        reach(element("room-settings"), "the way to its settings")
+        touch(element("room-settings"), until: element("joining-invited"), "its settings")
+        settle()
+        shot("settings-room")
+        let joining = ["joining-invited", "joining-anyone", "joining-asking"]
+        for id in joining { actionRow(id, least: true) }
+        inLine(joining, "who may join")
+        header("Who may join", "joining-head", at: measured["joining-invited"].map { $0.drawing - 12 })
+        reach(element("room-listed"), "whether it is listed")
+        settle()
+        shot("settings-room-address")
+        let address = element("room-address")
+        if there(address, "the address's field") {
+            let field = address.frame.minX
+            switchRow("room-listed", "Listed in the server's room directory", words: field, least: 56)
+            header("Address", "address-head", at: field)
+            actionRow("encrypt-room", drawingAt: field)
+        }
+        reach(element("level-settings"), "what it takes to do each thing")
+        settle()
+        shot("settings-room-levels")
+        header("Who may…", "levels-head", at: element("room-address").exists ? element("room-address").frame.minX : nil)
+        back()
+
+        // Exporting it: as what, and of when.
+        reach(element("export-room"), "the way to export it")
+        touch(element("export-room"), until: element("export-text"), "the choices of an export")
+        settle()
+        shot("settings-export")
+        let exporting = ["export-text", "export-json", "export-period-all", "export-period-some"]
+        for id in exporting { actionRow(id, least: true) }
+        inLine(exporting, "the export's choices")
+        header("Period", "period-head", at: measured["export-period-all"].map { $0.drawing - 12 })
+        app.buttons["cancel"].tap()
+        XCTAssertTrue(element("export-text").waitForNonExistence(timeout: 10), "the choices, gone")
+        back()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation again")
+
+        // A poll: whether several answers may be chosen, and when the results show.
+        tap(element("attach"), until: element("attach-poll"), "what can be attached")
+        element("attach-poll").tap()
+        XCTAssertTrue(app.buttons["poll-ask"].waitForExistence(timeout: 10), "the poll's form")
+        settle()
+        shot("settings-poll")
+        let question = element("poll-question")
+        if there(question, "the question's field") {
+            switchRow("poll-several", "Several answers may be chosen", words: question.frame.minX, least: 56, turned: true)
+            switchRow("poll-hidden", "Results only when the poll has ended", words: question.frame.minX)
+        }
+        app.navigationBars["Poll"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["poll-ask"].waitForNonExistence(timeout: 10), "the poll's form, gone")
+
+        // An emoji of one's own: for whom, and as what.
+        tap(element("emoji-button"), until: element("add-emoji"), "the way to add one")
+        tap(element("add-emoji"), until: element("emoji-picture-pick"), "the question")
+        // (Whose the room's pack is, the server says a moment later.)
+        let roomPack = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: app.buttons["emoji-room"])
+        _ = XCTWaiter().wait(for: [roomPack], timeout: 10)
+        settle()
+        shot("settings-add-emoji")
+        let emoji = ["emoji-mine", "emoji-room", "emoji-only", "emoji-both"]
+        for id in emoji { actionRow(id, least: true) }
+        inLine(emoji, "the emoji's choices")
+        header("For whom", "for-whom-head", at: measured["emoji-mine"].map { $0.drawing - 12 })
+        header("As", "as-head", at: measured["emoji-only"].map { $0.drawing - 12 })
+        app.navigationBars["Add emoji"].buttons["Cancel"].tap()
+        XCTAssertTrue(element("emoji-picture-pick").waitForNonExistence(timeout: 10), "the question, gone")
+        if element("tab-Emoji").exists { element("emoji-button").tap() }
+        back()
+
+        // A new room: in which space, and whether it is encrypted.
+        start("room")
+        let name = element("room-name")
+        XCTAssertTrue(name.waitForExistence(timeout: 30), "the room's name")
+        XCTAssertTrue(element("in-space").waitForExistence(timeout: 30), "the space to put it in")
+        // (The keyboard away, which lies over the rest of the form.)
+        enterWithKeyboard("\n", in: name)
+        settle()
+        shot("settings-new-room")
+        switchRow("encrypted", "End-to-end encrypted", words: name.frame.minX)
+        header("Room name", "room-name-head", at: name.frame.minX)
+        // Made from the sheet's bar, at its end.
+        inTheBar(app.buttons["create-room"], wayOut: app.buttons["cancel"], "creating the room")
+        app.buttons["cancel"].tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 10), "the form, gone")
+
+        // A new space, the same.
+        start("space")
+        let spaceName = element("space-name")
+        XCTAssertTrue(spaceName.waitForExistence(timeout: 30), "the space's name")
+        enterWithKeyboard("Glazes\n", in: spaceName)
+        settle()
+        shot("settings-new-space")
+        inTheBar(app.buttons["create-space"], wayOut: app.buttons["cancel"], "creating the space")
+        app.buttons["cancel"].tap()
+        XCTAssertTrue(spaceName.waitForNonExistence(timeout: 10), "the space's form, gone")
+
+        // What parental control allows: the room and Ada, each with a box at its end.
+        openSettings()
+        setParentalCode()
+        let choose = element("parental-choose")
+        reach(choose, "the way to what is allowed")
+        clearOfTheFoot(choose)
+        tap(choose, until: element("allow \(kiln)"), "what can be allowed")
+        let allowKiln = element("allow \(kiln)")
+        let allowAda = element("allow \(ada.userId)")
+        XCTAssertTrue(allowAda.waitForExistence(timeout: 30), "Ada listed")
+        allowKiln.tap()
+        chosen(allowKiln, "the room ticked")
+        // (Their pictures settled.)
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("settings-allowed")
+        var pictures: [CGFloat] = []
+        for (row, what) in [(allowKiln, "the room"), (allowAda, "Ada")] {
+            rowHeight(row, high: 72, what)
+            // Its picture at its start, its words 16 after it.
+            let begins = drawingBegins(row) ?? -1
+            note("\(what): its picture from \(begins)")
+            pictures.append(begins)
+            if checking { words(in: row, past: begins + 42, at: begins + 56, what) }
+        }
+        check(abs(pictures[0] - pictures[1]) < 1.5, "the pictures in line: \(pictures)")
+        check(allowKiln.isSelected && !allowAda.isSelected, "the room allowed, Ada not")
+        app.buttons["cancel"].tap()
+        XCTAssertTrue(allowKiln.waitForNonExistence(timeout: 10), "what can be allowed, gone")
+    }
+
+    /// Whether the looks are checked as well as shown (false only to take pictures of the
+    /// look before it).
+    private let checking = true
+
+    // MARK: - Measures
+
+    /// The error colour and the primary, as the light theme has them (Theme.swift).
+    private let error = Colour(red: 0xBA, green: 0x1A, blue: 0x1A)
+    private let primary = Colour(red: 0x7E, green: 0x57, blue: 0x0F)
+
+    /// What is asserted where the looks are checked; noted either way.
+    private func check(_ holds: Bool, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        if !holds { note("not so: \(what)") }
+        if checking { XCTAssertTrue(holds, what, file: file, line: line) }
+    }
+
+    /// That `chips`, a row of them, are each 32 high, the first from `from` (where a card's
+    /// words begin), each 8 after the one before.
+    private func chips(_ chips: [XCUIElement], from: CGFloat, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard chips.allSatisfy({ there($0, what, file: file, line: line) }) else { return }
+        let frames = chips.map(\.frame)
+        note("\(what): chips at \(frames)")
+        for frame in frames {
+            check(abs(frame.height - 32) < 1, "\(what): a chip \(frame.height) high, not 32", file: file, line: line)
+        }
+        check(abs(frames[0].minX - from) < 2, "\(what): the chips from \(frames[0].minX), where the card's words begin (\(from))", file: file, line: line)
+        for (before, after) in zip(frames, frames.dropFirst()) where abs(before.midY - after.midY) < 1 {
+            check(abs(after.minX - before.maxX - 8) < 1, "\(what): the chips \(after.minX - before.maxX) apart, not 8", file: file, line: line)
+        }
+    }
+
+    /// Something known by `id`, or before it was by its words: `label`.
+    private func labelled(_ id: String, _ label: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ OR label == %@", id, label)).firstMatch
+    }
+
+    /// That `row` is `high` points high (to within one), or at least `least`.
+    private func rowHeight(_ row: XCUIElement, high: CGFloat? = nil, least: CGFloat? = nil, _ what: String,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        guard row.waitForExistence(timeout: 10) else { return check(false, "\(what): not there", file: file, line: line) }
+        let frame = row.frame
+        note("\(what): \(frame.height) high, from \(frame.minX) to \(frame.maxX)")
+        if let high { check(abs(frame.height - high) <= 1, "\(what) is \(frame.height) high, not \(high)", file: file, line: line) }
+        if let least { check(frame.height >= least - 1, "\(what) is \(frame.height) high, under \(least)", file: file, line: line) }
+    }
+
+    /// Where the words of `row` begin: the leftmost ink along its first line, short of its end
+    /// (where a switch or a chevron stands).
+    private func wordsBegin(_ row: XCUIElement) -> CGFloat? {
+        guard row.waitForExistence(timeout: 10) else { return nil }
+        let frame = row.frame
+        let runs = inkRuns(in: CGRect(x: frame.minX + 1, y: frame.minY + 6, width: frame.width - 90, height: 24))
+        return runs.first?.lowerBound
+    }
+
+    /// Where the first thing drawn in `row` begins, along its middle: a picture of a colour
+    /// not known beforehand.
+    private func drawingBegins(_ row: XCUIElement) -> CGFloat? {
+        let y = row.frame.midY
+        let start = row.frame.minX + 1
+        guard let ground = pixel(at: CGPoint(x: start, y: y)) else { return nil }
+        return firstPixel(at: y, from: start) { ground.differs($0) }
+    }
+
+    /// That the setting known as `id` is one switch, the whole of its row (`title` first in what
+    /// it says, then what that means), its words from `words` points from the screen's edge, at
+    /// least `least` high; and, with `turned`, that a touch on its words turns it, and again back.
+    private func switchRow(_ id: String, _ title: String, words: CGFloat, least: CGFloat = 72, turned: Bool = false,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        let toggle = app.switches[id]
+        guard found(toggle, id) else { return check(false, "\(id): no switch", file: file, line: line) }
+        inSight(toggle, id)
+        rowHeight(toggle, least: least, id, file: file, line: line)
+        let frame = toggle.frame
+        let begins = wordsBegin(toggle)
+        note("\(id): says \"\(toggle.label)\"; its words from \(begins ?? -1), where \(words) was looked for")
+        check(toggle.label.hasPrefix(title), "\(id): says \(toggle.label)", file: file, line: line)
+        check(frame.width > 200 && frame.minX <= (begins ?? 0) + 1, "\(id): the switch is the whole row, \(frame)", file: file, line: line)
+        check(begins.map { abs($0 - words) < 2 } == true, "\(id): its words from \(begins ?? -1), not \(words)", file: file, line: line)
+        guard turned, checking else { return }
+        // A touch on its words, not on the switch itself.
+        for _ in 0..<2 {
+            let before = toggle.value as? String ?? ""
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 30, dy: 0)).tap()
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", before), object: toggle)
+            check(XCTWaiter().wait(for: [changed], timeout: 10) == .completed, "\(id): turned by a touch on its words", file: file, line: line)
+        }
+    }
+
+    /// That the header `title` (known as `id`, or by its words) has its words `at` points from
+    /// the screen's edge where that is known, and is in the primary colour.
+    private func header(_ title: String, _ id: String, at: CGFloat?, file: StaticString = #filePath, line: UInt = #line) {
+        // (By its name; before it had one, by its words.)
+        let named = element(id)
+        let heading = named.waitForExistence(timeout: checking ? 10 : 3) ? named
+            : app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+        guard heading.waitForExistence(timeout: 5) else { return check(false, "\(title): no header", file: file, line: line) }
+        inSight(heading, title)
+        let frame = heading.frame
+        let runs = inkRuns(in: CGRect(x: 0, y: frame.minY + 2, width: frame.maxX, height: max(frame.height - 4, 1)))
+        note("header \(title): \(frame.height) high from \(frame.minY), its words from \(runs.first?.lowerBound ?? -1), where \(at ?? -1) was looked for")
+        if runs.isEmpty { shot("settings-header-\(id)") }
+        if let at {
+            check(runs.first.map { abs($0.lowerBound - at) < 2 } == true, "\(title): its words from \(runs.first?.lowerBound ?? -1), not \(at)",
+                  file: file, line: line)
+        }
+        check(anyPixel(in: frame.insetBy(dx: 0, dy: 2)) { primary.near($0) }, "\(title): in the primary colour", file: file, line: line)
+    }
+
+    /// Where the rows measured have the middle of their drawing and the start of their words.
+    private var measured: [String: (drawing: CGFloat, words: CGFloat)] = [:]
+
+    /// That the row known as `id` is a row of what can be done, or a choice: one line high (56
+    /// points; at least that, `least`, where its words may wrap), a drawing (24) about its middle
+    /// 12 after `drawingAt` where that is known, and its words 16 after the drawing.
+    private func actionRow(_ id: String, drawingAt: CGFloat? = nil, least: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
+        actionRow(element(id), id, drawingAt: drawingAt, least: least, file: file, line: line)
+    }
+
+    private func actionRow(_ row: XCUIElement, _ id: String, drawingAt: CGFloat? = nil, least: Bool = false,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        guard found(row, id) else { return check(false, "\(id): not there", file: file, line: line) }
+        inSight(row, id)
+        if least { rowHeight(row, least: 56, id, file: file, line: line) } else { rowHeight(row, high: 56, id, file: file, line: line) }
+        let frame = row.frame
+        let runs = inkRuns(in: CGRect(x: frame.minX + 2, y: frame.midY - 10, width: frame.width * 0.7, height: 20))
+        guard runs.count >= 2 else { return check(false, "\(id): no drawing and words in it", file: file, line: line) }
+        let (drawing, words) = (runs[0], runs[1])
+        let middle = (drawing.lowerBound + drawing.upperBound) / 2
+        note("\(id): its drawing from \(drawing.lowerBound) to \(drawing.upperBound), its words from \(words.lowerBound); the row from \(frame.minX)")
+        if let drawingAt {
+            check(abs(middle - (drawingAt + 12)) < 2, "\(id): its drawing about \(middle), not \(drawingAt + 12)", file: file, line: line)
+        }
+        check(drawing.upperBound - drawing.lowerBound < 30, "\(id): a drawing of \(drawing)", file: file, line: line)
+        check(abs(words.lowerBound - middle - 28) < 2.5, "\(id): its words from \(words.lowerBound), its drawing about \(middle)",
+              file: file, line: line)
+        measured[id] = (middle, words.lowerBound)
+    }
+
+    /// That the rows of `ids`, measured, have their drawings and their words in line.
+    private func inLine(_ ids: [String], _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        let found = ids.compactMap { measured[$0] }
+        note("\(what): drawings about \(found.map(\.drawing)), words from \(found.map(\.words))")
+        guard found.count == ids.count, let first = found.first else { return check(false, "\(what): not all measured", file: file, line: line) }
+        check(found.allSatisfy { abs($0.drawing - first.drawing) < 3 }, "\(what): drawings about \(found.map(\.drawing))", file: file, line: line)
+        check(found.allSatisfy { abs($0.words - first.words) < 1.5 }, "\(what): words from \(found.map(\.words))", file: file, line: line)
+    }
+
+    /// That a device's row (a box, its name, its trust as a mark under it, and more under that)
+    /// has its box where `box` was and its words where `words` were (the row of choosing all).
+    private func markedRow(_ row: XCUIElement, _ what: String, box: (drawing: CGFloat, words: CGFloat)?, words: CGFloat?,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        guard row.exists else { return check(false, "\(what): not there", file: file, line: line) }
+        let frame = row.frame
+        // (Its first line: the box stands at its top, beside the name.)
+        let runs = inkRuns(in: CGRect(x: frame.minX + 2, y: frame.minY + 8, width: frame.width * 0.7, height: 22))
+        note("\(what): along its first line \(runs.map { "\($0.lowerBound)-\($0.upperBound)" })")
+        guard runs.count >= 2, let box, let words else { return check(false, "\(what): no box and words", file: file, line: line) }
+        let middle = (runs[0].lowerBound + runs[0].upperBound) / 2
+        check(abs(middle - box.drawing) < 3, "\(what): its box about \(middle), not \(box.drawing)", file: file, line: line)
+        check(abs(runs[1].lowerBound - words) < 2, "\(what): its words from \(runs[1].lowerBound), not \(words)", file: file, line: line)
+    }
+
+    /// That the drawing and the words of the row known as `id` are in the error colour.
+    private func danger(_ id: String, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        let row = element(id)
+        guard row.exists else { return check(false, "\(what): not there", file: file, line: line) }
+        let frame = row.frame
+        let band = CGRect(x: frame.minX + 2, y: frame.midY - 10, width: frame.width * 0.7, height: 20)
+        let runs = inkRuns(in: band)
+        guard runs.count >= 2 else { return check(false, "\(what): no drawing and words in it", file: file, line: line) }
+        func inError(_ run: ClosedRange<CGFloat>) -> Bool {
+            anyPixel(in: CGRect(x: run.lowerBound, y: band.minY, width: run.upperBound - run.lowerBound, height: band.height)) { error.near($0) }
+        }
+        check(inError(runs[0]), "\(what): its drawing in the error colour", file: file, line: line)
+        check(inError(runs[1]), "\(what): its words in the error colour", file: file, line: line)
+    }
+
+    /// That nothing in `row` is red.
+    private func plain(_ row: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard row.exists else { return check(false, "\(what): not there", file: file, line: line) }
+        check(!anyPixel(in: row.frame.insetBy(dx: 2, dy: 2)) { $0.red - max($0.green, $0.blue) > 90 }, "\(what): red", file: file, line: line)
+    }
+
+    /// Opens the sheet that `opener` opens, keeps a picture of it as `picture`, sees that its
+    /// answer (known as `answer`) stands at its bar's end and Cancel at its start, and leaves
+    /// it by Cancel.
+    private func sheet(_ opener: XCUIElement, answer id: String, _ picture: String, _ what: String,
+                       file: StaticString = #filePath, line: UInt = #line) {
+        reach(opener, what)
+        let answer = app.buttons[id]
+        tap(opener, until: answer, what)
+        settle()
+        shot(picture)
+        inTheBar(answer, wayOut: app.buttons["cancel"], what, file: file, line: line)
+        app.buttons["cancel"].tap()
+        XCTAssertTrue(answer.waitForNonExistence(timeout: 10), "\(what), gone", file: file, line: line)
+    }
+
+    // MARK: - Ways
+
+    /// Brings `element` within reach where it is not: further down the page, as the checks go
+    /// down it in the order of its rows. And drawn a little further where it is not all on the
+    /// screen: (partly) under the bar at the top, as `reach` may leave a row it passed on the
+    /// way to another, or at the very foot of the screen (a header at 861 of 874 counted as
+    /// there to be touched). What was measured of it was the bar's, or nothing.
+    private func inSight(_ element: XCUIElement, _ what: String) {
+        let window = app.windows.firstMatch
+        // (Passed already, above the screen: the page drawn down until it shows.)
+        for _ in 0..<4 where element.exists && !element.isHittable && element.frame.midY < window.frame.midY {
+            drawDown()
+        }
+        if !(element.exists && element.isHittable) { reach(element, what) }
+        let bar = app.navigationBars.allElementsBoundByIndex
+            .map(\.frame).filter { $0.minY < window.frame.height / 3 }.map(\.maxY).max() ?? 0
+        var drawn = false
+        for _ in 0..<4 where element.exists {
+            let frame = element.frame
+            // (Down where it is under the bar, up where it is at the foot, by 15% of the screen.)
+            let from: CGFloat, to: CGFloat
+            if frame.minY < bar + 2 {
+                (from, to) = (0.45, 0.6)
+            } else if frame.maxY > window.frame.maxY - 34 {
+                (from, to) = (0.6, 0.45)
+            } else {
+                break
+            }
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)))
+            drawn = true
+        }
+        // (The page goes on moving a moment.)
+        if drawn { Thread.sleep(forTimeInterval: 1) }
+    }
+
+    /// `row`, there or brought there: a list draws only the rows on the screen. Looked for a
+    /// little up the page first (passed on the way to what is under it), then down it.
+    private func found(_ row: XCUIElement, _ what: String) -> Bool {
+        if row.waitForExistence(timeout: 5) { return true }
+        for _ in 0..<3 where !row.exists { drawDown() }
+        if !row.exists { reach(row, what) }
+        return row.exists
+    }
+
+    /// Draws the page down under a finger, by a quarter of the screen: back up it.
+    private func drawDown() {
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+            .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68)))
+        Thread.sleep(forTimeInterval: 0.5)
+    }
+
+    /// Parental control's code set, in its two steps, from the settings: its switch is there then.
+    /// `looked`: each step kept as a picture, its answer seen at the sheet's bar's end.
+    private func setParentalCode(looked: Bool = false) {
+        let setup = element("parental-setup")
+        reach(setup, "the way to set parental control up")
+        clearOfTheFoot(setup)
+        setup.tap()
+        for id in ["parental-new-code", "parental-new-code-again"] {
+            let field = app.secureTextFields[id]
+            XCTAssertTrue(field.waitForExistence(timeout: 30), "the field \(id)")
+            enterWithKeyboard("24680", in: field)
+            let next = app.buttons[id == "parental-new-code" ? "parental-next" : "parental-set-code"]
+            if looked {
+                settle()
+                shot(id == "parental-new-code" ? "settings-parental-code" : "settings-parental-code-again")
+                inTheBar(next, wayOut: app.buttons[id == "parental-new-code" ? "cancel" : "parental-back"], "parental control's code, \(id)")
+            }
+            next.tap()
+        }
+        XCTAssertTrue(element("parental-code-set").waitForExistence(timeout: 30), "the code set")
+        if looked {
+            settle()
+            shot("settings-parental-code-set")
+            inTheBar(app.buttons["parental-done"], "parental control's code, set")
+        }
+        app.buttons["parental-done"].tap()
+        XCTAssertTrue(app.switches["parental"].waitForExistence(timeout: 15), "the switch, once there is a code")
+    }
+
+    private func start(_ kind: String) {
+        let plus = app.buttons["start"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 30), "the + over the rooms")
+        let choice = app.buttons["start-\(kind)"]
+        tap(plus, until: choice, "what the + starts")
+        choice.tap()
+    }
+}

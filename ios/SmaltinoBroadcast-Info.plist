@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What the build cannot say by a setting of its own: that SmaltinoBroadcast is a broadcast
+     upload extension, which iOS offers as smaltino in its "Screen Broadcast" picker (the
+     call's "Show your screen", and Control Center), that it is handed the screen's pictures
+     one by one (sample buffers), and which class it starts. Everything else in the
+     extension's Info.plist is generated (project.pbxproj). Kept here, outside the extension's
+     folder, as SmaltinoNotifications-Info.plist is. -->
+<plist version="1.0">
+<dict>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.broadcast-services-upload</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).SampleHandler</string>
+		<key>RPBroadcastProcessMode</key>
+		<string>RPBroadcastProcessModeSampleBuffer</string>
+	</dict>
+</dict>
+</plist>

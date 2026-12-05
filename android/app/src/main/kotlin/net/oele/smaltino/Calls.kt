@@ -1,0 +1,780 @@
+package net.oele.smaltino
+
+import net.oele.smaltino.ui.localpart
+import android.Manifest
+import com.twilio.audioswitch.AudioDevice
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.core.content.ContextCompat
+import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
+import io.livekit.android.room.track.LocalVideoTrack
+import io.livekit.android.room.track.LocalVideoTrackOptions
+import io.livekit.android.room.track.CameraPosition
+import io.livekit.android.room.track.VideoCaptureParameter
+import io.livekit.android.room.track.VideoEncoding
+import io.livekit.android.room.track.screencapture.ScreenCaptureParams
+import io.livekit.android.room.participant.VideoTrackPublishDefaults
+import android.hardware.camera2.CameraManager
+import io.livekit.android.RoomOptions
+import io.livekit.android.e2ee.BaseKeyProvider
+import io.livekit.android.e2ee.E2EEManager
+import io.livekit.android.e2ee.E2EEOptions
+import io.livekit.android.e2ee.E2EEState
+import io.livekit.android.e2ee.KeyProvider
+import io.livekit.android.events.DisconnectReason
+import io.livekit.android.events.RoomEvent
+import io.livekit.android.events.collect
+import io.livekit.android.room.Room
+import io.livekit.android.room.participant.LocalParticipant
+import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoTrack
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import livekit.org.webrtc.FrameCryptor
+import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
+import livekit.org.webrtc.FrameCryptorKeyProvider
+import net.oele.smaltino.core.CallKey
+import net.oele.smaltino.core.CallLeaver
+import net.oele.smaltino.core.CallMember
+import net.oele.smaltino.core.CallSfu
+import net.oele.smaltino.core.CallStatus
+import net.oele.smaltino.core.CallUpdate
+
+/** What a call looks like from outside, for whatever shows it. */
+data class CallState(
+    /** Whose call it is: the account that is in it, of those signed in here. */
+    val account: String,
+    val roomId: String,
+    /** What the room is called, for where the call is shown outside it. */
+    val roomName: String,
+    /** Our own standing in the call, as the core tells it; none before it has told. */
+    val status: CallStatus? = null,
+    /** Who is in it, longest first: ourselves among them once others can see us. */
+    val members: List<CallMember> = emptyList(),
+    /**
+     * Who left it last, of those who were in it with us, if anyone has: with nobody else in
+     * it, that they left is said, not that they are being called.
+     */
+    val left: CallLeaver? = null,
+    /** Whether the SFU our own sound goes to has been reached. */
+    val connected: Boolean = false,
+    /** Whether our microphone is kept silent. */
+    val muted: Boolean = false,
+    /** Whether our camera is on. */
+    val camera: Boolean = false,
+    /** Whether it is the one on the back of the phone, rather than the one facing us. */
+    val backCamera: Boolean = false,
+    /** Whether the phone has more than one camera to turn to. */
+    val cameraChoice: Boolean = false,
+    /**
+     * Whether our screen is shown to the others. (Not among [pictures]: the screen it shows
+     * would show itself, again and again.)
+     */
+    val screen: Boolean = false,
+    /** Whether what the others say comes from the loudspeaker, rather than the earpiece (or a headset). */
+    val speaker: Boolean = false,
+    /** Whether there is a choice: the loudspeaker and something else (not so on a tablet). */
+    val speakerChoice: Boolean = false,
+    /** What there is to see, our own first. */
+    val pictures: List<CallPicture> = emptyList(),
+    /** The members, by the id they go by, whose sound or picture reached us and could be decrypted. */
+    val heard: Set<String> = emptySet(),
+    /** Why it is not going as it should, if it is not: said to the user as it is. */
+    val problem: String? = null,
+    /** The call is over; nothing more will come of it. */
+    val over: Boolean = false,
+)
+
+/** Something to see in a call: someone's camera or screen, to be drawn by a view of the room it came through. */
+class CallPicture(
+    /** Tells it apart from the others, for as long as it lasts. */
+    val id: String,
+    /** Whose it is: the id a member goes by, or [OWN] for ours. */
+    val of: String,
+    val room: Room,
+    val track: VideoTrack,
+    /** Whether it is their screen, rather than their camera. */
+    val screen: Boolean = false,
+) {
+    companion object {
+        const val OWN = "own"
+    }
+}
+
+/**
+ * The one call this app can be in, kept for as long as the app runs, whatever is on screen.
+ *
+ * The Matrix side of a call is the core's (who is in it, the keys, the way into the SFU:
+ * crates/smaltino-core/src/calls.rs, which is vermiculatum's work). The media is LiveKit's
+ * Android library, here: the microphone and the camera go out, what the others say is
+ * played and what they show is handed to the screen. In an encrypted room the media is
+ * encrypted end to end, each device's with its own key, which the core hands over for
+ * every member as it arrives. The web client does the same in web/src/call.ts.
+ */
+object Calls {
+    /** The call that is going on, or was and has something left to say; none otherwise. */
+    val state = MutableStateFlow<CallState?>(null)
+
+    /**
+     * Whether the call has the whole screen (CallScreen), as against a bar over its
+     * conversation: from when it is started or answered, until the way back is taken.
+     */
+    val screen = MutableStateFlow(false)
+    private var session: CallSession? = null
+
+    /** The extra of an intent that opens the app at the call's own screen (InCall's notification). */
+    const val SCREEN = "net.oele.smaltino.CALL_SCREEN"
+
+    /** Joins the call of a room, or starts it; leaves the one that was going on elsewhere. */
+    fun join(context: Context, client: Client, roomId: String, roomName: String, encrypted: Boolean) {
+        session?.leave()
+        val app = context.applicationContext
+        // Answered or joined: the calls missed there are answered for too.
+        (app as? SmaltinoApplication)?.notifier?.callAnswered(roomId, client.userId())
+        lateinit var begun: CallSession
+        begun = CallSession(app, client, roomId, roomName, encrypted) { now ->
+            if (session === begun) {
+                // A call that was left has nothing more to say. One that ended some other
+                // way says why, until that is closed (dismiss).
+                val left = now.over && now.problem == null
+                state.value = if (left) null else now
+                if (left) {
+                    session = null
+                    screen.value = false
+                }
+                // For as long as it lasts, Android is told: the microphone stays ours
+                // while something else is on screen, and the call can be left from there.
+                InCall.want(app, !now.over)
+            }
+        }
+        session = begun
+        screen.value = true
+        begun.start()
+    }
+
+    /** Gives the call the whole screen, or goes back to the conversation. */
+    fun showScreen(on: Boolean) {
+        screen.value = on && state.value != null
+    }
+
+    /** Has what the others say come from the loudspeaker, or not. */
+    fun speak(on: Boolean) = session?.speak(on)
+
+    /** Turns to the other camera of the phone. */
+    fun turnCamera() = session?.turnCamera()
+
+    /** Keeps the microphone silent, or lets it be heard again. */
+    fun mute(muted: Boolean) = session?.mute(muted)
+
+    /** Turns the camera on or off. */
+    fun film(on: Boolean) = session?.film(on)
+
+    /**
+     * Shows our screen to the others, with [consent]: Android's answer to the user having been
+     * asked (MediaProjection), good for this once. Or stops showing it.
+     */
+    fun share(on: Boolean, consent: Intent? = null) = session?.share(on, consent)
+
+    fun leave() = session?.leave()
+
+    /** An account is signed out: a call it is in is left, and nothing is left to read of it. */
+    fun forget(context: Context, account: String) {
+        if (state.value?.account != account) return
+        session?.leave()
+        session = null
+        state.value = null
+        screen.value = false
+        InCall.want(context.applicationContext, false)
+    }
+
+    /** Takes away what is left to read of a call that is over. */
+    fun dismiss() {
+        if (state.value?.over == true) {
+            session = null
+            state.value = null
+            screen.value = false
+        }
+    }
+}
+
+/**
+ * The keys of a call, as LiveKit wants them: for one identity on the SFU, by index, as
+ * the bytes they are. (LiveKit's own provider takes a key as text, which a key is not.)
+ */
+private class Keys : KeyProvider {
+    // A key to a device, a ring of 256 and keys derived with HKDF, as MatrixRTC has it;
+    // nothing is ratcheted.
+    private val made = BaseKeyProvider(
+        ratchetWindowSize = 0,
+        enableSharedKey = false,
+        failureTolerance = -1,
+        keyRingSize = 256,
+        keyDerivationAlgorithm = FrameCryptorKeyDerivationAlgorithm.HKDF,
+    )
+    private val latest = ConcurrentHashMap<String, Int>()
+
+    override val rtcKeyProvider: FrameCryptorKeyProvider get() = made.rtcKeyProvider
+    override var enableSharedKey: Boolean
+        get() = false
+        set(_) = Unit
+
+    /** A device goes by one of these on the SFU, depending on how it got its token: set for each. */
+    fun set(key: CallKey) {
+        val index = key.index.toInt()
+        for (identity in key.identities) {
+            rtcKeyProvider.setKey(identity, index, key.key)
+            latest[identity] = index
+        }
+    }
+
+    // What media of an identity is encrypted with when its sending begins.
+    override fun getLatestKeyIndex(participantId: String): Int = latest[participantId] ?: 0
+
+    // Keys come from the core and as bytes: the rest of what a provider may be asked is not used.
+    override fun setSharedKey(key: String, keyIndex: Int?): Boolean = false
+
+    override fun ratchetSharedKey(keyIndex: Int?): ByteArray = ByteArray(0)
+
+    override fun exportSharedKey(keyIndex: Int?): ByteArray = ByteArray(0)
+
+    override fun setKey(key: String, participantId: String?, keyIndex: Int?) = Unit
+
+    override fun ratchetKey(participantId: String, keyIndex: Int?): ByteArray = rtcKeyProvider.ratchetKey(participantId, keyIndex ?: 0)
+
+    override fun exportKey(participantId: String, keyIndex: Int?): ByteArray = rtcKeyProvider.exportKey(participantId, keyIndex ?: 0)
+
+    override fun setSifTrailer(trailer: ByteArray) = rtcKeyProvider.setSifTrailer(trailer)
+}
+
+/**
+ * One connection to an SFU: our own (`own`), the one our sound and pictures go to, or that of
+ * members on another homeserver. Losing it only counts once it was reached (`up`).
+ */
+private class Connection(val url: String, val room: Room, val keys: Keys?, val own: Boolean) {
+    var up = false
+}
+
+/**
+ * A call from its beginning to its end. Everything in it happens on the main thread.
+ * (Not private to this file: a test has a second one talk to the app's own.)
+ */
+internal class CallSession(
+    private val context: Context,
+    private val client: Client,
+    roomId: String,
+    roomName: String,
+    private val encrypted: Boolean,
+    private val tell: (CallState) -> Unit,
+) {
+    private val scope: CoroutineScope = MainScope()
+    private var state = CallState(client.userId(), roomId, roomName)
+    private var joined: Call? = null
+    private val connections = mutableListOf<Connection>()
+    private val keys = mutableListOf<CallKey>()
+
+    /** Through which SFU each member was heard. */
+    private val heardThrough = mutableMapOf<String, Room>()
+
+    /** Our own SFU, if it is reached: what we say and show goes there. */
+    private fun ownConnection() = connections.firstOrNull { it.own }
+
+    // What the core tells, taken up one after the other: one thing told may take a while
+    // to act on (reaching another SFU), and the next must not overtake it.
+    private val told = Channel<CallUpdate>(Channel.UNLIMITED)
+    private var leaving = false
+    private var ended = false
+
+    /** Whether the camera was last asked to be on (a try again must not undo a later "off"). */
+    private var wantsCamera = false
+
+    /** Why the call was left, when that is to be said: a ring that was declined. */
+    private var reason: String? = null
+
+    private fun change(with: CallState.() -> CallState) {
+        state = state.with()
+        tell(state)
+    }
+
+    private fun allowed(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    /** Begins: the membership first, then the SFU and the microphone. */
+    fun start() {
+        val cameras = runCatching { context.getSystemService(CameraManager::class.java)?.cameraIdList?.size ?: 0 }.getOrDefault(0)
+        state = state.copy(cameraChoice = cameras > 1)
+        tell(state)
+        scope.launch {
+            for (update in told) hear(update)
+        }
+        scope.launch {
+            try {
+                val call = client.joinCall(
+                    state.roomId,
+                    object : CallListener {
+                        override fun onUpdate(update: CallUpdate) {
+                            told.trySend(update)
+                        }
+                    },
+                )
+                joined = call
+                // Left before it had begun: said to the others now that it can be, and over
+                // when the core says so.
+                if (leaving) return@launch call.leave()
+                val own = connect(call.ownSfu(), own = true)
+                if (ended) return@launch
+                change { copy(connected = true) }
+                // Where the sound goes, and whether there is a choice, as it stands and as
+                // devices come and go (a headset plugged in).
+                own.room.audioSwitchHandler?.let { switch ->
+                    hearWhere(switch.availableAudioDevices, switch.selectedAudioDevice)
+                    switch.registerAudioDeviceChangeListener { devices, chosen -> scope.launch { hearWhere(devices, chosen) } }
+                }
+                if (allowed(Manifest.permission.RECORD_AUDIO)) {
+                    own.room.localParticipant.setMicrophoneEnabled(true)
+                } else {
+                    // In the call all the same, to listen.
+                    change { copy(muted = true, problem = t("The microphone could not be used: {problem}", "problem" to t("Android has not allowed it."))) }
+                }
+            } catch (e: ClientException) {
+                finish(e.message)
+            } catch (e: Exception) {
+                if (!ended) finish(e.message ?: e.toString())
+            }
+        }
+    }
+
+    /** What the core tells of the call. */
+    private suspend fun hear(update: CallUpdate) {
+        when (update) {
+            is CallUpdate.Status -> change { copy(status = update.status) }
+            is CallUpdate.Members -> {
+                val now = update.members
+                change { copy(members = now, left = update.left, heard = heard.filterTo(HashSet()) { id -> now.any { it.memberId == id } }) }
+                // Members of another homeserver publish on an SFU of their own: their
+                // sound is fetched there.
+                for (member in now) {
+                    val call = joined ?: break
+                    if (member.own || ended || connections.isEmpty()) continue
+                    val sfu = try {
+                        call.sfuOf(member.memberId)
+                    } catch (_: ClientException) {
+                        null
+                    } ?: continue
+                    if (connections.any { it.url == sfu.url }) continue
+                    try {
+                        connect(sfu, own = false)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "could not reach the SFU of ${member.userId}: $e")
+                    }
+                }
+            }
+            is CallUpdate.Key -> {
+                keys += update.key
+                for (connection in connections) connection.keys?.set(update.key)
+                // Our own key is the one to encrypt with from now on, and LiveKit leaves
+                // moving on to it to us: without that, what we send stays on a key that
+                // those who came later never got.
+                if (update.key.own) ownConnection()?.let { useOwnKey(it.room, update.key.index.toInt()) }
+            }
+            is CallUpdate.Declined -> {
+                // A ring declined, with nobody else in the call: there is no one to wait for.
+                // The one who called is told, and leaves.
+                if (state.members.all { it.own } && !ended && !leaving) {
+                    reason = t("{name} declined the call.", "name" to (update.name ?: localpart(update.userId)))
+                    leave()
+                }
+            }
+            is CallUpdate.Ended -> finish(update.problem)
+        }
+    }
+
+    private suspend fun connect(sfu: CallSfu, own: Boolean): Connection {
+        // The room first: making it is what loads WebRTC, which the keys are kept in. Its
+        // connection to the media server names the app, as every request does.
+        val room = LiveKit.create(context, OPTIONS, LiveKitOverrides(okHttpClient = Platform.http))
+        val provider = if (encrypted) Keys() else null
+        if (provider != null) room.e2eeOptions = E2EEOptions(keyProvider = provider)
+        val connection = Connection(sfu.url, room, provider, own)
+        if (own) connections.add(0, connection) else connections += connection
+        // The keys that came before this connection was there: known before anything is sent.
+        for (key in keys) provider?.set(key)
+        scope.launch {
+            room.events.collect { event -> on(connection, event) }
+        }
+        try {
+            room.connect(sfu.url, sfu.token)
+        } catch (e: Exception) {
+            connections.remove(connection)
+            room.disconnect()
+            room.release()
+            throw e
+        }
+        connection.up = true
+        return connection
+    }
+
+    /**
+     * An SFU has let go of us for good, as far as LiveKit's library goes: it gave up getting
+     * the connection back (after some 60 seconds), or the SFU sent us away (a leave with action
+     * DISCONNECT, as a LiveKit that shuts down sends everyone). Unless the reason says to stay
+     * away, we try on ourselves, with a new token, for as long as the call lasts.
+     */
+    private fun lost(connection: Connection, reason: DisconnectReason?) {
+        if (ended || !connection.up || !connections.remove(connection)) return
+        val room = connection.room
+        // What came through it is gone.
+        val unheard = heardThrough.filterValues { it === room }.keys
+        heardThrough.keys.removeAll(unheard)
+        change {
+            copy(
+                pictures = pictures.filter { it.room !== room },
+                heard = heard - unheard,
+                connected = if (connection.own) false else connected,
+                // A screen is shown again only when the user asks: Android asks them anew.
+                screen = if (connection.own) false else screen,
+            )
+        }
+        Handler(Looper.getMainLooper()).postDelayed({ room.release() }, RELEASE_AFTER_MS)
+        if (reason in STAYS_AWAY) {
+            if (connection.own) change { copy(problem = t("The connection to the call was lost.")) }
+            return
+        }
+        scope.launch { getBack(connection) }
+    }
+
+    private suspend fun getBack(lost: Connection) {
+        if (lost.own) change { copy(problem = t("Reconnecting to the call…")) }
+        var attempt = 0
+        while (true) {
+            delay(BACK_AFTER_MS[minOf(attempt, BACK_AFTER_MS.size - 1)])
+            attempt += 1
+            val call = joined ?: return
+            if (ended) return
+            try {
+                if (lost.own) {
+                    // (A token does not last: the core asks for a new one.)
+                    val own = connect(call.ownSfu(), own = true)
+                    // Left while it was being reached: let go of it again.
+                    if (ended) return hangUp()
+                    // What went out before goes out again.
+                    if (!state.muted && allowed(Manifest.permission.RECORD_AUDIO)) own.room.localParticipant.setMicrophoneEnabled(true)
+                    change { copy(connected = true, problem = null) }
+                    if (state.camera) publishCamera(true)
+                } else {
+                    // Only while a member who is still in the call is reached through it.
+                    for (member in state.members) {
+                        if (member.own || ended || connections.any { it.url == lost.url }) continue
+                        val sfu = try {
+                            call.sfuOf(member.memberId)
+                        } catch (_: ClientException) {
+                            null
+                        }
+                        if (sfu?.url == lost.url) connect(sfu, own = false)
+                    }
+                }
+                return
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.w(TAG, "could not get the SFU of the call back yet: $e")
+            }
+        }
+    }
+
+    /** What an SFU tells of what comes through it. */
+    private fun on(connection: Connection, event: RoomEvent) {
+        val room = connection.room
+        when (event) {
+            is RoomEvent.TrackSubscribed -> (event.track as? VideoTrack)?.let {
+                see(room, event.publication.sid, event.participant.identity?.value, it, event.publication.source == Track.Source.SCREEN_SHARE)
+            }
+            is RoomEvent.TrackUnsubscribed -> unsee(event.publications.sid)
+            // A camera that is turned off is not taken away but kept dark: nothing to show then.
+            is RoomEvent.TrackMuted -> if (event.participant !is LocalParticipant) unsee(event.publication.sid)
+            is RoomEvent.TrackUnmuted -> if (event.participant !is LocalParticipant) {
+                (event.publication.track as? VideoTrack)?.let {
+                    see(room, event.publication.sid, event.participant.identity?.value, it, event.publication.source == Track.Source.SCREEN_SHARE)
+                }
+            }
+            // Sound or pictures of someone that could be decrypted: their key reached us.
+            is RoomEvent.TrackE2EEStateEvent -> if (event.state == E2EEState.OK && event.participant !is LocalParticipant) {
+                memberOf(event.participant.identity?.value)?.let { member ->
+                    heardThrough[member.memberId] = room
+                    change { copy(heard = heard + member.memberId) }
+                }
+            }
+            // Heard is what is heard now: someone who is gone from the SFU (as everyone is for
+            // a moment when the library joins again) is heard again when their sound comes back.
+            is RoomEvent.ParticipantDisconnected -> memberOf(event.participant.identity?.value)?.let { member ->
+                if (heardThrough[member.memberId] === room) {
+                    heardThrough.remove(member.memberId)
+                    change { copy(heard = heard - member.memberId) }
+                }
+            }
+            // LiveKit's library gets a connection back by itself when it can: by resuming it,
+            // or by joining again when the SFU says so (a leave with action RECONNECT, as an SFU
+            // that was restarted answers). Meanwhile the user is told.
+            is RoomEvent.Reconnecting -> if (connection.own && connection.up && !ended) change { copy(problem = t("Reconnecting to the call…")) }
+            is RoomEvent.Reconnected -> if (connection.own) change { copy(connected = true, problem = null) }
+            // What it does not get back, or what the SFU sent away for good, is ours to get back.
+            is RoomEvent.Disconnected -> lost(connection, event.reason)
+            else -> Unit
+        }
+    }
+
+    /** The member that goes by an identity on the SFU: the core knows which it may have there. */
+    private fun memberOf(identity: String?) = state.members.firstOrNull { !it.own && identity != null && identity in it.identities }
+
+    private fun see(room: Room, id: String, identity: String?, track: VideoTrack, screen: Boolean) {
+        val picture = CallPicture(id, memberOf(identity)?.memberId ?: identity.orEmpty(), room, track, screen)
+        change { copy(pictures = (pictures.filter { it.id != id } + picture).sortedByDescending { it.of == CallPicture.OWN }) }
+    }
+
+    private fun unsee(id: String) {
+        if (state.pictures.any { it.id == id }) change { copy(pictures = pictures.filter { it.id != id }) }
+    }
+
+    /**
+     * Our own SFU, once LiveKit's library is not busy getting the connection to it back: what
+     * is asked of it meanwhile (a camera turned on) can come to nothing, without a word. None
+     * while we are getting it back ourselves.
+     */
+    private suspend fun settledOwn(): Connection? {
+        var own = ownConnection()
+        while (own != null && own.room.state == Room.State.RECONNECTING) {
+            delay(100)
+            own = ownConnection()
+        }
+        return own
+    }
+
+    /** Keeps the microphone silent, or lets it be heard again. */
+    fun mute(muted: Boolean) {
+        if (ownConnection() == null) return
+        scope.launch {
+            // Being got back: the microphone goes out as it is wanted once it is (see getBack).
+            val own = settledOwn() ?: return@launch change { copy(muted = muted) }
+            try {
+                if (!muted && !allowed(Manifest.permission.RECORD_AUDIO)) error(t("Android has not allowed it."))
+                own.room.localParticipant.setMicrophoneEnabled(!muted)
+                change { copy(muted = muted, problem = null) }
+            } catch (e: Exception) {
+                change { copy(muted = true, problem = t("The microphone could not be used: {problem}", "problem" to (e.message ?: e.toString()))) }
+            }
+        }
+    }
+
+    /**
+     * Has what the others say come from the loudspeaker, or from where it would otherwise:
+     * the earpiece, or a headset that is connected.
+     */
+    fun speak(on: Boolean) {
+        val switch = ownConnection()?.room?.audioSwitchHandler ?: return
+        val devices = switch.availableAudioDevices
+        val wanted = if (on) devices.firstOrNull { it is AudioDevice.Speakerphone } else devices.firstOrNull { it !is AudioDevice.Speakerphone }
+        if (wanted != null) switch.selectDevice(wanted)
+        hearWhere(devices, switch.selectedAudioDevice)
+    }
+
+    private fun hearWhere(devices: List<AudioDevice>, chosen: AudioDevice?) {
+        val choice = devices.any { it is AudioDevice.Speakerphone } && devices.any { it !is AudioDevice.Speakerphone }
+        change { copy(speaker = chosen is AudioDevice.Speakerphone, speakerChoice = choice) }
+    }
+
+    /** Turns to the other camera of the phone: the one on its back, or the one facing us. */
+    fun turnCamera() {
+        val own = ownConnection() ?: return
+        val track = own.room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack ?: return
+        val back = track.options.position != CameraPosition.BACK
+        track.switchCamera(position = if (back) CameraPosition.BACK else CameraPosition.FRONT)
+        change { copy(backCamera = back) }
+    }
+
+    /** Turns our camera on or off. */
+    fun film(on: Boolean) {
+        if (ownConnection() == null) return
+        scope.launch { publishCamera(on) }
+    }
+
+    private suspend fun publishCamera(on: Boolean, tries: Int = 0) {
+        // Being got back: the camera goes out as it is wanted once it is (see getBack).
+        val own = settledOwn() ?: return change { copy(camera = on) }
+        // A camera on its way to the SFU when the connection goes comes to nothing in LiveKit's
+        // library, which says no more than that, and may notice the loss only afterwards, or
+        // not at all when it resumes the connection (it reports no resuming). So a camera that
+        // is still wanted is tried again a moment later, through the connection as it is
+        // then, as when a homeserver with the SFU inside it restarted within a second.
+        if (tries == 0) wantsCamera = on
+        val refused = on && !allowed(Manifest.permission.CAMERA)
+        fun again() = on && !refused && wantsCamera && tries < 3 && !ended
+        try {
+            if (refused) error(t("Android has not allowed it."))
+            own.room.localParticipant.setCameraEnabled(on)
+            val track = own.room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack
+            if (on && track == null && again()) {
+                delay(1000)
+                return publishCamera(on, tries + 1)
+            }
+            if (on && track != null) {
+                val picture = CallPicture(OWN_CAMERA, CallPicture.OWN, own.room, track)
+                // (A camera turned on is the one that faces us, whichever it was before.)
+                change { copy(camera = true, backCamera = false, problem = null, pictures = listOf(picture) + pictures.filter { it.id != OWN_CAMERA }) }
+                // Android wants to be told what a call uses while it is not on screen.
+                InCall.want(context, true)
+            } else {
+                change { copy(camera = false, problem = null, pictures = pictures.filter { it.id != OWN_CAMERA }) }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (again()) {
+                delay(1000)
+                return publishCamera(on, tries + 1)
+            }
+            change {
+                copy(
+                    camera = false,
+                    pictures = pictures.filter { it.id != OWN_CAMERA },
+                    problem = t("The camera could not be used: {problem}", "problem" to (e.message ?: e.toString())),
+                )
+            }
+        }
+    }
+
+    /** Shows our screen to the others, or stops: see [Calls.share]. */
+    fun share(on: Boolean, consent: Intent?) {
+        if (ownConnection() == null) return
+        scope.launch { publishScreen(on, consent) }
+    }
+
+    /**
+     * LiveKit's library captures the screen and sends it as a track of its own, encrypted as
+     * the camera is. It does so in a service of its own, which tells Android that it captures
+     * the screen: Android 14 on wants that told before the capture begins. That service is
+     * given the call's own notification, under the same number ([InCall]), so that there is
+     * one notification, which says the screen is shown and has the way to stop it.
+     */
+    private suspend fun publishScreen(on: Boolean, consent: Intent?) {
+        // Being got back: nothing to show it through. (Nor later: Android would ask anew.)
+        val own = settledOwn() ?: return
+        val me = own.room.localParticipant
+        try {
+            if (on) {
+                val params = ScreenCaptureParams(
+                    consent ?: error(t("Android has not allowed it.")),
+                    InCall.NOTIFICATION,
+                    InCall.notification(context, screen = true),
+                    // Stopped otherwise: from Android's own controls, or by another app that
+                    // took the screen. The library has taken it off the SFU already.
+                    onStop = { scope.launch { if (ownConnection() === own && state.screen) change { copy(screen = false) } } },
+                )
+                me.setScreenShareEnabled(true, params)
+                val shown = me.getTrackPublication(Track.Source.SCREEN_SHARE)?.track != null
+                if (!shown) error(t("Something went wrong"))
+                change { copy(screen = true, problem = null) }
+            } else {
+                me.setScreenShareEnabled(false)
+                change { copy(screen = false, problem = null) }
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            change { copy(screen = false, problem = t("The screen could not be shown: {problem}", "problem" to (e.message ?: e.toString()))) }
+        }
+    }
+
+    /** Leaves the call. */
+    fun leave() {
+        if (ended || leaving) return
+        leaving = true
+        // Not in it yet: what was asked of the homeserver is taken back as soon as it has
+        // answered ([start] sees to that), and then the call is over.
+        joined?.leave() ?: change { copy(status = CallStatus.LEAVING) }
+        // Nothing more is said or heard from this moment, whatever the homeserver takes.
+        hangUp()
+    }
+
+    private fun hangUp() {
+        val rooms = connections.map { it.room }
+        connections.clear()
+        heardThrough.clear()
+        if (state.pictures.isNotEmpty() || state.camera || state.screen || state.connected) {
+            change { copy(pictures = emptyList(), camera = false, screen = false, connected = false) }
+        }
+        for (room in rooms) room.disconnect()
+        // Let go of a moment later: what was on screen of them is taken down first.
+        Handler(Looper.getMainLooper()).postDelayed({ for (room in rooms) room.release() }, RELEASE_AFTER_MS)
+    }
+
+    private fun finish(problem: String?) {
+        if (ended) return
+        ended = true
+        hangUp()
+        told.close()
+        // Asked to leave, it ends without a word, unless it was left for a reason; what broke
+        // it off otherwise is said.
+        change { copy(status = CallStatus.LEFT, over = true, problem = if (leaving) reason else problem ?: reason) }
+        joined?.close()
+        scope.cancel()
+    }
+
+    companion object {
+        private const val TAG = "smaltino-call"
+        private const val OWN_CAMERA = "own camera"
+        private const val RELEASE_AFTER_MS = 1000L
+
+        /**
+         * A screen as the web sends one (LiveKit's 1080p at 15 frames a second, 2.5 Mbit/s),
+         * but at the size the device has: a screen of a phone is not 16 to 9, and would be
+         * sent with black beside it.
+         */
+        private val OPTIONS = RoomOptions(
+            screenShareTrackCaptureDefaults = LocalVideoTrackOptions(
+                isScreencast = true,
+                captureParams = VideoCaptureParameter(0, 0, 15, adaptOutputToDimensions = false),
+            ),
+            screenShareTrackPublishDefaults = VideoTrackPublishDefaults(videoEncoding = VideoEncoding(2_500_000, 15)),
+        )
+
+        /**
+         * Why an SFU may send us away for good that coming back would go against: we left,
+         * our own device took our place, someone put us out, the room was done away with.
+         */
+        private val STAYS_AWAY = setOf(
+            DisconnectReason.CLIENT_INITIATED,
+            DisconnectReason.DUPLICATE_IDENTITY,
+            DisconnectReason.PARTICIPANT_REMOVED,
+            DisconnectReason.ROOM_DELETED,
+        )
+
+        /** How long to wait before each try at getting a lost SFU back; the last for as long as the call lasts. */
+        private val BACK_AFTER_MS = longArrayOf(1000, 2000, 4000, 8000, 15_000, 30_000)
+
+        /**
+         * Has what we send through a room encrypted with our key of this index from now on.
+         * LiveKit's library sets the index of a sender when the sender is made and has no
+         * way to move it on afterwards, so its senders are reached where it keeps them.
+         */
+        private fun useOwnKey(room: Room, index: Int) {
+            val manager = room.e2eeManager ?: return
+            val own = room.localParticipant.identity ?: return
+            try {
+                // The one table it has: by track and identity, the cryptor of each.
+                val kept = E2EEManager::class.java.declaredFields.firstOrNull { Map::class.java.isAssignableFrom(it.type) } ?: return
+                kept.isAccessible = true
+                for ((key, cryptor) in kept.get(manager) as? Map<*, *> ?: return) {
+                    if ((key as? Pair<*, *>)?.second == own && cryptor is FrameCryptor) cryptor.keyIndex = index
+                }
+            } catch (e: ReflectiveOperationException) {
+                Log.w(TAG, "could not move on to our own key $index: $e")
+            }
+        }
+    }
+}

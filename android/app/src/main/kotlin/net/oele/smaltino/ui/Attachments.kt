@@ -1,0 +1,1090 @@
+package net.oele.smaltino.ui
+
+import android.media.ExifInterface
+import java.io.ByteArrayInputStream
+import androidx.compose.runtime.LaunchedEffect
+import android.content.ContentResolver
+import android.content.ClipData
+import android.content.Intent
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.text.format.DateUtils
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.core.content.FileProvider
+import androidx.compose.animation.core.Animatable
+import net.oele.smaltino.t
+import android.graphics.drawable.Drawable
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.DialogProperties
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import net.oele.smaltino.Client
+import net.oele.smaltino.ClientException
+import net.oele.smaltino.core.Attachment
+import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.Thumbnail
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+
+/** The longer side, in pixels, of the small version that goes along with a large picture. */
+private const val THUMBNAIL_SIDE = 800
+
+/** A picture up to this many bytes and no larger than [THUMBNAIL_SIDE] needs no small version. */
+private const val SMALL_ENOUGH = 300_000
+
+/** The side, in pixels, that one's own picture is brought down to before it is sent. */
+private const val AVATAR_SIDE = 512
+
+/** The longer side, in pixels, of a picture as it is sent, unless it is sent as it is. */
+private const val SENT_SIDE = 2048
+
+/** The shorter side, in pixels, of a video as it is sent when videos go smaller: 720p. */
+private const val SENT_VIDEO_SIDE = 720
+
+/** How many bits a second such a video's picture takes, about. */
+private const val SENT_VIDEO_BITRATE = 2_500_000
+
+/** Whether pictures are made smaller before they are sent: they are unless switched off. */
+object Sending {
+    private fun kept(context: Context) = context.getSharedPreferences("sending", Context.MODE_PRIVATE)
+
+    var smaller by mutableStateOf(true)
+        private set
+
+    /** Reads what was chosen before; called once, when the app starts. */
+    fun load(context: Context) {
+        smaller = kept(context).getBoolean("smaller", true)
+    }
+
+    fun choose(context: Context, on: Boolean) {
+        smaller = on
+        kept(context).edit().putBoolean("smaller", on).apply()
+    }
+}
+
+/**
+ * Whether a file another app hands over (shared to smaltino, pasted, dragged in, given by a
+ * keyboard) is given in a way that lends it: by a content provider's address. A `file:`
+ * address is read with smaltino's own rights, whoever names it: an app that shared
+ * `file:///data/data/net.oele.smaltino/...` had smaltino's drafts, settings or session laid
+ * ready to be sent, in the next conversation opened.
+ */
+fun givenByAnotherApp(uri: Uri): Boolean = uri.scheme == ContentResolver.SCHEME_CONTENT
+
+/**
+ * Reads the file the user picked, to send it: its name, its kind and its bytes, and for a
+ * picture its size and a small version to show before the whole is fetched; a photo made
+ * smaller where pictures go smaller ([Sending]).
+ */
+@Throws(IOException::class)
+suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dispatchers.IO) {
+    val resolver = context.contentResolver
+    val named = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { row ->
+            if (row.moveToFirst()) row.getString(0) else null
+        }
+    }.getOrNull()
+    var name = named ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    var mime = resolver.getType(uri)
+        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        ?: "application/octet-stream"
+    // A photo whose orientation note says it is to be turned goes upright, as it was taken:
+    // that note is read by browsers, not by every app, nor by the sizes and the small
+    // version made here. (Turned, it is a new picture: its other notes, such as where it
+    // was taken, do not go with it.)
+    var bytes = (resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IOException("nothing to read at $uri"))
+        .let { read -> if (mime == "image/jpeg") upright(read) ?: read else read }
+    if (Sending.smaller && mime.startsWith("image/")) {
+        madeSmaller(bytes, mime)?.let { (smaller, made) ->
+            if (made == "image/jpeg" && !name.lowercase().let { it.endsWith(".jpg") || it.endsWith(".jpeg") }) {
+                name = name.substringBeforeLast('.', name) + ".jpg"
+            }
+            bytes = smaller
+            mime = made
+        }
+    } else if (mime == "image/heic" || mime == "image/heif") {
+        // Not made smaller, a HEIC photo goes as JPEG all the same, at its full size: a
+        // browser other than Safari cannot show HEIC, which is how many cameras keep their
+        // photos (an iPhone's among them). Saved anew, it is upright and without the
+        // camera's notes, as a JPEG put upright above is.
+        asJpeg(bytes)?.let { jpeg ->
+            name = name.substringBeforeLast('.', name) + ".jpg"
+            bytes = jpeg
+            mime = "image/jpeg"
+        }
+    }
+    var width: UInt? = null
+    var height: UInt? = null
+    var duration: ULong? = null
+    var thumbnail: Thumbnail? = null
+    if (mime.startsWith("video/")) {
+        // Larger than 720p, where pictures go smaller, it goes as 720p (Element X sends one so).
+        val smaller = if (Sending.smaller) {
+            videoFacts(context, uri)
+                ?.takeIf { minOf(it.width ?: 0, it.height ?: 0) > SENT_VIDEO_SIDE }
+                ?.let { smallerVideo(context, uri) }
+        } else {
+            null
+        }
+        if (smaller != null) {
+            bytes = smaller.readBytes()
+            mime = "video/mp4"
+            name = name.substringBeforeLast('.', name) + ".mp4"
+        }
+        // Its shape, its length and its first picture go with it: the other side shows
+        // them before it plays the video, and fetches nothing of it until then.
+        videoFacts(context, smaller?.let(Uri::fromFile) ?: uri)?.let { facts ->
+            width = facts.width?.toUInt()
+            height = facts.height?.toUInt()
+            duration = facts.duration?.toULong()
+            thumbnail = facts.still?.let { still ->
+                shrunk(still, THUMBNAIL_SIDE).let { (jpeg, w, h) -> Thumbnail("image/jpeg", jpeg, w.toUInt(), h.toUInt()) }
+            }
+        }
+    }
+    if (mime.startsWith("image/")) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            width = bounds.outWidth.toUInt()
+            height = bounds.outHeight.toUInt()
+            if (maxOf(bounds.outWidth, bounds.outHeight) > THUMBNAIL_SIDE || bytes.size > SMALL_ENOUGH) {
+                thumbnail = smaller(bytes, THUMBNAIL_SIDE)?.let { (jpeg, w, h) -> Thumbnail("image/jpeg", jpeg, w.toUInt(), h.toUInt()) }
+            }
+        }
+    }
+    Attachment(name, mime, bytes, width, height, duration, null, thumbnail, null)
+}
+
+/**
+ * A video brought down to [SENT_VIDEO_SIDE] on its shorter side, as H.264 with AAC sound in
+ * MP4, by Android's own encoders (Media3's Transformer): in a file among the app's passing
+ * ones, which is the caller's to use and that goes with the next of these. Nothing where it
+ * cannot be made: it is then sent as it is.
+ */
+private suspend fun smallerVideo(context: Context, uri: Uri): File? {
+    val folder = File(context.cacheDir, "sending").apply { mkdirs() }
+    // Those of earlier times have been read already.
+    folder.listFiles()?.forEach(File::delete)
+    val out = File(folder, "video-${System.currentTimeMillis()}.mp4")
+    // (A Transformer is driven from a thread with a looper: the main one.)
+    return withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { going ->
+            val transformer = Transformer.Builder(context)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(
+                    DefaultEncoderFactory.Builder(context)
+                        .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(SENT_VIDEO_BITRATE).build())
+                        .build(),
+                )
+                .addListener(
+                    object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            if (going.isActive) going.resume(out)
+                        }
+
+                        override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                            android.util.Log.w("smaltino", "the video could not be made smaller", exportException)
+                            out.delete()
+                            if (going.isActive) going.resume(null)
+                        }
+                    },
+                )
+                .build()
+            val item = EditedMediaItem.Builder(MediaItem.fromUri(uri))
+                .setEffects(Effects(emptyList(), listOf(Presentation.createForShortSide(SENT_VIDEO_SIDE))))
+                .build()
+            transformer.start(item, out.path)
+            going.invokeOnCancellation {
+                transformer.cancel()
+                out.delete()
+            }
+        }
+    }
+}
+
+/** Whether a PNG or WebP picture moves (APNG, animated WebP): one that does is sent as it is. */
+private fun moves(bytes: ByteArray, mime: String): Boolean {
+    val mark = if (mime == "image/png") "acTL" else "ANIM"
+    // Both say so near their start, before the pictures themselves.
+    return mark in String(bytes, 0, minOf(bytes.size, 4096), Charsets.ISO_8859_1)
+}
+
+/**
+ * A picture as it is sent when pictures go smaller (Element X does the same): a photo at
+ * most [SENT_SIDE] pixels on its longer side, saved again as JPEG, which also leaves out
+ * the notes the camera wrote into it (where it was taken among them) and puts it the right
+ * way up; a PNG only brought down where it is larger than that, keeping its clear parts.
+ * Nothing for one that is sent as it is: a GIF, one that moves, or one that cannot be read.
+ */
+private fun madeSmaller(bytes: ByteArray, mime: String): Pair<ByteArray, String>? {
+    val photo = mime == "image/jpeg" || mime == "image/heic" || mime == "image/heif" || (mime == "image/webp" && !moves(bytes, mime))
+    val png = mime == "image/png" && !moves(bytes, mime)
+    if (!photo && !png) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val longer = maxOf(bounds.outWidth, bounds.outHeight)
+    if (longer <= 0 || png && longer <= SENT_SIDE) return null
+    // Read at no more than twice the size it goes at: a phone's photos are large.
+    var sample = 1
+    while (longer / (sample * 2) >= SENT_SIDE) sample *= 2
+    val read = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: return null
+    // (A JPEG was put upright already; a HEIC photo says how to turn it in the same way.)
+    val upright = turnOf(bytes)?.takeIf { mime != "image/jpeg" }?.let { turn ->
+        Bitmap.createBitmap(read, 0, 0, read.width, read.height, turn, true)
+    } ?: read
+    val (made, _, _) = shrunk(upright, SENT_SIDE, quality = 88, png = !photo)
+    return made to if (photo) "image/jpeg" else "image/png"
+}
+
+/**
+ * A HEIC or HEIF photo saved again as JPEG at its full size, upright; nothing for one that
+ * cannot be read (or does not fit in memory as a whole), which then goes as it is.
+ */
+private fun asJpeg(heic: ByteArray): ByteArray? = runCatching {
+    val read = BitmapFactory.decodeByteArray(heic, 0, heic.size) ?: return@runCatching null
+    val upright = turnOf(heic)?.let { turn -> Bitmap.createBitmap(read, 0, 0, read.width, read.height, turn, true) } ?: read
+    ByteArrayOutputStream().also { upright.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray()
+}.getOrNull()
+
+/** How a picture's orientation note asks for it to be turned and mirrored; nothing for none. */
+private fun turnOf(picture: ByteArray): Matrix? {
+    val orientation = runCatching {
+        ExifInterface(ByteArrayInputStream(picture)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val turn = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> turn.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> turn.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> turn.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> turn.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> turn.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> turn.apply { postRotate(90f); postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_TRANSVERSE -> turn.apply { postRotate(270f); postScale(-1f, 1f) }
+        else -> return null
+    }
+    return turn
+}
+
+/**
+ * A JPEG turned and mirrored as its orientation note asks, and saved again without the
+ * note; nothing for one that needs no turning (or cannot be read).
+ */
+private fun upright(jpeg: ByteArray): ByteArray? {
+    val turn = turnOf(jpeg) ?: return null
+    val read = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
+    val turned = Bitmap.createBitmap(read, 0, 0, read.width, read.height, turn, true)
+    return ByteArrayOutputStream().also { turned.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray()
+}
+
+/**
+ * Where a photo or a video taken from the app is written by the camera app: a file of the
+ * app's own among its passing files, handed over through its FileProvider.
+ */
+fun cameraFile(context: Context, video: Boolean): Uri {
+    val folder = File(context.cacheDir, "camera").apply { mkdirs() }
+    // Those of earlier times have been sent, or were not wanted.
+    folder.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60 * 1000L }?.forEach { it.delete() }
+    val file = File(folder, if (video) "video-${System.currentTimeMillis()}.mp4" else "photo-${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+}
+
+/** What Android's own reader finds of a video: its shape as it is shown, its length, and its first picture. */
+private class VideoFacts(val width: Int?, val height: Int?, val duration: Long?, val still: Bitmap?)
+
+private fun videoFacts(context: Context, uri: Uri): VideoFacts? {
+    val reader = MediaMetadataRetriever()
+    return try {
+        reader.setDataSource(context, uri)
+        val turned = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        var width = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+        var height = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+        // A phone films lying down and says how to turn it: what is shown is turned.
+        if (turned % 180 != 0) width = height.also { height = width }
+        val duration = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+        var still = reader.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        // A picture that came out the other way round from how the video is shown is turned too.
+        if (still != null && width != null && height != null && turned % 360 != 0 &&
+            (still.width >= still.height) != (width >= height)
+        ) {
+            still = Bitmap.createBitmap(still, 0, 0, still.width, still.height, Matrix().apply { postRotate(turned.toFloat()) }, true)
+        }
+        VideoFacts(width, height, duration, still)
+    } catch (_: RuntimeException) {
+        // Not a video Android can read: it goes as it is.
+        null
+    } finally {
+        reader.release()
+    }
+}
+
+/** A picture brought down to at most `side` pixels on its longer side, as JPEG (or PNG), with its size. */
+private fun shrunk(picture: Bitmap, side: Int, quality: Int = 82, png: Boolean = false): Triple<ByteArray, Int, Int> {
+    val scale = side.toFloat() / maxOf(picture.width, picture.height)
+    val small = if (scale < 1f) {
+        Bitmap.createScaledBitmap(
+            picture,
+            (picture.width * scale).roundToInt().coerceAtLeast(1),
+            (picture.height * scale).roundToInt().coerceAtLeast(1),
+            true,
+        )
+    } else {
+        picture
+    }
+    val out = ByteArrayOutputStream()
+    small.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, quality, out)
+    return Triple(out.toByteArray(), small.width, small.height)
+}
+
+/** Reads a picture the user picked for themselves, brought down to a size that suits one. */
+@Throws(IOException::class)
+suspend fun readOwnPicture(context: Context, uri: Uri): Pair<String, ByteArray> = withContext(Dispatchers.IO) {
+    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        ?: throw IOException("nothing to read at $uri")
+    val (jpeg, _, _) = smaller(bytes, AVATAR_SIDE) ?: throw IOException("not a picture")
+    "image/jpeg" to jpeg
+}
+
+/** `picture` as a JPEG whose longer side is `side` pixels at most, with its width and height. */
+private fun smaller(picture: ByteArray, side: Int): Triple<ByteArray, Int, Int>? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(picture, 0, picture.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    // Read at a power of two below its size first: a photo need not be held in full.
+    val roughly = BitmapFactory.Options().apply {
+        inSampleSize = Integer.highestOneBit(maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / side))
+    }
+    val read = BitmapFactory.decodeByteArray(picture, 0, picture.size, roughly) ?: return null
+    val scale = side.toFloat() / maxOf(read.width, read.height)
+    val small = if (scale < 1f) {
+        Bitmap.createScaledBitmap(
+            read,
+            (read.width * scale).roundToInt().coerceAtLeast(1),
+            (read.height * scale).roundToInt().coerceAtLeast(1),
+            true,
+        )
+    } else {
+        read
+    }
+    val out = ByteArrayOutputStream()
+    small.compress(Bitmap.CompressFormat.JPEG, 82, out)
+    return Triple(out.toByteArray(), small.width, small.height)
+}
+
+/**
+ * Keeping the file of a message: the result is called with the message's file, asks the
+ * user where to keep it, fetches it (and decrypts it) and writes it there. `onProblem`
+ * hears what went wrong, if anything did.
+ */
+@Composable
+fun rememberSaver(client: Client, onProblem: (String) -> Unit): (EventBody.Media) -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var keeping by remember { mutableStateOf<EventBody.Media?>(null) }
+    val asking = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { where ->
+        val file = keeping
+        keeping = null
+        if (where != null && file != null) {
+            scope.launch {
+                try {
+                    val bytes = client.media(file.source)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(where)?.use { it.write(bytes) }
+                            ?: throw IOException("nothing to write to at $where")
+                    }
+                } catch (e: ClientException) {
+                    onProblem(e.message ?: t("The file could not be fetched."))
+                } catch (_: IOException) {
+                    onProblem(t("The file could not be saved there."))
+                }
+            }
+        }
+    }
+    return { file ->
+        keeping = file
+        asking.launch(file.filename)
+    }
+}
+
+/**
+ * Sharing the file of a message with another app: the result is called with the message's
+ * file, fetches it (and decrypts it), keeps it among the app's passing files under its
+ * name, and offers it through Android's share sheet. `onProblem`
+ * hears what went wrong, if anything did.
+ */
+@Composable
+fun rememberSharer(client: Client, onProblem: (String) -> Unit): (EventBody.Media) -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    return { file ->
+        scope.launch {
+            try {
+                val bytes = client.media(file.source)
+                val kept = withContext(Dispatchers.IO) {
+                    val shared = File(context.cacheDir, "shared").apply { mkdirs() }
+                    // (Its own name, without what would make it a path.)
+                    val name = file.filename.replace('/', '_').trim().ifEmpty { "file" }
+                    File(shared, name).apply { writeBytes(bytes) }
+                }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", kept)
+                val send = Intent(Intent.ACTION_SEND)
+                    .setType(file.mime ?: "application/octet-stream")
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                send.clipData = ClipData.newRawUri(file.filename, uri)
+                context.startActivity(Intent.createChooser(send, null))
+            } catch (e: ClientException) {
+                onProblem(e.message ?: t("The file could not be fetched."))
+            } catch (_: IOException) {
+                onProblem(t("The file could not be shared."))
+            }
+        }
+    }
+}
+
+/** How long a file decrypted for another app ([rememberSharer]) is kept: long enough to have been read there. */
+private const val SHARED_KEPT = 60 * 60 * 1000L
+
+/**
+ * Takes away the files decrypted for other apps ([rememberSharer]) longer ago than
+ * [SHARED_KEPT]: called each time the app comes to the front. They stayed for good, a
+ * message's file readable to whoever reads the app's files, long after it was shared.
+ * (Android tells the app nothing of when the other app is done with one.)
+ */
+fun clearSharedOnward(context: Context) {
+    val now = System.currentTimeMillis()
+    for (file in File(context.cacheDir, "shared").listFiles().orEmpty()) {
+        if (now - file.lastModified() > SHARED_KEPT) file.deleteRecursively()
+    }
+}
+
+/** How far a picture must be swiped before letting go of it closes it. */
+private val SWIPED_AWAY = 96.dp
+
+/** A swipe this fast (per second) closes the picture however short it was. */
+private val FLUNG_AWAY = 900.dp
+
+/** Fingers that leave a picture below this size meant the size that fits. */
+private const val NEARLY_FITS = 1.12f
+
+/** How large a double tap makes a picture that was at the size that fits. */
+private const val TAPPED_LARGE = 2.5f
+
+/** A message's picture or video as it is looked at by itself: who sent it, and when. */
+class Viewed(val media: EventBody.Media, val sender: String, val sent: Long)
+
+/**
+ * The picture of a message by itself. Back leads to [backTo], the conversation it is in;
+ * it can be shared, its details looked at, and kept.
+ */
+@Composable
+fun PictureViewer(
+    client: Client,
+    viewed: Viewed,
+    backTo: String,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val picture = viewed.media
+    PictureViewer(
+        client,
+        picture.source,
+        picture.thumbnail,
+        picture.text.ifEmpty { picture.filename },
+        onSave,
+        onClose,
+        mime = picture.mime,
+        backTo = backTo,
+        onShare = onShare,
+        details = { whole -> detailsOf(context, viewed, whole?.let { it.width to it.height }) },
+    )
+}
+
+/** Someone's or a room's own picture by itself, whole: `url` is its `mxc://` address. */
+@Composable
+fun OwnPictureViewer(client: Client, url: String, name: String, onClose: () -> Unit) =
+    PictureViewer(client, JSONObject().put("url", url).toString(), null, name, null, onClose, Pictures.avatarAtHand(url), backTo = name)
+
+/**
+ * A picture by itself, as large as the screen: two fingers make it larger and move it,
+ * with what is between them staying there, and a double tap makes it larger where it was
+ * tapped, or brings back the size that fits. At that size, one finger carries it along in
+ * any direction while what is behind shows through; let go far enough or fast enough and
+ * it flies off that way and is closed, as in Element. `source` is what the core gave for
+ * the picture; without `onSave` it cannot be kept from here, without `onShare` not shared,
+ * and without `details` (given the whole picture, once it is there) it has none to show.
+ * Back, in the bar over it or Android's own, leads to `backTo`.
+ */
+@Composable
+fun PictureViewer(
+    client: Client,
+    source: String,
+    thumbnail: String?,
+    name: String,
+    onSave: (() -> Unit)?,
+    onClose: () -> Unit,
+    standIn: ImageBitmap? = null,
+    mime: String? = null,
+    backTo: String? = null,
+    onShare: (() -> Unit)? = null,
+    details: ((ImageBitmap?) -> List<Pair<String, String>>)? = null,
+) {
+    val moving by produceState<Drawable?>(null, client, source) { value = Pictures.moving(client, source, mime) }
+    var detailing by remember { mutableStateOf(false) }
+    // A small version stands in until the whole picture is there, and if it never comes.
+    val small = thumbnail?.let(Pictures::mediaAtHand) ?: standIn
+    var failed by remember(source) { mutableStateOf(false) }
+    val whole by produceState(Pictures.mediaAtHand(source), client, source) {
+        value = Pictures.mediaAtHand(source) ?: Pictures.media(client, source)
+        failed = value == null
+    }
+    val scope = rememberCoroutineScope()
+    var scale by remember { mutableFloatStateOf(1f) }
+    var moved by remember { mutableStateOf(Offset.Zero) }
+    // How far one finger has carried the picture from its place, and whether it is flying off.
+    var swiped by remember { mutableStateOf(Offset.Zero) }
+    var leaving by remember { mutableStateOf(false) }
+    var reach by remember { mutableFloatStateOf(1f) }
+    // Turned a quarter at a time from the bar, clockwise, as the web's viewer does: only as it
+    // is shown here, for as long as it is (the picture itself stays as it was sent). It turns
+    // in sight, as what moves within a screen does, and is as large as fits either way up.
+    var turns by remember { mutableIntStateOf(0) }
+    val turned by animateFloatAsState(turns * 90f, tween(Motion.medium, easing = Motion.standard), label = "turn")
+    var area by remember { mutableStateOf(IntSize.Zero) }
+    // It comes in a moment and goes in one, a little smaller on its way: not at once.
+    val here = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { here.animateTo(1f, tween(160)) }
+    fun close() {
+        scope.launch {
+            here.animateTo(0f, tween(140))
+            onClose()
+        }
+    }
+    Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // The further the picture is carried, the more of the conversation shows through.
+        val fade = (1f - (swiped.getDistance() / reach).coerceIn(0f, 1f)) * here.value
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = fade))
+                .semantics { paneTitle = t("Picture") },
+        ) {
+            val shown = whole ?: small
+            val playing = moving
+            if (shown != null || playing != null) {
+                val handled = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            reach = maxOf(size.width, size.height) * 0.6f
+                            val middle = Offset(size.width / 2f, size.height / 2f)
+                            // When and where the last single tap was, to know a double one.
+                            var tappedAt = 0L
+                            var tappedWhere = Offset.Zero
+                            awaitEachGesture {
+                                val first = awaitFirstDown(requireUnconsumed = false)
+                                if (leaving) return@awaitEachGesture
+                                val speed = VelocityTracker()
+                                var two = false
+                                var travelled = 0f
+                                var last = first.uptimeMillis
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val down = event.changes.count { it.pressed }
+                                    val pan = event.calculatePan()
+                                    travelled += pan.getDistance()
+                                    event.changes.firstOrNull()?.let { last = it.uptimeMillis }
+                                    if (down > 1) two = true
+                                    if (two || scale > 1f) {
+                                        swiped = Offset.Zero
+                                        val was = scale
+                                        scale = (scale * event.calculateZoom()).coerceIn(1f, 8f)
+                                        // What is between the fingers stays between them.
+                                        val at = if (down > 1) event.calculateCentroid(useCurrent = false) - middle else Offset.Zero
+                                        moved = if (scale == 1f) Offset.Zero else at - (at - moved) * (scale / was) + pan
+                                    } else {
+                                        swiped += pan
+                                        event.changes.firstOrNull()?.let { speed.addPosition(it.uptimeMillis, it.position) }
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                } while (down > 0)
+                                // Nearly the size that fits is taken for it: left a hair
+                                // larger, the picture would look as before but only move
+                                // about, not swipe away.
+                                if (scale > 1f && scale < NEARLY_FITS) {
+                                    scale = 1f
+                                    moved = Offset.Zero
+                                }
+                                if (!two && travelled < viewConfiguration.touchSlop && last - first.uptimeMillis < 300) {
+                                    // A tap: the second of two close together zooms.
+                                    val double = first.uptimeMillis - tappedAt < viewConfiguration.doubleTapTimeoutMillis &&
+                                        (first.position - tappedWhere).getDistance() < viewConfiguration.touchSlop * 4
+                                    tappedAt = if (double) 0L else last
+                                    tappedWhere = first.position
+                                    swiped = Offset.Zero
+                                    if (double) {
+                                        val from = scale
+                                        val to = if (from > 1f) 1f else TAPPED_LARGE
+                                        val start = moved
+                                        val at = first.position - middle
+                                        val end = if (to == 1f) Offset.Zero else at - (at - start) * (to / from)
+                                        scope.launch {
+                                            animate(0f, 1f, animationSpec = tween(160)) { part, _ ->
+                                                scale = from + (to - from) * part
+                                                moved = start + (end - start) * part
+                                            }
+                                        }
+                                    }
+                                    return@awaitEachGesture
+                                }
+                                if (swiped == Offset.Zero) return@awaitEachGesture
+                                val flung = speed.calculateVelocity().let { Offset(it.x, it.y) }
+                                val far = swiped.getDistance() > SWIPED_AWAY.toPx()
+                                // A fling counts when it goes the way the picture was carried.
+                                val fast = flung.getDistance() > FLUNG_AWAY.toPx() &&
+                                    flung.x * swiped.x + flung.y * swiped.y > 0f
+                                val from = swiped
+                                if (far || fast) {
+                                    leaving = true
+                                    val off = from / from.getDistance() * (size.width + size.height).toFloat()
+                                    scope.launch {
+                                        animate(Offset.VectorConverter, from, off, animationSpec = tween(180)) { at, _ -> swiped = at }
+                                        onClose()
+                                    }
+                                } else {
+                                    scope.launch {
+                                        animate(Offset.VectorConverter, from, Offset.Zero) { at, _ -> swiped = at }
+                                    }
+                                }
+                            }
+                        }
+                // The picture itself as large as fits, in its own shape, in the middle; turned,
+                // as large as fits on its side, and between the two as it turns.
+                val (wide, high) = playing?.let { it.intrinsicWidth to it.intrinsicHeight } ?: (shown!!.width to shown.height)
+                val sideways = sidewaysFit(area, wide, high)
+                val drawn = Modifier
+                        .fitted(wide, high)
+                        .graphicsLayer {
+                            val side = abs(sin(Math.toRadians(turned.toDouble()))).toFloat()
+                            val fit = 1f + (sideways - 1f) * side
+                            scaleX = scale * fit * (0.92f + 0.08f * here.value)
+                            scaleY = scale * fit * (0.92f + 0.08f * here.value)
+                            rotationZ = turned
+                            alpha = here.value
+                            translationX = moved.x + swiped.x
+                            translationY = moved.y + swiped.y
+                        }
+                Box(handled.onSizeChanged { area = it }, contentAlignment = Alignment.Center) {
+                    // A GIF plays here as it does in the conversation.
+                    if (playing != null) {
+                        Moving(playing, t("{name}, full size", "name" to name), drawn)
+                    } else if (shown != null) {
+                        Image(shown, contentDescription = t("{name}, full size", "name" to name), contentScale = ContentScale.Fit, modifier = drawn)
+                    }
+                }
+            } else {
+                Text(
+                    if (failed) t("This picture could not be loaded.") else t("Loading…"),
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+            ViewerBar(
+                backTo,
+                onBack = ::close,
+                onTurn = { turns += it },
+                onShare = onShare,
+                onDetails = details?.let { { detailing = true } },
+                onSave = onSave,
+                modifier = Modifier.align(Alignment.TopCenter).graphicsLayer { alpha = fade },
+            )
+            if (detailing && details != null) MediaDetails(details(whole), onDismiss = { detailing = false })
+        }
+    }
+}
+
+/**
+ * As large as fits in the room it is given, in the shape of a picture [wide] by [high], so
+ * that what is drawn of it is all of it (and a screen reader's bounds are the picture's); all
+ * of the room where its shape is not known.
+ */
+private fun Modifier.fitted(wide: Int, high: Int) = layout { measurable, constraints ->
+    val (w, h) = if (wide > 0 && high > 0 && constraints.hasBoundedWidth && constraints.hasBoundedHeight) {
+        val by = minOf(constraints.maxWidth / wide.toFloat(), constraints.maxHeight / high.toFloat())
+        (wide * by).roundToInt().coerceAtLeast(1) to (high * by).roundToInt().coerceAtLeast(1)
+    } else {
+        constraints.maxWidth to constraints.maxHeight
+    }
+    val placeable = measurable.measure(Constraints.fixed(w, h))
+    layout(w, h) { placeable.place(0, 0) }
+}
+
+/**
+ * How many times its size as it fits upright a picture [wide] by [high] is shown on its side,
+ * to be as large as fits in [area] that way (as the web's viewer has it, `.sideways`).
+ */
+private fun sidewaysFit(area: IntSize, wide: Int, high: Int): Float {
+    if (wide <= 0 || high <= 0 || area.width <= 0 || area.height <= 0) return 1f
+    val upright = minOf(area.width / wide.toFloat(), area.height / high.toFloat())
+    val onItsSide = minOf(area.width / high.toFloat(), area.height / wide.toFloat())
+    return onItsSide / upright
+}
+
+/**
+ * A video by itself: fetched whole (and decrypted) by the core, kept among the app's
+ * passing files while it is looked at, and played by Android's own player with its own
+ * controls.
+ */
+@Composable
+fun VideoViewer(
+    client: Client,
+    viewed: Viewed,
+    backTo: String,
+    onShare: () -> Unit,
+    onSave: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val video = viewed.media
+    val context = LocalContext.current
+    var detailing by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var playing by remember { mutableStateOf(false) }
+    val file by produceState<File?>(null, client, video.source) {
+        value = try {
+            val bytes = client.media(video.source)
+            withContext(Dispatchers.IO) { File(context.cacheDir, "watching").apply { writeBytes(bytes) } }
+        } catch (e: ClientException) {
+            problem = e.message ?: t("That video could not be fetched.")
+            null
+        } catch (_: IOException) {
+            problem = t("That video could not be kept to play it.")
+            null
+        }
+    }
+    // How its picture and sound are coded, once it is here.
+    val inside by produceState(emptyList<Pair<String, String>>(), file) {
+        file?.let { value = withContext(Dispatchers.IO) { tracksOf(it) } }
+    }
+    val name = video.text.ifEmpty { video.filename }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black).semantics { paneTitle = t("Video") }) {
+            val ready = file
+            when {
+                problem != null -> Text(problem.orEmpty(), color = Color.White, modifier = Modifier.align(Alignment.Center))
+                ready == null -> Text(t("Loading…"), color = Color.White, modifier = Modifier.align(Alignment.Center))
+                else -> AndroidView(
+                    factory = { made ->
+                        VideoView(made).apply {
+                            // Named for who has the screen read to them.
+                            contentDescription = t("Video: {name}", "name" to video.filename)
+                            setMediaController(MediaController(made).also { it.setAnchorView(this) })
+                            setOnPreparedListener {
+                                playing = true
+                                start()
+                            }
+                            setOnErrorListener { _, _, _ ->
+                                problem = t("This device cannot play that video. It can still be saved.")
+                                true
+                            }
+                            setVideoPath(ready.path)
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .semantics { contentDescription = if (playing) t("{name}, playing", "name" to name) else t("{name}, loading", "name" to name) },
+                )
+            }
+            ViewerBar(
+                backTo,
+                onBack = onClose,
+                onShare = onShare,
+                onDetails = { detailing = true },
+                onSave = onSave,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+            if (detailing) MediaDetails(detailsOf(context, viewed, null) + inside, onDismiss = { detailing = false })
+        }
+    }
+}
+
+/**
+ * The bar over a picture or a video by itself, as Element X has it:
+ * on the left, back, named after where it leads ([backTo], the conversation), as Android's
+ * own back is; on the right, what can be done with it, where it can: turn it a quarter left
+ * or right ([onTurn], given -1 or 1: a picture), share it, look at its details, keep it.
+ */
+@Composable
+private fun ViewerBar(
+    backTo: String?,
+    onBack: () -> Unit,
+    onTurn: ((Int) -> Unit)? = null,
+    onShare: (() -> Unit)?,
+    onDetails: (() -> Unit)?,
+    onSave: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    CompositionLocalProvider(LocalContentColor provides Color.White) {
+        Row(
+            modifier
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.5f))
+                // (A touch on the bar is not one on the picture under it: one beside the way
+                // back is the way back's.)
+                .keepsTouches()
+                .safeDrawingPadding()
+                .padding(horizontal = Space.xs, vertical = Space.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val back = if (backTo != null) t("Back to {room}", "room" to backTo) else t("Back")
+            Box(Modifier.weight(1f)) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(Radius.full))
+                        .clickable(onClick = onBack)
+                        .clearAndSetSemantics {
+                            contentDescription = back
+                            role = Role.Button
+                            onClick { onBack(); true }
+                        }
+                        .padding(start = Space.s, end = Space.m, top = Space.s, bottom = Space.s),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.m),
+                ) {
+                    Icon(Drawing.Back.image, contentDescription = null, modifier = Modifier.size(24.dp))
+                    if (backTo != null) {
+                        Text(
+                            backTo,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            onTurn?.let { turn ->
+                DrawnButton(Drawing.TurnLeft, t("Turn left"), onClick = { turn(-1) })
+                DrawnButton(Drawing.TurnRight, t("Turn right"), onClick = { turn(1) })
+            }
+            onShare?.let { DrawnButton(Drawing.Share, t("Share"), onClick = it) }
+            onDetails?.let { DrawnButton(Drawing.Info, t("Details"), onClick = it) }
+            onSave?.let { DrawnButton(Drawing.Download, t("Download"), onClick = it) }
+        }
+    }
+}
+
+/**
+ * The details of a picture or a video, coming up from below as what can be done with a
+ * message does: one under the other, what each is above it.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MediaDetails(details: List<Pair<String, String>>, onDismiss: () -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.semantics { paneTitle = t("Details") },
+    ) {
+        Column(Modifier.padding(start = Space.xl, end = Space.xl, bottom = Space.xl).verticalScroll(rememberScrollState())) {
+            Text(t("Details"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = Space.s))
+            for ((what, value) in details) {
+                Column(Modifier.padding(vertical = Space.s).semantics(mergeDescendants = true) {}.testTag("detail")) {
+                    Text(what, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(value, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * What is known of a message's picture or video, for its details as Element X shows them:
+ * who sent it and when, its name, its kind, its size, its width and
+ * height (as its sender gave them, else as [measured]) and how long it plays.
+ */
+private fun detailsOf(context: Context, viewed: Viewed, measured: Pair<Int, Int>?): List<Pair<String, String>> {
+    val media = viewed.media
+    val wide = media.width?.toInt() ?: measured?.first
+    val high = media.height?.toInt() ?: measured?.second
+    val sent = DateUtils.formatDateTime(
+        context,
+        viewed.sent,
+        DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME,
+    )
+    return listOfNotNull(
+        t("Sent by") to viewed.sender,
+        t("Sent") to sent,
+        t("File name") to media.filename,
+        media.mime?.let { t("Type") to it },
+        media.size?.let { t("Size") to fileSize(it.toLong()) },
+        if (wide != null && high != null && wide > 0 && high > 0) t("Resolution") to "$wide × $high" else null,
+        media.duration?.toInt()?.takeIf { it > 0 }?.let { t("Length") to played(it) },
+    )
+}
+
+/** The usual names of the codings Android names by their MIME type. */
+private val CODINGS = mapOf(
+    "video/avc" to "H.264",
+    "video/hevc" to "H.265",
+    "video/x-vnd.on2.vp8" to "VP8",
+    "video/x-vnd.on2.vp9" to "VP9",
+    "video/av01" to "AV1",
+    "video/mp4v-es" to "MPEG-4",
+    "video/3gpp" to "H.263",
+    "video/mpeg2" to "MPEG-2",
+    "audio/mp4a-latm" to "AAC",
+    "audio/opus" to "Opus",
+    "audio/vorbis" to "Vorbis",
+    "audio/mpeg" to "MP3",
+    "audio/3gpp" to "AMR",
+    "audio/amr-wb" to "AMR-WB",
+    "audio/flac" to "FLAC",
+    "audio/raw" to "PCM",
+    "audio/ac3" to "AC-3",
+    "audio/eac3" to "E-AC-3",
+)
+
+/** A number Android keeps either as a whole number or as a fraction. */
+private fun MediaFormat.number(key: String): Number? = when {
+    !containsKey(key) -> null
+    else -> runCatching<Number> { getInteger(key) }.getOrNull() ?: runCatching<Number> { getFloat(key) }.getOrNull()
+}
+
+/**
+ * What a video file holds, track by track, as Android reads it: how its picture is coded,
+ * and at how many frames a second; how its sound is, in how many channels, at what rate.
+ * Nothing where Android cannot read the file.
+ */
+private fun tracksOf(file: File): List<Pair<String, String>> {
+    val extractor = MediaExtractor()
+    return try {
+        extractor.setDataSource(file.path)
+        (0 until extractor.trackCount).mapNotNull { track ->
+            val format = extractor.getTrackFormat(track)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return@mapNotNull null
+            val coding = CODINGS[mime]?.let { "$it ($mime)" } ?: mime
+            when {
+                mime.startsWith("video/") -> {
+                    val frames = format.number(MediaFormat.KEY_FRAME_RATE)?.toInt()?.takeIf { it > 0 }
+                    t("Video coding") to listOfNotNull(coding, frames?.let { t("{n} frames a second", "n" to it) }).joinToString(", ")
+                }
+                mime.startsWith("audio/") -> {
+                    val channels = format.number(MediaFormat.KEY_CHANNEL_COUNT)?.toInt()?.takeIf { it > 0 }
+                    val rate = format.number(MediaFormat.KEY_SAMPLE_RATE)?.toInt()?.takeIf { it > 0 }
+                    val heard = when (channels) {
+                        null -> null
+                        1 -> t("mono")
+                        2 -> t("stereo")
+                        else -> t("{n} channels", "n" to channels)
+                    }
+                    t("Sound coding") to listOfNotNull(coding, heard, rate?.let { "%.1f kHz".format(it / 1000.0) }).joinToString(", ")
+                }
+                else -> null
+            }
+        }
+    } catch (_: IOException) {
+        emptyList()
+    } catch (_: IllegalArgumentException) {
+        emptyList()
+    } finally {
+        extractor.release()
+    }
+}

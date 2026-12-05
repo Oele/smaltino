@@ -1,0 +1,366 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, type Locator, type Page } from "@playwright/test";
+// Direct Matrix API calls against the lab homeserver, for arranging test situations that
+// the app itself cannot create yet.
+
+export const LAB = process.env.SMALTINO_LAB_URL ?? "http://localhost:38008";
+
+/**
+ * A suffix for the names a test registers. Tests run side by side, in several workers and
+ * against the same server, so the time alone is not unique.
+ */
+/** Whether the lab server says, in `/versions`, that it takes the unstable feature `name`. */
+export async function advertises(name: string): Promise<boolean> {
+  const response = await fetch(`${LAB}/_matrix/client/versions`);
+  const body = (await response.json()) as { unstable_features?: Record<string, boolean> };
+  return body.unstable_features?.[name] === true;
+}
+
+export function runId(): string {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+export interface User {
+  name: string;
+  password: string;
+  userId: string;
+}
+
+async function call<T>(method: string, path: string, body?: unknown, token?: string): Promise<T> {
+  const response = await fetch(`${LAB}/_matrix/client/v3${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }).catch(() => {
+    throw new Error(`lab homeserver not reachable at ${LAB}: run scripts/lab.sh start`);
+  });
+  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
+  return (await response.json()) as T;
+}
+
+export async function register(name: string): Promise<User> {
+  const password = `${name}-secret`;
+  const { user_id } = await call<{ user_id: string }>("POST", "/register", {
+    username: name,
+    password,
+    inhibit_login: true,
+    auth: { type: "m.login.dummy" },
+  });
+  return { name, password, userId: user_id };
+}
+
+/** Signs in over the API as a separate, keyless device and returns its access token. */
+/**
+ * The lab asaroton that signs in through OAuth 2.0 too, and so by QR code
+ * (scripts/lab-oauth.sh); undefined where it is not running, and its tests are skipped.
+ */
+export const OAUTH_LAB = process.env.SMALTINO_OAUTH_LAB_URL;
+
+/** Makes an account on the OAuth lab. */
+export async function registerOnOauthLab(name: string): Promise<User> {
+  const password = `${name}-secret`;
+  const response = await fetch(`${OAUTH_LAB}/_matrix/client/v3/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: name, password, inhibit_login: true, auth: { type: "m.login.dummy" } }),
+  });
+  if (!response.ok) throw new Error(`register on the OAuth lab: ${response.status} ${await response.text()}`);
+  const { user_id } = (await response.json()) as { user_id: string };
+  return { name, password, userId: user_id };
+}
+
+export async function apiToken(user: User): Promise<string> {
+  const { access_token } = await call<{ access_token: string }>("POST", "/login", {
+    type: "m.login.password",
+    identifier: { type: "m.id.user", user: user.name },
+    password: user.password,
+  });
+  return access_token;
+}
+
+export async function createEncryptedRoom(token: string, name: string, invite: User[]): Promise<string> {
+  const { room_id } = await call<{ room_id: string }>(
+    "POST",
+    "/createRoom",
+    {
+      name,
+      preset: "private_chat",
+      invite: invite.map((u) => u.userId),
+      initial_state: [{ type: "m.room.encryption", state_key: "", content: { algorithm: "m.megolm.v1.aes-sha2" } }],
+    },
+    token,
+  );
+  return room_id;
+}
+
+/** The newest events of a room exactly as the server stores them. */
+/** A room that anyone may find and join, listed by the server under `alias` (its local part). Returns its ID. */
+export async function createPublicRoom(token: string, name: string, alias: string, topic: string): Promise<string> {
+  const response = await fetch(`${LAB}/_matrix/client/v3/createRoom`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ name, topic, room_alias_name: alias, preset: "public_chat", visibility: "public" }),
+  });
+  if (!response.ok) throw new Error(`createRoom: ${response.status} ${await response.text()}`);
+  return ((await response.json()) as { room_id: string }).room_id;
+}
+
+/** A room without encryption: the files sent in it lie on the server as they were sent. Returns its ID. */
+export async function createPlainRoom(token: string, name: string, invite: User[] = []): Promise<string> {
+  const { room_id } = await call<{ room_id: string }>("POST", "/createRoom", { name, preset: "private_chat", invite: invite.map((u) => u.userId) }, token);
+  return room_id;
+}
+
+/** The bytes of a file on the lab server, by its `mxc://` address. */
+export async function downloadMedia(token: string, mxc: string): Promise<Buffer> {
+  const response = await fetch(`${LAB}/_matrix/client/v1/media/download/${mxc.replace(/^mxc:\/\//, "")}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) throw new Error(`download ${mxc}: ${response.status} ${await response.text()}`);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+/** A room on room version 11, with people invited: one an upgrade has a newer version for. */
+export async function createOldRoom(token: string, name: string, invite: User[]): Promise<string> {
+  const response = await fetch(`${LAB}/_matrix/client/v3/createRoom`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ name, preset: "private_chat", room_version: "11", invite: invite.map((u) => u.userId) }),
+  });
+  if (!response.ok) throw new Error(`createRoom: ${response.status} ${await response.text()}`);
+  return ((await response.json()) as { room_id: string }).room_id;
+}
+
+/** A room that anyone may ask to join (join rule `knock`), at `#alias:server`. */
+export async function createAskingRoom(token: string, name: string, alias: string): Promise<string> {
+  const response = await fetch(`${LAB}/_matrix/client/v3/createRoom`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      name,
+      room_alias_name: alias,
+      preset: "private_chat",
+      initial_state: [{ type: "m.room.join_rules", state_key: "", content: { join_rule: "knock" } }],
+    }),
+  });
+  if (!response.ok) throw new Error(`createRoom: ${response.status} ${await response.text()}`);
+  return ((await response.json()) as { room_id: string }).room_id;
+}
+
+/**
+ * Whether the server's list of public rooms has one whose name holds `sought`. The lab's
+ * Synapse keeps no such list (it answers with none, whatever is made public), so what
+ * depends on the list is only tested where there is one.
+ */
+export async function listsPublicRoom(token: string, sought: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const response = await fetch(`${LAB}/_matrix/client/v3/publicRooms`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ limit: 5, filter: { generic_search_term: sought } }),
+    });
+    if (response.ok && ((await response.json()) as { chunk: unknown[] }).chunk.length > 0) return true;
+    await new Promise((done) => setTimeout(done, 300));
+  }
+  return false;
+}
+
+/**
+ * A space that anyone may join, under `alias` (its local part), which holds the rooms
+ * `children` (their IDs), which are on `server`: a room's ID no longer says. Returns its ID.
+ */
+export async function createSpace(token: string, name: string, alias: string, children: string[], server: string): Promise<string> {
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const made = await fetch(`${LAB}/_matrix/client/v3/createRoom`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ name, room_alias_name: alias, preset: "public_chat", creation_content: { type: "m.space" } }),
+  });
+  if (!made.ok) throw new Error(`createRoom (space): ${made.status} ${await made.text()}`);
+  const space = ((await made.json()) as { room_id: string }).room_id;
+  for (const child of children) {
+    const put = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(space)}/state/m.space.child/${encodeURIComponent(child)}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ via: [server] }),
+    });
+    if (!put.ok) throw new Error(`m.space.child: ${put.status} ${await put.text()}`);
+  }
+  return space;
+}
+
+export async function rawEvents(token: string, roomId: string): Promise<{ type: string; content: Record<string, unknown> }[]> {
+  const { chunk } = await call<{ chunk: { type: string; content: Record<string, unknown> }[] }>(
+    "GET",
+    `/rooms/${encodeURIComponent(roomId)}/messages?dir=b&limit=50`,
+    undefined,
+    token,
+  );
+  return chunk;
+}
+
+/** Joins a room the user was invited to, over the API. */
+export async function joinRoom(token: string, roomId: string): Promise<void> {
+  await call("POST", `/join/${encodeURIComponent(roomId)}`, {}, token);
+}
+
+/** Invites `user` to a room, over the API, as whoever `token` belongs to. */
+export async function inviteToRoom(token: string, roomId: string, user: User): Promise<void> {
+  await call("POST", `/rooms/${encodeURIComponent(roomId)}/invite`, { user_id: user.userId }, token);
+}
+
+/** Bans `user` from a room, over the API, saying why where `reason` is given. */
+export async function banFromRoom(token: string, roomId: string, user: User, reason?: string): Promise<void> {
+  await call("POST", `/rooms/${encodeURIComponent(roomId)}/ban`, { user_id: user.userId, reason }, token);
+}
+
+/** Lifts the ban of `user` from a room, over the API. */
+export async function unbanFromRoom(token: string, roomId: string, user: User): Promise<void> {
+  await call("POST", `/rooms/${encodeURIComponent(roomId)}/unban`, { user_id: user.userId }, token);
+}
+
+/** What the account keeps under `type` at the server, as another device of its own reads it; undefined where nothing. */
+export async function accountData(token: string, userId: string, type: string): Promise<Record<string, unknown> | undefined> {
+  const path = `/user/${encodeURIComponent(userId)}/account_data/${encodeURIComponent(type)}`;
+  return call<Record<string, unknown>>("GET", path, undefined, token).catch(() => undefined);
+}
+
+/** Has the account keep `content` under `type`, as another device of its own would. */
+export async function setAccountData(token: string, userId: string, type: string, content: Record<string, unknown>): Promise<void> {
+  await call("PUT", `/user/${encodeURIComponent(userId)}/account_data/${encodeURIComponent(type)}`, content, token);
+}
+
+export async function joinedRooms(token: string): Promise<string[]> {
+  return (await call<{ joined_rooms: string[] }>("GET", "/joined_rooms", undefined, token)).joined_rooms;
+}
+
+/** How many of a room's message keys are in the account's server-side backup. */
+export async function backedUpSessions(token: string, roomId: string): Promise<number> {
+  const { version } = await call<{ version?: string }>("GET", "/room_keys/version", undefined, token);
+  if (!version) return 0;
+  const path = `/room_keys/keys/${encodeURIComponent(roomId)}?version=${encodeURIComponent(version)}`;
+  const { sessions } = await call<{ sessions?: Record<string, unknown> }>("GET", path, undefined, token);
+  return Object.keys(sessions ?? {}).length;
+}
+
+/**
+ * Whether the server under test has this bug, reported and not fixed yet. `scripts/lab.sh`
+ * keeps the list per server; a check skipped for it counts again once the issue is closed.
+ */
+export function knownIssue(issue: string): boolean {
+  const known = (process.env.SMALTINO_KNOWN_ISSUES ?? "").split(",").some((i) => i.trim() === issue);
+  if (known) console.log(`SKIPPED a check because of ${issue}`);
+  return known;
+}
+
+/**
+ * Whether the room list counts what came before a fresh sign-in, in a room in which the
+ * device saw no read receipt of the user's: as the core's tests ask it
+ * (`counts_what_came_before_a_sign_in` in crates/smaltino-core/tests/common/mod.rs). The
+ * list's first sync brings each room's newest message alone, and the device counts that
+ * one; then it takes the server's count on the unstable form of sliding sync, and on
+ * `/v4/sync` (a server that advertises `org.matrix.simplified_msc3575.stable`, or neither
+ * flag), which has none, it pages the room back to the user's own latest event and counts
+ * all of it (`unread_gaps.rs`). The lab Synapse's unstable form gives no counts
+ * (`sliding-sync-gives-no-unread-counts`): there the device counts only what it holds.
+ */
+export async function countsWhatCameBeforeASignIn(): Promise<boolean> {
+  const v4 = (await advertises("org.matrix.simplified_msc3575.stable")) || !(await advertises("org.matrix.simplified_msc3575"));
+  return v4 || !knownIssue("sliding-sync-gives-no-unread-counts");
+}
+
+/** Puts an event into a room as it is, the way another client would: not encrypted. */
+export async function sendRaw(token: string, roomId: string, content: Record<string, unknown>): Promise<string> {
+  const path = `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/raw-${runId()}`;
+  return ((await call("PUT", path, content, token)) as { event_id: string }).event_id;
+}
+
+/** Puts state of any type in a room, as another client could. */
+export async function sendState(
+  token: string,
+  roomId: string,
+  type: string,
+  key: string,
+  content: Record<string, unknown>,
+): Promise<string> {
+  const path = `/rooms/${encodeURIComponent(roomId)}/state/${encodeURIComponent(type)}/${encodeURIComponent(key)}`;
+  return ((await call("PUT", path, content, token)) as { event_id: string }).event_id;
+}
+
+/**
+ * Opens what the room list's "+" starts: one of the entries of its menu. (Not an API
+ * call: a step every test that starts a conversation takes the same way.)
+ */
+export async function startNew(page: Page, what: "Chat with someone" | "New room" | "New space" | "Join a room"): Promise<void> {
+  await page.getByRole("button", { name: "New chat, room or space" }).click();
+  await page.getByRole("menuitem", { name: what }).click();
+}
+
+/**
+ * Signs out at the foot of the account's profile, where Android has it too. Where signing
+ * out would cost encrypted messages that is asked first, and answered with signing out all
+ * the same.
+ */
+export async function signOut(page: Page): Promise<void> {
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  const answer = page.getByRole("alertdialog").getByRole("button", { name: /^Sign out( anyway)?$/ });
+  const account = page.getByRole("dialog", { name: "Account" });
+  // The question comes, or the page goes on without it (and is loaded again, signed out).
+  await expect
+    .poll(
+      async () => {
+        if (await answer.isVisible().catch(() => false)) {
+          await answer.click();
+          return true;
+        }
+        return (await account.count().catch(() => 1)) === 0;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+}
+
+/**
+ * Opens the room's info beside the conversation, where inviting, the link, leaving and the
+ * rest are; and one of the pages behind it if `part` names one. Resolves to the panel as it
+ * is then called. (It must not be open yet: the room's name, the way to it, opens and closes it.)
+ */
+export async function roomInfo(page: Page, part?: "People" | "Files" | "Settings" | "Threads"): Promise<Locator> {
+  await page.locator(".room > header .title-button").click();
+  const info = page.getByRole("complementary", { name: "Room info" });
+  if (!part) return info;
+  await info.getByRole("button", { name: new RegExp(`^${part}`) }).click();
+  // (The settings' page is called by what they are of, as on Android.)
+  return page.getByRole("complementary", { name: part === "Settings" ? "Room settings" : part });
+}
+
+/**
+ * The newest mail the lab server sent to `address`, as text, once it is there: the lab
+ * asaroton writes each mail to a file (`scripts/lab.sh mail`); Synapse sends none.
+ */
+export async function mailTo(address: string): Promise<string> {
+  const folder = process.env.SMALTINO_LAB_MAIL || resolve("../.lab/mail");
+  const started = Date.now();
+  for (;;) {
+    const names = existsSync(folder) ? readdirSync(folder).sort().reverse() : [];
+    for (const name of names) {
+      const text = readFileSync(`${folder}/${name}`, "utf8");
+      if (text.split(/\r?\n/).includes(`To: ${address}`)) {
+        // Quoted-printable undone.
+        return text.replace(/=\r?\n/g, "").replace(/=([0-9A-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+      }
+    }
+    if (Date.now() - started > 20_000) throw new Error(`no mail to ${address} in ${folder}`);
+    await new Promise((done) => setTimeout(done, 100));
+  }
+}
+
+/** The code in a lab mail. */
+export function codeFrom(mail: string): string {
+  const found = /The code is: (\d+)/.exec(mail);
+  if (!found) throw new Error(`no code in the mail: ${mail}`);
+  return found[1]!;
+}

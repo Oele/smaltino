@@ -1,0 +1,1224 @@
+import { t, tx } from "./i18n";
+import { KnownRooms } from "./known-rooms";
+import { RoomMenu } from "./RoomMenu";
+import { RoomPreviewCard } from "./RoomPreview";
+import { Ringing } from "./Ringing";
+import { ContextMenu, type MenuPoint, menuPoint } from "./ContextMenu";
+import { useEffect, useMemo, useRef, useState, useCallback, type CSSProperties } from "react";
+import { Call, type CallState } from "./call";
+import { CallBar, type Calls, CallScreen, CallsContext } from "./CallBar";
+import { rememberName } from "./core";
+import type { AccountState, Client, LeftRoom, Person, PictureRules, PublicRoom, RoomList, RoomSummary, Security, SyncState, Verification, WatchedRooms } from "./core";
+import { AccountLocked, AccountStateContext, SuspendedBanner, suspendedWords, useSuspended } from "./account";
+import { Avatar } from "./Avatar";
+import { MatrixLinks } from "./MessageText";
+import { Button } from "./Button";
+import { Dialog } from "./Dialog";
+import { ShortcutsDialog, withMod } from "./Shortcuts";
+import { PictureRulesContext, SHOW_EVERYTHING } from "./pictures";
+import { showTheme } from "./appearance";
+import { localpart } from "./format";
+import { ListRow } from "./ListRow";
+import { RoomRow } from "./RoomRow";
+import { SectionHeader } from "./SectionHeader";
+import { NewChat, STARTING, type Starting } from "./NewChat";
+import { announce, announceMissed, attending, notifyDecided, notifyNotNow, type NotifyState, notifyState, onAttention, onNotifyChange, seen, takeMissed, turnOnNotifications } from "./notify";
+import { onNotificationOpen, roomAsked, startWebPush, stopWebPush } from "./webPush";
+import { RoomView } from "./RoomView";
+import { SearchPanel, type SearchState } from "./SearchPanel";
+import { showBadge } from "./badge";
+import { partyOf, type PersonParty, PersonVerificationDialog, SecurityBanner, SecurityDialog, VerificationBanner } from "./Security";
+import { Icon, IconButton } from "./Icon";
+import { Unfold } from "./Unfold";
+import { Banner } from "./Banner";
+import { EmptyState } from "./EmptyState";
+import { ErrorText } from "./ErrorText";
+import { LoadingBar, LoadingRows, LoadingView } from "./Loading";
+import { useListMotion } from "./motion";
+import { TextInput } from "./TextInput";
+import { Chip, ChipSet, Segmented } from "./Choices";
+
+/** Where the panes slide: at a phone's width, for those who have not asked for less motion. */
+const SLIDES = "(max-width: 44rem) and (prefers-reduced-motion: no-preference)";
+/** How long a pane takes to slide away, in milliseconds; the styles say the same. */
+const SLIDE = 300;
+/** How many placeholder rows stand in the room list while it comes: as many as fill it. */
+const ROOMS_WAITING = 8;
+
+// The list's width where the user chose one: no narrower than its rows can be read at,
+// and never so wide that little is left of the conversation.
+const LIST_WIDTH_KEY = "smaltino.list-width";
+const LIST_NARROWEST = 224;
+const listWidest = () => Math.max(LIST_NARROWEST, Math.min(640, Math.round(window.innerWidth * 0.6)));
+function keptListWidth(): number | undefined {
+  try {
+    const kept = Number(localStorage.getItem(LIST_WIDTH_KEY));
+    return kept >= LIST_NARROWEST ? Math.min(kept, listWidest()) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** When the rooms left are asked for again after the room list changed (see `left`). */
+const LEFT_ASKED_AGAIN_MS = [1500, 5000];
+
+export function Chat({
+  client,
+  onSignOut,
+  onSignedOut,
+}: {
+  client: Client;
+  onSignOut: () => void;
+  /** The server has ended this device's session, from another device for instance. */
+  onSignedOut: () => void;
+}) {
+  const [list, setList] = useState<RoomList>();
+  const rooms = list?.rooms;
+  const watched = useRef<WatchedRooms>(undefined);
+  // What the search looks for among the conversations' names (its Chats); the list is
+  // narrowed down to it in the core, and made whole again when the search closes.
+  const [finding, setFinding] = useState("");
+  // Whether people and rooms have a section each, or share one list.
+  const [grouped, setGrouped] = useState(() => localStorage.getItem(GROUPED_KEY) !== "no");
+  const arrange = (apart: boolean) => {
+    setGrouped(apart);
+    localStorage.setItem(GROUPED_KEY, apart ? "yes" : "no");
+  };
+  const narrowed = finding.trim() !== "";
+  // The one call this page can be in, kept here so that it goes on whatever is looked at.
+  const [callState, setCallState] = useState<CallState>();
+  // Whether the call has the whole page: from when it is started or answered, until the
+  // way back to the conversation is taken.
+  const [callScreen, setCallScreen] = useState(false);
+  const call = useRef<Call>(undefined);
+  const calls = useMemo<Calls>(
+    () => ({
+      state: callState,
+      join: (room) => {
+        // Answered or joined: the calls missed there are answered for too.
+        void takeMissed(room.id);
+        // One call at a time: joining another leaves the one before.
+        call.current?.leave();
+        const begun = new Call(client, room.id, room.is_encrypted, (state) => {
+          if (call.current === begun) setCallState(state);
+        });
+        call.current = begun;
+        setCallScreen(true);
+        void begun.start();
+      },
+      mute: (muted) => void call.current?.mute(muted),
+      film: (on) => void call.current?.film(on),
+      share: (on) => void call.current?.share(on),
+      listen: (on) => call.current?.listen(on),
+      leave: () => call.current?.leave(),
+      dismiss: () => {
+        call.current = undefined;
+        setCallState(undefined);
+        setCallScreen(false);
+      },
+      screen: callScreen && callState !== undefined,
+      showScreen: setCallScreen,
+    }),
+    [client, callState, callScreen],
+  );
+  // A call that ended as asked needs no word left standing; one that broke off does.
+  useEffect(() => {
+    if (callState?.over && !callState.problem) calls.dismiss();
+  }, [callState, calls]);
+  // The page going away leaves the call: said to the others at once, not found out later.
+  useEffect(() => {
+    const leave = () => call.current?.leave();
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      leave();
+    };
+  }, []);
+  // Spaces are groups of rooms, not conversations: they are not in the list themselves.
+  // One of them can be chosen above it, and the list then holds its rooms only; those of
+  // its rooms the user is not in yet are offered under the list, to join.
+  const spaces = (rooms ?? []).filter((r) => r.is_space && r.membership === "joined");
+  const [space, setSpace] = useState<string>();
+  // The rooms of a space as the server last said, and of which space. While another space's are
+  // asked for, the list stays as it was (the whole list, or the space's before), and narrows
+  // when they come: not emptied for the moment the server takes. As on Android and iOS.
+  const [inSpace, setInSpace] = useState<{ space: string; rooms: PublicRoom[] }>();
+  const [spaceProblem, setSpaceProblem] = useState<string>();
+  // Whether that is why the space's rooms could not be had (and not a room of it joined); and
+  // whether they are asked for again after that ("Try again", which bumps `spaceAsked`).
+  const [spaceFailed, setSpaceFailed] = useState(false);
+  const [spaceAsked, setSpaceAsked] = useState(0);
+  const [askingAgain, setAskingAgain] = useState(false);
+  // How the user wants pictures, kept with the account: known to every screen.
+  const [pictureRules, setPictureRules] = useState<PictureRules>(SHOW_EVERYTHING);
+  useEffect(() => client.onPictureRules(setPictureRules), [client]);
+  // The theme is the account's: shown as it is kept, and as it changes on another device.
+  useEffect(() => client.onThemeChoice(showTheme), [client]);
+  // The rooms the user has left, asked again as the rooms in the list change; and whether they
+  // are shown.
+  const [left, setLeft] = useState<LeftRoom[]>([]);
+  const [showingLeft, setShowingLeft] = useState(false);
+  // Which rooms the list holds, and how the user stands in each: what changes as a room is left
+  // (it goes from the list), joined again (it comes back) or more of the list is shown. Not
+  // their order, names, counts or latest messages, which change with every message anywhere:
+  // asked at each of those, the rooms left were asked for all the time in a tab where much
+  // was said.
+  const standings = useMemo(
+    () =>
+      rooms
+        ?.map((r) => `${r.id} ${r.membership}`)
+        .sort()
+        .join("\n"),
+    [rooms],
+  );
+  useEffect(() => {
+    // (Narrowed down by a name, the list says nothing of what was left; made whole again, it does.)
+    if (narrowed) return;
+    let current = true;
+    let latest = 0;
+    const ask = () => {
+      const mine = ++latest;
+      client.leftRooms().then(
+        // (The same rooms as before are no change.)
+        (now) => current && mine === latest && setLeft((was) => (JSON.stringify(was) === JSON.stringify(now) ? was : now)),
+        () => undefined,
+      );
+    };
+    ask();
+    // The list can change before the room counts as left here: sync can tell of a leave
+    // before the leave's own answer is in, or bring the room once more as it was. Asked again
+    // after a moment, and after a longer one, so that the rooms left are not missing until
+    // the list next changes.
+    const later = LEFT_ASKED_AGAIN_MS.map((ms) => setTimeout(ask, ms));
+    return () => {
+      current = false;
+      later.forEach(clearTimeout);
+    };
+    // (And as their list is opened: what this device knows of a room left beyond the part of
+    // the list shown so far.)
+  }, [client, standings, narrowed, showingLeft]);
+  const joinedCount = (rooms ?? []).filter((r) => r.membership === "joined").length;
+  // Bumped when a room was made here: the list has it before the space it was made in says
+  // that it holds it.
+  const [made, setMade] = useState(0);
+  useEffect(() => {
+    setSpaceProblem(undefined);
+    setSpaceFailed(false);
+    if (!space) {
+      setInSpace(undefined);
+      setAskingAgain(false);
+      return;
+    }
+    let current = true;
+    client.spaceRooms(space).then(
+      (found) => {
+        if (!current) return;
+        setInSpace({ space, rooms: found });
+        setAskingAgain(false);
+      },
+      (e) => {
+        if (!current) return;
+        setSpaceProblem(e instanceof Error ? e.message : String(e));
+        setSpaceFailed(true);
+        // (Which of the list's rooms are the space's is not known: none, with what went
+        // wrong in their place. Those known of it before stay, where it was asked again.)
+        setInSpace((now) => (now?.space === space ? now : { space, rooms: [] }));
+        setAskingAgain(false);
+      },
+    );
+    return () => {
+      current = false;
+    };
+    // Asked again when a room was joined or left: what is offered to join follows.
+  }, [client, space, joinedCount, made, spaceAsked]);
+  // A space that was left is no longer chosen.
+  useEffect(() => {
+    if (space && rooms && !rooms.some((r) => r.id === space)) setSpace(undefined);
+  }, [space, rooms]);
+  // Whether the chosen space's rooms are being asked for, with the list as it was meanwhile.
+  const askingSpace = !!space && (inSpace?.space !== space || askingAgain);
+  const within = space && inSpace ? new Set(inSpace.rooms.map((r) => r.id)) : undefined;
+  // A room replaced by one the user is in is left out: the new one stands for it.
+  const joinedIds = new Set(rooms?.filter((r) => r.membership === "joined").map((r) => r.id));
+  const inList = rooms?.filter(
+    (r) => (r.membership === "invited" || !r.is_space) && (!within || within.has(r.id)) && !(r.replaced_by && joinedIds.has(r.replaced_by)),
+  );
+  const more = space && inSpace ? inSpace.rooms.filter((r) => !r.joined) : [];
+  // The rows of the list, and its headings, go to their new places as rooms move up with
+  // something new, come, go, or are found by name (motion.ts), as on Android.
+  const roomsNav = useRef<HTMLElement>(null);
+  useListMotion(roomsNav);
+  // The sections that are folded away under their headings, kept in this browser.
+  const [folded, setFolded] = useState<string[]>(() => {
+    try {
+      const kept: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]");
+      return Array.isArray(kept) ? kept.filter((t): t is string => typeof t === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  function fold(title: string) {
+    const now = folded.includes(title) ? folded.filter((t) => t !== title) : [...folded, title];
+    setFolded(now);
+    try {
+      localStorage.setItem(FOLDED_KEY, JSON.stringify(now));
+    } catch {
+      // Without storage the choice lasts as long as the page.
+    }
+  }
+  const [sync, setSync] = useState<SyncState>({ state: "idle" });
+  const [account, setAccount] = useState<AccountState>({ state: "usable" });
+  const catchingUp = useCatchingUp(client);
+  // The open conversation is remembered, per account, so that a reload comes back to it.
+  const openKey = `smaltino.open-room.${client.userId}`;
+  // A click on a notification that opened the page leads to its room.
+  const [selected, setSelected] = useState<string | undefined>(() => roomAsked ?? remembered(openKey));
+  // The search that is going on. It is kept here, above the rooms, so that a search across
+  // all conversations is still there when one of its finds is looked at in its own room.
+  const [search, setSearch] = useState<SearchState>();
+  /** Opens the search from the room list, across all conversations: as it was left, or anew on its Chats. */
+  const searchAll = () => setSearch((now) => (now?.everywhere ? now : { everywhere: true, roomId: selected ?? "", text: "", tab: "chats" }));
+  // The keys that work everywhere (Shortcuts.tsx): finding a conversation, the one above or
+  // below in the list (unread ones only with Shift), and the list of keys.
+  const [showingKeys, setShowingKeys] = useState(false);
+  const keyState = useRef({ selected, inList, grouped });
+  keyState.current = { selected, inList, grouped };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (withMod(event, "k")) {
+        event.preventDefault();
+        searchAll();
+        return;
+      }
+      if (withMod(event, "/")) {
+        event.preventDefault();
+        setShowingKeys(true);
+        return;
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        const { selected: now, inList: shown, grouped: apart } = keyState.current;
+        // In the order the list shows them.
+        const order = (apart ? SECTIONS : ONE_LIST).flatMap(({ holds }) => (shown ?? []).filter(holds));
+        const candidates = event.shiftKey ? order.filter((r) => r.id === now || r.unread_messages > 0 || r.unread_notifications > 0 || r.marked_unread || r.membership === "invited") : order;
+        if (candidates.length === 0) return;
+        event.preventDefault();
+        const at = candidates.findIndex((r) => r.id === now);
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        const next = at < 0 ? (step > 0 ? 0 : candidates.length - 1) : (at + step + candidates.length) % candidates.length;
+        const target = candidates[next];
+        if (target && target.id !== now) setSelected(target.id);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => setFinding(search?.tab === "chats" ? search.text : ""), [search?.tab, search?.text]);
+  /** Opens a conversation found among the Chats: the search has done its work. */
+  const openChat = (roomId: string) => {
+    setSearch(undefined);
+    setSelected(roomId);
+  };
+  // A found message in another room than the one the search was looked at in: where to go
+  // once that room is open.
+  const [found, setFound] = useState<{ roomId: string; eventId: string }>();
+  // A room that a link led to and the user is not in: asked about before it is joined.
+  const [joining, setJoining] = useState<{ address: string; eventId?: string; busy?: boolean; problem?: string }>();
+  // Whether the room a link leads to lets in only those who ask; and why the user asks.
+  const [askingToJoin, setAskingToJoin] = useState(false);
+  const [reasonToJoin, setReasonToJoin] = useState("");
+  // A link to a room or a message leads there, in this window; to anything else, or
+  // when nothing can be told about it, it is a link like any other.
+  const follow = useCallback(
+    (href: string) => {
+      const outside = () => window.open(href, "_blank", "noopener,noreferrer");
+      client.linkTarget(href).then((target) => {
+        if (target?.room_id && target.joined) {
+          if (target.event_id) setFound({ roomId: target.room_id, eventId: target.event_id });
+          setSelected(target.room_id);
+        } else if (target?.address) {
+          setJoining({ address: target.address, eventId: target.event_id ?? undefined });
+        } else {
+          outside();
+        }
+      }, outside);
+    },
+    [client],
+  );
+  useEffect(() => {
+    // Gone to once; coming back to that room later is not a find.
+    if (found && selected !== found.roomId) setFound(undefined);
+  }, [selected]);
+  // What the "+" under the list offers, while its menu is open; and what was chosen from it.
+  const [newMenu, setNewMenu] = useState<MenuPoint>();
+  const [starting, setStarting] = useState<Starting>();
+  const [security, setSecurity] = useState<Security>();
+  const [showingSecurity, setShowingSecurity] = useState(false);
+  const [verification, setVerification] = useState<Verification>({ stage: "idle" });
+  // The person a verification is with, if it is not between two devices of the account.
+  const [person, setPerson] = useState<PersonParty>();
+  const [verifyingPerson, setVerifyingPerson] = useState(false);
+  // The account's own picture, for the top left corner. Looked up again when the account
+  // dialog closes, where it may just have been changed.
+  const [me, setMe] = useState<Person>();
+  // Counted up when a command in a conversation may have changed it ("/nick").
+  const [renamed, setRenamed] = useState(0);
+  useEffect(() => {
+    if (showingSecurity) return;
+    let current = true;
+    client.profile().then(
+      (own) => {
+        if (!current) return;
+        setMe(own);
+        // For the list of accounts, where this one is not on screen.
+        rememberName(client.userId, own.display_name ?? undefined);
+      },
+      () => {
+        // The initial stands in until the next look.
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, showingSecurity, renamed]);
+
+  useEffect(() => {
+    const watching = client.watchRooms(setList);
+    watched.current = watching;
+    const stop = [
+      client.onSyncState(setSync),
+      client.onAccountState(setAccount),
+      watching.stop,
+      client.onSecurity(setSecurity),
+      client.onVerification((next) => {
+        setVerification(next);
+        const party = partyOf(next);
+        if (party) setPerson(party.person);
+        else if (next.stage === "idle") setPerson(undefined);
+      }),
+    ];
+    void client.startSync();
+    return () => stop.forEach((s) => s());
+  }, [client]);
+
+  // Asking someone opens the dialog for it; a request from someone is announced in the
+  // sidebar first, so that nothing pops up on its own.
+  useEffect(() => {
+    if (verification.stage === "waiting" && !verification.is_self) setVerifyingPerson(true);
+    if (verification.stage === "idle") setVerifyingPerson(false);
+  }, [verification]);
+
+  useEffect(() => {
+    try {
+      if (selected) localStorage.setItem(openKey, selected);
+      else localStorage.removeItem(openKey);
+    } catch {
+      // Without storage a reload starts at the list, as it always did.
+    }
+  }, [openKey, selected]);
+  const forgetOpenRoom = () => {
+    try {
+      localStorage.removeItem(openKey);
+    } catch {
+      // Nothing was kept, then.
+    }
+  };
+
+  const signedOut = sync.state === "signed_out";
+  useEffect(() => {
+    if (!signedOut) return;
+    forgetOpenRoom();
+    onSignedOut();
+    // Once: the page is loaded again from there.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedOut]);
+
+  // What arrives is announced by the desktop, if the user asked for that: while they are
+  // elsewhere, and while they look at the page, for every room but the one on screen, as in
+  // Element X. A click on it leads to the room.
+  const onScreen = useRef(selected);
+  onScreen.current = selected;
+  useEffect(
+    () =>
+      client.onAnnouncement(
+        (announcement) => void announce(client, announcement, onScreen.current, () => setSelected(announcement.room_id)),
+      ),
+    [client],
+  );
+  // A call that rang here unanswered is said so, as on Android.
+  useEffect(() => client.onMissedCall((ring) => void announceMissed(client, ring, () => setSelected(ring.room_id))), [client]);
+  // The room on screen: the calls missed there are answered for, when it is opened and when
+  // the user comes back to the page with it open, as on Android; and what was announced of it
+  // is seen.
+  useEffect(() => {
+    if (!selected) return;
+    void takeMissed(selected);
+    if (attending()) void seen(selected);
+    return onAttention(() => {
+      if (!attending()) return;
+      void takeMissed(selected);
+      void seen(selected);
+    });
+  }, [selected]);
+  // While notifications are on, the homeserver wakes this browser with no tab open too (Web
+  // Push, where this build has a push gateway); turned off, no longer. A click on a
+  // notification shown through the service worker comes back here.
+  useEffect(() => {
+    const follow = () =>
+      void (notifyState() === "on" ? startWebPush(client) : stopWebPush(client)).catch((e: unknown) => console.warn("Web Push:", e));
+    follow();
+    return onNotifyChange(follow);
+  }, [client]);
+  useEffect(() => onNotificationOpen(setSelected), []);
+
+  // Asked of the core a moment after the last key, not at every one.
+  useEffect(() => {
+    const timer = setTimeout(() => watched.current?.find(finding), 150);
+    return () => clearTimeout(timer);
+  }, [finding]);
+
+  // The tab says how much is waiting: messages that ask for attention, and invitations.
+  // While the list is narrowed down it does not say how much that is, so the count rests.
+  const [waiting, setWaiting] = useState(0);
+  useEffect(() => {
+    if (narrowed || !rooms) return;
+    setWaiting(rooms.reduce((sum, r) => sum + (r.membership === "invited" ? 1 : r.unread_notifications), 0));
+  }, [rooms, narrowed]);
+  useEffect(() => {
+    document.title = waiting > 0 ? `(${waiting > 99 ? "99+" : waiting}) smaltino` : "smaltino";
+    void showBadge(waiting);
+  }, [waiting]);
+  // Plain again once the rooms are gone (signed out): not between one count and the next, which
+  // had the tab's icons written twice for each.
+  useEffect(
+    () => () => {
+      document.title = "smaltino";
+      void showBadge(0);
+    },
+    [],
+  );
+
+  // The open room stays open while the list is narrowed down to other rooms: what was
+  // last known of it is kept for that.
+  const listed = rooms?.find((r) => r.id === selected);
+  const [kept, setKept] = useState<RoomSummary>();
+  useEffect(() => {
+    if (listed) setKept(listed);
+  }, [listed]);
+  const open = listed ?? (narrowed && kept?.id === selected ? kept : undefined);
+  // A room that is asked for while the list is narrowed down to other names (just made,
+  // just joined, from a notification) would never be among them: the narrowing is dropped,
+  // which is what brings it up.
+  useEffect(() => {
+    if (selected && !listed && narrowed && kept?.id !== selected) setFinding("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected]);
+  // On a phone the conversation slides away when it is left (see the styles): for as long
+  // as that takes it is still drawn, as it was, which is why this is worked out here and
+  // not a moment later.
+  const lastOpen = useRef<RoomSummary>(undefined);
+  if (open) lastOpen.current = open;
+  const [gone, setGone] = useState<string>();
+  useEffect(() => {
+    if (open) return setGone(undefined);
+    const left = lastOpen.current?.id;
+    const timer = setTimeout(() => setGone(left), SLIDE);
+    return () => clearTimeout(timer);
+  }, [open]);
+  const leaving =
+    !selected && !search?.everywhere && lastOpen.current?.id !== gone && window.matchMedia(SLIDES).matches
+      ? lastOpen.current
+      : undefined;
+  const room = open ?? leaving;
+
+  // The conversation a reload came back to is not waited for forever: it may have been left
+  // from another device, or be further down than the list goes. On a phone the pane that
+  // says "Opening…" has no way back, so after a while the list takes its place.
+  const returningTo = useRef(selected);
+  const loaded = rooms !== undefined;
+  useEffect(() => {
+    if (!returningTo.current || selected !== returningTo.current) return;
+    if (listed) {
+      returningTo.current = undefined;
+      return;
+    }
+    if (!loaded) return;
+    const timer = setTimeout(() => setSelected(undefined), 15_000);
+    return () => clearTimeout(timer);
+  }, [selected, listed, loaded]);
+
+  const callRoom = callState && rooms?.find((r) => r.id === callState.roomId);
+  // How wide the list is, where the user has moved its edge: kept in this browser.
+  const [listWidth, setListWidth] = useState<number | undefined>(keptListWidth);
+  const widen = (to: number | undefined) => {
+    const width = to === undefined ? undefined : Math.round(Math.max(LIST_NARROWEST, Math.min(to, listWidest())));
+    setListWidth(width);
+    try {
+      if (width === undefined) localStorage.removeItem(LIST_WIDTH_KEY);
+      else localStorage.setItem(LIST_WIDTH_KEY, String(width));
+    } catch {
+      // Not kept, then: it holds for this page.
+    }
+  };
+  const sidebar = useRef<HTMLElement>(null);
+  // Locked by the server's admin: nothing else works, and nothing else is shown.
+  if (account.state === "locked") {
+    return (
+      <AccountLocked
+        reason={account.reason}
+        onSignOut={() => {
+          forgetOpenRoom();
+          onSignOut();
+        }}
+      />
+    );
+  }
+  return (
+    <AccountStateContext.Provider value={account}>
+    <PictureRulesContext.Provider value={pictureRules}>
+    <CallsContext.Provider value={calls}>
+    <div
+      className="chat"
+      data-pane={selected || search?.everywhere ? "room" : "list"}
+      style={listWidth === undefined ? undefined : ({ "--list-width": `${listWidth}px` } as CSSProperties)}
+    >
+      <CallScreen client={client} ownId={client.userId} room={callRoom} />
+      {/* Being called: answered, the call is joined and its conversation opened. */}
+      <Ringing
+        client={client}
+        onAnswer={(roomId) => {
+          const room = rooms?.find((r) => r.id === roomId);
+          if (room) calls.join(room);
+          setSelected(roomId);
+        }}
+      />
+      {/* The page's name, for whoever has it read to them: in view whichever pane is. */}
+      <header className="sr-only">
+        <h1>smaltino</h1>
+      </header>
+      <aside className="sidebar" ref={sidebar}>
+        {/* The edge between the list and the conversation: dragged, or moved with the arrow
+            keys, it makes the list wider or narrower; a double click puts it back. */}
+        <div
+          className="list-edge"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t("Width of the list")}
+          aria-valuemin={LIST_NARROWEST}
+          aria-valuemax={listWidest()}
+          aria-valuenow={Math.round(listWidth ?? sidebar.current?.getBoundingClientRect().width ?? LIST_NARROWEST)}
+          tabIndex={0}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            const edge = e.currentTarget;
+            edge.setPointerCapture(e.pointerId);
+            const left = sidebar.current?.getBoundingClientRect().left ?? 0;
+            const move = (moved: PointerEvent) => widen(moved.clientX - left);
+            const done = () => {
+              edge.removeEventListener("pointermove", move);
+              edge.removeEventListener("pointerup", done);
+              edge.removeEventListener("pointercancel", done);
+            };
+            edge.addEventListener("pointermove", move);
+            edge.addEventListener("pointerup", done);
+            edge.addEventListener("pointercancel", done);
+          }}
+          onDoubleClick={() => widen(undefined)}
+          onKeyDown={(e) => {
+            const now = listWidth ?? sidebar.current?.getBoundingClientRect().width ?? LIST_NARROWEST;
+            const to = { ArrowLeft: now - 16, ArrowRight: now + 16, Home: LIST_NARROWEST, End: listWidest() }[e.key];
+            if (to !== undefined) {
+              e.preventDefault();
+              widen(to);
+            } else if (e.key === "Enter") {
+              widen(undefined);
+            }
+          }}
+        />
+        <header>
+          <button className="link me" title={t("Account")} onClick={() => setShowingSecurity(true)}>
+            <Avatar client={client} id={client.userId} url={me?.avatar_url} name={me?.display_name ?? localpart(client.userId)} small />
+            {/* The display name, as Element shows it; the ID's first part only without one. */}
+            <span className="me-name">{me?.display_name ?? localpart(client.userId)}</span>
+          </button>
+          <span className="actions">
+            {/* The way into the search, for conversations by name and for messages in all of
+                them. (Signing out is the account's, at the foot of it, as on Android.) */}
+            <IconButton icon="search" label={t("Search")} onClick={searchAll} />
+          </span>
+        </header>
+        {/* Whether the server is reached, then a call going on elsewhere: in Android's order. */}
+        <SyncBanner sync={sync} catchingUp={catchingUp} />
+        {/* Suspended by the server's admin: said over the list for as long as it lasts. */}
+        <Unfold>{account.state === "suspended" && <SuspendedBanner />}</Unfold>
+        {/* A call that goes on in another conversation than the one that is open. */}
+        {callState && callState.roomId !== selected && !calls.screen && (
+          <CallBar ownId={client.userId} room={callRoom} elsewhere onOpen={() => setSelected(callState.roomId)} />
+        )}
+        <VerificationBanner
+          verification={verification}
+          verified={security?.device === "verified"}
+          onOpen={() => (person ? setVerifyingPerson(true) : setShowingSecurity(true))}
+        />
+        {security && <SecurityBanner security={security} onOpen={() => setShowingSecurity(true)} />}
+        <NotifyBanner />
+        {rooms !== undefined && (rooms.length > 0 || narrowed) && (
+          // How the list is arranged, in the middle above it, as on Android: people and rooms apart, or everything in one list by what was
+          // said last. Chosen once and then left alone.
+          <Segmented
+            className="arranging"
+            label={t("How the list is arranged")}
+            value={grouped}
+            options={[
+              [true, t("Grouped")],
+              [false, t("One list")],
+            ]}
+            onChange={arrange}
+          />
+        )}
+        {/* The spaces the user is in: one of them narrows the list down to its rooms. Choice
+            chips in one line that scrolls sideways. */}
+        {spaces.length > 0 && (
+          <ChipSet className="spaces" label={t("Spaces")} scroll>
+            <Chip kind="choice" chosen={space === undefined} onClick={() => setSpace(undefined)}>
+              {t("All")}
+            </Chip>
+            {spaces.map((s) => (
+              <Chip key={s.id} kind="choice" chosen={space === s.id} title={s.topic ?? undefined} onClick={() => setSpace(s.id)}>
+                {s.name || t("Unnamed space")}
+              </Chip>
+            ))}
+          </ChipSet>
+        )}
+        {/* While a space's rooms are asked for, the list as it was, under a loading bar along
+            its top (after a moment; at once when asked again). */}
+        {askingSpace && <LoadingBar words={t("Loading your conversations…")} after={askingAgain ? 0 : undefined} />}
+        <nav aria-label={t("Rooms")} ref={roomsNav}>
+          {/* While the list has not come, rows in its rows' shape (as many as fill it, at
+              most eight); with nothing in it, a page of its own, or a line where a name is
+              sought or a space is chosen (not before the space's rooms are known: what went
+              wrong in their place where they could not be had). */}
+          {inList === undefined ? (
+            <LoadingRows count={ROOMS_WAITING} words={t("Loading your conversations…")} />
+          ) : inList.length === 0 && !(space && (more.length > 0 || askingSpace || spaceFailed)) ? (
+            narrowed || space ? (
+              <EmptyState text={narrowed ? t("No room with that name.") : t("You are in none of this space's rooms yet.")} />
+            ) : (
+              <EmptyState size="page" icon="room" text={t("No conversations yet.")} />
+            )
+          ) : (
+            (grouped ? SECTIONS : ONE_LIST).map(({ title, holds }) => {
+              const shown = inList.filter(holds);
+              // A section can be folded away under its heading, as in Element; not while
+              // a room is being looked for by name, which is then nowhere to be seen.
+              const closed = folded.includes(title) && !narrowed;
+              const unread = shown.reduce((sum, r) => sum + (r.membership === "invited" ? 1 : r.unread_notifications || r.unread_messages), 0);
+              return shown.length === 0 ? null : (
+                // (An id holds no spaces: a label names its ids with spaces between.)
+                <section key={title} aria-labelledby={`rooms-${title.replace(/\s+/g, "-")}`}>
+                  {/* Folded away, it says how many rooms it holds, "Rooms (4)", and how much in
+                      them waits to be read in a badge at its end, under those of the rows. */}
+                  <SectionHeader
+                    level={2}
+                    id={`rooms-${title.replace(/\s+/g, "-")}`}
+                    data-flip={`section ${title}`}
+                    title={SECTION_NAMES[title] ?? title}
+                    count={closed ? shown.length : undefined}
+                    expanded={!closed}
+                    onFold={() => fold(title)}
+                    badge={
+                      closed && unread > 0 ? (
+                        <span className="badge" aria-label={t("{unread} unread", { unread })}>
+                          {unread}
+                        </span>
+                      ) : undefined
+                    }
+                  />
+                  {!closed && (
+                    <ul className="rooms">
+                      {shown.map((r) => (
+                        <RoomEntry
+                          key={r.id}
+                          client={client}
+                          room={r}
+                          current={r.id === selected}
+                          onSelect={() => setSelected(r.id)}
+                          // A room left from the list while it is open is closed with it.
+                          onLeft={() => setSelected((now) => (now === r.id ? undefined : now))}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              );
+            })
+          )}
+          {/* (The space's rooms that could not be had are asked for again; a room of it that
+              could not be joined is joined again by its own button.) */}
+          {spaceProblem && (
+            <ErrorText
+              text={spaceProblem}
+              assertive
+              className="inset"
+              onRetry={
+                spaceFailed
+                  ? () => {
+                      setAskingAgain(true);
+                      setSpaceAsked((n) => n + 1);
+                    }
+                  : undefined
+              }
+            />
+          )}
+          {more.length > 0 && !narrowed && (
+            <section aria-labelledby="rooms-more">
+              {/* (Not folded away: it is there only while a space is chosen, and short.) */}
+              <SectionHeader level={2} id="rooms-more" data-flip="section more" title={t("More in this space")} />
+              <ul aria-label={t("Rooms of this space to join")}>
+                {more.map((r) => {
+                  const name = r.name ?? r.alias ?? r.id;
+                  return (
+                    <li key={r.id} data-flip={`more ${r.id}`}>
+                      <ListRow
+                        headline={name}
+                        supporting={r.members === 1 ? t("1 person") : t("{n} people", { n: r.members })}
+                        leading={{ avatar: { client, id: r.id, url: r.avatar_url, name } }}
+                        trailing={{
+                          // Joining, the main thing to do here: filled, wherever a room is offered to join.
+                          control: (
+                            <button
+                              type="button"
+                              className="filled"
+                              disabled={account.state === "suspended"}
+                              title={account.state === "suspended" ? suspendedWords() : undefined}
+                              aria-label={t("Join: {name}", { name })}
+                              onClick={() =>
+                                client.join(r.alias ?? r.id).then(setSelected, (e) => setSpaceProblem(e instanceof Error ? e.message : String(e)))
+                              }
+                            >
+                              {t("Join")}
+                            </button>
+                          ),
+                        }}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+          {list?.has_more && (
+            <button type="button" className="link more" data-flip="show more" onClick={() => watched.current?.showMore()}>
+              {t("Show more rooms")}
+            </button>
+          )}
+          {/* The rooms left, apart from the list, as Element keeps them: to join again or forget. */}
+          {left.length > 0 && !narrowed && !space && (
+            <button type="button" className="link more" data-flip="left" onClick={() => setShowingLeft(true)}>
+              {t("Rooms you left ({n})", { n: left.length })}
+            </button>
+          )}
+        </nav>
+        {showingKeys && <ShortcutsDialog onClose={() => setShowingKeys(false)} />}
+        {showingLeft && (
+          <LeftRooms
+            client={client}
+            left={left}
+            onJoined={(roomId) => {
+              setShowingLeft(false);
+              setSelected(roomId);
+            }}
+            onForgotten={(roomId) => setLeft((now) => now.filter((r) => r.room_id !== roomId))}
+            onClose={() => setShowingLeft(false)}
+          />
+        )}
+        {/* What can be started: a large "+" in the list's corner, as in Element X, with a menu of what it starts, above it. */}
+        {/* (Not while the account is suspended: nothing new can be started then.) */}
+        {account.state !== "suspended" && (
+        <button
+          type="button"
+          className="fab"
+          aria-label={t("New chat, room or space")}
+          title={t("New chat, room or space")}
+          aria-haspopup="menu"
+          aria-expanded={newMenu !== undefined}
+          onClick={(e) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            setNewMenu({ x: box.right, y: box.top - 8, above: true, keys: e.detail === 0 });
+          }}
+        >
+          <Icon name="plus" />
+        </button>
+        )}
+        {newMenu && (
+          <ContextMenu
+            at={newMenu}
+            label={t("New chat, room or space")}
+            items={STARTING.map(([kind, label]) => ({
+              label,
+              icon: ({ person: "person", room: "room", space: "space", join: "join" } as const)[kind],
+              onSelect: () => setStarting(kind),
+            }))}
+            onClose={() => setNewMenu(undefined)}
+          />
+        )}
+      </aside>
+      {joining && (
+        <Dialog title={t("Join this room?")} onClose={() => setJoining(undefined)}>
+          {/* What the room is, before it is joined, as far as the server can tell. */}
+          <RoomPreviewCard
+            client={client}
+            address={joining.address}
+            otherwise={<p>{tx("The link leads to {address}, a room you are not in.", { address: <strong>{joining.address}</strong> })}</p>}
+            onSeen={(preview) => setAskingToJoin(preview?.access === "asking")}
+          />
+          {askingToJoin && (
+            <TextInput label={t("Why you ask (optional)")} value={reasonToJoin} onChange={setReasonToJoin} />
+          )}
+          {/* (Suspended: that, in place of the refusal itself, which says the same.) */}
+          {account.state === "suspended" ? <ErrorText text={suspendedWords()} /> : joining.problem && <ErrorText text={joining.problem} assertive />}
+          {/* A dialog's answers: text, the way out first and the answer last, at its end. */}
+          <span className="dialog-actions">
+            <Button kind="text" onClick={() => setJoining(undefined)}>
+              {t("Cancel")}
+            </Button>
+            <Button
+              kind="text"
+              disabled={joining.busy || account.state === "suspended"}
+              onClick={() => {
+                const { address, eventId } = joining;
+                setJoining({ ...joining, busy: true, problem: undefined });
+                // A room that lets in only those who ask is asked; it opens as asked for.
+                (askingToJoin ? client.knock(address, reasonToJoin.trim() || undefined) : client.join(address)).then(
+                  (roomId) => {
+                    setJoining(undefined);
+                    if (eventId) setFound({ roomId, eventId });
+                    setSelected(roomId);
+                  },
+                  (e) => setJoining({ address, eventId, problem: e instanceof Error ? e.message : String(e) }),
+                );
+              }}
+            >
+              {askingToJoin ? t("Ask to join") : t("Join")}
+            </Button>
+          </span>
+        </Dialog>
+      )}
+      {/* What the page is for: the conversation, or what stands in its place. */}
+      <main className="pane">
+      {room ? (
+        <KnownRooms.Provider value={rooms ?? []}>
+        <MatrixLinks.Provider value={follow}>
+        <RoomView
+          key={room.id}
+          client={client}
+          room={room}
+          // Over the conversation too, for a phone's width, where the list is out of sight.
+          notices={
+            <>
+              <SyncBanner sync={sync} catchingUp={catchingUp} />
+              {callState && callState.roomId !== room.id && !calls.screen && (
+                <CallBar ownId={client.userId} room={callRoom} elsewhere onOpen={() => setSelected(callState.roomId)} />
+              )}
+            </>
+          }
+          onCommand={() => setRenamed((n) => n + 1)}
+          search={search}
+          onSearch={setSearch}
+          chats={inList}
+          onChat={openChat}
+          found={found?.roomId === room.id ? found : undefined}
+          onFound={(roomId, eventId) => {
+            setFound({ roomId, eventId });
+            setSelected(roomId);
+          }}
+          onBack={() => {
+            // From a find, the way back leads to the search and its other finds; from
+            // anywhere else, to the list. (Only from this room: one that finishes leaving
+            // after another was opened, as a declined invitation can, leaves that one be.)
+            if (found?.roomId !== room.id) setSearch(undefined);
+            setSelected((now) => (now === room.id ? undefined : now));
+          }}
+          onOpenRoom={setSelected}
+        />
+        </MatrixLinks.Provider>
+        </KnownRooms.Provider>
+      ) : search?.everywhere && !selected ? (
+        // The search by itself, where no conversation is open beside it.
+        <section className="room search-alone" aria-label={t("Search messages")}>
+          <SearchPanel
+            client={client}
+            state={search}
+            chats={inList}
+            onChat={openChat}
+            onState={(change) => setSearch((now) => now && change(now))}
+            onClose={() => setSearch(undefined)}
+            onJump={(roomId, eventId) => {
+              setFound({ roomId, eventId });
+              setSelected(roomId);
+            }}
+          />
+        </section>
+      ) : (
+        <section className="room empty">
+          {/* A room that was just created is selected before the server lists it. */}
+          {/* On a phone this pane is all there is: it must have a way back to the list. */}
+          {selected && <IconButton icon="back" label={t("Back to rooms")} className="back" onClick={() => setSelected(undefined)} />}
+          {selected ? <LoadingView words={t("Opening…")} /> : <EmptyState size="page" icon="room" text={t("Pick a conversation, or start a new one.")} />}
+        </section>
+      )}
+      </main>
+      {showingSecurity && security && (
+        <SecurityDialog
+          client={client}
+          security={security}
+          verification={person ? { stage: "idle" } : verification}
+          onClose={() => setShowingSecurity(false)}
+          onSignOut={() => {
+            forgetOpenRoom();
+            onSignOut();
+          }}
+        />
+      )}
+      {verifyingPerson && person && (
+        <PersonVerificationDialog
+          client={client}
+          verification={verification}
+          person={person}
+          onClose={() => setVerifyingPerson(false)}
+        />
+      )}
+      {starting && (
+        <NewChat
+          client={client}
+          kind={starting}
+          spaces={spaces.map((s) => ({ id: s.id, name: s.name || t("Unnamed space") }))}
+          inSpace={space}
+          onClose={() => setStarting(undefined)}
+          onOpened={(roomId) => {
+            setStarting(undefined);
+            setSelected(roomId);
+            setMade((n) => n + 1);
+          }}
+          onSpace={(spaceId) => {
+            setStarting(undefined);
+            setSpace(spaceId);
+          }}
+        />
+      )}
+    </div>
+    </CallsContext.Provider>
+    </PictureRulesContext.Provider>
+    </AccountStateContext.Provider>
+  );
+}
+
+/**
+ * Asked once above the list, as on Android: whether to hear of new messages while the page
+ * is behind something else. Either answer is kept; the settings can change it later.
+ */
+function NotifyBanner() {
+  const [state, setState] = useState<NotifyState>(notifyState);
+  const [decided, setDecided] = useState(notifyDecided);
+  return (
+    <Unfold>
+      {state === "off" && !decided && (
+        <Banner
+          tone="info"
+          text={t("Hear of new messages while smaltino is in the background?")}
+          className="notify-offer"
+          dismiss={{
+            onClick: () => {
+              notifyNotNow();
+              setDecided(true);
+            },
+          }}
+          actions={[{ label: t("Turn on"), main: true, onClick: () => void turnOnNotifications().then(setState) }]}
+        />
+      )}
+    </Unfold>
+  );
+}
+
+/**
+ * Whether the app is catching up with the server (`Client.onCatchingUp`), once that has gone
+ * on for a second: what the device kept is on screen meanwhile, and a quick catch-up is not
+ * worth a flash. Caught up is said at once. (As iOS's `Session.catchingUp` and Android's
+ * `Account.catchingUp`.)
+ */
+function useCatchingUp(client: Client): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    let waiting: ReturnType<typeof setTimeout> | undefined;
+    const stop = client.onCatchingUp((now) => {
+      clearTimeout(waiting);
+      waiting = undefined;
+      if (now) waiting = setTimeout(() => setShown(true), CATCHING_UP_SAID_AFTER);
+      else setShown(false);
+    });
+    return () => {
+      clearTimeout(waiting);
+      stop();
+      setShown(false);
+    };
+  }, [client]);
+  return shown;
+}
+
+/** How long catching up goes on before a line says so, in milliseconds. */
+const CATCHING_UP_SAID_AFTER = 1000;
+
+/**
+ * Over the list and over a conversation, one banner that changes in place: catching up with
+ * the server after being away (something to know, with its spinner), offline (to act on as far
+ * as one can) or a sync that failed (wrong now). As Android's `ConnectionNotice`.
+ */
+function SyncBanner({ sync, catchingUp }: { sync: SyncState; catchingUp: boolean }) {
+  return (
+    <Unfold>
+      {catchingUp && sync.state === "running" ? (
+        <Banner tone="info" text={t("Catching up…")} busy className="connection catching-up" />
+      ) : sync.state === "offline" ? (
+        <Banner tone="warning" text={t("Offline. Reconnecting…")} icon="offline" className="connection offline" />
+      ) : sync.state === "error" ? (
+        <Banner tone="error" text={t("Sync failed: {message}", { message: sync.message })} icon="warning" className="connection sync-failed" />
+      ) : null}
+    </Unfold>
+  );
+}
+
+/** What `localStorage` holds under `key`, if it can be read at all. */
+function remembered(key: string): string | undefined {
+  try {
+    return localStorage.getItem(key) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The rooms the user has left (or was banned from): each to join again, where the room lets
+ * them, or to forget, after which the server lets go of it for them, history and all.
+ */
+function LeftRooms({
+  client,
+  left,
+  onJoined,
+  onForgotten,
+  onClose,
+}: {
+  client: Client;
+  left: LeftRoom[];
+  onJoined: (roomId: string) => void;
+  onForgotten: (roomId: string) => void;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState<string>();
+  const [problem, setProblem] = useState<string>();
+  const suspended = useSuspended();
+  const act = (roomId: string, what: Promise<unknown>, then: () => void) => {
+    setBusy(roomId);
+    setProblem(undefined);
+    what.then(then, (e) => setProblem(e instanceof Error ? e.message : String(e))).finally(() => setBusy(undefined));
+  };
+  return (
+    <Dialog title={t("Rooms you left")} onClose={onClose}>
+      <div className="stack">
+        <p className="muted small">{t("Forgetting a room lets your server let go of it for you, and its history with it.")}</p>
+        {problem && <ErrorText text={problem} assertive />}
+        {suspended && <ErrorText text={suspendedWords()} />}
+        {left.length === 0 ? (
+          <EmptyState text={t("No rooms left.")} />
+        ) : (
+          // Each a compact row with its picture, reaching over the dialog's padding so that the
+          // picture stands in line with the title; what can be done about it under it, in line
+          // with its words, the main thing last.
+          <ul className="left-rooms outset" aria-label={t("Rooms you left")}>
+            {left.map((room) => (
+              <li key={room.room_id}>
+                <ListRow
+                  density="compact"
+                  headline={room.name}
+                  supporting={room.banned ? t("You were banned") : undefined}
+                  leading={{ avatar: { client, id: room.room_id, url: room.avatar_url, name: room.name } }}
+                />
+                <div className="list-row-under compact">
+                  {/* Forgetting lets the room go for good: red words. */}
+                  <Button kind="text" danger disabled={busy !== undefined} aria-label={t("Forget: {name}", { name: room.name })} onClick={() => act(room.room_id, client.forgetRoom(room.room_id), () => onForgotten(room.room_id))}>
+                    {t("Forget")}
+                  </Button>
+                  {/* Joining: filled, wherever a room is offered to join. */}
+                  {!room.banned && (
+                    <Button kind="filled" disabled={busy !== undefined || suspended} aria-label={t("Join again: {name}", { name: room.name })} onClick={() => act(room.room_id, client.joinRoom(room.room_id), () => onJoined(room.room_id))}>
+                      {t("Join again")}
+                    </Button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+/** Everything in one list, with only the invitations apart: they wait for an answer. */
+const ONE_LIST: typeof SECTIONS = [
+  { title: "Invites", holds: (r) => r.membership === "invited" },
+  { title: "Conversations", holds: (r) => r.membership !== "invited" && !r.is_low_priority },
+  // (Put aside: last, here too.)
+  { title: "Low priority", holds: (r) => r.membership !== "invited" && r.is_low_priority },
+];
+
+/** Where the choice between the two is kept, in this browser. */
+const GROUPED_KEY = "smaltino.rooms-grouped";
+/** Where the sections that are folded away are kept, in this browser. */
+const FOLDED_KEY = "smaltino.rooms-folded";
+
+/** The list in sections, as Element has it: invitations first, then favourites, people and rooms, and what was put aside as of low priority. */
+/** What each heading of the list is called in the user's language. */
+const SECTION_NAMES: Record<string, string> = {
+  Invites: t("Invites"),
+  Conversations: t("Conversations"),
+  Favourites: t("Favourites"),
+  People: t("People"),
+  Rooms: t("Rooms"),
+  "Low priority": t("Low priority"),
+};
+
+const SECTIONS: { title: string; holds: (room: RoomSummary) => boolean }[] = [
+  { title: "Invites", holds: (r) => r.membership === "invited" },
+  { title: "Favourites", holds: (r) => r.membership !== "invited" && r.is_favourite },
+  { title: "People", holds: (r) => r.membership !== "invited" && !r.is_favourite && !r.is_low_priority && r.is_direct },
+  { title: "Rooms", holds: (r) => r.membership !== "invited" && !r.is_favourite && !r.is_low_priority && !r.is_direct },
+  // What the user put aside, last (as in Element).
+  { title: "Low priority", holds: (r) => r.membership !== "invited" && r.is_low_priority },
+];
+
+/** A room in the list: its row, and the menu behind its dots, which a right click on the row opens too. */
+function RoomEntry({
+  client,
+  room,
+  current,
+  onSelect,
+  onLeft,
+}: {
+  client: Client;
+  room: RoomSummary;
+  current: boolean;
+  onSelect: () => void;
+  onLeft: () => void;
+}) {
+  const [pointer, setPointer] = useState<MenuPoint>();
+  // An invitation has no menu: it is answered where it is opened.
+  const invited = room.membership === "invited";
+  return (
+    <li data-flip={room.id} onContextMenu={invited ? undefined : (e) => setPointer(menuPoint(e) ?? pointer)}>
+      <RoomRow client={client} room={room} current={current} onSelect={onSelect} />
+      {!invited && <RoomMenu client={client} room={room} pointer={pointer} onLeft={onLeft} />}
+    </li>
+  );
+}

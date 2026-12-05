@@ -1,0 +1,150 @@
+package net.oele.smaltino.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import net.oele.smaltino.Client
+import net.oele.smaltino.ClientException
+import net.oele.smaltino.IdentityChangesListener
+import net.oele.smaltino.core.IdentityChange
+import net.oele.smaltino.core.Shield
+import net.oele.smaltino.onMain
+import net.oele.smaltino.t
+
+/** What a message's shield says, in a line: why it carries one. */
+fun shieldText(shield: Shield): String = when (shield) {
+    Shield.UNVERIFIED_DEVICE -> t("Sent from a device its owner has not verified.")
+    Shield.UNKNOWN_DEVICE -> t("Sent from a device this one does not know, or one that was removed.")
+    Shield.IDENTITY_CHANGED -> t("The sender's identity has changed since you verified them.")
+    Shield.WRONG_SENDER -> t("The device it came from belongs to someone other than its sender.")
+    Shield.NOT_ENCRYPTED -> t("Not encrypted.")
+    Shield.NOT_PROVEN -> t("Where its key came from cannot be proven on this device.")
+}
+
+/** What it means for whoever reads the message. */
+fun shieldMeaning(shield: Shield): String = when (shield) {
+    Shield.NOT_PROVEN -> t("That happens to keys from an older backup or passed on by another device, and is rarely a cause for worry.")
+    Shield.NOT_ENCRYPTED -> t("Anyone who can see what passes through the server could read it, or have changed it.")
+    else -> t("It may not be from who it says. If it matters, ask them some other way.")
+}
+
+/** The colour of a shield: red as a warning, grey as a doubt. */
+@Composable
+fun shieldColour(shield: Shield, doubt: Color = MaterialTheme.colorScheme.onSurfaceVariant): Color =
+    if (shield == Shield.NOT_PROVEN) doubt else MaterialTheme.colorScheme.error
+
+/** A message's shield beside its time, as Element X has it; what it means is in the message's sheet. */
+@Composable
+fun ShieldMark(shield: Shield, doubt: Color) {
+    Icon(
+        Drawing.Unverified.image,
+        contentDescription = shieldText(shield),
+        tint = shieldColour(shield, doubt),
+        modifier = Modifier.size(14.dp).testTag("shield"),
+    )
+}
+
+/** Why a message carries a shield, at the top of what can be done with it. */
+@Composable
+fun ShieldWhy(shield: Shield) {
+    // (As the rows under it in the sheet: its drawing 16 from the edge, its words 16 after it.)
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.m).testTag("shield-why"),
+        horizontalArrangement = Arrangement.spacedBy(Space.l),
+    ) {
+        Icon(Drawing.Unverified.image, contentDescription = null, tint = shieldColour(shield), modifier = Modifier.size(24.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            Text(shieldText(shield), style = MaterialTheme.typography.bodyLarge)
+            Text(shieldMeaning(shield), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/**
+ * Someone in the room whose identity changed, as Element X tells it above the box: the
+ * first of them, and what to do about it. For someone the user had verified it is a
+ * verification that no longer holds, which is withdrawn; anyone else is taken note of.
+ */
+@Composable
+fun IdentityNotice(client: Client, roomId: String) {
+    val changes = remember(client, roomId) { MutableStateFlow<List<IdentityChange>>(emptyList()) }
+    DisposableEffect(client, roomId) {
+        val subscription = try {
+            client.subscribeIdentityChanges(
+                roomId,
+                object : IdentityChangesListener {
+                    override fun onUpdate(changed: List<IdentityChange>) = onMain { changes.value = changed }
+                },
+            )
+        } catch (_: ClientException) {
+            null
+        }
+        onDispose { subscription?.cancel() }
+    }
+    val changed by changes.collectAsStateWithLifecycle()
+    // (A band: it opens out as an identity changes, and folds away once that is settled.)
+    BandOf(changed.firstOrNull()) { first -> IdentityChanged(client, first) }
+}
+
+/** The notice of one person's changed identity, and the way to settle it. */
+@Composable
+private fun IdentityChanged(client: Client, first: IdentityChange) {
+    val name = first.person.displayName ?: first.person.userId
+    var busy by remember(first) { mutableStateOf(false) }
+    var problem by remember(first) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val serious = first.wasVerified
+    val settle = {
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                if (serious) client.withdrawVerification(first.person.userId) else client.acceptIdentity(first.person.userId)
+            } catch (e: ClientException) {
+                problem = e.message
+            }
+            busy = false
+        }
+        Unit
+    }
+    // Wrong now where they had been verified; else something to know.
+    Banner(
+        if (serious) Tone.Error else Tone.Info,
+        if (serious) {
+            t("Their messages carry a warning until you withdraw the verification or verify them again.")
+        } else {
+            t("If you are not sure it was them, ask them some other way.")
+        },
+        Modifier.testTag("identity-notice"),
+        title = if (serious) {
+            t("{name}'s identity has changed since you verified them.", "name" to name)
+        } else {
+            t("{name}'s identity has changed.", "name" to name)
+        },
+        icon = Drawing.Unverified,
+        actions = listOf(
+            BannerAction(if (serious) t("Withdraw verification") else t("OK"), settle, main = true, enabled = !busy, tag = "identity-settle"),
+        ),
+        problem = problem,
+    )
+}

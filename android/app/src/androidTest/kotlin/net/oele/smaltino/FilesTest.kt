@@ -1,0 +1,1285 @@
+package net.oele.smaltino
+
+import androidx.compose.ui.test.hasAnyAncestor
+import org.json.JSONObject
+import java.net.URLEncoder
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.performScrollToNode
+import net.oele.smaltino.ui.Appearance
+import net.oele.smaltino.ui.Brightness
+import android.util.Log
+import org.hamcrest.Matchers.allOf
+import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.Espresso.onView
+import android.widget.ImageView
+import android.util.Base64
+import android.Manifest
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Intent
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.ViewCompat
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.net.Uri
+import android.provider.MediaStore
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputContentInfo
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onFirst
+import kotlin.math.abs
+import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.Intents.intending
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
+import android.content.Context
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.test.platform.app.InstrumentationRegistry
+import net.oele.smaltino.ui.LaidReadyKept
+import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
+import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.Attachment
+import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.MediaKind
+import net.oele.smaltino.core.TimelineItem
+import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Pictures and files, and one's own name and picture. The system's own screens for
+ * picking a file and for saying where to keep one are stood in for: asked for a file,
+ * the test hands one over.
+ */
+@RunWith(AndroidJUnit4::class)
+class FilesTest : AppTest() {
+    @Before
+    fun standIn() = Intents.init()
+
+    @After
+    fun standInGone() = Intents.release()
+
+    private val cache get() = instrumentation.targetContext.cacheDir
+
+    /** A file among the app's own, which it can read and write by its address. */
+    private fun atHand(name: String, bytes: ByteArray? = null): Uri {
+        val file = File(cache, name)
+        if (bytes != null) file.writeBytes(bytes) else file.delete()
+        return Uri.fromFile(file)
+    }
+
+    private fun picture(width: Int, height: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.rgb(30, 80, 190))
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
+    /** Whether a message's time stands on a picture or video at [where]. */
+    private fun timesOn(where: Rect) = app.onAllNodes(hasTestTag("time-on-picture"), useUnmergedTree = true)
+        .fetchSemanticsNodes()
+        .any { where.contains(it.boundsInWindow.center) }
+
+    /** Whatever asks the system with `action` gets `uri` for an answer. */
+    private fun answer(action: String, uri: Uri) {
+        intending(hasAction(action))
+            .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri)))
+    }
+
+    /** A video larger than 720p goes as 720p, made smaller by the phone's own encoders. */
+    @Test
+    fun aLargeVideoIsSentAs720p() {
+        val kai = register("kai$run", "kai-secret-1")
+        register("lea$run", "lea-secret-1")
+        val lea = peer("lea$run", "lea-secret-1")
+        signIn("kai$run", "kai-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { lea.createRoom("Films", listOf(kai), true, null) }
+        waitFor("the invitation in the list", hasText("Films"))
+        app.onNodeWithText("Films").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        // (Kept: a timeline nobody holds stops telling.)
+        val leas = runBlocking {
+            lea.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                },
+            )
+        }
+        // Two seconds at 1920 by 1080, with sound.
+        val film = instrumentation.context.assets.open("wide.mp4").use { it.readBytes() }
+        answer(Intent.ACTION_GET_CONTENT, atHand("wide.mp4", film))
+        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the video, ready", hasText("wide.mp4", substring = true))
+        send()
+        waitUntil("the video at lea, as 720p") {
+            seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }.any {
+                it.media == MediaKind.VIDEO && it.filename == "wide.mp4" && it.mime == "video/mp4" &&
+                    it.width == 1280u && it.height == 720u
+            }
+        }
+        leas.close()
+    }
+
+    /** An emoji added from the emoji: a picture, a name to write it by, for oneself, as an emoji only. */
+    @Test
+    fun anEmojiOfOnesOwnIsAddedFromTheEmoji() {
+        register("ina$run", "ina-secret-1")
+        signIn("ina$run", "ina-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        runBlocking { (account.stage.value as Stage.SignedIn).client.createRoom("Emoji", emptyList(), true, null) }
+        waitFor("the room in the list", hasText("Emoji"))
+        app.onNodeWithText("Emoji").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        touchUntil("the picker's tabs", hasContentDescription("Emoji"), hasTestTag("tab-Emoji"))
+        app.onNodeWithTag("tab-Emoji").performClick()
+        // The picker's own search takes the keyboard, and the picker stays for what it finds;
+        // a touch on the box then puts it away.
+        fun pickerShown() = app.onAllNodes(hasTestTag("tab-Emoji")).fetchSemanticsNodes().isNotEmpty()
+        fun keyboardUp() = ViewCompat.getRootWindowInsets(app.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        assertFalse("no keyboard with the picker", keyboardUp())
+        app.onNodeWithTag("emoji-search").performClick()
+        waitUntil("the keyboard up for the search") { keyboardUp() }
+        keyboardSettled()
+        assertTrue("the picker stays with the keyboard", pickerShown())
+        app.onNodeWithTag("emoji-search").performTextReplacement("grinning")
+        waitFor("what it finds", hasContentDescription("grinning face"))
+        assertTrue("the picker still there", pickerShown())
+        app.onNodeWithTag("composer").performClick()
+        waitUntil("the picker gone, the keyboard the box's") { !pickerShown() }
+        keyboardSettled()
+        // And back to it, which puts the keyboard away.
+        touchUntil("the picker's tabs again", hasContentDescription("Emoji"), hasTestTag("tab-Emoji"))
+        app.onNodeWithTag("emoji-search").performTextReplacement("")
+        waitFor("the way to add one", hasTestTag("add-emoji"))
+        app.onNodeWithTag("add-emoji").performClick()
+        waitFor("the question", hasText("Add emoji"))
+        answer(Intent.ACTION_GET_CONTENT, atHand("picture.png", picture(32, 32)))
+        app.onNodeWithTag("emoji-picture-pick").performClick()
+        // Named after the file at first; what is typed is made into a name that can be written.
+        waitFor("the name from the file", hasTestTag("emoji-name") and hasText("picture"))
+        // (The keyboard comes up for the name: the picker, and the dialog with it, stay.)
+        app.onNodeWithTag("emoji-name").performTextReplacement("Glaze Kiln")
+        waitFor("how it is written", hasText("Written as :glaze_kiln:"))
+        app.onNodeWithTag("emoji-mine").performClick()
+        app.onNodeWithTag("emoji-only").performClick()
+        shot("add-emoji")
+        app.onNodeWithTag("emoji-add").performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasText("Add emoji")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the emoji among the room's own", hasContentDescription(":glaze_kiln:"))
+        app.onNode(hasContentDescription(":glaze_kiln:")).performClick()
+        waitFor("its name in the box", hasTestTag("composer") and hasText(":glaze_kiln:"))
+    }
+
+    /** A JPEG of the given size, as a camera makes one. */
+    private fun photo(width: Int, height: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.rgb(60, 160, 90))
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+    }
+
+    /** A photo larger than 2048 pixels goes smaller, unless that is switched off; then it goes as it is. */
+    @Test
+    fun photosAreSentSmallerUnlessSwitchedOff() {
+        val kai = register("kai$run", "kai-secret-1")
+        register("lea$run", "lea-secret-1")
+        val lea = peer("lea$run", "lea-secret-1")
+        signIn("kai$run", "kai-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { lea.createRoom("Photos", listOf(kai), true, null) }
+        waitFor("the invitation in the list", hasText("Photos"))
+        app.onNodeWithText("Photos").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        // (Kept: a timeline nobody holds stops telling.)
+        val leas = runBlocking {
+            lea.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                },
+            )
+        }
+        fun pictures() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
+        val sendPhoto = {
+            answer(Intent.ACTION_GET_CONTENT, atHand("field.jpg", photo(3000, 2000)))
+            app.onNode(hasContentDescription("Attach")).performClick()
+            app.onNodeWithTag("attach-files").performClick()
+            waitFor("the picked photo, named", hasText("field.jpg", substring = true))
+            send()
+        }
+        sendPhoto()
+        waitUntil("the photo at lea, smaller") {
+            pictures().any { it.filename == "field.jpg" && it.mime == "image/jpeg" && it.width == 2048u && it.height == 1365u }
+        }
+
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the list", hasTestTag("me"))
+        app.onNodeWithTag("me").performClick()
+        accountTab("settings")
+        waitFor("the choice", hasTestTag("send-smaller-off"))
+        app.onNodeWithTag("send-smaller-off").performScrollTo().performClick()
+        waitFor("switched off", hasTestTag("send-smaller-on"))
+        back()
+        waitFor("the list", hasText("Photos"))
+        app.onNodeWithText("Photos").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        sendPhoto()
+        waitUntil("the photo at lea, as it is") {
+            pictures().any { it.filename == "field.jpg" && it.width == 3000u && it.height == 2000u }
+        }
+        // But a HEIC photo, as an iPhone's camera makes them, goes as JPEG all the same, at
+        // its full size: browsers other than Safari cannot show HEIC. (field.heic was made
+        // from a picture of 1200 by 800 with macOS's sips.)
+        val heic = instrumentation.context.assets.open("field.heic").use { it.readBytes() }
+        answer(Intent.ACTION_GET_CONTENT, atHand("kiln.heic", heic))
+        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the picked HEIC photo, named as a JPEG", hasText("kiln.jpg", substring = true))
+        send()
+        waitUntil("the HEIC photo at lea, a JPEG at its full size") {
+            pictures().any { it.filename == "kiln.jpg" && it.mime == "image/jpeg" && it.width == 1200u && it.height == 800u }
+        }
+        // As it was before this test.
+        net.oele.smaltino.ui.Sending.choose(instrumentation.targetContext, true)
+        leas.close()
+    }
+
+    /**
+     * A picture in the room's pack is an emoji of the room's own too: offered first among the
+     * emoji, written as its name, drawn as its picture in the message, and reacted with.
+     */
+    @Test
+    fun theRoomsOwnEmojiAreWrittenAndReactedWith() {
+        val kai = register("kai$run", "kai-secret-1")
+        register("lea$run", "lea-secret-1")
+        val lea = peer("lea$run", "lea-secret-1")
+        signIn("kai$run", "kai-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { lea.createRoom("Glazes", listOf(kai), true, null) }
+        runBlocking { lea.addToPack(room, "", "blobcat", "image/png", picture(32, 32), 32u, 32u, net.oele.smaltino.core.PackUse.EMOJI) }
+        waitFor("the invitation in the list", hasText("Glazes"))
+        app.onNodeWithText("Glazes").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        // (Kept: a timeline nobody holds stops telling.)
+        val leas = runBlocking {
+            lea.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                },
+            )
+        }
+
+        // (Touched until it opens: right after joining, the box may not be ready for it yet.)
+        touchUntil("the picker's tabs", hasContentDescription("Emoji"), hasTestTag("tab-Emoji"))
+        app.onNodeWithTag("tab-Emoji").performClick()
+        waitFor("the room's own emoji, first", hasContentDescription(":blobcat:"))
+        shot("picker-own-emoji")
+        app.onNode(hasContentDescription(":blobcat:")).performClick()
+        waitFor("its name in the box", hasTestTag("composer") and hasText(":blobcat:"))
+        app.onNodeWithTag("composer").performTextReplacement(":blobcat: fresh glaze")
+        send()
+        waitUntil("its picture in the message") {
+            app.onAllNodes(hasTestTag("emoji-picture"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        waitUntil("the picture at lea") {
+            seen.get().filterIsInstance<TimelineItem.Event>().any {
+                val body = it.body as? EventBody.Text
+                body?.text == ":blobcat: fresh glaze" && body.html?.contains("data-mxc=") == true
+            }
+        }
+        shot("own-emoji")
+
+        // A reaction with it.
+        app.onNode(hasText(":blobcat: fresh glaze", substring = true)).performTouchInput { longClick() }
+        waitFor("the way to more reactions", hasContentDescription("More reactions"))
+        app.onNode(hasContentDescription("More reactions")).performClick()
+        waitFor("the room's own emoji among the reactions", hasContentDescription(":blobcat:"))
+        app.onNode(hasContentDescription(":blobcat:")).performClick()
+        waitFor("the reaction", hasContentDescription("Custom emoji 1"))
+        waitUntil("with its picture") {
+            app.onAllNodes(hasTestTag("custom-emoji"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        leas.close()
+    }
+
+    /** 96 pixels square and clear, with an orange disc ([DISC]) 56 across in its middle. */
+    private fun clearDisc(): ByteArray {
+        val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(bitmap).drawCircle(48f, 48f, 28f, android.graphics.Paint().apply { color = DISC })
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
+    /** Signs in over the API as another device of `name`'s: its access token. */
+    private fun tokenOf(name: String, password: String): String = JSONObject(
+        post(
+            "/_matrix/client/v3/login",
+            JSONObject().put("type", "m.login.password")
+                .put("identifier", JSONObject().put("type", "m.id.user").put("user", name))
+                .put("password", password),
+        ),
+    ).getString("access_token")
+
+    /** Whether two colours differ by at most a step or two in each of red, green and blue. */
+    private fun alike(one: Int, other: Int) = abs(Color.red(one) - Color.red(other)) <= 2 &&
+        abs(Color.green(one) - Color.green(other)) <= 2 && abs(Color.blue(one) - Color.blue(other)) <= 2
+
+    private fun hex(colour: Int) = String.format("#%06x", colour and 0xffffff)
+
+    /**
+     * A sticker stands on nothing: through its clear parts the conversation shows, kai's own
+     * (sent from the picker) as lea's (sent as Element sends one), in light, dark and black;
+     * so does a picture of kai's own with clear parts, its size said or not. (On the web one's
+     * own sticker stood on a grey box there, its message's ground, 2026-12-01.) Read off the
+     * screen: in a clear corner (the bottom left: the day may float over the top) the
+     * conversation's ground, as beside the picture; in the middle the disc. With
+     * `-e smaltinoShots 1`, `sticker-own-…` in each.
+     */
+    @Test
+    fun aStickerHasNoGroundBehindItsClearParts() {
+        val kai = register("kai$run", "kai-secret-1")
+        register("lea$run", "lea-secret-1")
+        val lea = peer("lea$run", "lea-secret-1")
+        val disc = clearDisc()
+        val url = runBlocking { lea.uploadForPack("image/png", disc) }
+        val room = runBlocking { lea.createRoom("Clear", listOf(kai), false, null) }
+        runBlocking { lea.addToPack(room, "", "disc", "image/png", disc, 96u, 96u, net.oele.smaltino.core.PackUse.STICKER) }
+        signIn("kai$run", "kai-secret-1")
+        waitFor("the invitation in the list", hasText("Clear"))
+        app.onNodeWithText("Clear").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        // Kai's picture with clear parts, from another of his devices, with its size said and
+        // without; then lea's sticker, as Element sends one.
+        val kais = tokenOf("kai$run", "kai-secret-1")
+        val sends = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/send"
+        val info = JSONObject().put("mimetype", "image/png").put("w", 96).put("h", 96).put("size", disc.size)
+        val picture = { body: String, about: JSONObject -> JSONObject().put("msgtype", "m.image").put("body", body).put("url", url).put("info", about) }
+        send("PUT", "$sends/m.room.message/clear-$run", picture("clear.png", info), kais)
+        send("PUT", "$sends/m.room.message/unsized-$run", picture("unsized.png", JSONObject().put("mimetype", "image/png")), kais)
+        send("PUT", "$sends/m.sticker/cone-$run", JSONObject().put("body", "a cone").put("url", url).put("info", info), tokenOf("lea$run", "lea-secret-1"))
+        waitFor("lea's sticker", hasContentDescription("Picture: a cone"))
+        // Kai's own sticker, from the room's pack, as the picker sends one.
+        touchUntil("the picker's tabs", hasContentDescription("Emoji"), hasTestTag("tab-Stickers"))
+        app.onNodeWithTag("tab-Stickers").performClick()
+        waitFor("the sticker in the picker", hasTestTag("sticker"))
+        app.onNodeWithTag("sticker").performClick()
+        waitFor("the sticker, ready above the box", hasTestTag("picked-sticker"))
+        app.onNodeWithContentDescription("Send").performClick()
+        waitUntil("nothing left above the box") { app.onAllNodes(hasTestTag("picked-sticker")).fetchSemanticsNodes().isEmpty() }
+        waitFor("kai's own sticker", hasContentDescription("Picture: disc"))
+        // It went as a sticker.
+        waitUntil("kai's sticker sent as one") {
+            val events = JSONObject(send("GET", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/messages?dir=b&limit=20", "", kais))
+                .getJSONArray("chunk")
+            (0 until events.length()).map { events.getJSONObject(it) }
+                .any { it.getString("type") == "m.sticker" && it.getJSONObject("content").optString("body") == "disc" }
+        }
+
+        val pictures = listOf(
+            "kai's own picture" to "clear.png",
+            "kai's own picture of a size not said" to "unsized.png",
+            "lea's sticker" to "a cone",
+            "kai's own sticker" to "disc",
+        )
+        val width = app.onRoot().fetchSemanticsNode().boundsInWindow.width
+        /** The colour on the screen at a share of the picture's width and height; and beside it, where the conversation is. */
+        fun colours(name: String, across: Float, down: Float): Pair<Int, Int> {
+            val at = app.onNode(hasContentDescription("Picture: $name")).fetchSemanticsNode().boundsInWindow
+            val screen = app.onRoot().captureToImage().asAndroidBitmap()
+            val y = (at.top + at.height * down).toInt()
+            // (One's own stands at the right, with the conversation to its left; another's the other way.)
+            val beside = if (at.left > width - at.right) at.left / 2 else (at.right + width) / 2
+            return screen.getPixel((at.left + at.width * across).toInt(), y) to screen.getPixel(beside.toInt(), y)
+        }
+        val wrong = mutableListOf<String>()
+        try {
+            app.waitForIdle()
+            Thread.sleep(800)
+            shotInEach("sticker-own")
+            for (brightness in listOf(Brightness.LIGHT, Brightness.DARK, Brightness.BLACK)) {
+                app.runOnUiThread { Appearance.choose(app.activity, brightness) }
+                app.waitForIdle()
+                Thread.sleep(600)
+                for ((what, name) in pictures) {
+                    app.onNodeWithTag("messages").performScrollToNode(hasContentDescription("Picture: $name"))
+                    app.waitForIdle()
+                    waitUntil("$what (${brightness.id}), drawn") { alike(colours(name, 0.5f, 0.5f).first, DISC) }
+                    val (seen, ground) = colours(name, 0.12f, 0.88f)
+                    Log.i("smaltino-sticker", "$what (${brightness.id}): ${hex(seen)} in its clear corner, ${hex(ground)} beside it")
+                    if (!alike(seen, ground)) wrong += "$what (${brightness.id}): ${hex(seen)} in its clear corner, not the conversation's ${hex(ground)}"
+                }
+            }
+        } finally {
+            app.runOnUiThread { Appearance.choose(app.activity, Brightness.SYSTEM) }
+        }
+        assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
+    }
+
+    /** What the device keeps of what lies ready to be sent ([LaidReadyKept]): how many lists, and how many files. */
+    private fun laidReadyKept(): Pair<Int, Int> {
+        LaidReadyKept.settled()
+        val context = instrumentation.targetContext
+        val lists = context.getSharedPreferences("laid-ready", Context.MODE_PRIVATE).all.size
+        val files = File(context.filesDir, "drafts").walkTopDown().count { it.isFile && !it.name.endsWith(".thumb") }
+        return lists to files
+    }
+
+    /**
+     * Signs [kai] in, in a conversation with lea, "Kilns", that has a sticker in its pack, and
+     * lays ready in its box a picture and a file from the device, the sticker, and some
+     * words. Gives what lea sees of the conversation.
+     */
+    private fun layReadyInKilns(kai: String): Pair<AtomicReference<List<TimelineItem>>, AutoCloseable> {
+        val kaiId = register(kai, "kai-secret-1")
+        register("lea$run", "lea-secret-1")
+        val lea = peer("lea$run", "lea-secret-1")
+        signIn(kai, "kai-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { lea.createRoom("Kilns", listOf(kaiId), true, null) }
+        waitFor("the invitation in the list", hasText("Kilns"))
+        app.onNodeWithText("Kilns").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        val leas = runBlocking {
+            lea.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                },
+            )
+        }
+        runBlocking { lea.addToPack(room, "", "wave", "image/png", picture(64, 48), 64u, 48u, net.oele.smaltino.core.PackUse.BOTH) }
+        answer(Intent.ACTION_GET_CONTENT, atHand("celadon.png", picture(64, 48)))
+        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the picture, named above the box", hasText("celadon.png", substring = true))
+        answer(Intent.ACTION_GET_CONTENT, atHand("glaze.txt", "cobalt 2, potash 30".toByteArray()))
+        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the file, named above the box", hasText("glaze.txt", substring = true))
+        app.onNode(hasContentDescription("Emoji")).performClick()
+        waitFor("the picker's tabs", hasTestTag("tab-Stickers"))
+        app.onNodeWithTag("tab-Stickers").performClick()
+        waitFor("the sticker in the picker", hasTestTag("sticker"))
+        app.onNodeWithTag("sticker").performClick()
+        waitFor("the sticker, ready above the box", hasTestTag("picked-sticker"))
+        app.onNodeWithTag("composer").performTextReplacement("for the kiln")
+        return seen to leas
+    }
+
+    /**
+     * What lies ready beside the words of a draft, files and stickers, is kept on the device:
+     * there again, in the same order, after a new start of the app. One taken out
+     * is gone after a new start as well; sent, they go as they would have, and are no longer
+     * kept; nor is anything after signing out. (A new start as far as what lies ready knows:
+     * the app's memory of it wiped, and a new window. The process stays, for the test. The
+     * same with `am force-stop`: [layReadyForAForceStop].)
+     */
+    @Test
+    fun whatLiesReadyIsThereAgainAfterANewStart() {
+        val (seen, leas) = layReadyInKilns("kai$run")
+        fun filesAtLea() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
+        fun top(name: String) = app.onNode(hasText(name, substring = true)).fetchSemanticsNode().boundsInWindow.top
+        fun inTheBox() = app.onNodeWithTag("composer").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        fun shownAbove(tag: String) = app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+        assertTrue("the picture above the file", top("celadon.png") < top("glaze.txt"))
+        waitUntil("kept: a list, and the picture and the file") { laidReadyKept() == 1 to 2 }
+
+        // A new start: all of it is there again, in order, the picture shown small.
+        LaidReadyKept.startedAnew()
+        startAgain()
+        waitFor("the conversation after a new start", hasTestTag("composer"))
+        waitFor("the picture, named above the box", hasText("celadon.png", substring = true))
+        waitFor("shown small", hasTestTag("picked-picture"))
+        waitFor("the file", hasText("glaze.txt", substring = true))
+        waitFor("the sticker", hasTestTag("picked-sticker"))
+        assertTrue("the picture above the file still", top("celadon.png") < top("glaze.txt"))
+        assertEquals("for the kiln", inTheBox())
+
+        // The file taken out (by the "Remove" in its row): gone after a new start too.
+        val glaze = app.onNode(hasText("glaze.txt", substring = true)).fetchSemanticsNode().boundsInWindow
+        val removes = app.onAllNodes(hasContentDescription("Remove")).fetchSemanticsNodes()
+        val its = removes.indexOfFirst { it.boundsInWindow.center.y in glaze.top..glaze.bottom }
+        assertTrue("a way to take the file out", its >= 0)
+        app.onAllNodes(hasContentDescription("Remove"))[its].performClick()
+        waitUntil("the file gone") { app.onAllNodes(hasText("glaze.txt", substring = true)).fetchSemanticsNodes().isEmpty() }
+        waitUntil("kept: the picture alone") { laidReadyKept() == 1 to 1 }
+        LaidReadyKept.startedAnew()
+        startAgain()
+        waitFor("the conversation after another new start", hasTestTag("composer"))
+        waitFor("the picture, named above the box", hasText("celadon.png", substring = true))
+        waitFor("the sticker", hasTestTag("picked-sticker"))
+        assertTrue("the file not back", app.onAllNodes(hasText("glaze.txt", substring = true)).fetchSemanticsNodes().isEmpty())
+
+        // Sent as they would have been: the picture with the words under it, the sticker.
+        // (Not `keyboardSettled`, which asks the first window: gone since the new start.)
+        app.waitForIdle()
+        send()
+        waitUntil("the picture at lea, with the words") {
+            filesAtLea().any { it.media == MediaKind.IMAGE && it.filename == "celadon.png" && it.text == "for the kiln" && it.width == 64u }
+        }
+        waitUntil("the sticker at lea") { filesAtLea().any { it.media == MediaKind.IMAGE && it.filename == "wave" } }
+        waitUntil("nothing left above the box") { !shownAbove("picked-picture") && !shownAbove("picked-sticker") }
+        waitUntil("nothing kept") { laidReadyKept() == 0 to 0 }
+        LaidReadyKept.startedAnew()
+        startAgain()
+        waitFor("the conversation once more", hasTestTag("composer"))
+        waitFor("the picture sent", hasContentDescription("Picture: for the kiln"))
+        assertTrue("nothing back above the box", !shownAbove("picked-picture") && !shownAbove("picked-sticker"))
+
+        // Laid ready again, and signed out: nothing is kept.
+        answer(Intent.ACTION_GET_CONTENT, atHand("celadon.png", picture(64, 48)))
+        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the picture, named above the box", hasText("celadon.png", substring = true))
+        waitUntil("kept again") { laidReadyKept() == 1 to 1 }
+        runBlocking { account.signOut() }
+        waitFor("the sign-in form", signedOutBy)
+        waitUntil("nothing kept after signing out") { laidReadyKept() == 0 to 0 }
+        leas.close()
+    }
+
+    /**
+     * Not in the usual runs: the first half of the check of a real new start, with `am
+     * force-stop` (`-e smaltinoLaidUser NAME`). Lays a picture, a file, a sticker and words
+     * ready for NAME, and leaves the app so, signed in, for what is checked from outside.
+     */
+    @Test
+    fun layReadyForAForceStop() {
+        val kai = InstrumentationRegistry.getArguments().getString("smaltinoLaidUser")
+        assumeTrue("only with -e smaltinoLaidUser", kai != null)
+        layReadyInKilns(kai!!).second.close()
+        waitUntil("kept: a list, and the picture and the file") { laidReadyKept() == 1 to 2 }
+    }
+
+    @Test
+    fun sendAPictureLookAtItAndKeepAFile() {
+        val kai = register("kai$run", "kai-secret-1")
+        register("lea$run", "lea-secret-1")
+        val lea = peer("lea$run", "lea-secret-1")
+        signIn("kai$run", "kai-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { lea.createRoom("Glazes", listOf(kai), true, null) }
+        waitFor("the invitation in the list", hasText("Glazes"))
+        app.onNodeWithText("Glazes").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        val leas = runBlocking {
+            lea.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                },
+            )
+        }
+        fun filesAtLea() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
+
+        // Stickers: lea, whose room it is, puts a picture in its pack; kai sends it with a touch.
+        runBlocking { lea.addToPack(room, "", "wave", "image/png", picture(64, 48), 64u, 48u, net.oele.smaltino.core.PackUse.BOTH) }
+        // One picker for all that goes into a message besides words. Emoji first: one that
+        // is picked goes into what is being written, and the picker stays for more.
+        app.onNode(hasContentDescription("Emoji")).performClick()
+        // (It opens on the tab used last, which an earlier test may have left elsewhere.)
+        waitFor("the picker's tabs", hasTestTag("tab-Emoji"))
+        app.onNodeWithTag("tab-Emoji").performClick()
+        waitFor("the emoji, on the first tab", hasContentDescription("grinning face"))
+        shot("picker-emoji")
+        // It stands under the box, in the keyboard's place, and the box stays in sight
+        // above it: what is picked is seen going in.
+        val writing = app.onNodeWithTag("composer").fetchSemanticsNode().boundsInWindow
+        val picking = app.onNodeWithTag("tab-Emoji").fetchSemanticsNode().boundsInWindow
+        assertTrue("the box at ${writing.bottom}, above the picker at ${picking.top}", writing.bottom <= picking.top)
+        // (Picked before, it is also among those picked most often, first.)
+        app.onAllNodes(hasContentDescription("grinning face")).onFirst().performClick()
+        app.onAllNodes(hasContentDescription("grinning face")).onFirst().performClick()
+        waitFor("both in the box", hasTestTag("composer") and hasText("😀😀"))
+        // Writing in the box brings the keyboard, which puts the picker away: one or the
+        // other, as in WhatsApp. The button brings it back.
+        app.onNodeWithTag("composer").performTextReplacement("")
+        waitUntil("the picker away for the keyboard") { app.onAllNodes(hasTestTag("tab-Stickers")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(hasContentDescription("Emoji")).performClick()
+        waitFor("the picker back", hasTestTag("tab-Stickers"))
+        app.onNodeWithTag("tab-Stickers").performClick()
+        waitFor("the sticker in the picker", hasTestTag("sticker"))
+        shot("stickers")
+        // Chosen, it lies ready above the box and the picker has gone; nothing is sent
+        // until it is sent.
+        app.onNodeWithTag("sticker").performClick()
+        waitUntil("the picker gone") { app.onAllNodes(hasTestTag("sticker")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the sticker, ready above the box", hasTestTag("picked-sticker"))
+        assertTrue("not sent yet", filesAtLea().none { it.filename == "wave" })
+        // It waits with its conversation, as words do: left and come back to, it lies ready still.
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitUntil("the conversation left") { app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText("Glazes").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        waitFor("the sticker, still ready above the box", hasTestTag("picked-sticker"))
+        assertTrue("and still not sent", filesAtLea().none { it.filename == "wave" })
+        // Another can be added to it: the way to the stickers is still there.
+        assertTrue("the picker is still on offer", app.onAllNodes(hasContentDescription("Emoji")).fetchSemanticsNodes().isNotEmpty())
+        app.onNodeWithContentDescription("Send").performClick()
+        waitUntil("the sticker at lea") { filesAtLea().any { it.media == MediaKind.IMAGE && it.filename == "wave" } }
+        waitUntil("nothing left above the box") { app.onAllNodes(hasTestTag("picked-sticker")).fetchSemanticsNodes().isEmpty() }
+        // The stickers that come with the app go into kai's own pack, which is there in
+        // any room, with whom they are owed to.
+        // The picker opens on the tab it was last used on: the stickers, with no touch on their tab.
+        app.onNode(hasContentDescription("Emoji")).performClick()
+        waitFor("the offer of the stickers that come with the app", hasTestTag("add-openmoji"))
+        app.onNodeWithTag("add-openmoji").performClick()
+        waitUntil("the stickers that come with the app, in kai's own pack") {
+            app.onAllNodes(hasTestTag("sticker")).fetchSemanticsNodes().size >= 20
+        }
+        waitFor("whom they are owed to", hasText("All emojis designed by OpenMoji", substring = true))
+        shot("openmoji")
+        back()
+        waitUntil("the picker gone again") { app.onAllNodes(hasTestTag("sticker")).fetchSemanticsNodes().isEmpty() }
+
+        // A picture from this device: picked, named above the box, sent with words under it.
+        answer(Intent.ACTION_GET_CONTENT, atHand("celadon.png", picture(64, 48)))
+        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the picked file, named", hasText("celadon.png", substring = true))
+        app.onNodeWithTag("composer").performTextReplacement("the new celadon")
+        shot("picked")
+        send()
+        waitUntil("the picture at lea, with its size and its words") {
+            filesAtLea().any {
+                it.media == MediaKind.IMAGE && it.filename == "celadon.png" && it.text == "the new celadon" &&
+                    it.width == 64u && it.height == 48u
+            }
+        }
+        waitFor("the picture here", hasContentDescription("Picture: the new celadon"))
+        // With words under it, it is on the message's ground, about as wide as that may be:
+        // not as small as its 64 pixels.
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+        val screen = app.onRoot().fetchSemanticsNode().boundsInWindow
+        val celadon = app.onNode(hasContentDescription("Picture: the new celadon")).fetchSemanticsNode().boundsInWindow
+        assertTrue("the picture ${celadon.width} wide of ${screen.width}", celadon.width > screen.width * 0.65f)
+
+        // A photo taken from the app: the camera app writes it where the app asks. Its
+        // orientation note says to turn it a quarter: it goes upright, 48 by 64.
+        instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, Manifest.permission.CAMERA)
+        val turned = File(cache, "turned.jpg").also { file ->
+            val sideways = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(200, 120, 30)) }
+            file.outputStream().use { sideways.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            android.media.ExifInterface(file.path).apply {
+                setAttribute(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_ROTATE_90.toString())
+                saveAttributes()
+            }
+        }.readBytes()
+        intending(hasAction(MediaStore.ACTION_IMAGE_CAPTURE)).respondWithFunction { asked ->
+            @Suppress("DEPRECATION")
+            val out = asked.getParcelableExtra<Uri>(MediaStore.EXTRA_OUTPUT)!!
+            instrumentation.targetContext.contentResolver.openOutputStream(out)!!.use { it.write(turned) }
+            Instrumentation.ActivityResult(Activity.RESULT_OK, null)
+        }
+        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNodeWithTag("attach-photo").performClick()
+        waitFor("the photo, named", hasText("photo-", substring = true))
+        send()
+        waitUntil("the photo at lea, upright") {
+            filesAtLea().any { it.media == MediaKind.IMAGE && it.filename.startsWith("photo-") && it.width == 48u && it.height == 64u }
+        }
+
+        // A video from this device goes with its shape, its length and its first picture,
+        // which the other side shows before it plays it.
+        val clip = instrumentation.context.assets.open("second.mp4").use { it.readBytes() }
+        answer(Intent.ACTION_GET_CONTENT, atHand("kiln.mp4", clip))
+        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the picked video, named", hasText("kiln.mp4", substring = true))
+        send()
+        waitUntil("the video at lea, with its shape, length and still picture") {
+            filesAtLea().any {
+                it.media == MediaKind.VIDEO && it.filename == "kiln.mp4" && it.width == 64u && it.height == 48u &&
+                    (it.duration ?: 0uL) in 500uL..1500uL && it.thumbnail != null
+            }
+        }
+        waitFor("the video here, with its length", hasContentDescription("Play video: kiln.mp4, 0:01"))
+        // By itself it stands without a ground, as wide as a ground may be (78% of the
+        // screen), on the right as the user's own, with its time on it, as in Element X.
+        val kiln = app.onNode(hasContentDescription("Play video: kiln.mp4, 0:01")).fetchSemanticsNode().boundsInWindow
+        assertTrue("the video ${kiln.width} wide of ${screen.width}", abs(kiln.width - screen.width * 0.78f) < 3 * dp)
+        assertTrue("the video ending at ${kiln.right} of ${screen.width}", kiln.right > screen.width * 0.9f)
+        assertTrue("the time on the video", timesOn(kiln))
+
+        // A touch shows it by itself. (It is above the photo and the video by now, and may
+        // have gone up out of sight past the conversation's top: what a touch on it does is
+        // asked of it directly, here and below, so that the conversation stays at its end,
+        // where what comes next arrives in sight.)
+        val touchCeladon = { app.onNode(hasContentDescription("Picture: the new celadon")).performSemanticsAction(SemanticsActions.OnClick) }
+        touchCeladon()
+        waitFor("the picture by itself", hasContentDescription("the new celadon, full size"))
+        shot("viewer")
+        // A short pull lets it spring back; swiped away, it is gone, and so is its screen.
+        app.onNode(hasContentDescription("the new celadon, full size")).performTouchInput {
+            down(center)
+            moveBy(Offset(40f, 20f))
+            up()
+        }
+        app.waitForIdle()
+        waitFor("the picture still by itself", hasContentDescription("the new celadon, full size"))
+        // A double tap makes it larger, and then a swipe moves it instead of closing it;
+        // another double tap brings back the size that fits, and a swipe closes it.
+        app.onNode(hasContentDescription("the new celadon, full size")).performTouchInput { doubleClick() }
+        app.waitForIdle()
+        app.onNode(hasContentDescription("the new celadon, full size")).performTouchInput { swipeLeft() }
+        app.waitForIdle()
+        waitFor("the picture still by itself, larger", hasContentDescription("the new celadon, full size"))
+        app.onNode(hasContentDescription("the new celadon, full size")).performTouchInput { doubleClick() }
+        app.waitForIdle()
+        app.onNode(hasContentDescription("the new celadon, full size")).performTouchInput { swipeLeft() }
+        waitUntil("the picture by itself gone") {
+            app.onAllNodes(hasContentDescription("the new celadon, full size")).fetchSemanticsNodes().isEmpty()
+        }
+        // Over it, a bar as in Element X: back, named after the
+        // conversation it leads back to; sharing it, its details, keeping it.
+        touchCeladon()
+        waitFor("the picture by itself again", hasContentDescription("the new celadon, full size"))
+        waitFor("back, to the conversation", hasContentDescription("Back to Glazes"))
+        waitFor("sharing", hasContentDescription("Share"))
+        waitFor("keeping", hasContentDescription("Download"))
+        // Its details come up from below: who sent it, its name, kind and size.
+        app.onNode(hasContentDescription("Details")).performClick()
+        waitFor("its details", hasText("Resolution"))
+        for (detail in listOf("kai$run", "celadon.png", "image/png", "64 × 48")) {
+            waitFor("$detail among its details", hasText(detail))
+        }
+        shot("viewer-details")
+        back()
+        waitUntil("its details gone") { app.onAllNodes(hasText("Resolution")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the picture by itself still", hasContentDescription("the new celadon, full size"))
+        // Shared, it is offered to other apps as the picture itself, through Android's
+        // share sheet, which the test stands in for.
+        intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, null))
+        app.onNode(hasContentDescription("Share")).performClick()
+        waitUntil("the picture offered to other apps") { Intents.getIntents().any { it.action == Intent.ACTION_CHOOSER } }
+        @Suppress("DEPRECATION")
+        val offered = Intents.getIntents().last { it.action == Intent.ACTION_CHOOSER }.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+        assertTrue("sent on as ${offered.action}, ${offered.type}", offered.action == Intent.ACTION_SEND && offered.type == "image/png")
+        @Suppress("DEPRECATION")
+        val stream = offered.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)!!
+        val handed = instrumentation.targetContext.contentResolver.openInputStream(stream)!!.use { it.readBytes() }
+        val decoded = BitmapFactory.decodeByteArray(handed, 0, handed.size)
+        assertTrue("the picture handed over, $stream", decoded != null && decoded.width == 64 && decoded.height == 48)
+        // Android's own back leads back to the conversation, as the bar's does.
+        back()
+        waitUntil("the picture by itself gone again") {
+            app.onAllNodes(hasContentDescription("the new celadon, full size")).fetchSemanticsNodes().isEmpty()
+        }
+        touchCeladon()
+        waitFor("the picture by itself once more", hasContentDescription("Back to Glazes"))
+        app.onNode(hasContentDescription("Back to Glazes")).performClick()
+        waitUntil("the picture by itself gone once more") {
+            app.onAllNodes(hasContentDescription("the new celadon, full size")).fetchSemanticsNodes().isEmpty()
+        }
+
+        // A GIF from the other side plays in the conversation and by itself: both show it
+        // as a picture that moves, not as its first frame.
+        val gif = Base64.decode("R0lGODlhIAAYAIEAAMg8HgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAIAAYAAAILwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJjQEBACH5BAEUAAEALAAAAAAgABgAgR48yAAAAAAAAAAAAAgvAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOKHEmypMmNAQEAOw==", Base64.DEFAULT)
+        runBlocking { leas.sendFile(Attachment("turning.gif", "image/gif", gif, 32u, 24u, null, null, null, null)) }
+        waitFor("the GIF here", hasContentDescription("Picture: turning.gif"))
+        waitUntil("the GIF, moving") {
+            runCatching { onView(allOf(withContentDescription("Picture: turning.gif"), isAssignableFrom(ImageView::class.java))).check(matches(isDisplayed())) }.isSuccess
+        }
+        // Another's, by itself: as wide, on the left, with its time on it.
+        val turning = app.onNode(hasContentDescription("Picture: turning.gif")).fetchSemanticsNode().boundsInWindow
+        assertTrue("the GIF ${turning.width} wide of ${screen.width}", abs(turning.width - screen.width * 0.78f) < 3 * dp)
+        assertTrue("the GIF at ${turning.left}, on the left", turning.left < screen.width * 0.1f)
+        assertTrue("the time on the GIF", timesOn(turning))
+        shot("gif")
+
+        // Words under a picture are drawn as a message's are (they were plain words before,
+        // 2026-12-02): a name in them is a pill, by the name of whom it names, without its "@".
+        runBlocking { leas.sendFile(Attachment("glaze.png", "image/png", picture(64, 48), 64u, 48u, null, "@kai$run look at this glaze", null, null)) }
+        waitFor("the words under lea's picture, the name in them a pill", hasText("kai$run look at this glaze"))
+        shot("caption-mention")
+
+        // A file from the other side is named here, and a touch keeps it where the user says.
+        val notes = "cone 6, slow cool".toByteArray()
+        runBlocking { leas.sendFile(Attachment("firing.txt", "text/plain", notes, null, null, null, null, null, null)) }
+        waitFor("the file, named", hasText("firing.txt", substring = true))
+        val kept = File(cache, "kept-$run.txt")
+        answer(Intent.ACTION_CREATE_DOCUMENT, atHand(kept.name))
+        app.onNode(hasText("firing.txt", substring = true)).performClick()
+        waitUntil("the file kept, as it was sent") { kept.isFile && kept.readBytes().contentEquals(notes) }
+
+        // A voice message from the other side, drawn as its loudness: it plays, and is
+        // over at its end; a touch near the end of the bars plays it from there.
+        runBlocking {
+            leas.sendFile(
+                Attachment("voice.wav", "audio/wav", tone(seconds = 1), null, null, 1000uL, null, null, listOf(0.2f, 0.8f, 0.4f)),
+            )
+        }
+        waitFor("the voice message", hasContentDescription("Voice message, 0:01"))
+        waitFor("its loudness", hasTestTag("waveform"))
+        shot("voice")
+        app.onNode(hasContentDescription("Play")).performClick()
+        waitFor("it playing", hasContentDescription("Pause"))
+        waitFor("it over", hasContentDescription("Play"))
+        app.onNodeWithTag("waveform").performTouchInput { click(Offset(width * 0.8f, centerY)) }
+        waitFor("it playing from there", hasContentDescription("Pause"))
+        waitFor("and over again", hasContentDescription("Play"))
+        // Faster, as Element X has it: a touch goes to the next speed, kept for the next.
+        app.onNodeWithTag("voice-speed").performClick()
+        waitFor("the next speed", hasContentDescription("Playback speed: 1.5×"))
+        assertTrue("1.5 times as fast", net.oele.smaltino.ui.Sounds.speed == 1.5f)
+        app.onNodeWithTag("voice-speed").performClick()
+        app.onNodeWithTag("voice-speed").performClick()
+        app.onNodeWithTag("voice-speed").performClick()
+        waitFor("round again", hasContentDescription("Playback speed: 1×"))
+
+        // A video from the other side shows its still picture with a play button over it,
+        // and plays with Android's own player when touched.
+        val film = instrumentation.context.assets.open("second.mp4").use { it.readBytes() }
+        runBlocking { leas.sendFile(Attachment("second.mp4", "video/mp4", film, 64u, 48u, 1000uL, null, null, null)) }
+        waitFor("the video, shown", hasContentDescription("Play video: second.mp4, 0:01"))
+        shot("video")
+        touchUntil("the video playing", hasContentDescription("Play video: second.mp4, 0:01"), hasContentDescription("second.mp4, playing"))
+        // Its details say how it is coded, as Android reads it.
+        app.onNode(hasContentDescription("Details")).performClick()
+        waitFor("how the video is coded", hasText("Video coding"))
+        waitFor("its length among its details", hasText("0:01"))
+        shot("video-details")
+        back()
+        waitUntil("the video's details gone") { app.onAllNodes(hasText("Video coding")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(hasContentDescription("Back to Glazes")).performClick()
+        waitUntil("the video gone") {
+            app.onAllNodes(hasContentDescription("second.mp4, playing")).fetchSemanticsNodes().isEmpty()
+        }
+        leas.close()
+    }
+
+    /**
+     * A picture by itself is turned a quarter left or right from the viewer's bar, as on the
+     * web: on its side it is as large as fits that way. It turns only as it is shown, so that
+     * it is upright again when it is looked at anew.
+     */
+    @Test
+    fun aPictureByItselfIsTurnedAQuarterLeftOrRight() {
+        val una = register("una$run", "una-secret-1")
+        register("vos$run", "vos-secret-1")
+        val vos = peer("vos$run", "vos-secret-1")
+        val room = runBlocking { vos.createRoom("Tiles", listOf(una), false, null) }
+        signIn("una$run", "una-secret-1")
+        waitFor("the invitation in the list", hasText("Tiles"))
+        app.onNodeWithText("Tiles").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val vossTimeline = runBlocking {
+            vos.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
+        }
+        runBlocking { vossTimeline.sendFile(Attachment("tile.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null)) }
+        waitFor("the picture", hasContentDescription("Picture: tile.png"))
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+        val alone = hasContentDescription("tile.png, full size")
+        fun shown() = app.onNode(alone).fetchSemanticsNode().boundsInWindow
+        fun wide() = shown().let { it.width > it.height * 1.2f }
+        fun high() = shown().let { it.height > it.width * 1.2f }
+        val touch = { app.onNode(hasContentDescription("Picture: tile.png")).performSemanticsAction(SemanticsActions.OnClick) }
+        touch()
+        waitFor("the picture by itself", alone)
+        app.waitForIdle()
+        shotInEach("picture-turn-open")
+        // (Once it has come in.)
+        waitUntil("the picture wider than high, as it was sent") { wide() }
+        app.waitForIdle()
+        val upright = shown()
+        waitFor("the way to turn it right", hasContentDescription("Turn right"))
+        waitFor("the way to turn it left", hasContentDescription("Turn left"))
+
+        // A quarter right: on its side, as large as fits that way (on a device held upright, as
+        // wide as it was, and a third higher than that).
+        app.onNode(hasContentDescription("Turn right")).performClick()
+        waitUntil("the picture on its side, higher than wide") { high() }
+        app.waitForIdle()
+        val sideways = shown()
+        assertTrue("on its side ${sideways.width} wide, upright ${upright.width}", abs(sideways.width - upright.width) < 3 * dp)
+        assertTrue("on its side ${sideways.height} high, ${sideways.width} wide", abs(sideways.height - sideways.width * 4 / 3) < 3 * dp)
+        shotInEach("picture-turn")
+        // A quarter left brings it back upright; another, on its other side.
+        app.onNode(hasContentDescription("Turn left")).performClick()
+        waitUntil("upright again") { wide() }
+        app.onNode(hasContentDescription("Turn left")).performClick()
+        waitUntil("on its other side") { high() }
+
+        // Only as it is shown: looked at anew, it is as it was sent.
+        app.onNode(hasContentDescription("Back to Tiles")).performClick()
+        waitUntil("the picture by itself gone") { app.onAllNodes(alone).fetchSemanticsNodes().isEmpty() }
+        touch()
+        waitFor("the picture by itself again", alone)
+        waitUntil("upright, as it was sent") { wide() }
+        back()
+        waitUntil("the picture by itself gone again") { app.onAllNodes(alone).fetchSemanticsNodes().isEmpty() }
+        vossTimeline.close()
+    }
+
+    /**
+     * What a keyboard hands over besides writing, a GIF or a sticker, is taken like a file
+     * that was picked. The box says so to the keyboard, which is what makes Gboard offer
+     * them. The test speaks to the box as a keyboard does.
+     */
+    @Test
+    fun aPictureFromTheKeyboard() {
+        val pia = register("pia$run", "pia-secret-1")
+        register("quin$run", "quin-secret-1")
+        val quin = peer("quin$run", "quin-secret-1")
+        signIn("pia$run", "pia-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { quin.createRoom("Kiln", listOf(pia), true, null) }
+        waitFor("the invitation in the list", hasText("Kiln"))
+        app.onNodeWithText("Kiln").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        val quins = runBlocking {
+            quin.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                },
+            )
+        }
+
+        // A keyboard names its picture by an address of the device's shared kind; the
+        // device's own store of pictures gives the test one.
+        val resolver = instrumentation.targetContext.contentResolver
+        val sticker = resolver.insert(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "sticker-$run.png")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            },
+        )!!
+        try {
+            resolver.openOutputStream(sticker)!!.use { it.write(picture(40, 30)) }
+            app.onNodeWithTag("composer").performClick()
+            app.waitForIdle()
+            var offered: List<String> = emptyList()
+            var taken = false
+            instrumentation.runOnMainSync {
+                val view = app.activity.window.decorView.findFocus() ?: error("nothing has the keyboard")
+                val about = EditorInfo()
+                val connection = view.onCreateInputConnection(about) ?: error("the box does not speak to a keyboard")
+                offered = about.contentMimeTypes.orEmpty().toList()
+                taken = connection.commitContent(
+                    InputContentInfo(sticker, ClipDescription("sticker", arrayOf("image/png")), null),
+                    0,
+                    null,
+                )
+            }
+            assertTrue("the box takes pictures from a keyboard, it says: $offered", offered.any { it == "image/*" || it == "*/*" })
+            assertTrue("the box took the picture", taken)
+            waitFor("the picture, named above the box", hasText("sticker-$run", substring = true))
+            waitFor("and shown small beside its name", hasTestTag("picked-picture"))
+            keyboardSettled()
+            send()
+            waitUntil("the picture at quin") {
+                seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }.any {
+                    it.media == MediaKind.IMAGE && it.width == 40u && it.height == 30u
+                }
+            }
+        } finally {
+            resolver.delete(sticker, null, null)
+        }
+        quins.close()
+    }
+
+    /** A second of a low tone, as a WAV file: one channel, 8000 samples a second, 16 bits each. */
+    private fun tone(seconds: Int): ByteArray {
+        val rate = 8000
+        val samples = rate * seconds
+        val out = java.nio.ByteBuffer.allocate(44 + samples * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        out.put("RIFF".toByteArray()).putInt(36 + samples * 2).put("WAVE".toByteArray())
+        out.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
+        out.put("data".toByteArray()).putInt(samples * 2)
+        for (n in 0 until samples) out.putShort((kotlin.math.sin(n * 2 * Math.PI * 220 / rate) * 8000).toInt().toShort())
+        return out.array()
+    }
+
+    /** A voice message is recorded with the button that otherwise sends, and reaches the other as one. */
+    @Test
+    fun recordAVoiceMessage() {
+        instrumentation.uiAutomation.grantRuntimePermission(
+            instrumentation.targetContext.packageName,
+            android.Manifest.permission.RECORD_AUDIO,
+        )
+        val nel = register("nel$run", "nel-secret-1")
+        register("oda$run", "oda-secret-1")
+        val oda = peer("oda$run", "oda-secret-1")
+        signIn("nel$run", "nel-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { oda.createRoom("Slip", listOf(nel), true, null) }
+        waitFor("the invitation in the list", hasText("Slip"))
+        app.onNodeWithText("Slip").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        val odas = runBlocking {
+            oda.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                },
+            )
+        }
+
+        app.onNode(hasContentDescription("Record a voice message")).performClick()
+        waitFor("word that it is recording", hasText("Recording", substring = true))
+        Thread.sleep(1500)
+        shot("recording")
+        send()
+        waitUntil("the voice message at oda") {
+            seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }.any {
+                it.media == MediaKind.AUDIO && it.voice && (it.duration ?: 0uL) >= 1000uL
+            }
+        }
+        waitFor("the voice message here", hasContentDescription("Voice message", substring = true))
+        odas.close()
+    }
+
+    /**
+     * The room's info lists the files sent into it, latest first: a picture is looked at by itself from there, and each leads to its message.
+     * The info gives a link to the room as well; and the room is left from the list.
+     */
+    /**
+     * Hiding pictures from strangers, from the settings, kept with the account: never shown by
+     * themselves, a picture waits to be asked for, and shows when asked; in private rooms only,
+     * one in this private room shows by itself.
+     */
+    @Test
+    fun picturesWaitToBeAskedForAsTheSettingsSay() {
+        val ada = register("adah$run", "adah-secret-1")
+        register("beah$run", "beah-secret-1")
+        val bea = peer("beah$run", "beah-secret-1")
+        signIn("adah$run", "adah-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { bea.createRoom("Kiln photos", listOf(ada), true, null) }
+        waitFor("the invitation in the list", hasText("Kiln photos"))
+        app.onNodeWithText("Kiln photos").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the room list", hasContentDescription("Account"))
+        app.onNode(hasContentDescription("Account")).performClick()
+        accountTab("settings")
+        waitFor("the choice", hasTestTag("show-media-never"))
+        app.onNodeWithTag("show-media-never").performScrollTo().performClick()
+        waitFor("never chosen", hasTestTag("show-media-never") and isSelected())
+        shot("show-media")
+        app.onNode(hasContentDescription("Back to rooms")).performClick()
+        app.onNodeWithText("Kiln photos").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+
+        val beas = runBlocking {
+            bea.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) {}
+                },
+            )
+        }
+        runBlocking { beas.sendFile(Attachment("glaze.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null)) }
+        waitFor("the picture, waiting", hasTestTag("media-hidden"))
+        assertTrue("not shown", app.onAllNodes(hasContentDescription("Picture: glaze.png")).fetchSemanticsNodes().isEmpty())
+        app.onNodeWithTag("media-hidden").performClick()
+        waitFor("the picture, asked for", hasContentDescription("Picture: glaze.png"))
+
+        // In private rooms only: this one is private, so the next shows by itself.
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the room list", hasContentDescription("Account"))
+        app.onNode(hasContentDescription("Account")).performClick()
+        accountTab("settings")
+        app.onNodeWithTag("show-media-private_rooms").performScrollTo().performClick()
+        waitFor("private rooms chosen", hasTestTag("show-media-private_rooms") and isSelected())
+        app.onNode(hasContentDescription("Back to rooms")).performClick()
+        app.onNodeWithText("Kiln photos").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        runBlocking { beas.sendFile(Attachment("slip.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null)) }
+        waitFor("the second picture, shown", hasContentDescription("Picture: slip.png"))
+        assertTrue("nothing waits", app.onAllNodes(hasTestTag("media-hidden")).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun theFilesOfARoomAndLeavingItFromTheList() {
+        val kai = register("kai$run", "kai-secret-1")
+        register("lea$run", "lea-secret-1")
+        val lea = peer("lea$run", "lea-secret-1")
+        signIn("kai$run", "kai-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { lea.createRoom("Slips", listOf(kai), true, null) }
+        waitFor("the invitation in the list", hasText("Slips"))
+        app.onNodeWithText("Slips").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val leas = runBlocking {
+            lea.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) {}
+                },
+            )
+        }
+        // A picture, then a file, then enough words to send the picture out of sight.
+        runBlocking {
+            leas.sendFile(Attachment("slip.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null))
+            leas.sendFile(Attachment("recipe.txt", "text/plain", "kaolin 40".toByteArray(), null, null, null, null, null, null))
+            for (n in 1..25) leas.sendText("a note on the slip, $n")
+        }
+        waitFor("the last words", hasText("a note on the slip, 25"))
+
+        // The room's info, behind its name: a link to the room, copied.
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info", hasText("Room info"))
+        app.onNodeWithTag("copy-link").performClick()
+        // (Said in a toast at the foot of the room's info, over what is there.)
+        waitFor("word that it was copied", hasText("Link copied.") and hasAnyAncestor(hasTestTag("toast")))
+        var copied: String? = null
+        instrumentation.runOnMainSync {
+            copied = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)
+                ?.primaryClip?.getItemAt(0)?.text?.toString()
+        }
+        assertTrue("a link to the room: $copied", copied.orEmpty().startsWith("https://matrix.to/#/!"))
+
+        // Its files, latest first.
+        app.onNodeWithTag("files-row").performClick()
+        waitFor("the file", hasText("recipe.txt"))
+        waitFor("the picture", hasText("slip.png"))
+        val rows = app.onAllNodes(hasTestTag("room-file")).fetchSemanticsNodes()
+        assertTrue("two files, the latest on top", rows.size == 2 && rows[0].boundsInWindow.top < rows[1].boundsInWindow.top)
+        shot("room-files")
+        // The picture by itself, and back to the files. (Its row is touched where it says what
+        // it is: in the middle is the way to its message.)
+        app.onNodeWithText("slip.png").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("the picture by itself", hasContentDescription("slip.png, full size"))
+        app.onNode(hasContentDescription("Back to Slips")).performClick()
+        waitUntil("the picture by itself gone") {
+            app.onAllNodes(hasContentDescription("slip.png, full size")).fetchSemanticsNodes().isEmpty()
+        }
+        // From there to its message in the conversation.
+        app.onAllNodes(hasText("Show in conversation"))[1].performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        waitFor("the picture's message", hasContentDescription("Picture: slip.png"))
+        // Something laid ready in it is kept on the device ([LaidReadyKept]), until the room is left.
+        answer(Intent.ACTION_GET_CONTENT, atHand("slip-2.png", picture(64, 48)))
+        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the picture, named above the box", hasText("slip-2.png", substring = true))
+        waitUntil("the picture kept") { laidReadyKept() == 1 to 1 }
+
+        // Leaving from the list: asked once more, and the room is gone.
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the room list", hasContentDescription("New chat, room or space"))
+        app.onNode(hasText("Slips")).performTouchInput { longClick() }
+        waitFor("what can be done about the room", hasText("Leave room"))
+        app.onNodeWithText("Leave room").performClick()
+        waitFor("the question", hasText("Leave Slips?"))
+        app.onNodeWithText("Leave").performClick()
+        waitUntil("the room gone from the list") { app.onAllNodes(hasText("Slips")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("what lay ready in it no longer kept") { laidReadyKept() == 0 to 0 }
+
+        // Among the rooms left, at the list's end; forgotten, gone from there too.
+        waitFor("the rooms left", hasTestTag("rooms-left"))
+        app.onNodeWithTag("rooms-left").performClick()
+        waitFor("the room among them", hasTestTag("left-rooms") and hasAnyDescendant(hasText("Slips")))
+        inASheet("the rooms left", hasTestTag("left-rooms"))
+        app.onNodeWithTag("forget-room").performClick()
+        waitFor("none left", hasText("No rooms left."))
+        // A sheet: it goes with the back key.
+        back()
+        waitUntil("no rooms left to show") { app.onAllNodes(hasTestTag("rooms-left")).fetchSemanticsNodes().isEmpty() }
+        leas.close()
+    }
+
+    @Test
+    fun changeOnesOwnNameAndPicture() {
+        register("mia$run", "mia-secret-1")
+        signIn("mia$run", "mia-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val client = (account.stage.value as Stage.SignedIn).client
+
+        app.onNodeWithContentDescription("Account").performClick()
+        accountTab("profile")
+        waitFor("the offer to change the name", hasText("Change name"))
+        app.onNodeWithText("Change name").performClick()
+        waitFor("the field for the name", hasTestTag("own-name"))
+        app.onNodeWithTag("own-name").performTextReplacement("Mia Slip")
+        app.onNodeWithText("Save").performClick()
+        waitFor("the new name", hasText("Mia Slip"))
+        waitUntil("the new name on the server") { runBlocking { client.profile().displayName } == "Mia Slip" }
+
+        // A large picture goes out smaller.
+        answer(Intent.ACTION_GET_CONTENT, atHand("mia.png", picture(1200, 900)))
+        app.onNodeWithText("Change picture").performClick()
+        waitUntil("the picture on the server") { runBlocking { client.profile().avatarUrl } != null }
+        shot("profile")
+        // A touch on one's own picture shows it by itself.
+        waitFor("the own picture, to touch", hasContentDescription("Picture of Mia Slip"))
+        app.onNode(hasContentDescription("Picture of Mia Slip")).performClick()
+        waitFor("the own picture by itself", hasContentDescription("Mia Slip, full size"))
+        app.onNode(hasContentDescription("Back to Mia Slip")).performClick()
+        waitUntil("the own picture by itself gone") {
+            app.onAllNodes(hasContentDescription("Mia Slip, full size")).fetchSemanticsNodes().isEmpty()
+        }
+    }
+}
+
+/** The orange of the disc in FilesTest's clear sticker: 230, 120, 20. */
+private const val DISC = 0xFFE67814.toInt()

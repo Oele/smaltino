@@ -1,0 +1,15624 @@
+//! End-to-end tests of the core against a real homeserver, with no user interface involved.
+//!
+//! They need the lab server (`scripts/lab.sh start`) and run when `SMALTINO_LAB_URL` is set, for
+//! example `SMALTINO_LAB_URL=http://localhost:38008 cargo test -p smaltino-core --test lab`.
+
+#![recursion_limit = "256"]
+
+use std::time::Duration;
+
+use matrix_sdk::{
+    encryption::verification::SasVerification,
+    ruma::{
+        UserId,
+        api::client::room::create_room::v3::{Request as CreateRoomRequest, RoomPreset},
+        events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent},
+        serde::Raw,
+    },
+};
+use smaltino_core::{
+    AccountState, Announcement, App, Attachment, Device, DeviceTrust, Error, EventBody,
+    ExportPeriod, ExportProgress, History, IdentityChange, IdentityReset, Joining, MediaKind,
+    Member, Membership, Mention, Notifying, PackUse, Person, Presence, Privacy, RecoveryStatus,
+    Role, RoomDetails, RoomList, RoomListHandle, RoomSummary, SearchFilter, SearchKind, SendState,
+    Session, Shield, SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending, ThemeChoice,
+    Thumbnail, TimelineChange, TimelineHandle, TimelineItem, Verification, Woken, announcement_for,
+    pictures_for,
+};
+use tokio::sync::watch;
+
+mod common;
+mod other_app;
+use common::{
+    Passed, Proxy, TIMEOUT, accept_until_comparing, api_create_encrypted_room,
+    api_create_public_room, api_create_space, api_login, ask_until_seen, channel, collecting,
+    emoji_shown, find, has_text, is_sent, is_trusted, lab_admin, lab_url, register, security,
+    syncing, text_of, token, verification, wait_for, wait_until_client_knows, wait_until_known,
+    wait_until_reachable, wait_while_sending, wait_within,
+};
+use other_app::another_app;
+
+/// Messages sent to give a room more history than a homeserver puts in one sync response.
+const HISTORY: usize = 40;
+
+/// Joins a room over the raw API.
+async fn api_join(lab: &str, token: &str, room_id: &str) {
+    let response = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/join/{room_id}"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(
+        response.status().is_success(),
+        "join failed: {}",
+        response.status()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn encrypted_conversation_and_restore() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    // Bob's device keeps its store encrypted (as smaltino on Android does), Alice's does not.
+    let key: Vec<u8> = (0..32u8)
+        .map(|n| n.wrapping_mul(37).wrapping_add(11))
+        .collect();
+    // And it is below a folder of its own, which is moved further on.
+    let bob_store = StoreConfig {
+        base: dir.path().join("bob").to_str().unwrap().to_owned(),
+        key: Some(key.clone()),
+    };
+    std::fs::create_dir(&bob_store.base).unwrap();
+    let run = common::run();
+    let (alice_name, bob_name) = (format!("alice{run}"), format!("bob{run}"));
+    let alice_id = register(&lab, &alice_name, "alice-secret-1").await;
+    let bob_id = register(&lab, &bob_name, "bob-secret-1").await;
+
+    let alice = App::login(&store, &lab, &alice_name, "alice-secret-1", "core test")
+        .await
+        .unwrap();
+    assert_eq!(alice.user_id(), alice_id.as_str());
+    let (on_state, mut alice_state) = channel::<Option<SyncState>>();
+    let _state = alice.subscribe_sync_state(Box::new(move |s| on_state(Some(s))));
+    let (on_rooms, mut alice_rooms) = channel::<Vec<RoomSummary>>();
+    let _alice_rooms = alice.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    alice.start_sync().await;
+    wait_for(&mut alice_state, "alice syncing", |s| {
+        (*s == Some(SyncState::Running)).then_some(())
+    })
+    .await;
+
+    // Alice creates an encrypted room and invites Bob.
+    let mut request = CreateRoomRequest::new();
+    request.name = Some("Core test".into());
+    request.preset = Some(RoomPreset::PrivateChat);
+    request.invite = vec![bob_id.clone()];
+    let encryption = InitialStateEvent::with_empty_state_key(
+        RoomEncryptionEventContent::with_recommended_defaults(),
+    );
+    request.initial_state = vec![Raw::new(&encryption).unwrap().cast_unchecked()];
+    let room_id = alice
+        .client()
+        .create_room(request)
+        .await
+        .unwrap()
+        .room_id()
+        .to_owned();
+
+    // Bob signs in afterwards, so the invitation is in his first sync response; an
+    // invitation that arrives mid-sync has its own test below.
+    let bob = App::login(&bob_store, &lab, &bob_name, "bob-secret-1", "core test")
+        .await
+        .unwrap();
+    let (on_rooms, mut bob_rooms) = channel::<Vec<RoomSummary>>();
+    let _bob_rooms = bob.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    bob.start_sync().await;
+    wait_for(&mut bob_rooms, "bob's invite", |rooms| {
+        rooms
+            .iter()
+            .any(|r| r.id == room_id && r.membership == Membership::Invited)
+            .then_some(())
+    })
+    .await;
+    bob.join_room(room_id.as_str()).await.unwrap();
+    wait_for(&mut bob_rooms, "bob joined", |rooms| {
+        rooms
+            .iter()
+            .any(|r| r.id == room_id && r.membership == Membership::Joined && r.is_encrypted)
+            .then_some(())
+    })
+    .await;
+
+    // Both open the room; Alice writes, Bob reads it decrypted, and the other way round.
+    let (on_items, mut alice_items) = channel::<Vec<TimelineItem>>();
+    let alice_timeline = alice
+        .open_timeline(room_id.as_str(), on_items)
+        .await
+        .unwrap();
+    let (on_items, mut bob_items) = channel::<Vec<TimelineItem>>();
+    let bob_timeline = bob.open_timeline(room_id.as_str(), on_items).await.unwrap();
+
+    // Bob's device is milliseconds old. A message sent before its keys are on the server
+    // could never be read on it, so wait for them; a person could not type that fast.
+    wait_until_reachable(&lab, &bob).await;
+    alice_timeline.send_text("hello from alice").await.unwrap();
+    wait_for(&mut bob_items, "alice's message at bob", |i| {
+        has_text(i, "hello from alice")
+    })
+    .await;
+    bob_timeline.send_text("hello from bob").await.unwrap();
+    wait_for(&mut alice_items, "bob's message at alice", |i| {
+        has_text(i, "hello from bob")
+    })
+    .await;
+
+    // The room list shows the room with the latest message as its preview.
+    let summary = wait_for(&mut alice_rooms, "preview in alice's room list", |rooms| {
+        rooms
+            .iter()
+            .find(|r| {
+                r.id == room_id
+                    && r.latest
+                        .as_ref()
+                        .is_some_and(|l| l.text == "hello from bob")
+            })
+            .cloned()
+    })
+    .await;
+    assert_eq!(summary.name, "Core test");
+    assert!(summary.is_encrypted);
+    assert!(!summary.latest.unwrap().is_own);
+
+    // Bob restarts: same device, same store, opened with its key. The folder his app keeps
+    // its files in was moved meanwhile, as iOS moves an app's at every update: the session
+    // still says where the store was made, and it is found below where the folder is now.
+    // Old messages are still readable, new ones arrive.
+    let session = smaltino_core::Session::from_json(&bob.session().to_json()).unwrap();
+    assert_eq!(
+        session.clone().below(&bob_store.base).store,
+        session.store,
+        "below the folder it was made in, a store is where it was"
+    );
+    drop(bob_timeline);
+    bob.stop_sync().await;
+    drop(bob);
+    let moved = dir.path().join("bob-moved");
+    std::fs::rename(&bob_store.base, &moved).unwrap();
+    // Looked for where it was, the store is not there: that fails, and makes no new one
+    // (which would bring Bob back with his device's keys gone).
+    let gone = App::restore(session.clone(), Some(&key)).await;
+    assert!(
+        matches!(gone, Err(smaltino_core::Error::StoreGone)),
+        "a store that is not there: {:?}",
+        gone.err().map(|e| e.to_string())
+    );
+    assert!(
+        !std::path::Path::new(&session.store).exists(),
+        "nothing was made where the store was looked for"
+    );
+    let session = session.below(moved.to_str().unwrap());
+    let bob_dir = session.store.clone();
+    assert!(
+        std::path::Path::new(&bob_dir).is_dir(),
+        "bob's store is not below the folder as it was moved: {bob_dir}"
+    );
+    let bob = App::restore(session, Some(&key)).await.unwrap();
+    bob.start_sync().await;
+    let (on_rooms, mut bob_rooms) = channel::<Vec<RoomSummary>>();
+    let _bob_rooms = bob.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    wait_for(&mut bob_rooms, "room after restore", |rooms| {
+        rooms.iter().any(|r| r.id == room_id).then_some(())
+    })
+    .await;
+    let (on_items, mut bob_items) = channel::<Vec<TimelineItem>>();
+    let bob_timeline = bob.open_timeline(room_id.as_str(), on_items).await.unwrap();
+    // The sync begun anew brings the room's newest event alone, Bob's own message, and says
+    // "limited". The SDK takes that in after a gap and lets go of what it held before it (an
+    // answer of the user's own events alone is not taken for one it had seen, as the send
+    // queue put those in). A timeline opened before that answer is taken in shows the history
+    // from the store and is then emptied down to that message; one opened after it shows that
+    // message alone. A view asks for what came before then, and so does this. Which of the
+    // two it is depends on how soon the server answers: opened three seconds later, the
+    // history was missing on every lab server (28 November 2026).
+    let history = |i: &[TimelineItem]| has_text(i, "hello from alice").is_some();
+    assert!(
+        paginate_until(&bob_timeline, &bob_items, history).await,
+        "history after restore: {:#?}",
+        *bob_items.borrow()
+    );
+    alice_timeline.send_text("welcome back").await.unwrap();
+    wait_for(&mut bob_items, "new message after restore", |i| {
+        has_text(i, "welcome back")
+    })
+    .await;
+
+    // What is on disk: Alice's store, without a key, holds the conversation as anyone who
+    // reads the files sees it; Bob's holds nothing of it that can be read.
+    let alice_dir = alice.session().store.clone();
+    let started = std::time::Instant::now();
+    while !holds(&alice_dir, "hello from bob") {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "alice's store never held bob's message as it was written"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for words in [
+        "hello from alice",
+        "hello from bob",
+        "welcome back",
+        "Core test",
+    ] {
+        assert!(
+            !holds(&bob_dir, words),
+            "bob's store holds {words:?} unencrypted"
+        );
+    }
+    assert!(
+        !holds(&bob_dir, alice_id.as_str()),
+        "bob's store holds alice's ID unencrypted"
+    );
+
+    bob.logout().await.unwrap();
+    alice.logout().await.unwrap();
+}
+
+/// Whether any file below `dir` holds `words` as they are written.
+fn holds(dir: &str, words: &str) -> bool {
+    let words = words.as_bytes();
+    let mut left = vec![std::path::PathBuf::from(dir)];
+    while let Some(path) = left.pop() {
+        if path.is_dir() {
+            left.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        } else if let Ok(bytes) = std::fs::read(&path)
+            && bytes.windows(words.len()).any(|w| w == words)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// How many devices with published keys `app` knows of for `user`.
+async fn known_devices(app: &App, user: &UserId) -> usize {
+    app.client()
+        .encryption()
+        .get_user_devices(user)
+        .await
+        .map_or(0, |d| d.devices().count())
+}
+
+/// Waits until `app` knows a device of `user` to encrypt for. A message sent earlier than
+/// that is unreadable on the device for good; see the test below.
+async fn wait_for_device(app: &App, user: &UserId) {
+    let started = std::time::Instant::now();
+    while known_devices(app, user).await == 0 {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "{} never learned of {user}'s device",
+            app.user_id()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    eprintln!(
+        "{:>6} ms  {} learns of {user}'s device",
+        started.elapsed().as_millis(),
+        app.user_id()
+    );
+}
+
+/// A device that did not exist when a message was sent cannot read that message: nobody
+/// could encrypt for it. It must be able to read the next one, which requires the server to
+/// tell the sender that the device list of someone in the room has changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn device_that_appears_later_reads_later_messages() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (carol_name, dave_name) = (format!("carol{run}"), format!("dave{run}"));
+    register(&lab, &carol_name, "carol-secret-1").await;
+    let dave_id = register(&lab, &dave_name, "dave-secret-1").await;
+
+    let carol = App::login(&store, &lab, &carol_name, "carol-secret-1", "core test")
+        .await
+        .unwrap();
+    carol.start_sync().await;
+    let mut request = CreateRoomRequest::new();
+    request.preset = Some(RoomPreset::PrivateChat);
+    request.invite = vec![dave_id.clone()];
+    let encryption = InitialStateEvent::with_empty_state_key(
+        RoomEncryptionEventContent::with_recommended_defaults(),
+    );
+    request.initial_state = vec![Raw::new(&encryption).unwrap().cast_unchecked()];
+    let room_id = carol
+        .client()
+        .create_room(request)
+        .await
+        .unwrap()
+        .room_id()
+        .to_owned();
+
+    // Dave joins through the plain API: he is in the room, but has no device with keys.
+    // (Signing in with the client publishes a device's keys at once.)
+    let dave_token = api_login(&lab, &dave_name, "dave-secret-1").await;
+    api_join(&lab, &dave_token, room_id.as_str()).await;
+
+    let (on_items, mut carol_items) = channel::<Vec<TimelineItem>>();
+    let carol_timeline = carol
+        .open_timeline(room_id.as_str(), on_items)
+        .await
+        .unwrap();
+    carol_timeline.send_text("before the device").await.unwrap();
+    wait_for(&mut carol_items, "first message sent", |i| {
+        is_sent(i, "before the device")
+    })
+    .await;
+    assert_eq!(
+        known_devices(&carol, &dave_id).await,
+        0,
+        "dave has no device with keys yet"
+    );
+
+    // Dave signs in with the client, which gives him a device with keys; Carol hears of it.
+    let dave = App::login(&store, &lab, &dave_name, "dave-secret-1", "core test")
+        .await
+        .unwrap();
+    let (on_rooms, mut dave_rooms) = channel::<Vec<RoomSummary>>();
+    let _dave_rooms = dave.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    dave.start_sync().await;
+    wait_for(&mut dave_rooms, "dave's room", |rooms| {
+        rooms
+            .iter()
+            .any(|r| r.id == room_id && r.membership == Membership::Joined)
+            .then_some(())
+    })
+    .await;
+    wait_until_reachable(&lab, &dave).await;
+    wait_for_device(&carol, &dave_id).await;
+
+    carol_timeline.send_text("after the device").await.unwrap();
+    let (on_items, mut dave_items) = channel::<Vec<TimelineItem>>();
+    let _dave_timeline = dave
+        .open_timeline(room_id.as_str(), on_items)
+        .await
+        .unwrap();
+    wait_for(&mut dave_items, "second message at dave", |i| {
+        has_text(i, "after the device")
+    })
+    .await;
+}
+
+/// An invitation sent while the invitee is already syncing shows up at once, not when the
+/// long poll happens to time out half a minute later.
+#[tokio::test(flavor = "multi_thread")]
+async fn invitation_arrives_while_syncing() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (erin_name, frank_name) = (format!("erin{run}"), format!("frank{run}"));
+    register(&lab, &erin_name, "erin-secret-1").await;
+    let frank_id = register(&lab, &frank_name, "frank-secret-1").await;
+
+    let erin = App::login(&store, &lab, &erin_name, "erin-secret-1", "core test")
+        .await
+        .unwrap();
+    let frank = App::login(&store, &lab, &frank_name, "frank-secret-1", "core test")
+        .await
+        .unwrap();
+    let (on_state, mut frank_state) = channel::<Option<SyncState>>();
+    let _state = frank.subscribe_sync_state(Box::new(move |s| on_state(Some(s))));
+    let (on_rooms, mut frank_rooms) = channel::<Vec<RoomSummary>>();
+    let _frank_rooms = frank.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    erin.start_sync().await;
+    frank.start_sync().await;
+    wait_for(&mut frank_state, "frank syncing", |s| {
+        (*s == Some(SyncState::Running)).then_some(())
+    })
+    .await;
+    // Let Frank's sync settle into waiting for news.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let mut request = CreateRoomRequest::new();
+    request.name = Some("Prompt invitation".into());
+    request.invite = vec![frank_id];
+    let room_id = erin
+        .client()
+        .create_room(request)
+        .await
+        .unwrap()
+        .room_id()
+        .to_owned();
+    let started = std::time::Instant::now();
+    wait_for(&mut frank_rooms, "frank's invitation", |rooms| {
+        rooms
+            .iter()
+            .any(|r| r.id == room_id && r.membership == Membership::Invited)
+            .then_some(())
+    })
+    .await;
+    let waited = started.elapsed();
+    assert!(
+        waited < Duration::from_secs(5),
+        "the invitation took {waited:?}: the server did not wake the waiting sync"
+    );
+}
+
+/// The room and the invitation exist before either person signs in on the device under
+/// test, as when someone installs the client to answer an invitation. The first message
+/// must be readable.
+#[tokio::test(flavor = "multi_thread")]
+async fn first_message_in_a_room_that_predates_both_devices() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (gina_name, hugo_name) = (format!("gina{run}"), format!("hugo{run}"));
+    register(&lab, &gina_name, "gina-secret-1").await;
+    let hugo_id = register(&lab, &hugo_name, "hugo-secret-1").await;
+    let token = api_login(&lab, &gina_name, "gina-secret-1").await;
+    let room_id = api_create_encrypted_room(&lab, &token, "Predates both", &hugo_id).await;
+
+    let gina = App::login(&store, &lab, &gina_name, "gina-secret-1", "core test")
+        .await
+        .unwrap();
+    let (on_rooms, mut gina_rooms) = channel::<Vec<RoomSummary>>();
+    let _gina_rooms = gina.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    gina.start_sync().await;
+    wait_for(&mut gina_rooms, "gina's room", |rooms| {
+        rooms.iter().any(|r| r.id == room_id).then_some(())
+    })
+    .await;
+
+    let hugo = App::login(&store, &lab, &hugo_name, "hugo-secret-1", "core test")
+        .await
+        .unwrap();
+    let (on_rooms, mut hugo_rooms) = channel::<Vec<RoomSummary>>();
+    let _hugo_rooms = hugo.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    hugo.start_sync().await;
+    wait_for(&mut hugo_rooms, "hugo's invitation", |rooms| {
+        rooms
+            .iter()
+            .any(|r| r.id == room_id && r.membership == Membership::Invited)
+            .then_some(())
+    })
+    .await;
+    hugo.join_room(&room_id).await.unwrap();
+    wait_for(&mut hugo_rooms, "hugo joined", |rooms| {
+        rooms
+            .iter()
+            .any(|r| r.id == room_id && r.membership == Membership::Joined)
+            .then_some(())
+    })
+    .await;
+    wait_until_reachable(&lab, &hugo).await;
+
+    let (on_items, mut gina_items) = channel::<Vec<TimelineItem>>();
+    let gina_timeline = gina.open_timeline(&room_id, on_items).await.unwrap();
+    wait_for(&mut gina_items, "hugo's join in gina's timeline", |items| {
+        items
+            .iter()
+            .any(|i| matches!(i, TimelineItem::Event { body: EventBody::Membership { user_id, .. }, sender, .. } if user_id == hugo_id.as_str() && sender == hugo_id.as_str()))
+            .then_some(())
+    })
+    .await;
+    gina_timeline.send_text("first words").await.unwrap();
+
+    let (on_items, mut hugo_items) = channel::<Vec<TimelineItem>>();
+    let _hugo_timeline = hugo.open_timeline(&room_id, on_items).await.unwrap();
+    wait_for(&mut hugo_items, "gina's first message at hugo", |i| {
+        has_text(i, "first words")
+    })
+    .await;
+}
+
+/// How long the first words after a join may take to be sent and read: seconds, where
+/// waiting for the encryption sync's long poll took thirty.
+const FIRST_WORDS: Duration = Duration::from_secs(10);
+
+/// Someone who joins an encrypted room and writes at once is read. Invited or not, their
+/// device knows the others' devices within seconds, and what the others write the moment
+/// they are in reaches them without a warning that it came from a device theirs does not
+/// know. Until 2026-12-02 the joining device learned the others' devices only when its
+/// encryption sync next came back: on Synapse, whose long poll ends after thirty seconds,
+/// that was thirty seconds later in every run, unless someone wrote in between. And an
+/// invitation accepted the moment it showed was accepted before the device could tell who
+/// had sent it, so that their devices were not fetched before the join either.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn the_first_words_after_a_join_are_read_and_trusted() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (anouk_name, daan_name, femke_name, lotte_name) = (
+        format!("anouk{run}"),
+        format!("daan{run}"),
+        format!("femke{run}"),
+        format!("lotte{run}"),
+    );
+    register(&lab, &anouk_name, "anouk-secret-1").await;
+    let daan_id = register(&lab, &daan_name, "daan-secret-1").await;
+    register(&lab, &femke_name, "femke-secret-1").await;
+    register(&lab, &lotte_name, "lotte-secret-1").await;
+    let (anouk, _anouk_sub, _anouk_rooms) =
+        syncing(&store, &lab, &anouk_name, "anouk-secret-1").await;
+    let (daan, _daan_sub, mut daan_rooms) =
+        syncing(&store, &lab, &daan_name, "daan-secret-1").await;
+    let (femke, _femke_sub, _femke_rooms) =
+        syncing(&store, &lab, &femke_name, "femke-secret-1").await;
+    let (lotte, _lotte_sub, _lotte_rooms) =
+        syncing(&store, &lab, &lotte_name, "lotte-secret-1").await;
+    // Every device verified by its owner: a shield can then only say that the device is
+    // not known.
+    for (app, what) in [
+        (&anouk, "anouk's device verified"),
+        (&daan, "daan's device verified"),
+        (&femke, "femke's device verified"),
+        (&lotte, "lotte's device verified"),
+    ] {
+        let (_sub, mut trust) = security(app);
+        wait_for(&mut trust, what, is_trusted).await;
+    }
+
+    // Daan writes the moment he is in, and Anouk reads it.
+    let room = anouk
+        .create_room(Some("Potluck"), &[daan_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut daan_rooms, "anouk's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    daan.join_room(&room).await.unwrap();
+    let (on_items, mut daan_items) = channel::<Vec<TimelineItem>>();
+    let daan_timeline = daan.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, mut anouk_items) = channel::<Vec<TimelineItem>>();
+    let _anouk_timeline = anouk.open_timeline(&room, on_items).await.unwrap();
+    daan_timeline.send_text("I bring the soup").await.unwrap();
+    wait_within(
+        FIRST_WORDS,
+        &mut daan_items,
+        "daan's first words sent",
+        |items| is_sent(items, "I bring the soup"),
+    )
+    .await;
+    wait_within(
+        FIRST_WORDS,
+        &mut anouk_items,
+        "daan's first words read by anouk",
+        |items| has_text(items, "I bring the soup"),
+    )
+    .await;
+
+    // Femke writes the moment Daan has accepted her invitation.
+    let room = femke
+        .create_room(Some("Choir"), &[daan_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut daan_rooms, "femke's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    daan.join_room(&room).await.unwrap();
+    first_words_reach_the_joiner(&femke, &daan, &room, "rehearsal at eight").await;
+
+    // Lotte's room is open to all, and Daan comes in without an invitation.
+    let body = serde_json::json!({
+        "name": "Open studio", "preset": "public_chat",
+        "initial_state": [{
+            "type": "m.room.encryption", "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }],
+    });
+    let created: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(token(&lotte))
+        .json(&body)
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response");
+    let room = created["room_id"].as_str().expect("a room ID").to_owned();
+    daan.join(&room).await.unwrap();
+    first_words_reach_the_joiner(&lotte, &daan, &room, "the kiln is free").await;
+}
+
+/// The moment `joiner` is in `room`, before either has said a word there: the joiner's
+/// device knows the writer's soon, as a request to verify from them needs (the joiner's own
+/// first message would have their device look it up on the way, and the writer's would
+/// bring it along). Then `writer` writes `text`, and the joiner reads it soon, without a
+/// shield.
+async fn first_words_reach_the_joiner(writer: &App, joiner: &App, room: &str, text: &str) {
+    tokio::time::timeout(FIRST_WORDS, wait_until_known(joiner, writer))
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{} did not know the device of {} within {FIRST_WORDS:?} of joining",
+                joiner.user_id(),
+                writer.user_id()
+            )
+        });
+    let (on_items, mut joiner_items) = channel::<Vec<TimelineItem>>();
+    let _joiner_timeline = joiner.open_timeline(room, on_items).await.unwrap();
+    let (on_items, mut writer_items) = channel::<Vec<TimelineItem>>();
+    let writer_timeline = writer.open_timeline(room, on_items).await.unwrap();
+    // The writer shares the message's key with those their device has in the room: one
+    // who came without an invitation only once the join has reached it.
+    let has_joined = |items: &Vec<TimelineItem>| {
+        items
+            .iter()
+            .any(|item| {
+                matches!(item, TimelineItem::Event { body: EventBody::Membership { user_id, .. }, .. }
+                    if user_id == joiner.user_id())
+            })
+            .then_some(())
+    };
+    wait_for(&mut writer_items, "the join at the writer", has_joined).await;
+    writer_timeline.send_text(text).await.unwrap();
+    let first = wait_within(
+        FIRST_WORDS,
+        &mut joiner_items,
+        &format!("\"{text}\" read by the one who joined"),
+        |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event { shield, .. } if text_of(item) == Some(text) => Some(*shield),
+                _ => None,
+            })
+        },
+    )
+    .await;
+    eprintln!("          shown first with the shield {first:?}");
+    wait_within(
+        FIRST_WORDS,
+        &mut joiner_items,
+        &format!("\"{text}\" without a shield"),
+        |items| marked(items, text, None).then_some(()),
+    )
+    .await;
+}
+
+/// How soon those in a room are to know the device of someone who has just come in: seconds,
+/// where waiting for the encryption sync's long poll took thirty.
+const NEWCOMER_KNOWN: Duration = Duration::from_secs(10);
+
+/// Those in an encrypted room know the device of someone who joins it within seconds,
+/// invited or not, so that a request to verify from them is heard and their first words
+/// carry no warning of a device unknown. Until 2026-12-02 the device of someone who came in
+/// without an invitation was often known only half a minute later: the server says with the
+/// join that the two now share a room, on the encryption sync, which the SDK passed over
+/// for one it did not follow yet when the join itself came on the other connection, the
+/// room list's, a moment later. It follows them from then on, but asks for their devices
+/// only with the encryption sync's next request, which goes out when its long poll ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn those_in_a_room_know_the_device_of_someone_who_joins_within_seconds() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    // Names no other test registers in the same run.
+    let (brecht_name, pim_name) = (format!("brecht{run}"), format!("pim{run}"));
+    register(&lab, &brecht_name, "brecht-secret-1").await;
+    let pim_id = register(&lab, &pim_name, "pim-secret-1").await;
+    let (brecht, _brecht_sub, _brecht_rooms) =
+        syncing(&store, &lab, &brecht_name, "brecht-secret-1").await;
+    let (pim, _pim_sub, mut pim_rooms) = syncing(&store, &lab, &pim_name, "pim-secret-1").await;
+    wait_until_reachable(&lab, &pim).await;
+
+    // Brecht invites Pim, and knows his device soon after he has accepted.
+    let room = brecht
+        .create_room(Some("Darkroom"), &[pim_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut pim_rooms, "brecht's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    pim.join_room(&room).await.unwrap();
+    known_soon(&brecht, &pim).await;
+
+    // Brecht's next room is open to all. Three people come in one after another without an
+    // invitation, and he knows each one's device soon after they are in. (Which of the
+    // two connections brings the join first varies from one join to the next.)
+    let body = serde_json::json!({
+        "name": "Open darkroom", "preset": "public_chat",
+        "initial_state": [{
+            "type": "m.room.encryption", "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }],
+    });
+    let created: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(token(&brecht))
+        .json(&body)
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response");
+    let room = created["room_id"].as_str().expect("a room ID").to_owned();
+    for name in ["ruud", "tijs", "wiebe"] {
+        let name = format!("{name}{run}");
+        let password = format!("{name}-secret-1");
+        register(&lab, &name, &password).await;
+        let (newcomer, _sub, _rooms) = syncing(&store, &lab, &name, &password).await;
+        wait_until_reachable(&lab, &newcomer).await;
+        newcomer.join(&room).await.unwrap();
+        known_soon(&brecht, &newcomer).await;
+    }
+}
+
+/// Waits until `app` knows the device of `newcomer`, who has just joined a room of theirs;
+/// fails if that takes longer than [`NEWCOMER_KNOWN`].
+async fn known_soon(app: &App, newcomer: &App) {
+    tokio::time::timeout(NEWCOMER_KNOWN, wait_until_known(app, newcomer))
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{} did not know the device of {} within {NEWCOMER_KNOWN:?} of their join",
+                app.user_id(),
+                newcomer.user_id()
+            )
+        });
+}
+
+/// Starting a direct chat, creating a room, inviting, declining and leaving, as each of the
+/// people involved sees it.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn rooms_and_people() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ivy_name, jack_name, kim_name) = (
+        format!("ivy{run}"),
+        format!("jack{run}"),
+        format!("kim{run}"),
+    );
+    let ivy_id = register(&lab, &ivy_name, "ivy-secret-1").await;
+    let jack_id = register(&lab, &jack_name, "jack-secret-1").await;
+    let kim_id = register(&lab, &kim_name, "kim-secret-1").await;
+    let (ivy, _ivy_sub, mut ivy_rooms) = syncing(&store, &lab, &ivy_name, "ivy-secret-1").await;
+    let (jack, _jack_sub, mut jack_rooms) =
+        syncing(&store, &lab, &jack_name, "jack-secret-1").await;
+    let (kim, _kim_sub, mut kim_rooms) = syncing(&store, &lab, &kim_name, "kim-secret-1").await;
+
+    // Looking someone up by their full ID.
+    let found = ivy
+        .find_person(jack_id.as_str())
+        .await
+        .unwrap()
+        .expect("jack exists");
+    assert_eq!(found.user_id, jack_id.as_str());
+    let nobody = format!("@nobody{run}:{}", jack_id.server_name());
+    assert_eq!(ivy.find_person(&nobody).await.unwrap(), None);
+    assert!(ivy.find_person("not an id").await.is_err());
+
+    // A direct chat: Jack is invited, sees who by, and accepts.
+    let dm = ivy.start_direct_chat(jack_id.as_str()).await.unwrap();
+    wait_for(
+        &mut jack_rooms,
+        "jack's invitation to the direct chat",
+        |rooms| {
+            find(rooms, &dm)
+                .filter(|r| r.membership == Membership::Invited && r.is_direct)
+                .and_then(|r| r.inviter.as_ref())
+                .filter(|inviter| inviter.user_id == ivy_id.as_str())
+                .map(|_| ())
+        },
+    )
+    .await;
+    jack.join_room(&dm).await.unwrap();
+    wait_for(&mut ivy_rooms, "the direct chat with both in it", |rooms| {
+        find(rooms, &dm)
+            .filter(|r| r.is_direct && r.is_encrypted && r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    // Asking again gives the same room instead of a second one.
+    assert_eq!(ivy.start_direct_chat(jack_id.as_str()).await.unwrap(), dm);
+
+    // A room with two invitations: Kim declines, Jack accepts.
+    let invited = [jack_id.to_string(), kim_id.to_string()];
+    let room = ivy
+        .create_room(Some("Plans"), &invited, true, None)
+        .await
+        .unwrap();
+    wait_for(&mut kim_rooms, "kim's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    kim.leave_room(&room).await.unwrap();
+    wait_for(
+        &mut kim_rooms,
+        "the declined invitation to disappear",
+        |rooms| find(rooms, &room).is_none().then_some(()),
+    )
+    .await;
+    wait_for(&mut jack_rooms, "jack's invitation to the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited && r.name == "Plans")
+            .map(|_| ())
+    })
+    .await;
+    jack.join_room(&room).await.unwrap();
+    wait_for(&mut ivy_rooms, "jack in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+
+    // Inviting someone later; this time Kim accepts. By then the room holds more history
+    // than one sync response carries, so its beginning is only reachable by scrolling back.
+    let (on_items, mut ivy_items) = channel::<Vec<TimelineItem>>();
+    let ivy_timeline = ivy.open_timeline(&room, on_items).await.unwrap();
+    for n in 1..=HISTORY {
+        ivy_timeline
+            .send_text(&format!("history {n}"))
+            .await
+            .unwrap();
+    }
+    let last = format!("history {HISTORY}");
+    wait_while_sending(
+        &mut ivy_items,
+        "ivy's messages to reach the server",
+        |items| {
+            items
+                .iter()
+                .any(|i| {
+                    matches!(
+                        i,
+                        TimelineItem::Event {
+                            event_id: Some(_),
+                            ..
+                        }
+                    ) && text_of(i) == Some(&last)
+                })
+                .then_some(())
+        },
+    )
+    .await;
+    ivy.invite(&room, kim_id.as_str()).await.unwrap();
+    wait_for(&mut kim_rooms, "kim's second invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    kim.join_room(&room).await.unwrap();
+    wait_for(&mut ivy_rooms, "three people in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 3)
+            .map(|_| ())
+    })
+    .await;
+
+    // The room Kim declined at first now works like any other for her: she can write in it
+    // and scroll back to what happened before she came in. She cannot read the messages
+    // from before her invitation, but she does see that Jack joined before them.
+    // Her own client has to have seen the join before it lets her write: asked at once,
+    // it can still hold the room as an invitation and refuse.
+    wait_for(&mut kim_rooms, "kim's client to know she joined", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+    let (on_items, mut kim_items) = channel::<Vec<TimelineItem>>();
+    let kim_timeline = kim.open_timeline(&room, on_items).await.unwrap();
+    kim_timeline.send_text("made it after all").await.unwrap();
+    wait_for(&mut ivy_items, "kim's message at ivy", |i| {
+        has_text(i, "made it after all")
+    })
+    .await;
+    for _ in 0..10 {
+        if kim_timeline.paginate_backwards(20).await.unwrap() {
+            break;
+        }
+    }
+    wait_for(&mut kim_items, "jack's earlier join in kim's timeline", |items| {
+        items
+            .iter()
+            .any(|i| matches!(i, TimelineItem::Event { body: EventBody::Membership { user_id, .. }, sender, .. } if user_id == jack_id.as_str() && sender == jack_id.as_str()))
+            .then_some(())
+    })
+    .await;
+
+    // Leaving: the room goes from Jack's list and the others see one person fewer.
+    jack.leave_room(&room).await.unwrap();
+    wait_for(&mut jack_rooms, "the room to leave jack's list", |rooms| {
+        find(rooms, &room).is_none().then_some(())
+    })
+    .await;
+    wait_for(&mut ivy_rooms, "two people left in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+
+    // The user directory finds someone Ivy shares a room with; servers index it in the
+    // background, so give it a moment.
+    let started = std::time::Instant::now();
+    loop {
+        let people = ivy.search_people(&kim_name, 10).await.unwrap();
+        if people.iter().any(|p| p.user_id == kim_id.as_str()) {
+            break;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the user directory never listed kim"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    eprintln!(
+        "{:>6} ms  kim appears in the user directory",
+        started.elapsed().as_millis()
+    );
+}
+
+/// A second device of the same account starts out unverified and cannot read what was said
+/// before it existed. The recovery key makes it verified and brings the history back from
+/// the backup.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn recovery_key_brings_trust_and_history_to_a_new_device() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (lena_name, milo_name) = (format!("lena{run}"), format!("milo{run}"));
+    register(&lab, &lena_name, "lena-secret-1").await;
+    let milo_id = register(&lab, &milo_name, "milo-secret-1").await;
+    let (lena, _lena_sub, mut lena_rooms) =
+        syncing(&store, &lab, &lena_name, "lena-secret-1").await;
+    let (milo, _milo_sub, mut milo_rooms) =
+        syncing(&store, &lab, &milo_name, "milo-secret-1").await;
+
+    // The first device of a new account vouches for itself. Nothing is recoverable yet.
+    let (_lena_security_sub, mut lena_security) = security(&lena);
+    wait_for(
+        &mut lena_security,
+        "lena's first device verified, no recovery yet",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+    let key = lena.new_recovery_key().await.unwrap();
+    wait_for(
+        &mut lena_security,
+        "recovery on and keys being backed up",
+        |s| {
+            s.filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
+                .map(|_| ())
+        },
+    )
+    .await;
+
+    // A conversation from before the second device existed.
+    let room = lena
+        .create_room(Some("Before"), &[milo_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut milo_rooms, "milo's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    milo.join_room(&room).await.unwrap();
+    wait_for(&mut lena_rooms, "milo in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    wait_until_reachable(&lab, &milo).await;
+    let (on_items, _lena_items) = channel::<Vec<TimelineItem>>();
+    let lena_timeline = lena.open_timeline(&room, on_items).await.unwrap();
+    lena_timeline
+        .send_text("written before the second device")
+        .await
+        .unwrap();
+    let (on_items, mut milo_items) = channel::<Vec<TimelineItem>>();
+    let _milo_timeline = milo.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut milo_items, "the message at milo", |i| {
+        has_text(i, "written before the second device")
+    })
+    .await;
+    // The first device goes away for good, at once. The key to its message must not go
+    // with it: from here on the backup is the only place Lena can get it from.
+    lena.logout().await.unwrap();
+
+    // The second device: not vouched for, and the old message is closed to it.
+    let (phone, _phone_sub, mut phone_rooms) =
+        syncing(&store, &lab, &lena_name, "lena-secret-1").await;
+    let (_phone_security_sub, mut phone_security) = security(&phone);
+    wait_for(
+        &mut phone_security,
+        "the second device unverified, recovery incomplete",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+    wait_for(&mut phone_rooms, "the room on the second device", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_items, mut phone_items) = channel::<Vec<TimelineItem>>();
+    let _phone_timeline = phone.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut phone_items, "the old message, unreadable", |items| {
+        items
+            .iter()
+            .any(|i| {
+                matches!(
+                    i,
+                    TimelineItem::Event {
+                        body: EventBody::UnableToDecrypt,
+                        ..
+                    }
+                )
+            })
+            .then_some(())
+    })
+    .await;
+
+    // Something that is not the key is refused, and says so.
+    let refused = phone.recover("not the recovery key").await;
+    assert!(
+        matches!(refused, Err(smaltino_core::Error::WrongRecoveryKey)),
+        "{refused:?}"
+    );
+
+    phone.recover(&format!("  {key}\n")).await.unwrap();
+    wait_for(
+        &mut phone_security,
+        "the second device verified and backing up",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Verified
+                    && s.recovery == RecoveryStatus::Enabled
+                    && s.backing_up
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+    wait_for(
+        &mut phone_items,
+        "the old message, readable from the backup",
+        |i| has_text(i, "written before the second device"),
+    )
+    .await;
+}
+
+/// Before a sign-out the app asks according to what it would cost: nothing while no
+/// conversation is encrypted; the strongest warning on the account's only device without
+/// recovery; a lighter one while another device can still read; and, once there is a
+/// recovery key, whether the user has it, which is checked without being used.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn signing_out_says_what_would_be_lost() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (name, other_name) = (format!("tove{run}"), format!("ulla{run}"));
+    register(&lab, &name, "tove-secret-1").await;
+    register(&lab, &other_name, "ulla-secret-1").await;
+    let (first, _first_sub, mut first_rooms) = syncing(&store, &lab, &name, "tove-secret-1").await;
+    let (_first_security_sub, mut first_security) = security(&first);
+    wait_for(
+        &mut first_security,
+        "the first device verified, no recovery yet",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+
+    // A conversation that is not encrypted holds nothing that needs this device's keys.
+    let open = first
+        .create_room(Some("Open"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut first_rooms, "the open room", |rooms| {
+        find(rooms, &open).map(|_| ())
+    })
+    .await;
+    // (Until a sync has brought its state, whether it is encrypted is not known, and it
+    // counts as encrypted.)
+    let started = std::time::Instant::now();
+    loop {
+        let risk = first.sign_out_risk().await;
+        if risk == SignOutRisk::NothingEncrypted {
+            break;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "still {risk:?} with an open room only"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!(
+        "{:>6} ms  nothing encrypted to lose",
+        started.elapsed().as_millis()
+    );
+
+    // An encrypted one, on the account's only device, with no recovery: all is lost.
+    let closed = first
+        .create_room(Some("Closed"), &[], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut first_rooms, "the encrypted room", |rooms| {
+        find(rooms, &closed).map(|_| ())
+    })
+    .await;
+    assert_eq!(first.sign_out_risk().await, SignOutRisk::LastDevice);
+
+    // A second device of the account: the messages stay readable there.
+    let (second, _second_sub, mut second_rooms) =
+        syncing(&store, &lab, &name, "tove-secret-1").await;
+    wait_until_known(&first, &second).await;
+    assert_eq!(first.sign_out_risk().await, SignOutRisk::OtherDevices);
+
+    // With a recovery key the user is asked whether they have it, and it can be checked.
+    let key = first.new_recovery_key().await.unwrap();
+    wait_for(&mut first_security, "recovery on", |s| {
+        s.filter(|s| s.recovery == RecoveryStatus::Enabled)
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(first.sign_out_risk().await, SignOutRisk::KeyNeeded);
+    assert!(first.check_recovery_key(&key).await.unwrap());
+    assert!(
+        first
+            .check_recovery_key(&format!("  {key}\n"))
+            .await
+            .unwrap(),
+        "whitespace around the key is no matter"
+    );
+    // A key mistyped, something that is no key at all, and another account's key.
+    let last = key.chars().last().unwrap();
+    let mistyped = format!(
+        "{}{}",
+        &key[..key.len() - last.len_utf8()],
+        if last == 'a' { 'b' } else { 'a' }
+    );
+    assert!(!first.check_recovery_key(&mistyped).await.unwrap());
+    assert!(!first.check_recovery_key("not a key at all").await.unwrap());
+    let (other, _other_sub, _other_rooms) =
+        syncing(&store, &lab, &other_name, "ulla-secret-1").await;
+    let other_key = other.new_recovery_key().await.unwrap();
+    assert!(!first.check_recovery_key(&other_key).await.unwrap());
+
+    // The second device has not been given the secrets: the key is asked for all the same,
+    // and checking it changes nothing there.
+    let (_second_security_sub, mut second_security) = security(&second);
+    wait_for(
+        &mut second_security,
+        "the second device unverified, recovery incomplete",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+    wait_for(&mut second_rooms, "the encrypted room there", |rooms| {
+        find(rooms, &closed).map(|_| ())
+    })
+    .await;
+    assert_eq!(second.sign_out_risk().await, SignOutRisk::KeyNeeded);
+    assert!(second.check_recovery_key(&key).await.unwrap());
+    assert!(!second.check_recovery_key(&mistyped).await.unwrap());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        second_security.borrow().map(|s| (s.device, s.recovery)),
+        Some((DeviceTrust::Unverified, RecoveryStatus::Incomplete)),
+        "checking the key used it"
+    );
+}
+
+/// When nothing is left to prove the identity with (the recovery key lost, no device that
+/// holds it at hand), a new device gives the account a new identity: the new device is
+/// verified by it, the old recovery is gone and a new key can be made, and a device of the
+/// old identity is no longer vouched for.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_identity_is_started_over_when_nothing_is_left_to_prove_it() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("ines{}", common::run());
+    register(&lab, &name, "ines-secret-1").await;
+    let (old, _old_sub, _old_rooms) = syncing(&store, &lab, &name, "ines-secret-1").await;
+    let (_old_security_sub, mut old_security) = security(&old);
+    wait_for(&mut old_security, "the first device verified", |s| {
+        s.filter(|s| s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled)
+            .map(|_| ())
+    })
+    .await;
+    // A recovery key that will be lost.
+    old.new_recovery_key().await.unwrap();
+    wait_for(&mut old_security, "recovery on", |s| {
+        s.filter(|s| s.recovery == RecoveryStatus::Enabled)
+            .map(|_| ())
+    })
+    .await;
+
+    // A new device, with neither the key nor the old device to hand.
+    let (new, _new_sub, _new_rooms) = syncing(&store, &lab, &name, "ines-secret-1").await;
+    let (_new_security_sub, mut new_security) = security(&new);
+    wait_for(&mut new_security, "the new device unverified", |s| {
+        s.filter(|s| {
+            s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
+        })
+        .map(|_| ())
+    })
+    .await;
+    // Nothing waits to be confirmed yet.
+    let early = new.confirm_identity_reset(None).await;
+    assert!(
+        matches!(early, Err(smaltino_core::Error::NoIdentityReset)),
+        "{early:?}"
+    );
+    match new.reset_identity().await.unwrap() {
+        IdentityReset::Done => {}
+        IdentityReset::Password => {
+            // A wrong password is refused, and the reset waits for the right one.
+            let wrong = new
+                .confirm_identity_reset(Some("not the password".to_owned()))
+                .await;
+            assert!(
+                matches!(wrong, Err(smaltino_core::Error::WrongPassword)),
+                "{wrong:?}"
+            );
+            new.confirm_identity_reset(Some("ines-secret-1".to_owned()))
+                .await
+                .unwrap();
+        }
+        IdentityReset::Approval { url } => {
+            panic!("the lab signs in with passwords, yet asks for approval at {url}")
+        }
+    }
+    wait_for(
+        &mut new_security,
+        "the new device verified, no recovery",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+    new.new_recovery_key().await.unwrap();
+    wait_for(&mut new_security, "a new recovery key", |s| {
+        s.filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
+            .map(|_| ())
+    })
+    .await;
+    // The device of the old identity is vouched for by nobody now.
+    wait_for(
+        &mut old_security,
+        "the old device no longer verified",
+        |s| {
+            s.filter(|s| s.device == DeviceTrust::Unverified)
+                .map(|_| ())
+        },
+    )
+    .await;
+}
+
+/// A reset of the identity given up where the server asks for the password changes nothing:
+/// the backup of message keys and the recovery key stay as they were, so the key, found after
+/// all, still makes the device verified and brings the history back. (Until
+/// matrix-org/matrix-rust-sdk#7551, ported in vendor/, the SDK deleted the backup and switched
+/// recovery off before it asked.)
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn an_identity_reset_given_up_at_the_password_keeps_the_backup() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("saskia{}", common::run());
+    register(&lab, &name, "saskia-secret-1").await;
+    let (laptop, _laptop_sub, mut laptop_rooms) =
+        syncing(&store, &lab, &name, "saskia-secret-1").await;
+    let (_laptop_security_sub, mut laptop_security) = security(&laptop);
+    wait_for(&mut laptop_security, "the first device verified", |s| {
+        s.filter(|s| s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled)
+            .map(|_| ())
+    })
+    .await;
+    let key = laptop.new_recovery_key().await.unwrap();
+    wait_for(
+        &mut laptop_security,
+        "recovery on and keys being backed up",
+        |s| {
+            s.filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
+                .map(|_| ())
+        },
+    )
+    .await;
+    // Something said on it, and then the device is gone: signing out waits for the backup,
+    // which is from then on the only place the message's key is kept.
+    let room = laptop
+        .create_room(Some("Notes"), &[], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut laptop_rooms, "the notes room", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_items, mut laptop_items) = channel::<Vec<TimelineItem>>();
+    let laptop_timeline = laptop.open_timeline(&room, on_items).await.unwrap();
+    laptop_timeline
+        .send_text("written before the reset")
+        .await
+        .unwrap();
+    wait_for(&mut laptop_items, "the note sent", |i| {
+        is_sent(i, "written before the reset")
+    })
+    .await;
+    drop(laptop_timeline);
+    laptop.logout().await.unwrap();
+
+    // A new device, the key not at hand: the user begins starting over, and gives up where
+    // the server asks for the password.
+    let (phone, _phone_sub, mut phone_rooms) =
+        syncing(&store, &lab, &name, "saskia-secret-1").await;
+    let (_phone_security_sub, mut phone_security) = security(&phone);
+    wait_for(
+        &mut phone_security,
+        "the new device unverified, recovery incomplete",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+    match phone.reset_identity().await.unwrap() {
+        IdentityReset::Password => {}
+        other => panic!("the lab's servers ask for the password before a reset, not {other:?}"),
+    }
+    phone.cancel_identity_reset().await;
+    let after = phone
+        .confirm_identity_reset(Some("saskia-secret-1".to_owned()))
+        .await;
+    assert!(
+        matches!(after, Err(smaltino_core::Error::NoIdentityReset)),
+        "{after:?}"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        phone_security.borrow().map(|s| (s.device, s.recovery)),
+        Some((DeviceTrust::Unverified, RecoveryStatus::Incomplete)),
+        "a reset given up changed what the account has"
+    );
+
+    // The key, found after all, opens what it opened before.
+    phone.recover(&key).await.unwrap();
+    wait_for(
+        &mut phone_security,
+        "the new device verified and backing up",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Verified
+                    && s.recovery == RecoveryStatus::Enabled
+                    && s.backing_up
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+    wait_for(
+        &mut phone_rooms,
+        "the notes room on the new device",
+        |rooms| find(rooms, &room).map(|_| ()),
+    )
+    .await;
+    let (on_items, mut phone_items) = channel::<Vec<TimelineItem>>();
+    let _phone_timeline = phone.open_timeline(&room, on_items).await.unwrap();
+    wait_for(
+        &mut phone_items,
+        "the note, readable from the backup",
+        |i| has_text(i, "written before the reset"),
+    )
+    .await;
+}
+
+/// A new sign-in asks to be verified, the user compares emoji with a device that is already
+/// trusted, and the new device is handed the account's secrets: no recovery key involved.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn emoji_verification_between_devices() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("nora{}", common::run());
+    register(&lab, &name, "nora-secret-1").await;
+
+    let (laptop, _laptop_sub, mut laptop_rooms) =
+        syncing(&store, &lab, &name, "nora-secret-1").await;
+    let (_laptop_security_sub, mut laptop_security) = security(&laptop);
+    wait_for(&mut laptop_security, "the first device trusted", is_trusted).await;
+    let (_laptop_stage_sub, mut laptop_stage) = verification(&laptop);
+
+    // Something written before the other devices existed, to be read on them later.
+    let room = laptop
+        .create_room(Some("Notes"), &[], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut laptop_rooms, "the notes room", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_items, mut laptop_items) = channel::<Vec<TimelineItem>>();
+    let laptop_timeline = laptop.open_timeline(&room, on_items).await.unwrap();
+    laptop_timeline.send_text("note to self").await.unwrap();
+    wait_for(&mut laptop_items, "the note sent", |i| {
+        is_sent(i, "note to self")
+    })
+    .await;
+
+    // The phone signs in and asks to be verified; the laptop accepts.
+    let (phone, _phone_sub, mut phone_rooms) = syncing(&store, &lab, &name, "nora-secret-1").await;
+    let (_phone_security_sub, mut phone_security) = security(&phone);
+    wait_for(&mut phone_security, "the phone unverified", |s| {
+        s.filter(|s| s.device == DeviceTrust::Unverified)
+            .map(|_| ())
+    })
+    .await;
+    let (_phone_stage_sub, mut phone_stage) = verification(&phone);
+    ask_until_seen(&phone, &mut laptop_stage).await;
+    wait_for(
+        &mut phone_stage,
+        "the phone waiting for an answer",
+        |stage| matches!(stage, Verification::Waiting { is_self: true, .. }).then_some(()),
+    )
+    .await;
+    let (on_phone, on_laptop) =
+        accept_until_comparing(&laptop, &mut laptop_stage, &mut phone_stage).await;
+    assert_eq!(on_phone.len(), 7);
+    assert_eq!(on_phone, on_laptop);
+    phone.confirm_verification().await.unwrap();
+    wait_for(
+        &mut phone_stage,
+        "the phone waiting for the laptop",
+        |stage| (*stage == Verification::Confirmed).then_some(()),
+    )
+    .await;
+    laptop.confirm_verification().await.unwrap();
+    for (stage, what) in [
+        (&mut phone_stage, "done on the phone"),
+        (&mut laptop_stage, "done on the laptop"),
+    ] {
+        wait_for(stage, what, |stage| {
+            (*stage == Verification::Done).then_some(())
+        })
+        .await;
+    }
+    laptop.end_verification().await;
+    phone.end_verification().await;
+
+    // The phone is trusted now, holds the key to the backup, and reads the old note.
+    wait_for(&mut phone_security, "the phone trusted", is_trusted).await;
+    wait_for(&mut phone_rooms, "the notes room on the phone", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_items, mut phone_items) = channel::<Vec<TimelineItem>>();
+    let _phone_timeline = phone.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut phone_items, "the old note on the phone", |i| {
+        has_text(i, "note to self")
+    })
+    .await;
+
+    // Saying that the pictures differ ends it on both sides.
+    phone.request_verification().await.unwrap();
+    wait_for(
+        &mut laptop_stage,
+        "a second request on the laptop",
+        |stage| matches!(stage, Verification::Requested { .. }).then_some(()),
+    )
+    .await;
+    laptop.accept_verification().await.unwrap();
+    wait_for(
+        &mut laptop_stage,
+        "emoji on the laptop once more",
+        emoji_shown,
+    )
+    .await;
+    laptop.reject_verification().await.unwrap();
+    wait_for(&mut phone_stage, "the mismatch on the phone", |stage| {
+        matches!(stage, Verification::Cancelled { by_us: false, .. }).then_some(())
+    })
+    .await;
+    wait_for(&mut laptop_stage, "the mismatch on the laptop", |stage| {
+        matches!(stage, Verification::Cancelled { by_us: true, .. }).then_some(())
+    })
+    .await;
+}
+
+/// Another client replaces the account's message backup with a new one and puts its key under
+/// the recovery key, as a client does that finds fault with a backup or is told to start it
+/// anew. A device that held the old backup's key then has a key the server no longer takes
+/// message keys for: it stays verified, and its recovery turns incomplete. Comparing emoji
+/// with a device that holds the new key completes it again: the SDK as released does not
+/// ask for a key in place of one it holds, and the copy of its crypto crate in `vendor/`
+/// does (docs/upstream/sdk-replaced-backup-key-is-not-asked-for.md).
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_backup_replaced_by_another_client() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("odile{}", common::run());
+    register(&lab, &name, "odile-secret-1").await;
+
+    // The phone: the account's first device, with a recovery key and a backup.
+    let (phone, _phone_sub, mut phone_rooms) = syncing(&store, &lab, &name, "odile-secret-1").await;
+    let (_phone_security_sub, mut phone_security) = security(&phone);
+    wait_for(&mut phone_security, "the phone verified", |s| {
+        s.filter(|s| s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled)
+            .map(|_| ())
+    })
+    .await;
+    let key = phone.new_recovery_key().await.unwrap();
+    wait_for(&mut phone_security, "the phone backing up", |s| {
+        s.filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
+            .map(|_| ())
+    })
+    .await;
+
+    // The other client: signed in, never verified, so it hands its new key to no device.
+    let other = matrix_sdk::Client::builder()
+        .homeserver_url(&lab)
+        .build()
+        .await
+        .unwrap();
+    other
+        .matrix_auth()
+        .login_username(&name, "odile-secret-1")
+        .initial_device_display_name("another client")
+        .send()
+        .await
+        .unwrap();
+    other.encryption().backups().create().await.unwrap();
+    other
+        .encryption()
+        .secret_storage()
+        .open_secret_store(&key)
+        .await
+        .unwrap()
+        .export_secrets()
+        .await
+        .unwrap();
+
+    // The browser signs in after that and is let in with the recovery key: it holds the
+    // new backup's key.
+    let (web, _web_sub, _web_rooms) = syncing(&store, &lab, &name, "odile-secret-1").await;
+    let (_web_security_sub, mut web_security) = security(&web);
+    wait_for(&mut web_security, "the browser not verified yet", |s| {
+        s.filter(|s| s.device == DeviceTrust::Unverified)
+            .map(|_| ())
+    })
+    .await;
+    web.recover(&key).await.unwrap();
+    wait_for(&mut web_security, "the browser complete", |s| {
+        s.filter(|s| {
+            s.device == DeviceTrust::Verified
+                && s.recovery == RecoveryStatus::Enabled
+                && s.backing_up
+        })
+        .map(|_| ())
+    })
+    .await;
+
+    // The phone gets a message key to save, and the server refuses it for the old backup.
+    let room = phone
+        .create_room(Some("Notes"), &[], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut phone_rooms, "the notes room", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_items, mut phone_items) = channel::<Vec<TimelineItem>>();
+    let phone_timeline = phone.open_timeline(&room, on_items).await.unwrap();
+    phone_timeline.send_text("note to self").await.unwrap();
+    wait_for(&mut phone_items, "the note sent", |i| {
+        is_sent(i, "note to self")
+    })
+    .await;
+    wait_for(
+        &mut phone_security,
+        "the phone verified still, its recovery incomplete",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Incomplete
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+
+    // Comparing emoji with the browser, which holds everything.
+    let (_phone_stage_sub, mut phone_stage) = verification(&phone);
+    let (_web_stage_sub, mut web_stage) = verification(&web);
+    ask_until_seen(&phone, &mut web_stage).await;
+    let (on_phone, on_web) = accept_until_comparing(&web, &mut web_stage, &mut phone_stage).await;
+    assert_eq!(on_phone, on_web);
+    phone.confirm_verification().await.unwrap();
+    wait_for(
+        &mut phone_stage,
+        "the phone waiting for the browser",
+        |stage| (*stage == Verification::Confirmed).then_some(()),
+    )
+    .await;
+    web.confirm_verification().await.unwrap();
+    for (stage, what) in [
+        (&mut phone_stage, "done on the phone"),
+        (&mut web_stage, "done in the browser"),
+    ] {
+        wait_for(stage, what, |stage| {
+            (*stage == Verification::Done).then_some(())
+        })
+        .await;
+    }
+    web.end_verification().await;
+    phone.end_verification().await;
+    let complete = |s: &Option<smaltino_core::Security>| {
+        s.filter(|s| {
+            s.device == DeviceTrust::Verified
+                && s.recovery == RecoveryStatus::Enabled
+                && s.backing_up
+        })
+        .map(|_| ())
+    };
+    // The browser hands the phone the new backup's key, which it asked for.
+    wait_for(
+        &mut phone_security,
+        "the phone complete again, by comparing emoji",
+        complete,
+    )
+    .await;
+}
+
+/// A new device asks to be verified, and the device that accepts begins the comparison
+/// itself, as some apps do. This device answers that beginning, in a verification it
+/// asked for, and does not make one of its own in the other's way: a beginning made in
+/// the instant the other device's comes in has the SDK end both, and then the other
+/// device waits for good (docs/upstream/sdk-start-made-as-the-others-start-arrives.md).
+/// So it goes with the other app's device first and last in the order that decides
+/// between two beginnings, and with an app that begins at once and one that takes a
+/// moment. (Twelve of these at a time is what brings the instant about: before the core
+/// waited for the other device's beginning, about half of such runs stopped at
+/// "Getting ready to compare".)
+#[tokio::test(flavor = "multi_thread")]
+async fn verifying_with_an_app_that_begins_the_comparison_itself() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let kinds = [
+        ("0000000000", Duration::ZERO),
+        ("ZZZZZZZZZZZZ", Duration::ZERO),
+        ("0000000000", Duration::from_millis(150)),
+        ("ZZZZZZZZZZZZ", Duration::from_millis(150)),
+    ];
+    for (n, (other_device, pause)) in kinds.into_iter().enumerate() {
+        let name = format!("pia{}{n}", common::run());
+        register(&lab, &name, "pia-secret-1").await;
+        let (other, mut compared) =
+            another_app(&lab, &name, "pia-secret-1", other_device, pause).await;
+        let (new, _new_sub, _new_rooms) = syncing(&store, &lab, &name, "pia-secret-1").await;
+        let (_security_sub, mut new_security) = security(&new);
+        wait_for(&mut new_security, "the new device not verified yet", |s| {
+            s.filter(|s| s.device == DeviceTrust::Unverified)
+                .map(|_| ())
+        })
+        .await;
+        let (_stage_sub, mut stage) = verification(&new);
+
+        // Asked once the other app has heard of the new device: it drops a request from a
+        // device it has not heard of, and hears of a new sign-in only a moment after it, on
+        // a busy machine seconds after. (Asked every three seconds until taken up, as this
+        // was until 2026-12-01, the other app took up two requests now and then when the
+        // machine was busy, and its beginning in the one given up got in the way of the
+        // next: `a_beginning_in_a_request_given_up_does_not_end_the_next` in faults.rs.)
+        wait_until_client_knows(&other, &new).await;
+        new.request_verification().await.unwrap();
+        tokio::time::timeout(TIMEOUT, compared.changed())
+            .await
+            .expect("the other app taking up the request")
+            .expect("the other app still there");
+
+        let here = wait_for(
+            &mut stage,
+            &format!(
+                "emoji on the device that asked, the other being {other_device} and \
+                 beginning after {pause:?}"
+            ),
+            emoji_shown,
+        )
+        .await;
+        let there = tokio::time::timeout(TIMEOUT, async {
+            loop {
+                let comparison = compared.borrow_and_update().clone();
+                if let Some(emoji) = comparison.as_ref().and_then(SasVerification::emoji) {
+                    return (comparison.expect("a comparison"), emoji);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("emoji on the other app's device");
+        let (comparison, emoji) = there;
+        assert_eq!(
+            here.iter().map(|e| e.symbol.as_str()).collect::<Vec<_>>(),
+            emoji.iter().map(|e| e.symbol).collect::<Vec<_>>(),
+        );
+        new.confirm_verification().await.unwrap();
+        comparison.confirm().await.unwrap();
+        wait_for(&mut stage, "done on the device that asked", |stage| {
+            (*stage == Verification::Done).then_some(())
+        })
+        .await;
+        wait_for(&mut new_security, "the new device verified", |s| {
+            s.filter(|s| s.device == DeviceTrust::Verified).map(|_| ())
+        })
+        .await;
+        new.end_verification().await;
+    }
+}
+
+/// Two people verify each other by comparing emoji. The request starts the direct chat
+/// between them; afterwards each is a verified member in the other's view of it.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn verifying_another_person() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (wanda_name, yusuf_name) = (format!("wanda{run}"), format!("yusuf{run}"));
+    let wanda_id = register(&lab, &wanda_name, "wanda-secret-1").await;
+    let yusuf_id = register(&lab, &yusuf_name, "yusuf-secret-1").await;
+    let (wanda, _wanda_sub, _wanda_rooms) =
+        syncing(&store, &lab, &wanda_name, "wanda-secret-1").await;
+    let (yusuf, _yusuf_sub, mut yusuf_rooms) =
+        syncing(&store, &lab, &yusuf_name, "yusuf-secret-1").await;
+    wanda.set_display_name("Wanda Grout").await.unwrap();
+    let (_wanda_security_sub, mut wanda_security) = security(&wanda);
+    let (_yusuf_security_sub, mut yusuf_security) = security(&yusuf);
+    wait_for(&mut wanda_security, "wanda's device trusted", is_trusted).await;
+    wait_for(&mut yusuf_security, "yusuf's device trusted", is_trusted).await;
+    let (_wanda_stage_sub, mut wanda_stage) = verification(&wanda);
+    let (_yusuf_stage_sub, mut yusuf_stage) = verification(&yusuf);
+
+    // Wanda asks before any conversation exists: the request starts one, and Yusuf finds
+    // it there once he has joined and looks at the room.
+    wanda
+        .request_verification_of_person(yusuf_id.as_str())
+        .await
+        .unwrap();
+    wait_for(&mut wanda_stage, "wanda waiting for yusuf", |stage| {
+        matches!(stage, Verification::Waiting { is_self: false, user_id, .. } if user_id == yusuf_id.as_str())
+            .then_some(())
+    })
+    .await;
+    let dm = wait_for(
+        &mut yusuf_rooms,
+        "the invitation on yusuf's side",
+        |rooms| {
+            rooms
+                .iter()
+                .find(|r| r.membership == Membership::Invited)
+                .map(|r| r.id.clone())
+        },
+    )
+    .await;
+    yusuf.join_room(&dm).await.unwrap();
+    let (on_items, _yusuf_items) = channel::<Vec<TimelineItem>>();
+    let _yusuf_timeline = yusuf.open_timeline(&dm, on_items).await.unwrap();
+    let asked_by = wait_for(
+        &mut yusuf_stage,
+        "wanda's request on yusuf's side",
+        |stage| match stage {
+            Verification::Requested {
+                user_id,
+                user_name,
+                is_self: false,
+                ..
+            } if user_id == wanda_id.as_str() => Some(user_name.clone()),
+            _ => None,
+        },
+    )
+    .await;
+    assert_eq!(asked_by.as_deref(), Some("Wanda Grout"));
+
+    // Until they compare, Wanda sees Yusuf as someone she has not verified.
+    let (on_details, mut wanda_details) = channel::<Option<RoomDetails>>();
+    let _wanda_details_sub = wanda
+        .subscribe_room_details(&dm, Box::new(move |d| on_details(Some(d))))
+        .unwrap();
+    wait_for(&mut wanda_details, "yusuf unverified for wanda", |d| {
+        member(d.as_ref(), &yusuf_id)
+            .filter(|m| m.verified == Some(false))
+            .map(|_| ())
+    })
+    .await;
+
+    yusuf.accept_verification().await.unwrap();
+    let on_yusuf = wait_for(&mut yusuf_stage, "emoji on yusuf's side", emoji_shown).await;
+    let on_wanda = wait_for(&mut wanda_stage, "emoji on wanda's side", emoji_shown).await;
+    assert_eq!(on_yusuf.len(), 7);
+    assert_eq!(on_yusuf, on_wanda);
+    wanda.confirm_verification().await.unwrap();
+    wait_for(
+        &mut wanda_stage,
+        "wanda waiting for yusuf to confirm",
+        |stage| (*stage == Verification::Confirmed).then_some(()),
+    )
+    .await;
+    yusuf.confirm_verification().await.unwrap();
+    for (stage, what) in [
+        (&mut wanda_stage, "done on wanda's side"),
+        (&mut yusuf_stage, "done on yusuf's side"),
+    ] {
+        wait_for(stage, what, |stage| {
+            (*stage == Verification::Done).then_some(())
+        })
+        .await;
+    }
+    wanda.end_verification().await;
+    yusuf.end_verification().await;
+
+    // Each is now a verified member in the other's view of the conversation.
+    wait_for(&mut wanda_details, "yusuf verified for wanda", |d| {
+        member(d.as_ref(), &yusuf_id)
+            .filter(|m| m.verified == Some(true))
+            .map(|_| ())
+    })
+    .await;
+    let (on_details, mut yusuf_details) = channel::<Option<RoomDetails>>();
+    let _yusuf_details_sub = yusuf
+        .subscribe_room_details(&dm, Box::new(move |d| on_details(Some(d))))
+        .unwrap();
+    wait_for(&mut yusuf_details, "wanda verified for yusuf", |d| {
+        member(d.as_ref(), &wanda_id)
+            .filter(|m| m.verified == Some(true))
+            .map(|_| ())
+    })
+    .await;
+}
+
+/// A small picture: 64 by 48 pixels.
+const PICTURE: &[u8] = include_bytes!("../../../tests/fixtures/picture.png");
+/// One second of a tone.
+const TONE: &[u8] = include_bytes!("../../../tests/fixtures/tone.ogg");
+
+/// A name and a picture for oneself, seen by someone else; and a picture sent in an
+/// encrypted conversation, which arrives as the same bytes.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn pictures_and_profile() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (olga_name, pete_name) = (format!("olga{run}"), format!("pete{run}"));
+    let olga_id = register(&lab, &olga_name, "olga-secret-1").await;
+    let pete_id = register(&lab, &pete_name, "pete-secret-1").await;
+    let (olga, _olga_sub, mut olga_rooms) =
+        syncing(&store, &lab, &olga_name, "olga-secret-1").await;
+    let (pete, _pete_sub, mut pete_rooms) =
+        syncing(&store, &lab, &pete_name, "pete-secret-1").await;
+
+    // A new account has a profile to read, without a picture.
+    let fresh = olga.profile().await.unwrap();
+    assert_eq!(
+        (fresh.user_id.as_str(), fresh.avatar_url),
+        (olga_id.as_str(), None)
+    );
+
+    olga.set_display_name("  Olga O.  ").await.unwrap();
+    let avatar = olga
+        .set_avatar("image/png", PICTURE.to_vec())
+        .await
+        .unwrap();
+    let own = olga.profile().await.unwrap();
+    assert_eq!(own.display_name.as_deref(), Some("Olga O."));
+    assert_eq!(own.avatar_url.as_deref(), Some(avatar.as_str()));
+    assert!(matches!(
+        olga.set_avatar("not a type", Vec::new()).await,
+        Err(smaltino_core::Error::BadMime(_))
+    ));
+
+    // Pete finds her with her name and picture, and can load the picture, scaled down.
+    let found = pete
+        .find_person(olga_id.as_str())
+        .await
+        .unwrap()
+        .expect("olga exists");
+    assert_eq!(found.display_name.as_deref(), Some("Olga O."));
+    assert_eq!(found.avatar_url.as_deref(), Some(avatar.as_str()));
+    let small = pete.avatar(&avatar, 32).await.unwrap();
+    assert!(
+        small.starts_with(b"\x89PNG") || small.starts_with(b"\xff\xd8"),
+        "not a picture: {:?}",
+        &small[..small.len().min(16)]
+    );
+
+    // Their conversation is named after her and wears her picture on Pete's side.
+    let dm = olga.start_direct_chat(pete_id.as_str()).await.unwrap();
+    wait_for(&mut pete_rooms, "pete's invitation", |rooms| {
+        find(rooms, &dm)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    pete.join_room(&dm).await.unwrap();
+    // Her name and picture on it come from what the server says about the room's members.
+    wait_for(
+        &mut pete_rooms,
+        "the conversation with olga's name and picture",
+        |rooms| {
+            find(rooms, &dm)
+                .filter(|r| {
+                    r.membership == Membership::Joined
+                        && r.name == "Olga O."
+                        && r.avatar_url.as_deref() == Some(avatar.as_str())
+                })
+                .map(|_| ())
+        },
+    )
+    .await;
+    wait_for(&mut olga_rooms, "pete in the conversation", |rooms| {
+        find(rooms, &dm).filter(|r| r.member_count == 2).map(|_| ())
+    })
+    .await;
+    wait_until_reachable(&lab, &pete).await;
+
+    // A picture with a caption. The room is encrypted, so the file is too.
+    let (on_items, _olga_items) = channel::<Vec<TimelineItem>>();
+    let olga_timeline = olga.open_timeline(&dm, on_items).await.unwrap();
+    olga_timeline
+        .send_file(Attachment {
+            filename: "glass.png".to_owned(),
+            mime: "image/png".to_owned(),
+            bytes: PICTURE.to_vec(),
+            width: Some(64),
+            height: Some(48),
+            duration: None,
+            caption: Some("the new glass".to_owned()),
+            // The picture is small; it stands in for its own thumbnail here.
+            thumbnail: Some(Thumbnail {
+                mime: "image/png".to_owned(),
+                bytes: PICTURE.to_vec(),
+                width: 64,
+                height: 48,
+            }),
+            voice: None,
+        })
+        .await
+        .unwrap();
+    let (on_items, mut pete_items) = channel::<Vec<TimelineItem>>();
+    let _pete_timeline = pete.open_timeline(&dm, on_items).await.unwrap();
+    let source = wait_for(&mut pete_items, "the picture at pete", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body:
+                    EventBody::Media {
+                        media: MediaKind::Image,
+                        text,
+                        filename,
+                        source,
+                        mime,
+                        size,
+                        width,
+                        height,
+                        thumbnail,
+                        ..
+                    },
+                ..
+            } if text == "the new glass" => {
+                assert_eq!(filename, "glass.png");
+                assert_eq!(mime.as_deref(), Some("image/png"));
+                assert_eq!(*size, Some(PICTURE.len() as u64));
+                assert_eq!((*width, *height), (Some(64), Some(48)));
+                Some((source.clone(), thumbnail.clone()))
+            }
+            _ => None,
+        })
+    })
+    .await;
+    let (source, thumbnail) = source;
+    assert!(
+        source.contains("\"file\"") || source.contains("\"key\""),
+        "the picture was sent unencrypted"
+    );
+    assert_eq!(pete.media(&source).await.unwrap(), PICTURE);
+    // The thumbnail travels with it, encrypted the same way.
+    let thumbnail = thumbnail.expect("a thumbnail");
+    assert!(
+        thumbnail.contains("\"key\""),
+        "the thumbnail was sent unencrypted"
+    );
+    assert_eq!(pete.media(&thumbnail).await.unwrap(), PICTURE);
+    assert!(matches!(
+        pete.media("nonsense").await,
+        Err(smaltino_core::Error::BadMediaSource)
+    ));
+
+    // Sound travels the same way, with how long it plays.
+    olga_timeline
+        .send_file(Attachment {
+            filename: "tone.ogg".to_owned(),
+            mime: "audio/ogg".to_owned(),
+            bytes: TONE.to_vec(),
+            width: None,
+            height: None,
+            duration: Some(1000),
+            thumbnail: None,
+            voice: None,
+            caption: None,
+        })
+        .await
+        .unwrap();
+    let source = wait_for(&mut pete_items, "the sound at pete", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body:
+                    EventBody::Media {
+                        media: MediaKind::Audio,
+                        filename,
+                        source,
+                        mime,
+                        duration,
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(filename, "tone.ogg");
+                assert_eq!(mime.as_deref(), Some("audio/ogg"));
+                assert_eq!(*duration, Some(1000));
+                Some(source.clone())
+            }
+            _ => None,
+        })
+    })
+    .await;
+    assert_eq!(pete.media(&source).await.unwrap(), TONE);
+
+    // A voice message is sound marked as such, with its loudness over time.
+    olga_timeline
+        .send_file(Attachment {
+            filename: "voice.ogg".to_owned(),
+            mime: "audio/ogg".to_owned(),
+            bytes: TONE.to_vec(),
+            width: None,
+            height: None,
+            duration: Some(1000),
+            thumbnail: None,
+            caption: None,
+            voice: Some(vec![0.1, 0.5, 1.0]),
+        })
+        .await
+        .unwrap();
+    wait_for(&mut pete_items, "the voice message at pete", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body:
+                    EventBody::Media {
+                        media: MediaKind::Audio,
+                        filename,
+                        voice: true,
+                        waveform,
+                        duration,
+                        ..
+                    },
+                ..
+            } if filename == "voice.ogg" => {
+                assert_eq!(*duration, Some(1000));
+                assert_eq!(waveform, &[102, 512, 1024]);
+                Some(())
+            }
+            _ => None,
+        })
+    })
+    .await;
+}
+
+/// The item `id` of the message with this text, once it has reached the server.
+fn sent_message(items: &[TimelineItem], wanted: &str) -> Option<String> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            id,
+            actionable: true,
+            ..
+        } if text_of(item) == Some(wanted) => Some(id.clone()),
+        _ => None,
+    })
+}
+
+/// How many reacted with `key` to the message with this text, and whether the user did.
+fn reaction(items: &[TimelineItem], message: &str, key: &str) -> Option<(u32, bool)> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event { reactions, .. } if text_of(item) == Some(message) => reactions
+            .iter()
+            .find(|r| r.key == key)
+            .map(|r| (r.count, r.own)),
+        _ => None,
+    })
+}
+
+/// Answering, correcting, reacting to and deleting messages, as both people see it.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn replies_edits_reactions_and_deletion() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (quinn_name, rosa_name) = (format!("quinn{run}"), format!("rosa{run}"));
+    register(&lab, &quinn_name, "quinn-secret-1").await;
+    let rosa_id = register(&lab, &rosa_name, "rosa-secret-1").await;
+    let (quinn, _quinn_sub, mut quinn_rooms) =
+        syncing(&store, &lab, &quinn_name, "quinn-secret-1").await;
+    let (rosa, _rosa_sub, mut rosa_rooms) =
+        syncing(&store, &lab, &rosa_name, "rosa-secret-1").await;
+
+    let room = quinn
+        .create_room(Some("Kiln"), &[rosa_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut rosa_rooms, "rosa's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    rosa.join_room(&room).await.unwrap();
+    wait_for(&mut quinn_rooms, "rosa in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    wait_until_reachable(&lab, &rosa).await;
+    let (on_items, mut quinn_items) = channel::<Vec<TimelineItem>>();
+    let quinn_timeline = quinn.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, mut rosa_items) = channel::<Vec<TimelineItem>>();
+    let rosa_timeline = rosa.open_timeline(&room, on_items).await.unwrap();
+
+    quinn_timeline
+        .send_text("the kiln is at 800 degrees")
+        .await
+        .unwrap();
+    let at_quinn = wait_for(&mut quinn_items, "quinn's message sent", |items| {
+        sent_message(items, "the kiln is at 800 degrees")
+    })
+    .await;
+    let at_rosa = wait_for(&mut rosa_items, "quinn's message at rosa", |items| {
+        sent_message(items, "the kiln is at 800 degrees")
+    })
+    .await;
+
+    // Rosa answers it; Quinn sees the answer with what it answers.
+    rosa_timeline
+        .send_reply(&at_rosa, "too hot for the blue", &[])
+        .await
+        .unwrap();
+    wait_for(
+        &mut quinn_items,
+        "rosa's answer at quinn, quoting his message",
+        |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    reply_to: Some(quoted),
+                    ..
+                } if text_of(item) == Some("too hot for the blue")
+                    && quoted.text.as_deref() == Some("the kiln is at 800 degrees")
+                    && quoted.sender.as_deref() == Some(quinn_name.as_str()) =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+        },
+    )
+    .await;
+
+    // Quinn corrects his message; Rosa sees the new words, marked as edited. She may not
+    // change his message herself.
+    quinn_timeline
+        .edit(&at_quinn, "the kiln is at 780 degrees")
+        .await
+        .unwrap();
+    wait_for(&mut rosa_items, "the correction at rosa", |items| {
+        items
+            .iter()
+            .any(|item| matches!(item, TimelineItem::Event { edited: true, editable: false, .. } if text_of(item) == Some("the kiln is at 780 degrees")))
+            .then_some(())
+    })
+    .await;
+    assert!(rosa_timeline.edit(&at_rosa, "mine now").await.is_err());
+    // Its versions, at the other side: as it was sent, then as it was corrected.
+    let versions = rosa_timeline.edit_history(&at_rosa).await.unwrap();
+    assert_eq!(
+        versions.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+        ["the kiln is at 800 degrees", "the kiln is at 780 degrees"]
+    );
+
+    // Reactions are counted, and each side knows which are its own.
+    let message = "the kiln is at 780 degrees";
+    rosa_timeline.toggle_reaction(&at_rosa, "👍").await.unwrap();
+    wait_for(&mut quinn_items, "rosa's reaction at quinn", |items| {
+        (reaction(items, message, "👍") == Some((1, false))).then_some(())
+    })
+    .await;
+    quinn_timeline
+        .toggle_reaction(&at_quinn, "👍")
+        .await
+        .unwrap();
+    wait_for(&mut rosa_items, "both reactions at rosa", |items| {
+        (reaction(items, message, "👍") == Some((2, true))).then_some(())
+    })
+    .await;
+    quinn_timeline
+        .toggle_reaction(&at_quinn, "👍")
+        .await
+        .unwrap();
+    wait_for(&mut rosa_items, "quinn's reaction taken back", |items| {
+        (reaction(items, message, "👍") == Some((1, true))).then_some(())
+    })
+    .await;
+
+    // Rosa deletes her answer: both see that a message was deleted, not what it said.
+    let answer = wait_for(&mut rosa_items, "rosa's answer sent", |items| {
+        sent_message(items, "too hot for the blue")
+    })
+    .await;
+    rosa_timeline.delete(&answer).await.unwrap();
+    for (items, whose) in [(&mut quinn_items, "quinn"), (&mut rosa_items, "rosa")] {
+        wait_for(items, &format!("the answer deleted for {whose}"), |items| {
+            let gone = has_text(items, "too hot for the blue").is_none();
+            let noted = items.iter().any(|item| {
+                matches!(
+                    item,
+                    TimelineItem::Event {
+                        body: EventBody::Redacted,
+                        ..
+                    }
+                )
+            });
+            (gone && noted).then_some(())
+        })
+        .await;
+    }
+    let unknown = rosa_timeline.delete("no such item").await;
+    assert!(
+        matches!(unknown, Err(smaltino_core::Error::UnknownMessage)),
+        "{unknown:?}"
+    );
+}
+
+/// The formatting of the message with this text, if it has any.
+fn html_of<'a>(items: &'a [TimelineItem], wanted: &str) -> Option<&'a str> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            body: EventBody::Text { text, html },
+            ..
+        } if text == wanted => html.as_deref(),
+        _ => None,
+    })
+}
+
+/// Markdown goes out as formatting and comes back as safe HTML; what someone else sends as
+/// HTML arrives without anything that could run.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn formatted_text() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (sam_name, tess_name) = (format!("sam{run}"), format!("tess{run}"));
+    register(&lab, &sam_name, "sam-secret-1").await;
+    let tess_id = register(&lab, &tess_name, "tess-secret-1").await;
+    let (sam, _sam_sub, mut sam_rooms) = syncing(&store, &lab, &sam_name, "sam-secret-1").await;
+    let (tess, _tess_sub, mut tess_rooms) =
+        syncing(&store, &lab, &tess_name, "tess-secret-1").await;
+    // Not encrypted, so that a message can also be put in over the plain API below.
+    let room = sam
+        .create_room(Some("Formats"), &[tess_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut tess_rooms, "tess's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    tess.join_room(&room).await.unwrap();
+    wait_for(&mut sam_rooms, "tess in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    let (on_items, _sam_items) = channel::<Vec<TimelineItem>>();
+    let sam_timeline = sam.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, mut tess_items) = channel::<Vec<TimelineItem>>();
+    let _tess_timeline = tess.open_timeline(&room, on_items).await.unwrap();
+
+    // Markdown: the words travel as typed, the formatting beside them.
+    let typed = "the **blue** sheet, `B-7`\nsecond line";
+    sam_timeline.send_text(typed).await.unwrap();
+    let html = wait_for(&mut tess_items, "the formatted message at tess", |items| {
+        html_of(items, typed).map(str::to_owned)
+    })
+    .await;
+    assert!(html.contains("<strong>blue</strong>"), "{html}");
+    assert!(html.contains("<code>B-7</code>"), "{html}");
+    assert!(html.contains("<br"), "a line break is kept: {html}");
+
+    // Plain words stay plain.
+    sam_timeline
+        .send_text("nothing special here")
+        .await
+        .unwrap();
+    wait_for(&mut tess_items, "the plain message at tess", |items| {
+        has_text(items, "nothing special here")
+    })
+    .await;
+    assert_eq!(html_of(&tess_items.borrow(), "nothing special here"), None);
+
+    // HTML from another client, hostile parts included.
+    let token = api_login(&lab, &sam_name, "sam-secret-1").await;
+    let hostile = serde_json::json!({
+        "msgtype": "m.text",
+        "body": "from another client",
+        "format": "org.matrix.custom.html",
+        "formatted_body": "<em>from</em> another client<script>alert(1)</script><img src=\"x\" onerror=\"alert(1)\"><a href=\"javascript:alert(1)\">.</a>",
+    });
+    let sent = reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/send/m.room.message/formatted-{run}"
+        ))
+        .bearer_auth(&token)
+        .json(&hostile)
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(sent.status().is_success(), "{}", sent.status());
+    let html = wait_for(
+        &mut tess_items,
+        "the other client's message at tess",
+        |items| html_of(items, "from another client").map(str::to_owned),
+    )
+    .await;
+    // The SDK has already dropped the tags it does not allow and kept their text, so the
+    // words of the script are still there, as words. Nothing that could run or load is.
+    assert_eq!(html, "<em>from</em> another clientalert(1).");
+
+    // Pointing at someone: the words as typed stay in the plain text, become a link to the
+    // person in the formatted text, and the person's client is told that they are meant.
+    sam_timeline
+        .send_message(
+            "a word for @Tess: the sheet is yours",
+            &[Mention {
+                user_id: tess_id.to_string(),
+                text: "@Tess".to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+    let html = wait_for(&mut tess_items, "the mention at tess", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body: EventBody::Text { text, html },
+                highlighted,
+                ..
+            } if text == "a word for @Tess: the sheet is yours" => {
+                assert!(*highlighted, "tess is meant, which her timeline marks");
+                html.clone()
+            }
+            _ => None,
+        })
+    })
+    .await;
+    assert!(
+        html.contains(&format!(
+            "<a href=\"https://matrix.to/#/{tess_id}\">Tess</a>"
+        )),
+        "{html}"
+    );
+    assert!(
+        !tess_items.borrow().iter().any(|item| matches!(item, TimelineItem::Event { highlighted: true, .. } if text_of(item) == Some(typed))),
+        "a message that names nobody is not marked"
+    );
+}
+
+/// A name written with an "@" that stands for exactly one other member is a mention, though
+/// it was not chosen from the names offered: by the name they go by, the first part of their ID, or their
+/// whole ID, the first two also in another case; in a new message, an answer, a correction
+/// and the words under a file. A name that two go by, in any case, and one in code, stay
+/// words. Checked in the events as the server has them: the person in `m.mentions`, a link
+/// to them in the formatting. The conversation has the file's words with that formatting.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_name_typed_in_full_is_a_mention() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let nia_name = format!("nia{run}");
+    register(&lab, &nia_name, "nia-secret-1").await;
+    let (nia, _nia_sub, mut nia_rooms) = syncing(&store, &lab, &nia_name, "nia-secret-1").await;
+    // Tess goes by "Tess Ray"; the other two both go by "Twin". They are in the room over
+    // the plain API.
+    let http = reqwest::Client::new();
+    let mut others = Vec::new();
+    for (who, shown) in [("ray", "Tess Ray"), ("uno", "Twin"), ("duo", "Twin")] {
+        let name = format!("{who}{run}");
+        let password = format!("{who}-secret-1");
+        let id = register(&lab, &name, &password).await;
+        let token = api_login(&lab, &name, &password).await;
+        let set = http
+            .put(format!("{lab}/_matrix/client/v3/profile/{id}/displayname"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "displayname": shown }))
+            .send()
+            .await
+            .expect("lab server reachable");
+        assert!(set.status().is_success(), "{}", set.status());
+        others.push((id, token));
+    }
+    let tess_id = others[0].0.clone();
+    let invited: Vec<String> = others.iter().map(|(id, _)| id.to_string()).collect();
+    // Not encrypted, so that the events can be read over the plain API below.
+    let room = nia
+        .create_room(Some("Names"), &invited, false, None)
+        .await
+        .unwrap();
+    for (_, token) in &others {
+        let joined = http
+            .post(format!("{lab}/_matrix/client/v3/rooms/{room}/join"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .expect("lab server reachable");
+        assert!(joined.status().is_success(), "{}", joined.status());
+    }
+    wait_for(&mut nia_rooms, "all four in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 4)
+            .map(|_| ())
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = nia.open_timeline(&room, on_items).await.unwrap();
+
+    // Each of these is written as plain words, no name chosen: whether it points at Tess.
+    let tess_local = tess_id.localpart();
+    let written = [
+        ("@Tess Ray hello\nand a second line".to_owned(), true),
+        (format!("thanks @{tess_local}!"), true),
+        (format!("{tess_id} in full"), true),
+        ("@Twin which of you?".to_owned(), false),
+        ("in code: `@Tess Ray`".to_owned(), false),
+        ("mail@Tess Ray is no name".to_owned(), false),
+        // In letters of another case,
+        // where it still says who.
+        ("@tess ray in lower case".to_owned(), true),
+        (format!("@{} shouting", tess_local.to_uppercase()), true),
+        ("@TWIN which of you?".to_owned(), false),
+    ];
+    for (text, _) in &written {
+        timeline.send_text(text).await.unwrap();
+        wait_for(&mut items, "the message sent", |items| is_sent(items, text)).await;
+    }
+    let nia_id = nia.user_id().to_owned();
+    let points_at_tess = |content: &serde_json::Value| {
+        let meant = content["m.mentions"]["user_ids"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let linked = content["formatted_body"]
+            .as_str()
+            .is_some_and(|html| html.contains(&format!("href=\"https://matrix.to/#/{tess_id}\"")));
+        (meant == [serde_json::json!(tess_id.as_str())], linked)
+    };
+    let sent = sent_contents(&lab, &token(&nia), &room, &nia_id, written.len()).await;
+    for (text, meant) in &written {
+        let content = content_of(&sent, text);
+        assert_eq!(
+            points_at_tess(&content),
+            (*meant, *meant),
+            "{text:?}: {content:#}"
+        );
+        if !meant {
+            assert!(
+                content["m.mentions"]["user_ids"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty),
+                "{text:?} points at no one: {content:#}"
+            );
+        }
+    }
+    // A mention at the start keeps the line break after it.
+    let html = content_of(&sent, &written[0].0)["formatted_body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(html.contains("Tess Ray</a> hello<br"), "{html}");
+    // The words of a mention in another case are as written.
+    let html = content_of(&sent, &written[6].0)["formatted_body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(html.contains(">tess ray</a> in lower case"), "{html}");
+
+    // An answer, a correction of the message for the twins, and the words under a file.
+    let id_of = |items: &[TimelineItem], wanted: &str| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event { id, .. } if text_of(item) == Some(wanted) => Some(id.clone()),
+            _ => None,
+        })
+    };
+    let first = id_of(&items.borrow(), &written[0].0).expect("the first message");
+    timeline
+        .send_reply(&first, "@Tess Ray an answer", &[])
+        .await
+        .unwrap();
+    let twins = id_of(&items.borrow(), &written[3].0).expect("the message for the twins");
+    timeline.edit(&twins, "@Tess Ray after all").await.unwrap();
+    timeline
+        .send_file(Attachment {
+            filename: "notes.txt".to_owned(),
+            mime: "text/plain".to_owned(),
+            bytes: b"a note".to_vec(),
+            width: None,
+            height: None,
+            duration: None,
+            caption: Some("@Tess Ray look at this".to_owned()),
+            thumbnail: None,
+            voice: None,
+        })
+        .await
+        .unwrap();
+    let sent = sent_contents(&lab, &token(&nia), &room, &nia_id, written.len() + 3).await;
+    let answer = content_of(&sent, "@Tess Ray an answer");
+    assert_eq!(points_at_tess(&answer), (true, true), "{answer:#}");
+    let file = content_of(&sent, "@Tess Ray look at this");
+    assert_eq!(file["msgtype"], "m.file", "{file:#}");
+    assert_eq!(points_at_tess(&file), (true, true), "{file:#}");
+    // The conversation has the words under the file with their formatting, the mention
+    // among it, for the apps to draw as they draw a message's.
+    let caption = wait_for(
+        &mut items,
+        "the file's words with their formatting",
+        |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    body:
+                        EventBody::Media {
+                            text,
+                            html: Some(html),
+                            ..
+                        },
+                    ..
+                } if text == "@Tess Ray look at this" => Some(html.clone()),
+                _ => None,
+            })
+        },
+    )
+    .await;
+    assert!(
+        caption.contains(&format!(
+            "<a href=\"https://matrix.to/#/{tess_id}\">Tess Ray</a> look at this"
+        )),
+        "{caption}"
+    );
+    // The correction: its new words point at Tess, and so does the event itself, as she is
+    // new among those meant.
+    let edit = sent
+        .iter()
+        .find(|c| c["m.relates_to"]["rel_type"] == "m.replace")
+        .unwrap_or_else(|| panic!("no correction among {sent:#?}"));
+    assert_eq!(
+        points_at_tess(&edit["m.new_content"]),
+        (true, true),
+        "{edit:#}"
+    );
+    assert_eq!(
+        edit["m.mentions"]["user_ids"],
+        serde_json::json!([tess_id.as_str()]),
+        "{edit:#}"
+    );
+}
+
+/// The contents of the messages `sender` sent in `room`, as the server has them, once there
+/// are at least `count`. (Synapse may leave a message just sent out of `/messages` for a
+/// moment: asked again until all are there.)
+async fn sent_contents(
+    lab: &str,
+    token: &str,
+    room: &str,
+    sender: &str,
+    count: usize,
+) -> Vec<serde_json::Value> {
+    let mut sent = Vec::new();
+    for _ in 0..100 {
+        let history: serde_json::Value = reqwest::Client::new()
+            .get(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/messages?dir=b&limit=50"
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("lab server reachable")
+            .json()
+            .await
+            .expect("a JSON response");
+        sent = history["chunk"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .filter(|e| e["type"] == "m.room.message" && e["sender"] == sender)
+            .map(|e| e["content"].clone())
+            .collect();
+        if sent.len() >= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    sent
+}
+
+/// The content among `sent` whose plain text is `body`.
+fn content_of(sent: &[serde_json::Value], body: &str) -> serde_json::Value {
+    sent.iter()
+        .find(|c| c["body"] == body)
+        .unwrap_or_else(|| panic!("{body:?} is not among {sent:#?}"))
+        .clone()
+}
+
+/// Every event of the snapshot once: its ID if it has reached the server, else its item ID.
+fn each_once(items: &[TimelineItem]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    items.iter().all(|item| match item {
+        TimelineItem::Event { id, event_id, .. } => {
+            seen.insert(event_id.clone().unwrap_or_else(|| id.clone()))
+        }
+        _ => true,
+    })
+}
+
+/// A timeline that had to be built again (see `open_timeline`) carries on as if nothing had
+/// happened: what was there is there once, and writing, answering and reacting still work.
+/// So does one the SDK cleared: an answer begun before still goes.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_rebuilt_timeline_carries_on() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (uma_name, vic_name) = (format!("uma{run}"), format!("vic{run}"));
+    register(&lab, &uma_name, "uma-secret-1").await;
+    let vic_id = register(&lab, &vic_name, "vic-secret-1").await;
+    let (uma, _uma_sub, mut uma_rooms) = syncing(&store, &lab, &uma_name, "uma-secret-1").await;
+    let (vic, _vic_sub, mut vic_rooms) = syncing(&store, &lab, &vic_name, "vic-secret-1").await;
+    let room = uma
+        .create_room(Some("Again"), &[vic_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut vic_rooms, "vic's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    vic.join_room(&room).await.unwrap();
+    wait_for(&mut vic_rooms, "vic's client to know he joined", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+    wait_for(&mut uma_rooms, "vic in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    wait_until_reachable(&lab, &vic).await;
+
+    let (on_items, mut uma_items) = channel::<Vec<TimelineItem>>();
+    let uma_timeline = uma.open_timeline(&room, on_items).await.unwrap();
+    uma_timeline.send_text("before the rebuild").await.unwrap();
+    wait_for(&mut uma_items, "uma's first message sent", |i| {
+        is_sent(i, "before the rebuild")
+    })
+    .await;
+
+    // Vic's timeline is built again at its first update, which the next message brings.
+    let (on_items, mut vic_items) = channel::<Vec<TimelineItem>>();
+    let vic_timeline = vic
+        .open_timeline_rebuilding_once(&room, on_items)
+        .await
+        .unwrap();
+    uma_timeline.send_text("during the rebuild").await.unwrap();
+    let during = wait_for(&mut vic_items, "both messages at vic, each once", |items| {
+        (has_text(items, "before the rebuild").is_some() && each_once(items))
+            .then(|| sent_message(items, "during the rebuild"))
+            .flatten()
+    })
+    .await;
+
+    // The handle Vic holds works on the new timeline: he answers, reacts and writes.
+    vic_timeline
+        .send_reply(&during, "after the rebuild", &[])
+        .await
+        .unwrap();
+    vic_timeline.toggle_reaction(&during, "👍").await.unwrap();
+    wait_for(
+        &mut uma_items,
+        "vic's answer and reaction at uma",
+        |items| {
+            (has_text(items, "after the rebuild").is_some()
+                && reaction(items, "during the rebuild", "👍") == Some((1, false)))
+            .then_some(())
+        },
+    )
+    .await;
+    uma_timeline.send_text("and on").await.unwrap();
+    wait_for(&mut vic_items, "everything at vic, each once", |items| {
+        (has_text(items, "and on").is_some()
+            && is_sent(items, "after the rebuild").is_some()
+            && each_once(items))
+        .then_some(())
+    })
+    .await;
+
+    // The SDK clears the timeline (as when its event cache is loaded anew from the store,
+    // which another tab or the service worker wrote to): what comes back has new IDs, and
+    // an older message may not come back at all for now. An answer begun before, which
+    // holds the old ID, still goes, as an answer to that message.
+    let old = wait_for(&mut vic_items, "the first message at vic", |items| {
+        sent_message(items, "before the rebuild")
+    })
+    .await;
+    vic.client()
+        .event_cache()
+        .expect("an event cache")
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    wait_for(
+        &mut vic_items,
+        "the old ID gone from vic's timeline",
+        |items| {
+            (!items
+                .iter()
+                .any(|item| matches!(item, TimelineItem::Event { id, .. } if *id == old)))
+            .then_some(())
+        },
+    )
+    .await;
+    vic_timeline
+        .send_reply(&old, "answered by its old ID", &[])
+        .await
+        .unwrap();
+    wait_for(
+        &mut uma_items,
+        "vic's answer to the first message, at uma",
+        |items| {
+            let first = items.iter().find_map(|item| match item {
+                TimelineItem::Event { event_id, .. }
+                    if text_of(item) == Some("before the rebuild") =>
+                {
+                    event_id.clone()
+                }
+                _ => None,
+            })?;
+            items
+                .iter()
+                .any(|item| {
+                    matches!(item, TimelineItem::Event { reply_to: Some(to), .. }
+                    if text_of(item) == Some("answered by its old ID") && to.event_id == first)
+                })
+                .then_some(())
+        },
+    )
+    .await;
+}
+
+/// A callback, and everything it has been called with so far.
+/// The texts of the announcements so far, with `(invitation)` for an invitation.
+fn announced(announcements: &[Announcement]) -> Vec<&str> {
+    announcements
+        .iter()
+        .map(|n| {
+            if n.is_invitation {
+                "(invitation)"
+            } else {
+                n.text.as_str()
+            }
+        })
+        .collect()
+}
+
+/// What a device announces: invitations and messages that arrive while it runs, readable
+/// even when a message was there before its key. Not what the user wrote on another
+/// device, and nothing from before the device started.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn announcements() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (wes_name, xan_name) = (format!("wes{run}"), format!("xan{run}"));
+    let wes_id = register(&lab, &wes_name, "wes-secret-1").await;
+    let xan_id = register(&lab, &xan_name, "xan-secret-1").await;
+    let (wes, _wes_sub, mut wes_rooms) = syncing(&store, &lab, &wes_name, "wes-secret-1").await;
+    let (xan, _xan_sub, mut xan_rooms) = syncing(&store, &lab, &xan_name, "xan-secret-1").await;
+    let (on_announcement, mut xan_news) = collecting::<Announcement>();
+    let _xan_news_sub = xan.subscribe_announcements(on_announcement);
+
+    // An invitation is announced, with who it is from.
+    let room = wes
+        .create_room(Some("Plans"), &[xan_id.to_string()], true, None)
+        .await
+        .unwrap();
+    let invitation = wait_for(&mut xan_news, "xan's invitation announced", |news| {
+        news.first().cloned()
+    })
+    .await;
+    assert!(invitation.is_invitation, "{invitation:?}");
+    assert_eq!(invitation.room_id, room);
+    assert_eq!(invitation.sender.user_id, wes_id.as_str());
+    assert_eq!(invitation.event_id, None);
+
+    xan.join_room(&room).await.unwrap();
+    wait_for(&mut wes_rooms, "xan in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    wait_for(
+        &mut xan_rooms,
+        "xan's client to know they joined",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Joined)
+                .map(|_| ())
+        },
+    )
+    .await;
+
+    // (Once wes can encrypt for xan's device at all.)
+    wait_until_reachable(&lab, &xan).await;
+    wait_until_known(&wes, &xan).await;
+
+    // The first message of a room comes with a new key, on another connection than the
+    // message itself. Whichever is first, the announcement says what the message says.
+    let (on_items, mut wes_items) = channel::<Vec<TimelineItem>>();
+    let wes_timeline = wes.open_timeline(&room, on_items).await.unwrap();
+    wes_timeline.send_text("lunch at one?").await.unwrap();
+    let message = wait_for(&mut xan_news, "wes's message announced", |news| {
+        news.get(1).cloned()
+    })
+    .await;
+    assert_eq!(message.text, "lunch at one?");
+    assert!(!message.is_invitation && !message.is_mention, "{message:?}");
+    assert_eq!(message.room_id, room);
+    assert_eq!(message.room_name, "Plans");
+    assert_eq!(message.sender.user_id, wes_id.as_str());
+    assert!(message.event_id.is_some());
+
+    // A second device of xan starts now. What happened before is not news to it.
+    let (tablet, _tablet_sub, mut tablet_rooms) =
+        syncing(&store, &lab, &xan_name, "xan-secret-1").await;
+    let (on_announcement, mut tablet_news) = collecting::<Announcement>();
+    let _tablet_news_sub = tablet.subscribe_announcements(on_announcement);
+    wait_for(
+        &mut tablet_rooms,
+        "the room on xan's second device",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Joined)
+                .map(|_| ())
+        },
+    )
+    .await;
+    wait_until_reachable(&lab, &tablet).await;
+    wait_until_known(&wes, &tablet).await;
+
+    // What xan writes on one device is not announced on the other.
+    let (on_items, mut xan_items) = channel::<Vec<TimelineItem>>();
+    let xan_timeline = xan.open_timeline(&room, on_items).await.unwrap();
+    xan_timeline.send_text("on my way").await.unwrap();
+    wait_for(&mut wes_items, "xan's answer at wes", |items| {
+        has_text(items, "on my way")
+    })
+    .await;
+    wes_timeline.send_text("bring the map").await.unwrap();
+    wait_for(&mut xan_items, "wes's second message at xan", |items| {
+        has_text(items, "bring the map")
+    })
+    .await;
+    let on_second = wait_for(&mut tablet_news, "news on xan's second device", |news| {
+        (!news.is_empty()).then(|| news.clone())
+    })
+    .await;
+    assert_eq!(announced(&on_second), ["bring the map"]);
+    let on_first = wait_for(&mut xan_news, "three announcements at xan", |news| {
+        (news.len() >= 3).then(|| news.clone())
+    })
+    .await;
+    assert_eq!(
+        announced(&on_first),
+        ["(invitation)", "lunch at one?", "bring the map"]
+    );
+}
+
+/// Who has read up to which message, as the timeline of an item says it.
+fn read_by<'a>(items: &'a [TimelineItem], message: &str) -> Option<Vec<&'a str>> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event { read_by, .. } if text_of(item) == Some(message) => {
+            Some(read_by.iter().map(|r| r.person.user_id.as_str()).collect())
+        }
+        _ => None,
+    })
+}
+
+/// Seeing that the other is typing, and how far they have read.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn typing_and_read_receipts() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (yara_name, zed_name) = (format!("yara{run}"), format!("zed{run}"));
+    let yara_id = register(&lab, &yara_name, "yara-secret-1").await;
+    let zed_id = register(&lab, &zed_name, "zed-secret-1").await;
+    let (yara, _yara_sub, mut yara_rooms) =
+        syncing(&store, &lab, &yara_name, "yara-secret-1").await;
+    let (zed, _zed_sub, mut zed_rooms) = syncing(&store, &lab, &zed_name, "zed-secret-1").await;
+    zed.set_display_name("Zed Zeeman").await.unwrap();
+    let room = yara
+        .create_room(Some("Signals"), &[zed_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut zed_rooms, "zed's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    zed.join_room(&room).await.unwrap();
+    wait_for(&mut zed_rooms, "zed's client to know he joined", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+    wait_for(&mut yara_rooms, "zed in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    wait_until_reachable(&lab, &zed).await;
+
+    let (on_items, mut yara_items) = channel::<Vec<TimelineItem>>();
+    let yara_timeline = yara.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, mut zed_items) = channel::<Vec<TimelineItem>>();
+    let zed_timeline = zed.open_timeline(&room, on_items).await.unwrap();
+    let (on_typing, mut typing_at_yara) = channel::<Vec<Person>>();
+    let _yara_typing = yara.subscribe_typing(&room, on_typing).unwrap();
+    let (on_typing, mut typing_at_zed) = channel::<Vec<Person>>();
+    let _zed_typing = zed.subscribe_typing(&room, on_typing).unwrap();
+
+    // Zed starts to write: Yara sees that, with his name, and he does not see himself.
+    zed.set_typing(&room, true).await.unwrap();
+    let typing = wait_for(&mut typing_at_yara, "zed typing, at yara", |people| {
+        people.first().cloned()
+    })
+    .await;
+    assert_eq!(typing.user_id, zed_id.as_str());
+    assert_eq!(typing.display_name.as_deref(), Some("Zed Zeeman"));
+    zed.set_typing(&room, false).await.unwrap();
+    wait_for(&mut typing_at_yara, "zed no longer typing", |people| {
+        people.is_empty().then_some(())
+    })
+    .await;
+    assert!(typing_at_zed.borrow_and_update().is_empty());
+
+    // Zed reads Yara's first message, then her second: his mark moves along.
+    yara_timeline.send_text("one").await.unwrap();
+    wait_for(&mut zed_items, "the first message at zed", |items| {
+        has_text(items, "one")
+    })
+    .await;
+    zed_timeline.mark_as_read().await.unwrap();
+    wait_for(&mut yara_items, "zed has read the first message", |items| {
+        (read_by(items, "one")? == [zed_id.as_str()]).then_some(())
+    })
+    .await;
+    yara_timeline.send_text("two").await.unwrap();
+    wait_for(&mut zed_items, "the second message at zed", |items| {
+        has_text(items, "two")
+    })
+    .await;
+    zed_timeline.mark_as_read().await.unwrap();
+    let items = wait_for(&mut yara_items, "zed has read the second", |items| {
+        (read_by(items, "two")? == [zed_id.as_str()]).then(|| items.clone())
+    })
+    .await;
+    assert_eq!(read_by(&items, "one"), Some(vec![]));
+    let name = items.iter().find_map(|item| match item {
+        TimelineItem::Event { read_by, .. } => read_by.first()?.person.display_name.clone(),
+        _ => None,
+    });
+    assert_eq!(name.as_deref(), Some("Zed Zeeman"));
+
+    // Writing a message is reading up to it: Zed has come as far as his own message, and
+    // is shown there, as in Element. Yara is never shown as a reader to herself.
+    zed_timeline.send_text("three").await.unwrap();
+    wait_for(&mut yara_items, "zed's message at yara", |items| {
+        (read_by(items, "two")?.is_empty() && read_by(items, "three")? == [zed_id.as_str()])
+            .then_some(())
+    })
+    .await;
+    yara_timeline.mark_as_read().await.unwrap();
+    wait_for(&mut zed_items, "yara has read zed's message", |items| {
+        (read_by(items, "three")? == [yara_id.as_str()]).then_some(())
+    })
+    .await;
+}
+
+/// Who read a message, and when: each reader with the time their receipt gives, the latest
+/// first, as Element X lists them ("Read by").
+#[tokio::test(flavor = "multi_thread")]
+async fn readers_say_when_they_read() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ina_name, ole_name, pam_name) = (
+        format!("ina{run}"),
+        format!("ole{run}"),
+        format!("pam{run}"),
+    );
+    register(&lab, &ina_name, "ina-secret-1").await;
+    let ole_id = register(&lab, &ole_name, "ole-secret-1").await;
+    let pam_id = register(&lab, &pam_name, "pam-secret-1").await;
+    let (ina, _ina_sub, mut ina_rooms) = syncing(&store, &lab, &ina_name, "ina-secret-1").await;
+    let (ole, _ole_sub, mut ole_rooms) = syncing(&store, &lab, &ole_name, "ole-secret-1").await;
+    let (pam, _pam_sub, mut pam_rooms) = syncing(&store, &lab, &pam_name, "pam-secret-1").await;
+    let room = ina
+        .create_room(
+            Some("Receipts"),
+            &[ole_id.to_string(), pam_id.to_string()],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    for (who, rooms) in [(&ole, &mut ole_rooms), (&pam, &mut pam_rooms)] {
+        wait_for(rooms, "the invitation", |rooms| {
+            find(rooms, &room).map(|_| ())
+        })
+        .await;
+        who.join_room(&room).await.unwrap();
+    }
+    wait_for(&mut ina_rooms, "both in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 3)
+            .map(|_| ())
+    })
+    .await;
+    let (on_items, mut ina_items) = channel::<Vec<TimelineItem>>();
+    let ina_timeline = ina.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, mut ole_items) = channel::<Vec<TimelineItem>>();
+    let ole_timeline = ole.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, mut pam_items) = channel::<Vec<TimelineItem>>();
+    let pam_timeline = pam.open_timeline(&room, on_items).await.unwrap();
+
+    let now = || {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    ina_timeline.send_text("glaze at ten").await.unwrap();
+    wait_for(&mut ole_items, "the message at ole", |items| {
+        has_text(items, "glaze at ten")
+    })
+    .await;
+    wait_for(&mut pam_items, "the message at pam", |items| {
+        has_text(items, "glaze at ten")
+    })
+    .await;
+    // Ole reads it first, Pam a moment later.
+    let before = now();
+    ole_timeline.mark_as_read().await.unwrap();
+    wait_for(&mut ina_items, "ole has read it", |items| {
+        (read_by(items, "glaze at ten")? == [ole_id.as_str()]).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    pam_timeline.mark_as_read().await.unwrap();
+    let items = wait_for(&mut ina_items, "pam has read it too", |items| {
+        (read_by(items, "glaze at ten")?.len() == 2).then(|| items.clone())
+    })
+    .await;
+    let after = now();
+    // The latest first: Pam, then Ole.
+    assert_eq!(
+        read_by(&items, "glaze at ten"),
+        Some(vec![pam_id.as_str(), ole_id.as_str()])
+    );
+    let readers = items
+        .iter()
+        .find_map(|item| match item {
+            TimelineItem::Event { read_by, .. } if text_of(item) == Some("glaze at ten") => {
+                Some(read_by.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let pam_at = readers[0].timestamp.expect("pam's receipt has a time");
+    let ole_at = readers[1].timestamp.expect("ole's receipt has a time");
+    assert!(pam_at > ole_at, "pam read at {pam_at}, ole at {ole_at}");
+    // When they read it, by the server's clock, which is this machine's (a second's leeway).
+    for at in [ole_at, pam_at] {
+        assert!(
+            at + 1000 >= before && at <= after + 1000,
+            "read at {at}, between {before} and {after}"
+        );
+    }
+}
+
+/// Kept to oneself: with read receipts off, how far one has read goes to one's own devices
+/// alone (the room is read all the same), and with presence off, one is offline to others.
+/// Switched back on, both go out again.
+#[tokio::test(flavor = "multi_thread")]
+async fn read_receipts_and_presence_are_kept_to_oneself() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (joep_name, lieke_name) = (format!("joep{run}"), format!("lieke{run}"));
+    let joep_id = register(&lab, &joep_name, "joep-secret-1").await;
+    let lieke_id = register(&lab, &lieke_name, "lieke-secret-1").await;
+    let (joep, _joep_sub, mut joep_rooms) =
+        syncing(&store, &lab, &joep_name, "joep-secret-1").await;
+    let (lieke, _lieke_sub, mut lieke_rooms) =
+        syncing(&store, &lab, &lieke_name, "lieke-secret-1").await;
+    let room = lieke
+        .create_room(Some("Quiet"), &[joep_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut joep_rooms, "joep's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    joep.join_room(&room).await.unwrap();
+    wait_for(&mut lieke_rooms, "joep in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    wait_until_known(&lieke, &joep).await;
+    let (on_items, mut lieke_items) = channel::<Vec<TimelineItem>>();
+    let lieke_timeline = lieke.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, mut joep_items) = channel::<Vec<TimelineItem>>();
+    let joep_timeline = joep.open_timeline(&room, on_items).await.unwrap();
+
+    assert_eq!(joep.privacy().await, Privacy::default());
+    let quiet = Privacy {
+        read_receipts: false,
+        presence: false,
+    };
+    joep.set_privacy(quiet).await.unwrap();
+    assert_eq!(joep.privacy().await, quiet);
+
+    // Read privately: the room is read, and Lieke is not told.
+    lieke_timeline.send_text("one").await.unwrap();
+    wait_for(&mut joep_items, "the first message at joep", |items| {
+        has_text(items, "one")
+    })
+    .await;
+    joep_timeline.mark_as_read().await.unwrap();
+    wait_for(&mut joep_rooms, "the room read, at joep", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages == 0)
+            .map(|_| ())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        read_by(&lieke_items.borrow_and_update(), "one"),
+        Some(vec![]),
+        "a private receipt was shown"
+    );
+
+    // Offline to others, whatever he does: at once on asaroton; Synapse can take up to a
+    // minute (privacy.rs says why).
+    let mut seen = None;
+    for _ in 0..300 {
+        seen = lieke.presence_of(joep_id.as_str()).await.unwrap();
+        if matches!(seen, Some(Presence::Offline { .. })) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(matches!(seen, Some(Presence::Offline { .. })), "{seen:?}");
+
+    // Switched back on: his next receipt is seen, and so is he.
+    joep.set_privacy(Privacy::default()).await.unwrap();
+    lieke_timeline.send_text("two").await.unwrap();
+    wait_for(&mut joep_items, "the second message at joep", |items| {
+        has_text(items, "two")
+    })
+    .await;
+    joep_timeline.mark_as_read().await.unwrap();
+    wait_for(&mut lieke_items, "joep has read the second", |items| {
+        (read_by(items, "two")? == [joep_id.as_str()]).then_some(())
+    })
+    .await;
+    for _ in 0..50 {
+        seen = lieke.presence_of(joep_id.as_str()).await.unwrap();
+        if matches!(seen, Some(Presence::Online)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(seen, Some(Presence::Online));
+    // Someone the server will not tell of: no presence, and no error.
+    assert_eq!(
+        lieke
+            .presence_of(&format!("@nobody{run}:{}", lieke_id.server_name()))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+/// A status of one's own (MSC4426): set, read by someone in a room with one (and by
+/// oneself), changed, and taken away. Where the server sends profiles along with sync
+/// (asaroton), the change is told of; elsewhere it is asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_is_set_seen_and_taken_away() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (mies_name, noud_name) = (format!("mieke{run}"), format!("noud{run}"));
+    let mies_id = register(&lab, &mies_name, "mieke-secret-1").await;
+    let noud_id = register(&lab, &noud_name, "noud-secret-1").await;
+    let (mies, _mies_sub, _mies_rooms) = syncing(&store, &lab, &mies_name, "mieke-secret-1").await;
+    let (noud, _noud_sub, mut noud_rooms) =
+        syncing(&store, &lab, &noud_name, "noud-secret-1").await;
+    let room = mies
+        .create_room(Some("Studio"), &[noud_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut noud_rooms, "noud's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    noud.join_room(&room).await.unwrap();
+    wait_until_known(&mies, &noud).await;
+    let (on_change, mut changed) = channel::<Vec<String>>();
+    let _changes = noud.subscribe_profile_changes(on_change);
+
+    assert_eq!(noud.status_of(mies_id.as_str()).await.unwrap(), None);
+    let holiday = Status {
+        emoji: "🌴".to_owned(),
+        text: "On holiday until the 23rd".to_owned(),
+    };
+    assert!(matches!(
+        mies.set_status(Some(Status {
+            emoji: "Bill".to_owned(),
+            text: "x".to_owned()
+        }))
+        .await,
+        Err(smaltino_core::Error::StatusShape)
+    ));
+    mies.set_status(Some(holiday.clone())).await.unwrap();
+    let ask = |want: Option<Status>| {
+        let noud = &noud;
+        let mies_id = &mies_id;
+        async move {
+            for _ in 0..100 {
+                if noud.status_of(mies_id.as_str()).await.unwrap() == want {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            panic!("noud never saw {want:?}");
+        }
+    };
+    ask(Some(holiday.clone())).await;
+    assert_eq!(
+        mies.status_of(mies_id.as_str()).await.unwrap(),
+        Some(holiday)
+    );
+    if lab.contains("38008") {
+        // asaroton sends profiles along: the change was told of.
+        wait_for(&mut changed, "mies's change told of", |users| {
+            users.contains(&mies_id.to_string()).then_some(())
+        })
+        .await;
+    }
+
+    let meeting = Status {
+        emoji: String::new(),
+        text: "In a meeting".to_owned(),
+    };
+    mies.set_status(Some(meeting.clone())).await.unwrap();
+    ask(Some(meeting)).await;
+    mies.set_status(None).await.unwrap();
+    ask(None).await;
+}
+
+/// Knocking: in a room anyone may ask to join, someone asks, with why; one who may invite
+/// sees it and lets them in, and they join. Another is refused, asks again, and withdraws.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn asking_to_join_is_let_in_refused_or_withdrawn() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (host_name, guest_name, other_name) = (
+        format!("roos{run}"),
+        format!("siem{run}"),
+        format!("tijn{run}"),
+    );
+    register(&lab, &host_name, "roos-secret-1").await;
+    let guest_id = register(&lab, &guest_name, "siem-secret-1").await;
+    let other_id = register(&lab, &other_name, "tijn-secret-1").await;
+    let (host, _host_sub, _host_rooms) = syncing(&store, &lab, &host_name, "roos-secret-1").await;
+    let (guest, _guest_sub, mut guest_rooms) =
+        syncing(&store, &lab, &guest_name, "siem-secret-1").await;
+    let (other, _other_sub, mut other_rooms) =
+        syncing(&store, &lab, &other_name, "tijn-secret-1").await;
+    let room = host
+        .create_room(Some("Glaze course"), &[], false, None)
+        .await
+        .unwrap();
+    host.set_joining(&room, Joining::Asking).await.unwrap();
+    let (on_requests, mut requests) = channel::<Vec<smaltino_core::JoinRequest>>();
+    let watching = host.subscribe_join_requests(&room, on_requests).unwrap();
+
+    // Siem asks, and says why; he has asked, not joined.
+    assert_eq!(
+        guest
+            .knock(&room, Some("  for the course  ".to_owned()))
+            .await
+            .unwrap(),
+        room
+    );
+    wait_for(
+        &mut guest_rooms,
+        "the room asked to join, at siem",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Knocked && r.name == "Glaze course")
+                .map(|_| ())
+        },
+    )
+    .await;
+    let asked = wait_for(&mut requests, "siem's request at roos", |now| {
+        now.iter().find(|r| r.user_id == guest_id.as_str()).cloned()
+    })
+    .await;
+    assert_eq!(asked.reason.as_deref(), Some("for the course"));
+
+    // Let in: an invitation, which he takes up.
+    host.answer_join_request(&room, guest_id.as_str(), true, None)
+        .await
+        .unwrap();
+    wait_for(&mut guest_rooms, "siem invited", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    guest.join_room(&room).await.unwrap();
+    wait_for(&mut requests, "no request left", |now| {
+        now.is_empty().then_some(())
+    })
+    .await;
+
+    // Tijn asks and is refused; asks again, and withdraws.
+    other.knock(&room, None).await.unwrap();
+    wait_for(&mut requests, "tijn's request", |now| {
+        now.iter()
+            .any(|r| r.user_id == other_id.as_str() && r.reason.is_none())
+            .then_some(())
+    })
+    .await;
+    // Returning to the room must show the pending request before another member event arrives.
+    drop(watching);
+    let (on_requests, mut requests) = channel::<Vec<smaltino_core::JoinRequest>>();
+    let _watching = host.subscribe_join_requests(&room, on_requests).unwrap();
+    wait_for(&mut requests, "the pending request on reopening", |now| {
+        now.iter()
+            .any(|r| r.user_id == other_id.as_str())
+            .then_some(())
+    })
+    .await;
+    // A sync gap marks the local membership incomplete. Refresh on the next room update,
+    // even if nobody knocks again while the member list is being recovered.
+    let room_id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+    let host_room = host.client().get_room(&room_id).unwrap();
+    host_room.mark_members_missing();
+    guest.set_typing(&room, true).await.unwrap();
+    wait_for(
+        &mut requests,
+        "the pending request after a sync gap",
+        |now| {
+            (host_room.are_members_synced() && now.iter().any(|r| r.user_id == other_id.as_str()))
+                .then_some(())
+        },
+    )
+    .await;
+    host.answer_join_request(&room, other_id.as_str(), false, Some("full".to_owned()))
+        .await
+        .unwrap();
+    wait_for(&mut other_rooms, "tijn refused", |rooms| {
+        find(rooms, &room)
+            .is_none_or(|r| r.membership == Membership::Left)
+            .then_some(())
+    })
+    .await;
+    wait_for(&mut requests, "the refusal at roos", |now| {
+        now.is_empty().then_some(())
+    })
+    .await;
+    other.knock(&room, None).await.unwrap();
+    wait_for(&mut requests, "tijn asking again", |now| {
+        (!now.is_empty()).then_some(())
+    })
+    .await;
+    wait_for(&mut other_rooms, "asked again, at tijn", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Knocked)
+            .map(|_| ())
+    })
+    .await;
+    other.leave_room(&room).await.unwrap();
+    wait_for(&mut requests, "the request withdrawn", |now| {
+        now.is_empty().then_some(())
+    })
+    .await;
+    // A room that takes no requests: asking is refused.
+    let closed = host
+        .create_room(Some("Closed"), &[], false, None)
+        .await
+        .unwrap();
+    assert!(other.knock(&closed, None).await.is_err());
+}
+
+/// A room upgraded: an admin sees that a newer version is to be had, and upgrades; the new
+/// room says which it replaced, the old one which replaced it; another member follows the
+/// way to the new room and is in it. Who may not upgrade is not offered it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_is_upgraded_and_followed() {
+    use matrix_sdk::ruma::{RoomVersionId, api::client::room::create_room};
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (host_name, guest_name) = (format!("vos{run}"), format!("wim{run}"));
+    register(&lab, &host_name, "vos-secret-1").await;
+    let guest_id = register(&lab, &guest_name, "wim-secret-1").await;
+    let (host, _host_sub, mut host_rooms) = syncing(&store, &lab, &host_name, "vos-secret-1").await;
+    let (guest, _guest_sub, mut guest_rooms) =
+        syncing(&store, &lab, &guest_name, "wim-secret-1").await;
+    let mut request = create_room::v3::Request::new();
+    request.name = Some("Old kiln".to_owned());
+    request.room_version = Some(RoomVersionId::V11);
+    request.invite = vec![guest_id.clone()];
+    let old = host
+        .client()
+        .create_room(request)
+        .await
+        .unwrap()
+        .room_id()
+        .to_string();
+    wait_for(&mut guest_rooms, "wim's invitation", |rooms| {
+        find(rooms, &old).map(|_| ())
+    })
+    .await;
+    guest.join_room(&old).await.unwrap();
+    wait_for(&mut host_rooms, "wim in the old room", |rooms| {
+        find(rooms, &old)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+
+    let settings = host.room_settings(&old).await.unwrap();
+    assert_eq!(settings.version.as_deref(), Some("11"));
+    assert_eq!(settings.upgrade_to.as_deref(), Some("12"));
+    assert!(settings.may_upgrade);
+    assert!(!guest.room_settings(&old).await.unwrap().may_upgrade);
+    assert!(matches!(
+        guest.follow_upgrade(&old).await,
+        Err(smaltino_core::Error::NotReplaced)
+    ));
+
+    let new = host.upgrade_room(&old).await.unwrap();
+    assert_ne!(new, old);
+    wait_for(&mut host_rooms, "both rooms, linked, at vos", |rooms| {
+        let was = find(rooms, &old)?;
+        let now = find(rooms, &new)?;
+        (was.replaced_by.as_deref() == Some(new.as_str())
+            && now.replaces.as_deref() == Some(old.as_str()))
+        .then_some(())
+    })
+    .await;
+    let settings = host.room_settings(&new).await.unwrap();
+    assert_eq!(settings.version.as_deref(), Some("12"));
+    assert_eq!(settings.upgrade_to, None);
+    assert!(!host.room_settings(&old).await.unwrap().may_upgrade);
+
+    // Wim follows the way to the new room.
+    wait_for(&mut guest_rooms, "the old room replaced, at wim", |rooms| {
+        (find(rooms, &old)?.replaced_by.as_deref() == Some(new.as_str())).then_some(())
+    })
+    .await;
+    assert_eq!(guest.follow_upgrade(&old).await.unwrap(), new);
+    wait_for(&mut guest_rooms, "wim in the new room", |rooms| {
+        find(rooms, &new)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+    // Followed again, it is where he is already.
+    assert_eq!(guest.follow_upgrade(&old).await.unwrap(), new);
+}
+
+/// A room that says it replaced another, which was never upgraded to it, is not taken at
+/// its word: anyone can make a room that names any other as the one it replaced (in its
+/// `m.room.create`), and the old room said otherwise, or nothing (GHSA-m6c8-98f4-75rr, an
+/// advisory of Element's). Only the old room's own note (`m.room.tombstone`) links them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_claims_to_replace_another_is_not_believed() {
+    use matrix_sdk::ruma::{api::client::room::create_room, serde::Raw};
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (host_name, guest_name) = (format!("joris{run}"), format!("bart{run}"));
+    register(&lab, &host_name, "joris-secret-1").await;
+    let guest_id = register(&lab, &guest_name, "bart-secret-1").await;
+    let (host, _host_sub, _host_rooms) = syncing(&store, &lab, &host_name, "joris-secret-1").await;
+    let (guest, _guest_sub, mut guest_rooms) =
+        syncing(&store, &lab, &guest_name, "bart-secret-1").await;
+    let create = |name: &str, content: Option<String>| {
+        let mut request = create_room::v3::Request::new();
+        request.name = Some(name.to_owned());
+        request.invite = vec![guest_id.clone()];
+        request.creation_content = content.map(|json| Raw::from_json_string(json).unwrap());
+        request
+    };
+    let kiln = host
+        .client()
+        .create_room(create("Kiln", None))
+        .await
+        .unwrap()
+        .room_id()
+        .to_string();
+    let claim = format!(r#"{{"predecessor":{{"room_id":"{kiln}"}}}}"#);
+    let other = host
+        .client()
+        .create_room(create("Not the kiln", Some(claim)))
+        .await
+        .unwrap()
+        .room_id()
+        .to_string();
+    for room in [&kiln, &other] {
+        wait_for(&mut guest_rooms, "bart's invitation", |rooms| {
+            find(rooms, room).map(|_| ())
+        })
+        .await;
+        guest.join_room(room).await.unwrap();
+    }
+    let rooms = wait_for(&mut guest_rooms, "bart in both rooms", |rooms| {
+        [&kiln, &other]
+            .iter()
+            .all(|room| find(rooms, room).is_some_and(|r| r.membership == Membership::Joined))
+            .then(|| rooms.clone())
+    })
+    .await;
+    assert_eq!(find(&rooms, &other).unwrap().replaces, None);
+    assert_eq!(find(&rooms, &kiln).unwrap().replaced_by, None);
+}
+
+/// How many rooms `a_new_room_is_encrypted_from_its_first_message` creates. A server may
+/// show a room over sync before its encryption is switched on; how often it does depends
+/// on the server and on how busy it is.
+const NEW_ROOMS: usize = 6;
+
+/// A message written the moment a room exists is encrypted. The room is handed out by
+/// `create_room` only once this device knows that it is encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_room_is_encrypted_from_its_first_message() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ruth_name, theo_name) = (format!("ruth{run}"), format!("theo{run}"));
+    register(&lab, &ruth_name, "ruth-secret-1").await;
+    let theo_id = register(&lab, &theo_name, "theo-secret-1").await;
+    let (ruth, _ruth_sub, _ruth_rooms) = syncing(&store, &lab, &ruth_name, "ruth-secret-1").await;
+
+    let mut rooms = Vec::new();
+    for number in 0..NEW_ROOMS {
+        // The last one is a direct chat, which the SDK creates in its own way.
+        let room = if number + 1 < NEW_ROOMS {
+            ruth.create_room(Some(&format!("Fresh {number}")), &[], true, None)
+                .await
+                .unwrap()
+        } else {
+            ruth.start_direct_chat(theo_id.as_str()).await.unwrap()
+        };
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let timeline = ruth.open_timeline(&room, on_items).await.unwrap();
+        timeline.send_text("for these eyes only").await.unwrap();
+        wait_for(&mut items, "the first message sent", |items| {
+            is_sent(items, "for these eyes only")
+        })
+        .await;
+        rooms.push(room);
+    }
+
+    // What the server holds, which is what anyone running it can read. (Synapse may leave a
+    // message just sent out of `/messages` for a moment: asked again until it is there, and
+    // never in plain text.)
+    let http = reqwest::Client::new();
+    for room in &rooms {
+        let mut types = Vec::new();
+        for _ in 0..50 {
+            let history: serde_json::Value = http
+                .get(format!(
+                    "{lab}/_matrix/client/v3/rooms/{room}/messages?dir=b&limit=50"
+                ))
+                .bearer_auth(token(&ruth))
+                .send()
+                .await
+                .expect("lab server reachable")
+                .json()
+                .await
+                .expect("a JSON response");
+            types = history["chunk"]
+                .as_array()
+                .expect("events")
+                .iter()
+                .filter_map(|event| event["type"].as_str().map(str::to_owned))
+                .collect();
+            assert!(
+                !types.iter().any(|t| t == "m.room.message"),
+                "a message went out in plain text: {types:?}"
+            );
+            if types.iter().any(|t| t == "m.room.encrypted") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        assert!(types.iter().any(|t| t == "m.room.encrypted"), "{types:?}");
+    }
+}
+
+/// Puts account data on the account, or in a room, over the raw API.
+async fn api_account_data(lab: &str, token: &str, user: &str, room: Option<&str>, kind: &str) {
+    let path = match room {
+        Some(room) => format!("user/{user}/rooms/{room}/account_data/{kind}"),
+        None => format!("user/{user}/account_data/{kind}"),
+    };
+    let response = reqwest::Client::new()
+        .put(format!("{lab}/_matrix/client/v3/{path}"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "set": kind }))
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(
+        response.status().is_success(),
+        "{kind}: {}",
+        response.status()
+    );
+}
+
+/// Developer mode: a message's source as the server sent it and, encrypted, as decrypted;
+/// a room's version, creator and state (asked of the server); the account data that sync
+/// brought, the account's and the room's, including what was there before the sign-in, and
+/// the secret storage's with its secrets still encrypted.
+#[allow(clippy::too_many_lines)] // one story, told in order
+#[tokio::test(flavor = "multi_thread")]
+async fn developer_mode_shows_what_events_and_rooms_are_made_of() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    // (Names no other test of this program takes: a second "vera" or "wim" of the same run is refused.)
+    let (vera_name, wim_name) = (format!("vesna{run}"), format!("wolf{run}"));
+    let vera_id = register(&lab, &vera_name, "vera-secret-1").await;
+    let wim_id = register(&lab, &wim_name, "wim-secret-1").await;
+    // Account data that is on the account before this device signs in: its first sync
+    // brings it.
+    let elsewhere = api_login(&lab, &vera_name, "vera-secret-1").await;
+    api_account_data(
+        &lab,
+        &elsewhere,
+        vera_id.as_str(),
+        None,
+        "net.oele.test.before",
+    )
+    .await;
+    let (vera, _vera_sub, mut vera_rooms) =
+        syncing(&store, &lab, &vera_name, "vera-secret-1").await;
+    let (wim, _wim_sub, mut wim_rooms) = syncing(&store, &lab, &wim_name, "wim-secret-1").await;
+
+    let room = vera
+        .create_room(Some("Sources"), &[wim_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut wim_rooms, "wim's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    wim.join_room(&room).await.unwrap();
+    wait_for(&mut vera_rooms, "wim in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    wait_until_reachable(&lab, &vera).await;
+    let (on_items, mut vera_items) = channel::<Vec<TimelineItem>>();
+    let vera_timeline = vera.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, _wim_items) = channel::<Vec<TimelineItem>>();
+    let wim_timeline = wim.open_timeline(&room, on_items).await.unwrap();
+
+    // An encrypted message: as the server sent it, encrypted, and as decrypted here.
+    let words = "what the server cannot read";
+    wim_timeline.send_text(words).await.unwrap();
+    let at_vera = wait_for(&mut vera_items, "wim's message at vera", |items| {
+        sent_message(items, words)
+    })
+    .await;
+    let source = vera_timeline.event_source(&at_vera).await.unwrap();
+    assert_eq!(source.sender, wim_id.as_str());
+    assert_eq!(source.room_id, room);
+    assert!(source.event_id.starts_with('$'), "{source:?}");
+    let original: serde_json::Value = serde_json::from_str(&source.original).unwrap();
+    assert_eq!(original["type"], "m.room.encrypted", "{}", source.original);
+    assert_eq!(original["event_id"], source.event_id.as_str());
+    assert_eq!(original["content"]["algorithm"], "m.megolm.v1.aes-sha2");
+    assert!(original["content"]["ciphertext"].is_string());
+    assert!(!source.original.contains(words), "{}", source.original);
+    let decrypted = source.decrypted.as_deref().expect("the decrypted form");
+    let decrypted_json: serde_json::Value = serde_json::from_str(decrypted).unwrap();
+    assert_eq!(decrypted_json["type"], "m.room.message", "{decrypted}");
+    assert_eq!(decrypted_json["content"]["body"], words);
+    assert_eq!(decrypted_json["event_id"], source.event_id.as_str());
+    // Laid out to be read, two spaces to a level.
+    assert!(
+        source.original.starts_with("{\n  \""),
+        "{}",
+        source.original
+    );
+
+    // One that is not encrypted has no decrypted form.
+    let open = vera
+        .create_room(Some("Open sources"), &[], false, None)
+        .await
+        .unwrap();
+    let (on_items, mut open_items) = channel::<Vec<TimelineItem>>();
+    let open_timeline = vera.open_timeline(&open, on_items).await.unwrap();
+    open_timeline.send_text("for anyone to read").await.unwrap();
+    let in_open = wait_for(&mut open_items, "the open message sent", |items| {
+        sent_message(items, "for anyone to read")
+    })
+    .await;
+    let open_source = open_timeline.event_source(&in_open).await.unwrap();
+    let open_json: serde_json::Value = serde_json::from_str(&open_source.original).unwrap();
+    assert_eq!(
+        open_json["type"], "m.room.message",
+        "{}",
+        open_source.original
+    );
+    assert_eq!(open_json["content"]["body"], "for anyone to read");
+    assert_eq!(open_source.decrypted, None);
+
+    // The room: its version, its creator and its state, by kind and then state key.
+    let sources = vera.room_sources(&room).await.unwrap();
+    assert_eq!(sources.room_id, room);
+    assert_ne!(sources.version, "");
+    assert_eq!(sources.creator.as_deref(), Some(vera_id.as_str()));
+    let held: Vec<(&str, &str)> = sources
+        .state
+        .iter()
+        .map(|s| (s.event_type.as_str(), s.state_key.as_str()))
+        .collect();
+    for wanted in [
+        ("m.room.create", ""),
+        ("m.room.member", vera_id.as_str()),
+        ("m.room.member", wim_id.as_str()),
+        ("m.room.encryption", ""),
+        ("m.room.name", ""),
+    ] {
+        assert!(held.contains(&wanted), "{wanted:?} not in {held:?}");
+    }
+    let mut sorted = held.clone();
+    sorted.sort_unstable();
+    assert_eq!(held, sorted, "the state in order");
+    let encryption = sources
+        .state
+        .iter()
+        .find(|s| s.event_type == "m.room.encryption")
+        .unwrap();
+    let encryption: serde_json::Value = serde_json::from_str(&encryption.json).unwrap();
+    assert_eq!(encryption["content"]["algorithm"], "m.megolm.v1.aes-sha2");
+    assert_eq!(encryption["state_key"], "");
+
+    // Account data set now, the account's and the room's, comes with the next sync. And
+    // with a recovery key the account holds its secrets: shown, but only encrypted.
+    let (_security_sub, mut vera_security) = security(&vera);
+    wait_for(&mut vera_security, "vera's device verified", |s| {
+        s.filter(|s| s.device == DeviceTrust::Verified).map(|_| ())
+    })
+    .await;
+    let key = vera.new_recovery_key().await.unwrap();
+    api_account_data(
+        &lab,
+        &token(&vera),
+        vera_id.as_str(),
+        None,
+        "net.oele.test.after",
+    )
+    .await;
+    api_account_data(
+        &lab,
+        &token(&vera),
+        vera_id.as_str(),
+        Some(&room),
+        "net.oele.test.room",
+    )
+    .await;
+    let secrets = [
+        "m.cross_signing.master",
+        "m.cross_signing.self_signing",
+        "m.cross_signing.user_signing",
+        "m.megolm_backup.v1",
+    ];
+    let started = std::time::Instant::now();
+    let sources = loop {
+        let sources = vera.room_sources(&room).await.unwrap();
+        let kinds: Vec<&str> = sources
+            .account_data
+            .iter()
+            .map(|a| a.event_type.as_str())
+            .collect();
+        let in_room: Vec<&str> = sources
+            .room_account_data
+            .iter()
+            .map(|a| a.event_type.as_str())
+            .collect();
+        if [
+            "net.oele.test.before",
+            "net.oele.test.after",
+            "m.push_rules",
+        ]
+        .iter()
+        .chain(&secrets)
+        .chain(&["m.secret_storage.default_key"])
+        .all(|wanted| kinds.contains(wanted))
+            && kinds.iter().any(|k| k.starts_with("m.secret_storage.key."))
+            && in_room.contains(&"net.oele.test.room")
+        {
+            break sources;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the account data: {kinds:?}; the room's: {in_room:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let before = sources
+        .account_data
+        .iter()
+        .find(|a| a.event_type == "net.oele.test.before")
+        .unwrap();
+    let before: serde_json::Value = serde_json::from_str(&before.json).unwrap();
+    assert_eq!(before["type"], "net.oele.test.before");
+    assert_eq!(before["content"]["set"], "net.oele.test.before");
+    let mut kinds: Vec<&str> = sources
+        .account_data
+        .iter()
+        .map(|a| a.event_type.as_str())
+        .collect();
+    let listed = kinds.clone();
+    kinds.sort_unstable();
+    assert_eq!(listed, kinds, "the account data in order");
+    // No secret in the clear: each one is ciphertext with what decrypts it, and nothing of
+    // the recovery key is anywhere.
+    let compact: String = key.chars().filter(|c| !c.is_whitespace()).collect();
+    for data in &sources.account_data {
+        assert!(
+            !data.json.contains(&key) && !data.json.contains(&compact),
+            "{}",
+            data.event_type
+        );
+        if !secrets.contains(&data.event_type.as_str()) {
+            continue;
+        }
+        let json: serde_json::Value = serde_json::from_str(&data.json).unwrap();
+        let encrypted = json["content"]["encrypted"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{}: {}", data.event_type, data.json));
+        assert!(!encrypted.is_empty());
+        for secret in encrypted.values() {
+            let mut parts: Vec<&str> = secret
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            parts.sort_unstable();
+            assert_eq!(parts, ["ciphertext", "iv", "mac"], "{}", data.json);
+        }
+        assert_eq!(
+            json["content"].as_object().unwrap().len(),
+            1,
+            "{}",
+            data.json
+        );
+    }
+}
+
+/// One member of a room as its details list them.
+fn listed<'a>(details: &'a RoomDetails, user: &UserId) -> Option<&'a Member> {
+    details.members.iter().find(|m| m.user_id == user.as_str())
+}
+
+/// The same, of details that may not have arrived yet.
+fn member<'a>(details: Option<&'a RoomDetails>, user: &UserId) -> Option<&'a Member> {
+    listed(details?, user)
+}
+
+/// A room looked at closely: who is in it and as what, naming it, saying what it is about,
+/// and taking people out, each as far as one's role allows.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn room_details() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (hana_name, igor_name, june_name) = (
+        format!("hana{run}"),
+        format!("igor{run}"),
+        format!("june{run}"),
+    );
+    let hana_id = register(&lab, &hana_name, "hana-secret-1").await;
+    let igor_id = register(&lab, &igor_name, "igor-secret-1").await;
+    let june_id = register(&lab, &june_name, "june-secret-1").await;
+    let (hana, _hana_sub, mut hana_rooms) =
+        syncing(&store, &lab, &hana_name, "hana-secret-1").await;
+    let (igor, _igor_sub, mut igor_rooms) =
+        syncing(&store, &lab, &igor_name, "igor-secret-1").await;
+    let (june, _june_sub, mut june_rooms) =
+        syncing(&store, &lab, &june_name, "june-secret-1").await;
+    igor.set_display_name("Igor Glazier").await.unwrap();
+
+    let room = hana
+        .create_room(Some("Studio"), &[igor_id.to_string()], true, None)
+        .await
+        .unwrap();
+    // A room is looked at from inside: the timeline is open, as it is in an interface.
+    let (on_items, _hana_items) = channel::<Vec<TimelineItem>>();
+    let _hana_timeline = hana.open_timeline(&room, on_items).await.unwrap();
+    let (on_details, mut hana_details) = channel::<Option<RoomDetails>>();
+    let _hana_details_sub = hana
+        .subscribe_room_details(&room, Box::new(move |d| on_details(Some(d))))
+        .unwrap();
+
+    // The one who made the room may do everything; the other is invited so far.
+    let details = wait_for(&mut hana_details, "hana's view of the new room", |d| {
+        let igor = member(d.as_ref(), &igor_id)?;
+        let d = d.as_ref()?;
+        // The name is set a step after the room is made, and reaches sync that much later;
+        // the power levels come with the state the open timeline asks for, in their own time.
+        (igor.membership == Membership::Invited
+            && d.members_complete
+            && d.name.is_some()
+            && d.can_rename)
+            .then(|| d.clone())
+    })
+    .await;
+    assert_eq!(details.name.as_deref(), Some("Studio"));
+    assert_eq!(details.topic, None);
+    assert!(details.can_rename && details.can_change_topic && details.can_invite);
+    assert!(details.can_set_picture);
+    let own = listed(&details, &hana_id).expect("hana is listed");
+    assert!(own.is_own && !own.removable, "{own:?}");
+    assert!(matches!(own.role, Role::Creator | Role::Admin), "{own:?}");
+    assert_eq!(details.members[0].user_id, hana_id.as_str(), "joined first");
+    let invited = listed(&details, &igor_id).unwrap();
+    assert!(invited.removable && !invited.is_own, "{invited:?}");
+    assert_eq!(invited.role, Role::Member);
+
+    wait_for(&mut igor_rooms, "igor's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    igor.join_room(&room).await.unwrap();
+    wait_for(&mut hana_details, "igor joined, with his name", |d| {
+        let igor = member(d.as_ref(), &igor_id)?;
+        (igor.membership == Membership::Joined
+            && igor.display_name.as_deref() == Some("Igor Glazier"))
+        .then_some(())
+    })
+    .await;
+
+    // Igor sees the same room, and that it is not his to change.
+    wait_for(
+        &mut igor_rooms,
+        "igor's client to know he joined",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Joined)
+                .map(|_| ())
+        },
+    )
+    .await;
+    let (on_items, _igor_items) = channel::<Vec<TimelineItem>>();
+    let _igor_timeline = igor.open_timeline(&room, on_items).await.unwrap();
+    let (on_details, mut igor_details) = channel::<Option<RoomDetails>>();
+    let _igor_details_sub = igor
+        .subscribe_room_details(&room, Box::new(move |d| on_details(Some(d))))
+        .unwrap();
+    let details = wait_for(&mut igor_details, "igor's view of the room", |d| {
+        (member(d.as_ref(), &hana_id).is_some() && d.as_ref()?.members_complete)
+            .then(|| d.clone().unwrap())
+    })
+    .await;
+    assert!(
+        !details.can_rename && !details.can_change_topic,
+        "{details:?}"
+    );
+    let host = listed(&details, &hana_id).unwrap();
+    assert!(!host.removable, "{host:?}");
+    assert!(matches!(host.role, Role::Creator | Role::Admin), "{host:?}");
+    assert!(igor.set_room_name(&room, "Mine now").await.is_err());
+
+    // A new name and a topic reach everyone, in the details and in the room list.
+    hana.set_room_name(&room, "Workshop").await.unwrap();
+    hana.set_room_topic(&room, "Glass and grout").await.unwrap();
+    for (details, whose) in [(&mut hana_details, "hana"), (&mut igor_details, "igor")] {
+        wait_for(
+            details,
+            &format!("the new name and topic at {whose}"),
+            |d| {
+                let d = d.as_ref()?;
+                (d.name.as_deref() == Some("Workshop")
+                    && d.topic.as_deref() == Some("Glass and grout"))
+                .then_some(())
+            },
+        )
+        .await;
+    }
+    wait_for(
+        &mut igor_rooms,
+        "the new name and topic in igor's list",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.name == "Workshop" && r.topic.as_deref() == Some("Glass and grout"))
+                .map(|_| ())
+        },
+    )
+    .await;
+
+    // A picture for the room reaches everyone too, in the details and in the room list.
+    hana.set_room_picture(&room, "image/png", PICTURE.to_vec())
+        .await
+        .unwrap();
+    let picture = wait_for(&mut igor_details, "the room's picture at igor", |d| {
+        d.as_ref()?.avatar_url.clone()
+    })
+    .await;
+    assert_ne!(igor.avatar(&picture, 96).await.unwrap(), [] as [u8; 0]);
+    wait_for(
+        &mut igor_rooms,
+        "the room's picture in igor's list",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.avatar_url.is_some())
+                .map(|_| ())
+        },
+    )
+    .await;
+
+    // An invitation can be taken back: June is listed as invited, then not at all, and
+    // the invitation leaves her list.
+    hana.invite(&room, june_id.as_str()).await.unwrap();
+    wait_for(&mut hana_details, "june invited", |d| {
+        member(d.as_ref(), &june_id)
+            .filter(|m| m.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    wait_for(&mut june_rooms, "june's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    hana.remove_member(&room, june_id.as_str()).await.unwrap();
+    wait_for(&mut hana_details, "june no longer listed", |d| {
+        (d.is_some() && member(d.as_ref(), &june_id).is_none()).then_some(())
+    })
+    .await;
+    wait_for(
+        &mut june_rooms,
+        "the invitation gone from june's list",
+        |rooms| find(rooms, &room).is_none().then_some(()),
+    )
+    .await;
+
+    // Someone who joined can be taken out as well; the room leaves his list.
+    hana.remove_member(&room, igor_id.as_str()).await.unwrap();
+    wait_for(&mut hana_details, "igor no longer listed", |d| {
+        (d.is_some() && member(d.as_ref(), &igor_id).is_none()).then_some(())
+    })
+    .await;
+    wait_for(&mut igor_rooms, "the room gone from igor's list", |rooms| {
+        find(rooms, &room).is_none().then_some(())
+    })
+    .await;
+    wait_for(&mut hana_rooms, "hana alone in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 1)
+            .map(|_| ())
+    })
+    .await;
+
+    // Someone who is no longer in the room is still known to it, and can be banned from
+    // it; a ban can be lifted, which does not bring them back.
+    let standing = hana.standing(&room, igor_id.as_str()).await.unwrap();
+    assert_eq!(standing.membership, Some(Membership::Left));
+    assert!(standing.can_ban && !standing.can_unban, "{standing:?}");
+    let own = hana.standing(&room, hana.user_id()).await.unwrap();
+    assert!(!own.can_ban && !own.can_unban, "{own:?}");
+    hana.ban_member(&room, igor_id.as_str(), Some(" left the kiln on "))
+        .await
+        .unwrap();
+    wait_for_standing(&hana, &room, &igor_id, "igor banned", |s| {
+        s.membership == Some(Membership::Banned)
+            && s.can_unban
+            && !s.can_ban
+            && s.reason.as_deref() == Some("left the kiln on")
+    })
+    .await;
+    // The room's details list him among the banned, with the reason, until the ban is lifted.
+    wait_for(&mut hana_details, "igor listed as banned", |d| {
+        d.as_ref()?
+            .banned
+            .iter()
+            .find(|b| b.user_id == igor_id.as_str())
+            .filter(|b| b.can_unban && b.reason.as_deref() == Some("left the kiln on"))
+            .map(|_| ())
+    })
+    .await;
+    hana.unban_member(&room, igor_id.as_str()).await.unwrap();
+    wait_for(&mut hana_details, "nobody listed as banned", |d| {
+        d.as_ref()?.banned.is_empty().then_some(())
+    })
+    .await;
+    wait_for_standing(&hana, &room, &igor_id, "igor no longer banned", |s| {
+        s.membership == Some(Membership::Left) && s.can_ban && !s.can_unban
+    })
+    .await;
+    drop(june);
+}
+
+/// A change to someone's membership says who made it, and why where they said so, as the
+/// conversation names who sent a message: a moderator removes someone with a reason, bans
+/// them with another, lifts the ban and invites them again, and a third in the room sees
+/// each as made by the moderator. What someone does themselves (taking up an invitation)
+/// is theirs.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_change_of_membership_says_who_made_it_and_why() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (mona_name, nils_name, otto_name) = (
+        format!("modmona{run}"),
+        format!("modnils{run}"),
+        format!("modotto{run}"),
+    );
+    let mona_id = register(&lab, &mona_name, "mona-secret-1").await;
+    let nils_id = register(&lab, &nils_name, "nils-secret-1").await;
+    let otto_id = register(&lab, &otto_name, "otto-secret-1").await;
+    let (mona, _mona_sub, _mona_rooms) = syncing(&store, &lab, &mona_name, "mona-secret-1").await;
+    let (nils, _nils_sub, mut nils_rooms) =
+        syncing(&store, &lab, &nils_name, "nils-secret-1").await;
+    let (otto, _otto_sub, mut otto_rooms) =
+        syncing(&store, &lab, &otto_name, "otto-secret-1").await;
+    mona.set_display_name("Mona Kiln").await.unwrap();
+
+    let room = mona
+        .create_room(
+            Some("Glaze room"),
+            &[nils_id.to_string(), otto_id.to_string()],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    for (app, rooms, whose) in [
+        (&nils, &mut nils_rooms, "nils"),
+        (&otto, &mut otto_rooms, "otto"),
+    ] {
+        wait_for(rooms, &format!("{whose}'s invitation"), |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Invited)
+                .map(|_| ())
+        })
+        .await;
+        app.join_room(&room).await.unwrap();
+    }
+    let (on_items, mut otto_items) = channel::<Vec<TimelineItem>>();
+    let _otto_timeline = otto.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut otto_items, "nils joined, at otto", |items| {
+        items
+            .iter()
+            .any(|item| matches!(item, TimelineItem::Event { body: EventBody::Membership { user_id, change, .. }, .. }
+                if user_id == nils_id.as_str() && change.as_deref() == Some("invitation_accepted")))
+            .then_some(())
+    })
+    .await;
+
+    // Removed with why (by a command, as the composer sends it), banned with why over two
+    // lines, the ban lifted, and invited again: each by Mona.
+    let done = mona
+        .run_command(&room, &format!("/kick {nils_id} clay on the ceiling"))
+        .await
+        .unwrap();
+    assert!(done.done, "{done:?}");
+    mona.ban_member(&room, nils_id.as_str(), Some("left the\nkiln on"))
+        .await
+        .unwrap();
+    mona.unban_member(&room, nils_id.as_str()).await.unwrap();
+    mona.invite(&room, nils_id.as_str()).await.unwrap();
+
+    // Otto sees each with Mona as the one who made it, by her name as his conversation
+    // names her (also on what she sends), and why: as one line. Nils joined by himself.
+    let changes = wait_for(&mut otto_items, "the four changes, at otto", |items| {
+        let mut about_nils: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                TimelineItem::Event {
+                    body:
+                        EventBody::Membership {
+                            user_id,
+                            change: Some(change),
+                            actor,
+                            actor_name,
+                            reason,
+                            ..
+                        },
+                    sender,
+                    sender_name,
+                    ..
+                } if user_id == nils_id.as_str() => Some((
+                    change.clone(),
+                    actor.clone(),
+                    actor_name.clone(),
+                    reason.clone(),
+                    sender.clone(),
+                    sender_name.clone(),
+                )),
+                _ => None,
+            })
+            .collect();
+        // From his joining on (the conversation need not reach back to his invitation).
+        let joined = about_nils
+            .iter()
+            .position(|(change, ..)| change == "invitation_accepted")?;
+        about_nils.drain(..joined);
+        (about_nils.len() == 5).then_some(about_nils)
+    })
+    .await;
+    let expected = [
+        ("invitation_accepted", nils_id.as_str(), None),
+        ("kicked", mona_id.as_str(), Some("clay on the ceiling")),
+        ("banned", mona_id.as_str(), Some("left the kiln on")),
+        ("unbanned", mona_id.as_str(), None),
+        ("invited", mona_id.as_str(), None),
+    ];
+    for ((change, actor, actor_name, reason, sender, sender_name), (want, by, why)) in
+        changes.iter().zip(expected)
+    {
+        assert_eq!(change, want, "{changes:#?}");
+        assert_eq!(actor, by, "who made {change}: {changes:#?}");
+        assert_eq!(actor, sender, "the actor is the sender: {changes:#?}");
+        assert_eq!(
+            actor_name, sender_name,
+            "named as the sender is: {changes:#?}"
+        );
+        if by == mona_id.as_str() {
+            assert_eq!(actor_name.as_deref(), Some("Mona Kiln"), "{changes:#?}");
+        }
+        assert_eq!(reason.as_deref(), why, "why {change}: {changes:#?}");
+    }
+}
+
+/// Waits until someone stands to a room as asked: what happens to them reaches this
+/// device with the next sync.
+async fn wait_for_standing(
+    app: &App,
+    room: &str,
+    user: &UserId,
+    what: &str,
+    holds: impl Fn(&Standing) -> bool,
+) {
+    let mut last = None;
+    for _ in 0..150 {
+        let standing = app.standing(room, user.as_str()).await.unwrap();
+        if holds(&standing) {
+            return;
+        }
+        last = Some(standing);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}: {last:?}");
+}
+
+/// One device of the account as a list of them has it.
+fn listed_device<'a>(devices: &'a [Device], app: &App) -> Option<&'a Device> {
+    devices.iter().find(|d| d.id == app.device_id())
+}
+
+/// The account's devices: the list, a verified device vouching for a new sign-in, and
+/// signing a device out from another one.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn devices() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("kira{}", common::run());
+    register(&lab, &name, "kira-secret-1").await;
+    let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "kira-secret-1").await;
+    let (_laptop_security_sub, mut laptop_security) = security(&laptop);
+    wait_for(&mut laptop_security, "the first device trusted", is_trusted).await;
+    let (on_devices, mut laptop_devices) = channel::<Vec<Device>>();
+    let _laptop_devices_sub = laptop.subscribe_devices(on_devices);
+
+    // Alone at first: this device, vouched for, under the name it signed in with.
+    let own = wait_for(&mut laptop_devices, "the laptop in its own list", |d| {
+        listed_device(d, &laptop)
+            .filter(|own| own.trust == DeviceTrust::Verified)
+            .cloned()
+    })
+    .await;
+    assert!(own.is_current, "{own:?}");
+    assert_eq!(own.name.as_deref(), Some("core test"));
+    assert_eq!(laptop_devices.borrow().len(), 1);
+
+    // A second sign-in shows up, and nothing vouches for it yet.
+    let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "kira-secret-1").await;
+    wait_until_reachable(&lab, &phone).await;
+    wait_for(
+        &mut laptop_devices,
+        "the phone in the list, not verified",
+        |d| {
+            listed_device(d, &phone)
+                .filter(|phone| phone.trust == DeviceTrust::Unverified && !phone.is_current)
+                .map(|_| ())
+        },
+    )
+    .await;
+    assert_eq!(
+        laptop_devices.borrow()[0].id,
+        laptop.device_id(),
+        "this device comes first"
+    );
+
+    // The laptop offers to compare emoji with it. From there it is the usual comparison.
+    let (_laptop_stage_sub, mut laptop_stage) = verification(&laptop);
+    let (_phone_stage_sub, mut phone_stage) = verification(&phone);
+    laptop
+        .request_verification_of(phone.device_id())
+        .await
+        .unwrap();
+    wait_for(&mut phone_stage, "the laptop's offer on the phone", |stage| {
+        matches!(stage, Verification::Requested { device_id, .. } if device_id == laptop.device_id())
+            .then_some(())
+    })
+    .await;
+    phone.accept_verification().await.unwrap();
+    let on_phone = wait_for(&mut phone_stage, "emoji on the phone", emoji_shown).await;
+    let on_laptop = wait_for(&mut laptop_stage, "emoji on the laptop", emoji_shown).await;
+    assert_eq!(on_phone, on_laptop);
+    laptop.confirm_verification().await.unwrap();
+    phone.confirm_verification().await.unwrap();
+    for (stage, what) in [
+        (&mut phone_stage, "done on the phone"),
+        (&mut laptop_stage, "done on the laptop"),
+    ] {
+        wait_for(stage, what, |stage| {
+            (*stage == Verification::Done).then_some(())
+        })
+        .await;
+    }
+    wait_for(&mut laptop_devices, "the phone verified in the list", |d| {
+        listed_device(d, &phone)
+            .filter(|phone| phone.trust == DeviceTrust::Verified)
+            .map(|_| ())
+    })
+    .await;
+    let (_phone_security_sub, mut phone_security) = security(&phone);
+    wait_for(&mut phone_security, "the phone trusted", is_trusted).await;
+
+    // Signing the phone and a tablet out from the laptop, both at once, takes the account's
+    // password. Each is told, and both are gone from the list.
+    let (tablet, _tablet_sub, _tablet_rooms) = syncing(&store, &lab, &name, "kira-secret-1").await;
+    wait_for(&mut laptop_devices, "the tablet in the list", |d| {
+        listed_device(d, &tablet).map(|_| ())
+    })
+    .await;
+    let (on_sync, mut phone_sync) = channel::<Option<SyncState>>();
+    let _phone_sync_sub = phone.subscribe_sync_state(Box::new(move |s| on_sync(Some(s))));
+    let (on_sync, mut tablet_sync) = channel::<Option<SyncState>>();
+    let _tablet_sync_sub = tablet.subscribe_sync_state(Box::new(move |s| on_sync(Some(s))));
+    let both = [phone.device_id().to_owned(), tablet.device_id().to_owned()];
+    let refused = laptop.sign_out_devices(&both, "not the password").await;
+    assert!(
+        matches!(refused, Err(smaltino_core::Error::WrongPassword)),
+        "{refused:?}"
+    );
+    laptop
+        .sign_out_devices(&both, "kira-secret-1")
+        .await
+        .unwrap();
+    wait_for(
+        &mut laptop_devices,
+        "the phone and the tablet gone from the list",
+        |d| {
+            (!d.is_empty()
+                && listed_device(d, &phone).is_none()
+                && listed_device(d, &tablet).is_none())
+            .then_some(())
+        },
+    )
+    .await;
+    for (sync, what) in [
+        (&mut phone_sync, "the phone told that it is signed out"),
+        (&mut tablet_sync, "the tablet told that it is signed out"),
+    ] {
+        wait_for(sync, what, |state| {
+            matches!(state, Some(SyncState::SignedOut)).then_some(())
+        })
+        .await;
+    }
+    assert!(listed_device(&laptop_devices.borrow(), &laptop).is_some());
+}
+
+/// The names of the rooms in a list, sorted, so that their order does not matter.
+fn names(list: &RoomList) -> Vec<&str> {
+    let mut names: Vec<&str> = list.rooms.iter().map(|r| r.name.as_str()).collect();
+    names.sort_unstable();
+    names
+}
+
+/// A room list that shows its first rooms, more when asked, and only those whose name
+/// matches when asked for that.
+#[tokio::test(flavor = "multi_thread")]
+async fn finding_rooms_and_asking_for_more() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("lars{}", common::run());
+    register(&lab, &name, "lars-secret-1").await;
+    let lars = App::login(&store, &lab, &name, "lars-secret-1", "core test")
+        .await
+        .unwrap();
+    // Two rooms at a time, where the interface gets two hundred.
+    let (on_rooms, mut list) = channel::<RoomList>();
+    let rooms = lars.subscribe_rooms_by(2, on_rooms);
+    lars.start_sync().await;
+    for room in ["Kiln one", "Kiln two", "Glaze", "Grout", "Border"] {
+        lars.create_room(Some(room), &[], false, None)
+            .await
+            .unwrap();
+    }
+
+    // The latest two, and word that there are more.
+    wait_for(&mut list, "the first two rooms", |list| {
+        (names(list) == ["Border", "Grout"] && list.has_more).then_some(())
+    })
+    .await;
+    rooms.show_more();
+    wait_for(&mut list, "four rooms", |list| {
+        (list.rooms.len() == 4 && list.has_more).then_some(())
+    })
+    .await;
+    rooms.show_more();
+    wait_for(&mut list, "all five rooms, and no more", |list| {
+        (list.rooms.len() == 5 && !list.has_more).then_some(())
+    })
+    .await;
+
+    // By name, whatever the case, among all rooms and not only those listed before.
+    rooms.find("kiln");
+    wait_for(&mut list, "the two kiln rooms", |list| {
+        (names(list) == ["Kiln one", "Kiln two"]).then_some(())
+    })
+    .await;
+    rooms.find("  KILN T ");
+    wait_for(&mut list, "one kiln room", |list| {
+        (names(list) == ["Kiln two"] && !list.has_more).then_some(())
+    })
+    .await;
+    rooms.find("slate");
+    wait_for(&mut list, "no room by that name", |list| {
+        (list.rooms.is_empty() && !list.has_more).then_some(())
+    })
+    .await;
+    // Without a text the list is what it was at first.
+    rooms.find("");
+    wait_for(&mut list, "the first two rooms again", |list| {
+        (names(list) == ["Border", "Grout"] && list.has_more).then_some(())
+    })
+    .await;
+}
+
+/// An interface opens a conversation the moment the room list says the user is in the
+/// room, which is while `join_room` is still waiting for sync to say so too. What is
+/// written after that must show in the timeline opened then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_opened_the_moment_it_is_joined_shows_what_follows() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ada_name, bram_name) = (format!("ada{run}"), format!("bram{run}"));
+    let ada_id = register(&lab, &ada_name, "ada-secret-1").await;
+    register(&lab, &bram_name, "bram-secret-1").await;
+    let (bram, _bram_sub, _bram_rooms) = syncing(&store, &lab, &bram_name, "bram-secret-1").await;
+    let (ada, _ada_sub, mut ada_rooms) = syncing(&store, &lab, &ada_name, "ada-secret-1").await;
+
+    let room = bram
+        .create_room(Some("Plans"), &[ada_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut ada_rooms, "ada's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+
+    let (on_items, mut ada_items) = channel::<Vec<TimelineItem>>();
+    let (joined, ada_timeline) = tokio::join!(ada.join_room(&room), async {
+        wait_for(&mut ada_rooms, "ada's list to say joined", |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Joined)
+                .map(|_| ())
+        })
+        .await;
+        ada.open_timeline(&room, on_items).await.unwrap()
+    });
+    joined.unwrap();
+
+    let (on_bram_items, _bram_items) = channel::<Vec<TimelineItem>>();
+    let bram_timeline = bram.open_timeline(&room, on_bram_items).await.unwrap();
+    bram_timeline.send_text("lunch at one?").await.unwrap();
+    wait_for(&mut ada_items, "bram's message at ada", |items| {
+        has_text(items, "lunch at one?")
+    })
+    .await;
+    drop(ada_timeline);
+}
+
+/// A sign-in that cannot reach its server says why, not only that a request failed: what
+/// lies behind an error is part of its message.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_says_what_lies_behind_it() {
+    let Some(_lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    // Nothing listens on port 1.
+    let attempt = App::login(
+        &store,
+        "http://127.0.0.1:1",
+        "nobody",
+        "nothing",
+        "core test",
+    )
+    .await;
+    let Err(error) = attempt else {
+        panic!("signed in without a server");
+    };
+    let message = error.message();
+    assert!(message.to_lowercase().contains("refused"), "{message}");
+}
+
+/// Searching an unencrypted room is the homeserver's work, and reaches messages from
+/// before the searcher was in the room, which their device has never loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn search_in_an_unencrypted_room_is_done_by_the_server() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (cleo_name, dov_name) = (format!("cleo{run}"), format!("dov{run}"));
+    register(&lab, &cleo_name, "cleo-secret-1").await;
+    let dov_id = register(&lab, &dov_name, "dov-secret-1").await;
+    let (cleo, _cleo_sub, _cleo_rooms) = syncing(&store, &lab, &cleo_name, "cleo-secret-1").await;
+
+    // Cleo fills a room that is not encrypted: one message to find, then more than a
+    // sync answer carries.
+    let room = cleo
+        .create_room(Some("Notices"), &[], false, None)
+        .await
+        .unwrap();
+    let (on_items, mut cleo_items) = channel::<Vec<TimelineItem>>();
+    let cleo_timeline = cleo.open_timeline(&room, on_items).await.unwrap();
+    cleo_timeline
+        .send_text("The kiln is free on Friday")
+        .await
+        .unwrap();
+    for n in 1..=HISTORY {
+        cleo_timeline
+            .send_text(&format!("filler {n}"))
+            .await
+            .unwrap();
+    }
+    let last = format!("filler {HISTORY}");
+    wait_while_sending(&mut cleo_items, "cleo's messages on the server", |items| {
+        is_sent(items, &last)
+    })
+    .await;
+
+    // Dov comes later and has none of that on his device.
+    cleo.invite(&room, dov_id.as_str()).await.unwrap();
+    let (dov, _dov_sub, mut dov_rooms) = syncing(&store, &lab, &dov_name, "dov-secret-1").await;
+    wait_for(&mut dov_rooms, "dov's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    dov.join_room(&room).await.unwrap();
+
+    let found = dov
+        .search_room(&room, "kiln", &SearchFilter::default(), None)
+        .await
+        .unwrap();
+    assert!(found.on_server, "{found:?}");
+    let texts: Vec<&str> = found.hits.iter().map(|hit| hit.text.as_str()).collect();
+    assert_eq!(texts, ["The kiln is free on Friday"]);
+    assert_eq!(found.hits[0].sender.user_id, cleo.user_id());
+
+    // Nothing says "grout".
+    let none = dov
+        .search_room(&room, "grout", &SearchFilter::default(), None)
+        .await
+        .unwrap();
+    assert!(none.on_server && none.hits.is_empty(), "{none:?}");
+}
+
+/// An encrypted room is searched on the device, among the messages it holds: every word
+/// asked for, in any order, in capitals or not, and a corrected message by what it says
+/// now.
+#[tokio::test(flavor = "multi_thread")]
+async fn search_in_an_encrypted_room_is_done_on_the_device() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (elsa_name, finn_name) = (format!("elsa{run}"), format!("fons{run}"));
+    register(&lab, &elsa_name, "elsa-secret-1").await;
+    let finn_id = register(&lab, &finn_name, "fons-secret-1").await;
+    let (elsa, _elsa_sub, _elsa_rooms) = syncing(&store, &lab, &elsa_name, "elsa-secret-1").await;
+    let (fons, _fons_sub, mut fons_rooms) =
+        syncing(&store, &lab, &finn_name, "fons-secret-1").await;
+
+    let room = elsa
+        .create_room(Some("Studio"), &[finn_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut fons_rooms, "fons's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    fons.join_room(&room).await.unwrap();
+    let (on_items, mut elsa_items) = channel::<Vec<TimelineItem>>();
+    let elsa_timeline = elsa.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, mut fons_items) = channel::<Vec<TimelineItem>>();
+    let _fons_timeline = fons.open_timeline(&room, on_items).await.unwrap();
+
+    elsa_timeline
+        .send_text("The kiln is free on Friday")
+        .await
+        .unwrap();
+    elsa_timeline.send_text("lunch at one?").await.unwrap();
+    elsa_timeline
+        .send_text("bring the blue sheets")
+        .await
+        .unwrap();
+    let blue = wait_for(&mut elsa_items, "elsa's messages sent", |items| {
+        sent_message(items, "bring the blue sheets")
+    })
+    .await;
+    wait_for(&mut fons_items, "elsa's messages at fons", |items| {
+        has_text(items, "bring the blue sheets")
+    })
+    .await;
+
+    // Fons finds what he received, by words in any order and any case. Within a moment:
+    // a message that arrived before its key is stored as unreadable first, and as what it
+    // says once the key is there. Seen once in sixty runs on a busy machine.
+    let started = std::time::Instant::now();
+    let found = loop {
+        let found = fons
+            .search_room(&room, "FRIDAY kiln", &SearchFilter::default(), None)
+            .await
+            .unwrap();
+        if !found.hits.is_empty() || started.elapsed() > TIMEOUT {
+            break found;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(!found.on_server, "{found:?}");
+    let texts: Vec<&str> = found.hits.iter().map(|hit| hit.text.as_str()).collect();
+    assert_eq!(texts, ["The kiln is free on Friday"]);
+    assert_eq!(found.hits[0].sender.user_id, elsa.user_id());
+    assert!(
+        found.looked_through >= 3 && found.oldest.is_some(),
+        "{found:?}"
+    );
+    let none = fons
+        .search_room(&room, "grout", &SearchFilter::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(none.hits, []);
+
+    // Elsa corrects a message. It is found by its new words and no longer by the old.
+    elsa_timeline
+        .edit(&blue, "bring the green sheets")
+        .await
+        .unwrap();
+    wait_for(&mut fons_items, "the correction at fons", |items| {
+        has_text(items, "bring the green sheets")
+    })
+    .await;
+    let green = fons
+        .search_room(&room, "green", &SearchFilter::default(), None)
+        .await
+        .unwrap();
+    let texts: Vec<&str> = green.hits.iter().map(|hit| hit.text.as_str()).collect();
+    assert_eq!(texts, ["bring the green sheets"]);
+    let none = fons
+        .search_room(&room, "blue", &SearchFilter::default(), None)
+        .await
+        .unwrap();
+    assert_eq!(none.hits, []);
+}
+
+/// Beside its words a search asks who said it, when, and what kind of message it is; and
+/// what is typed is read as the server reads it ("a phrase", -not, or). The same on the
+/// server, in a room it can read, as on the device, in an encrypted one.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_search_holds_to_who_when_and_what_kind() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (sefa_name, timo_name) = (format!("sefa{run}"), format!("timo{run}"));
+    register(&lab, &sefa_name, "sefa-secret-1").await;
+    let timo_id = register(&lab, &timo_name, "timo-secret-1").await;
+    let (sefa, _gina_sub, _gina_rooms) = syncing(&store, &lab, &sefa_name, "sefa-secret-1").await;
+    let (timo, _hugo_sub, mut timo_rooms) =
+        syncing(&store, &lab, &timo_name, "timo-secret-1").await;
+
+    for encrypted in [false, true] {
+        let room = sefa
+            .create_room(Some("Glazes"), &[timo_id.to_string()], encrypted, None)
+            .await
+            .unwrap();
+        wait_for(&mut timo_rooms, "timo's invitation", |rooms| {
+            find(rooms, &room).map(|_| ())
+        })
+        .await;
+        timo.join_room(&room).await.unwrap();
+        let (on_items, mut sefa_items) = channel::<Vec<TimelineItem>>();
+        let sefa_timeline = sefa.open_timeline(&room, on_items).await.unwrap();
+        let (on_items, mut timo_items) = channel::<Vec<TimelineItem>>();
+        let timo_timeline = timo.open_timeline(&room, on_items).await.unwrap();
+
+        // Four messages that say "kiln glaze", one after the other: Sefa's text, Timo's
+        // link (written from www. on, which counts as one: asaroton #84 on the server's
+        // side), Sefa's picture and Sefa's file.
+        sefa_timeline
+            .send_text("the kiln glaze is ready")
+            .await
+            .unwrap();
+        wait_for(&mut timo_items, "sefa's text at timo", |items| {
+            says(items, "the kiln glaze is ready")
+        })
+        .await;
+        timo_timeline
+            .send_text("kiln glaze notes at www.example.org/glaze")
+            .await
+            .unwrap();
+        wait_for(&mut sefa_items, "timo's link at sefa", |items| {
+            says(items, "kiln glaze notes at www.example.org/glaze")
+        })
+        .await;
+        sefa_timeline
+            .send_file(Attachment {
+                filename: "tile.png".to_owned(),
+                mime: "image/png".to_owned(),
+                bytes: PICTURE.to_vec(),
+                width: Some(64),
+                height: Some(48),
+                duration: None,
+                caption: Some("kiln glaze test tile".to_owned()),
+                thumbnail: None,
+                voice: None,
+            })
+            .await
+            .unwrap();
+        sefa_timeline
+            .send_file(Attachment {
+                filename: "recipe.txt".to_owned(),
+                mime: "text/plain".to_owned(),
+                bytes: b"cone 6, two hours".to_vec(),
+                width: None,
+                height: None,
+                duration: None,
+                caption: Some("kiln glaze recipe".to_owned()),
+                thumbnail: None,
+                voice: None,
+            })
+            .await
+            .unwrap();
+        wait_for(
+            &mut timo_items,
+            "sefa's picture and file at timo",
+            |items| {
+                says(items, "kiln glaze test tile")?;
+                says(items, "kiln glaze recipe")
+            },
+        )
+        .await;
+
+        // Without more, all four, latest first. (On the device within a moment: a message
+        // that arrived before its key is unreadable until the key is there.)
+        let none = SearchFilter::default();
+        let started = std::time::Instant::now();
+        let all = loop {
+            let all = timo
+                .search_room(&room, "kiln glaze", &none, None)
+                .await
+                .unwrap();
+            if all.hits.len() >= 4 || started.elapsed() > TIMEOUT {
+                break all;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(all.on_server, !encrypted, "{all:?}");
+        assert_eq!(kinds(&all), ["file", "picture", "link", "text"], "{all:?}");
+        assert_eq!(all.marks, ["kiln", "glaze"]);
+        let picture_at = all.hits[1].timestamp;
+
+        let found = async |text: &str, filter: SearchFilter| {
+            kinds(&timo.search_room(&room, text, &filter, None).await.unwrap())
+        };
+        // Who said it.
+        let by_hugo = SearchFilter {
+            senders: vec![timo_id.to_string()],
+            ..SearchFilter::default()
+        };
+        assert_eq!(found("kiln glaze", by_hugo).await, ["link"]);
+        // Any attachment: the spec's `contains_url`, where the server searches.
+        let attached = SearchFilter {
+            kind: Some(SearchKind::Attachments),
+            ..SearchFilter::default()
+        };
+        assert_eq!(found("kiln glaze", attached).await, ["file", "picture"]);
+
+        // Where the server searches, only what it applies itself is offered: the spec's
+        // `/search` knows nothing of periods, kinds or links, and a server that does not
+        // say it takes the extension (net.oele.search_filters, asaroton #82) is not asked
+        // for them; nor are its answers paged through to filter them here.
+        let can = timo.search_abilities(Some(&room)).await.unwrap();
+        // All of it where the device searches, or where the server says it takes it.
+        let extended = common::advertises(&lab, "net.oele.search_filters").await;
+        assert_eq!(can.period, encrypted || extended, "{can:?}");
+        eprintln!(
+            "filters of the {} room: {}",
+            if encrypted { "encrypted" } else { "open" },
+            if can.period { "all" } else { "the spec's" }
+        );
+        // A filter alone, without words: where the device searches, and where the server
+        // says it takes that (net.oele.search_without_words, asaroton #83).
+        let wordless = encrypted || common::advertises(&lab, "net.oele.search_without_words").await;
+        assert_eq!(can.without_words, wordless, "{can:?}");
+        let timos = SearchFilter {
+            senders: vec![timo_id.to_string()],
+            ..SearchFilter::default()
+        };
+        if wordless {
+            assert_eq!(found("", timos).await, ["link"]);
+            let (kind, wanted) = if can.period {
+                (SearchKind::Pictures, vec!["picture"])
+            } else {
+                (SearchKind::Attachments, vec!["file", "picture"])
+            };
+            let alone = SearchFilter {
+                kind: Some(kind),
+                ..SearchFilter::default()
+            };
+            assert_eq!(found("", alone).await, wanted);
+        } else {
+            let refused = timo.search_room(&room, "", &timos, None).await;
+            assert!(matches!(refused, Err(Error::Search(_))), "{refused:?}");
+        }
+        // Neither words nor a filter: nothing, and nothing is asked.
+        let nothing = timo
+            .search_room(&room, "  ", &SearchFilter::default(), None)
+            .await
+            .unwrap();
+        assert!(nothing.hits.is_empty(), "{nothing:?}");
+        if can.period {
+            assert_eq!(
+                can.kinds,
+                [SearchKind::Pictures, SearchKind::Files, SearchKind::Links]
+            );
+            // What kind of message.
+            for (kind, wanted) in [
+                (SearchKind::Pictures, "picture"),
+                (SearchKind::Files, "file"),
+                (SearchKind::Links, "link"),
+            ] {
+                let filter = SearchFilter {
+                    kind: Some(kind),
+                    ..SearchFilter::default()
+                };
+                assert_eq!(found("kiln glaze", filter).await, [wanted], "{kind:?}");
+            }
+            // When: from the picture on, and before it.
+            let from_picture = SearchFilter {
+                after: Some(picture_at),
+                ..SearchFilter::default()
+            };
+            assert_eq!(found("kiln glaze", from_picture).await, ["file", "picture"]);
+            let before_picture = SearchFilter {
+                before: Some(picture_at),
+                ..SearchFilter::default()
+            };
+            assert_eq!(found("kiln glaze", before_picture).await, ["link", "text"]);
+            // Together: Sefa's pictures, and Sefa's before the picture.
+            let sefas_pictures = SearchFilter {
+                senders: vec![sefa.user_id().to_string()],
+                kind: Some(SearchKind::Pictures),
+                ..SearchFilter::default()
+            };
+            assert_eq!(found("glaze", sefas_pictures).await, ["picture"]);
+            let sefas_before = SearchFilter {
+                senders: vec![sefa.user_id().to_string()],
+                before: Some(picture_at),
+                ..SearchFilter::default()
+            };
+            assert_eq!(found("glaze", sefas_before).await, ["text"]);
+        } else {
+            assert!(!encrypted, "the device can do it all: {can:?}");
+            assert_eq!(can.kinds, [SearchKind::Attachments]);
+            let period = SearchFilter {
+                after: Some(picture_at),
+                ..SearchFilter::default()
+            };
+            let refused = timo.search_room(&room, "kiln glaze", &period, None).await;
+            assert!(matches!(refused, Err(Error::Search(_))), "{refused:?}");
+            let pictures = SearchFilter {
+                kind: Some(SearchKind::Pictures),
+                ..SearchFilter::default()
+            };
+            let refused = timo.search_room(&room, "kiln glaze", &pictures, None).await;
+            assert!(matches!(refused, Err(Error::Search(_))), "{refused:?}");
+        }
+
+        // What is typed, as the server reads it.
+        let none = SearchFilter::default;
+        assert_eq!(
+            found("kiln -recipe", none()).await,
+            ["picture", "link", "text"]
+        );
+        assert_eq!(found("\"glaze is ready\"", none()).await, ["text"]);
+        assert_eq!(found("tile or recipe", none()).await, ["file", "picture"]);
+        assert_eq!(found("glaze grout", none()).await, Vec::<&str>::new());
+    }
+}
+
+/// Whether `items` hold a message, of text or with an attachment, that says `wanted`.
+fn says(items: &[TimelineItem], wanted: &str) -> Option<()> {
+    items
+        .iter()
+        .any(|item| {
+            matches!(
+                item,
+                TimelineItem::Event {
+                    body: EventBody::Text { text, .. } | EventBody::Media { text, .. },
+                    ..
+                } if text == wanted
+            )
+        })
+        .then_some(())
+}
+
+/// Which of the four messages of a search about glazes were found, by what they say.
+fn kinds(results: &smaltino_core::SearchResults) -> Vec<&'static str> {
+    results
+        .hits
+        .iter()
+        .map(|hit| match hit.text.as_str() {
+            text if text.contains("tile") => "picture",
+            text if text.contains("recipe") => "file",
+            text if text.contains("www.") => "link",
+            text if text.contains("ready") => "text",
+            other => panic!("not one of the four: {other}"),
+        })
+        .collect()
+}
+
+/// A search on the device goes through what it holds; asked to, it loads the room's older
+/// messages from the server, and then finds what was said before it held anything of it,
+/// back to the room's start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_on_the_device_reaches_further_back() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (saar_name, maud_name) = (format!("saar{run}"), format!("maud{run}"));
+    register(&lab, &saar_name, "saar-secret-1").await;
+    let maud_id = register(&lab, &maud_name, "maud-secret-1").await;
+    let (saar, _ines_sub, _ines_rooms) = syncing(&store, &lab, &saar_name, "saar-secret-1").await;
+    let (maud, _joop_sub, mut maud_rooms) =
+        syncing(&store, &lab, &maud_name, "maud-secret-1").await;
+    let room = saar
+        .create_room(Some("Archive"), &[maud_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut maud_rooms, "maud's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    maud.join_room(&room).await.unwrap();
+    wait_for(&mut maud_rooms, "maud in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+
+    // While Maud's device is away, Saar says something to find and then a good deal more.
+    maud.stop_sync().await;
+    let (on_items, mut saar_items) = channel::<Vec<TimelineItem>>();
+    let saar_timeline = saar.open_timeline(&room, on_items).await.unwrap();
+    saar_timeline
+        .send_text("the ancient kiln is ours")
+        .await
+        .unwrap();
+    for n in 1..=HISTORY {
+        saar_timeline
+            .send_text(&format!("filler {n}"))
+            .await
+            .unwrap();
+    }
+    let last = format!("filler {HISTORY}");
+    wait_while_sending(&mut saar_items, "saar's messages on the server", |items| {
+        is_sent(items, &last)
+    })
+    .await;
+    // Meanwhile Maud read all of it elsewhere. (Otherwise her device, back, would page back
+    // to her receipt to count what is unread, unread_gaps.rs, and so as far as the first
+    // message, which a search would then find before it was asked to look further: more
+    // often the slower the server, as the lab's Lattice on 25 November.)
+    let last_id = saar_items
+        .borrow()
+        .iter()
+        .find_map(|item| match item {
+            TimelineItem::Event {
+                event_id: Some(id), ..
+            } if text_of(item) == Some(&last) => Some(id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    reqwest::Client::new()
+        .post(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/receipt/m.read/{last_id}"
+        ))
+        .bearer_auth(token(&maud))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // Back, Maud's device gets the latest of it and not the rest: a search there does not
+    // find what it does not hold.
+    maud.start_sync().await;
+    wait_for(&mut maud_rooms, "the latest message at maud", |rooms| {
+        find(rooms, &room)
+            .and_then(|r| r.latest.as_ref())
+            .filter(|latest| latest.text == last)
+            .map(|_| ())
+    })
+    .await;
+    let none = SearchFilter::default();
+    let before = maud
+        .search_room(&room, "ancient", &none, None)
+        .await
+        .unwrap();
+    assert!(!before.on_server && before.hits.is_empty(), "{before:?}");
+    assert!(!before.whole_history_here, "{before:?}");
+
+    // Further back, it does, and it holds all of the room.
+    maud.search_further_back(Some(&room)).await.unwrap();
+    let after = maud
+        .search_room(&room, "ancient", &none, None)
+        .await
+        .unwrap();
+    let texts: Vec<&str> = after.hits.iter().map(|hit| hit.text.as_str()).collect();
+    assert_eq!(texts, ["the ancient kiln is ours"], "{after:?}");
+    assert!(after.whole_history_here, "{after:?}");
+    assert!(after.looked_through > before.looked_through, "{after:?}");
+    // And so in a search of all rooms.
+    let everywhere = maud.search_all("ancient", &none, None).await.unwrap();
+    assert_eq!(everywhere.hits.len(), 1, "{everywhere:?}");
+    assert!(everywhere.whole_history_here, "{everywhere:?}");
+}
+
+/// Asks how a room is kept until `check` holds, which follows a change with the next sync.
+async fn until_kept(
+    app: &App,
+    room: &str,
+    what: &str,
+    check: impl Fn(&Tending) -> bool,
+) -> Tending {
+    let started = std::time::Instant::now();
+    loop {
+        let kept = app.tending(room).await.unwrap();
+        if check(&kept) {
+            return kept;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "timed out waiting for {what}: {kept:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// How one keeps a room for oneself: among the favourites, marked as unread, heard of in
+/// full, in part or not at all. The server keeps each, and the list follows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_is_kept_as_its_user_likes() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let name = format!("tilda{run}");
+    register(&lab, &name, "tilda-secret-1").await;
+    let (tess, _sub, mut rooms) = syncing(&store, &lab, &name, "tilda-secret-1").await;
+    let room = tess
+        .create_room(Some("Shelf"), &[], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the room in the list", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+
+    // As a room comes: no favourite, not marked, heard of in full; its maker may delete
+    // what others write in it.
+    // (What its maker may do is known once the room's rules have come with sync; what
+    // was chosen once the server's word on it has.)
+    let kept = until_kept(&tess, &room, "its maker may delete", |kept| {
+        kept.may_delete_others
+    })
+    .await;
+    assert!(!kept.favourite && !kept.marked_unread);
+    assert_eq!(kept.notifying, Some(Notifying::All));
+
+    tess.set_favourite(&room, true).await.unwrap();
+    wait_for(&mut rooms, "the room among the favourites", |list| {
+        find(list, &room)?.is_favourite.then_some(())
+    })
+    .await;
+    assert!(tess.tending(&room).await.unwrap().favourite);
+
+    tess.mark_room_unread(&room, true).await.unwrap();
+    wait_for(&mut rooms, "the room marked as unread", |list| {
+        find(list, &room)?.marked_unread.then_some(())
+    })
+    .await;
+    tess.mark_room_unread(&room, false).await.unwrap();
+    wait_for(&mut rooms, "the room marked as read", |list| {
+        (!find(list, &room)?.marked_unread).then_some(())
+    })
+    .await;
+
+    // Marked as unread again, it is read by being opened: the mark goes with that too.
+    tess.mark_room_unread(&room, true).await.unwrap();
+    wait_for(&mut rooms, "the room marked as unread again", |list| {
+        find(list, &room)?.marked_unread.then_some(())
+    })
+    .await;
+    let (on_items, _items) = channel::<Vec<TimelineItem>>();
+    let shelf = tess.open_timeline(&room, on_items).await.unwrap();
+    shelf.mark_as_read().await.unwrap();
+    wait_for(&mut rooms, "the mark gone once the room is read", |list| {
+        (!find(list, &room)?.marked_unread).then_some(())
+    })
+    .await;
+    drop(shelf);
+
+    for how in [Notifying::Mute, Notifying::Mentions, Notifying::All] {
+        tess.set_notifying(&room, how).await.unwrap();
+        until_kept(&tess, &room, "the choice of how much to hear", |kept| {
+            kept.notifying == Some(how)
+        })
+        .await;
+    }
+    // Put aside as of low priority: no longer a favourite; and a favourite again, no
+    // longer of low priority.
+    tess.set_low_priority(&room, true).await.unwrap();
+    wait_for(&mut rooms, "the room of low priority", |list| {
+        let summary = find(list, &room)?;
+        (summary.is_low_priority && !summary.is_favourite).then_some(())
+    })
+    .await;
+    assert!(tess.tending(&room).await.unwrap().low_priority);
+    tess.set_favourite(&room, true).await.unwrap();
+    wait_for(
+        &mut rooms,
+        "the room a favourite, not of low priority",
+        |list| {
+            let summary = find(list, &room)?;
+            (summary.is_favourite && !summary.is_low_priority).then_some(())
+        },
+    )
+    .await;
+    tess.set_low_priority(&room, true).await.unwrap();
+    tess.set_low_priority(&room, false).await.unwrap();
+    wait_for(&mut rooms, "the room neither", |list| {
+        let summary = find(list, &room)?;
+        (!summary.is_favourite && !summary.is_low_priority).then_some(())
+    })
+    .await;
+    tess.set_favourite(&room, false).await.unwrap();
+    wait_for(&mut rooms, "the room no favourite any more", |list| {
+        (!find(list, &room)?.is_favourite).then_some(())
+    })
+    .await;
+}
+
+/// A room that is there to be joined: found in what the server lists as public, where it
+/// keeps such a list, and joined by its address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_room_is_found_and_joined_by_its_address() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (una_name, vera_name) = (format!("una{run}"), format!("vera{run}"));
+    let una_id = register(&lab, &una_name, "una-secret-1").await;
+    register(&lab, &vera_name, "vera-secret-1").await;
+    let token = api_login(&lab, &una_name, "una-secret-1").await;
+    let name = format!("Glaze swap {run}");
+    let alias = format!("glaze-swap-{run}");
+    let room = api_create_public_room(&lab, &token, &name, &alias).await;
+    let address = format!("#{alias}:{}", una_id.server_name());
+    let (vera, _sub, mut rooms) = syncing(&store, &lab, &vera_name, "vera-secret-1").await;
+
+    // The lab's Synapse lists nothing as public, whatever is made so; where there is a
+    // list, the room is in it under its name, not yet joined.
+    let mut listed = Vec::new();
+    for _ in 0..20 {
+        listed = vera.public_rooms(Some(&name), None).await.unwrap();
+        if !listed.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if let Some(found) = listed.first() {
+        assert_eq!(found.id, room);
+        assert_eq!(found.name.as_deref(), Some(name.as_str()));
+        assert_eq!(found.alias.as_deref(), Some(address.as_str()));
+        assert!(!found.joined);
+        assert_eq!(found.members, 1);
+    }
+
+    // What is no address is said to be none, before the server is asked anything.
+    assert!(matches!(
+        vera.join("glaze swap").await,
+        Err(smaltino_core::Error::NotARoomAddress(_))
+    ));
+    assert!(matches!(
+        vera.room_preview("glaze swap").await,
+        Err(smaltino_core::Error::NotARoomAddress(_))
+    ));
+    // Looked at before it is joined: its name, address, how many are in it, open to all.
+    let seen = vera.room_preview(&address).await.unwrap();
+    assert_eq!(seen.id, room);
+    assert_eq!(seen.name.as_deref(), Some(name.as_str()));
+    assert_eq!(seen.alias.as_deref(), Some(address.as_str()));
+    assert_eq!(seen.members, 1);
+    assert_eq!(seen.access, smaltino_core::Access::Open);
+    assert!(!seen.is_space);
+    assert!(!seen.joined);
+    assert_eq!(vera.join(&address).await.unwrap(), room);
+    wait_for(&mut rooms, "the joined room in the list", |list| {
+        (find(list, &room)?.membership == Membership::Joined).then_some(())
+    })
+    .await;
+    if !listed.is_empty() {
+        let again = vera.public_rooms(Some(&name), None).await.unwrap();
+        assert!(again.first().is_some_and(|found| found.joined));
+    }
+    // And looked at again, it is one the user is in, with two people now.
+    let seen = vera.room_preview(&room).await.unwrap();
+    assert!(seen.joined);
+    assert_eq!(seen.members, 2);
+}
+
+/// What is heard of across the account: every message or only mentions, apart for
+/// conversations of two and groups; "@room"; invitations; keywords. Kept on the server, so
+/// another device of the account has the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_heard_of_across_the_account() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("hedda{}", common::run());
+    register(&lab, &name, "hedda-secret-1").await;
+    let (app, _sub, _rooms) = syncing(&store, &lab, &name, "hedda-secret-1").await;
+
+    // As a new account comes: everything heard of.
+    let mut heard = app.hearing().await.unwrap();
+    for _ in 0..50 {
+        if heard.room_mentions {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        heard = app.hearing().await.unwrap();
+    }
+    assert_eq!(heard.one_to_one, Notifying::All);
+    assert_eq!(heard.groups, Notifying::All);
+    assert!(heard.room_mentions && heard.invitations);
+    assert_eq!(heard.keywords, Vec::<String>::new());
+
+    // Groups only for mentions; conversations of two as they were.
+    let heard = app
+        .set_default_hearing(false, Notifying::Mentions)
+        .await
+        .unwrap();
+    assert_eq!(heard.groups, Notifying::Mentions);
+    assert_eq!(heard.one_to_one, Notifying::All);
+    let heard = app.set_room_mentions_heard(false).await.unwrap();
+    assert!(!heard.room_mentions);
+    let heard = app.set_invitations_heard(false).await.unwrap();
+    assert!(!heard.invitations);
+    // A keyword, once however often it is given, and without the spaces around it.
+    app.add_keyword("kiln").await.unwrap();
+    let heard = app.add_keyword(" kiln ").await.unwrap();
+    assert_eq!(heard.keywords, ["kiln"]);
+
+    // Another device of the account hears of the same.
+    let (other, _other_sub, _other_rooms) = syncing(&store, &lab, &name, "hedda-secret-1").await;
+    let mut there = other.hearing().await.unwrap();
+    for _ in 0..100 {
+        if there.groups == Notifying::Mentions && !there.keywords.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        there = other.hearing().await.unwrap();
+    }
+    assert_eq!(there.groups, Notifying::Mentions);
+    assert!(!there.room_mentions && !there.invitations);
+    assert_eq!(there.keywords, ["kiln"]);
+
+    // And all back as it was. Each change answers with the rules as the device has them
+    // then, and a sync that was on its way with an older copy of them can still put that
+    // in their place for a moment (seen under the soak's load against Synapse), until the
+    // next one brings the newest: so this waits for them, as above.
+    app.set_default_hearing(false, Notifying::All)
+        .await
+        .unwrap();
+    app.set_room_mentions_heard(true).await.unwrap();
+    app.set_invitations_heard(true).await.unwrap();
+    let mut heard = app.remove_keyword("kiln").await.unwrap();
+    for _ in 0..100 {
+        if heard.groups == Notifying::All
+            && heard.room_mentions
+            && heard.invitations
+            && heard.keywords.is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        heard = app.hearing().await.unwrap();
+    }
+    assert_eq!(heard.groups, Notifying::All);
+    assert!(heard.room_mentions && heard.invitations);
+    assert_eq!(heard.keywords, Vec::<String>::new());
+}
+
+/// The account's password changed after the one it had (a wrong one refused), and the
+/// account deleted after its password: nobody signs in to it again. An account with a
+/// password here has no page of its server's to be managed at.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_changed_and_an_account_deleted() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("olav{}", common::run());
+    register(&lab, &name, "olav-secret-1").await;
+    let (olav, _sub, _rooms) = syncing(&store, &lab, &name, "olav-secret-1").await;
+    assert_eq!(olav.account_page().await, None);
+
+    let wrong = olav
+        .change_password("not the password", "olav-secret-2")
+        .await;
+    assert!(
+        matches!(wrong, Err(smaltino_core::Error::WrongPassword)),
+        "{wrong:?}"
+    );
+    olav.change_password("olav-secret-1", "olav-secret-2")
+        .await
+        .unwrap();
+    // The new one signs in; the old one no more.
+    assert!(
+        App::login(&store, &lab, &name, "olav-secret-1", "core test")
+            .await
+            .is_err()
+    );
+    let again = App::login(&store, &lab, &name, "olav-secret-2", "core test")
+        .await
+        .unwrap();
+
+    let wrong = again.delete_account("olav-secret-1", false).await;
+    assert!(
+        matches!(wrong, Err(smaltino_core::Error::WrongPassword)),
+        "{wrong:?}"
+    );
+    again.delete_account("olav-secret-2", true).await.unwrap();
+    assert!(
+        App::login(&store, &lab, &name, "olav-secret-2", "core test")
+            .await
+            .is_err()
+    );
+}
+
+/// Someone and a whole room are reported to those who run the server; an invitation is
+/// declined and who sent it ignored at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn reporting_and_declining_with_ignoring() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (iris_name, jory_name) = (format!("iris{run}"), format!("jory{run}"));
+    let iris_id = register(&lab, &iris_name, "iris-secret-1").await;
+    let jory_id = register(&lab, &jory_name, "jory-secret-1").await;
+    let (iris, _iris_sub, mut iris_rooms) =
+        syncing(&store, &lab, &iris_name, "iris-secret-1").await;
+    let (jory, _jory_sub, _jory_rooms) = syncing(&store, &lab, &jory_name, "jory-secret-1").await;
+
+    let room = jory
+        .create_room(Some("Loud"), &[iris_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut iris_rooms, "the first invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    iris.join_room(&room).await.unwrap();
+    iris.report_room(&room, "nothing but noise").await.unwrap();
+    iris.report_person(jory_id.as_str(), "shouts at everyone")
+        .await
+        .unwrap();
+
+    // A second invitation from him: declined, and he is ignored from then on.
+    let again = jory
+        .create_room(Some("Louder"), &[iris_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut iris_rooms, "the second invitation", |rooms| {
+        find(rooms, &again)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    iris.decline_and_ignore(&again).await.unwrap();
+    wait_for(&mut iris_rooms, "the invitation gone", |rooms| {
+        find(rooms, &again).is_none().then_some(())
+    })
+    .await;
+    assert!(
+        iris.standing(&room, jory_id.as_str())
+            .await
+            .unwrap()
+            .ignored
+    );
+}
+
+/// A space is a group of rooms: the list says which of the user's rooms is one, and the
+/// server tells what it holds, joined or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_tells_its_rooms() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (wilma_name, xena_name) = (format!("wilma{run}"), format!("xenia{run}"));
+    let wilma_id = register(&lab, &wilma_name, "wilma-secret-1").await;
+    register(&lab, &xena_name, "xenia-secret-1").await;
+    let token = api_login(&lab, &wilma_name, "wilma-secret-1").await;
+    let wheel = api_create_public_room(&lab, &token, "Wheel room", &format!("wheel-{run}")).await;
+    let glaze = api_create_public_room(&lab, &token, "Glaze room", &format!("glaze-{run}")).await;
+    let space = api_create_space(
+        &lab,
+        &token,
+        "Studio",
+        &format!("studio-{run}"),
+        &[&wheel, &glaze],
+        wilma_id.server_name().as_str(),
+    )
+    .await;
+    let server = wilma_id.server_name();
+    let (xenia, _sub, mut rooms) = syncing(&store, &lab, &xena_name, "xenia-secret-1").await;
+
+    // Joined, the space is in the list as a space, and its room as a room.
+    assert_eq!(
+        xenia
+            .join(&format!("#studio-{run}:{server}"))
+            .await
+            .unwrap(),
+        space
+    );
+    xenia.join(&wheel).await.unwrap();
+    wait_for(&mut rooms, "the space and the room in the list", |list| {
+        (find(list, &space)?.is_space && !find(list, &wheel)?.is_space).then_some(())
+    })
+    .await;
+
+    // What it holds: both rooms, one joined and one not, and not the space itself.
+    let mut held = xenia.space_rooms(&space).await.unwrap();
+    held.sort_by(|a, b| a.name.cmp(&b.name));
+    let told: Vec<_> = held
+        .iter()
+        .map(|room| (room.id.as_str(), room.name.as_deref(), room.joined))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (glaze.as_str(), Some("Glaze room"), false),
+            (wheel.as_str(), Some("Wheel room"), true)
+        ]
+    );
+}
+
+/// A space made here, and a room made in it: the space holds the room, and its members
+/// may join the room without being invited; nobody else may. Only who runs the space may
+/// put rooms in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_made_here_holds_a_room_its_members_may_join() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (abe_name, bea_name, cy_name) =
+        (format!("abe{run}"), format!("bea{run}"), format!("cy{run}"));
+    register(&lab, &abe_name, "abe-secret-1").await;
+    let bea_id = register(&lab, &bea_name, "bea-secret-1").await;
+    register(&lab, &cy_name, "cy-secret-1").await;
+    let (abe, _abe_sub, mut abe_rooms) = syncing(&store, &lab, &abe_name, "abe-secret-1").await;
+
+    let space = abe
+        .create_space("Pottery club", &[bea_id.to_string()])
+        .await
+        .unwrap();
+    wait_for(
+        &mut abe_rooms,
+        "the new space in the list, as a space",
+        |list| find(list, &space)?.is_space.then_some(()),
+    )
+    .await;
+    assert_eq!(abe.spaces_to_add_to().await, std::slice::from_ref(&space));
+    let wheel = abe
+        .create_room(Some("Wheel"), &[], true, Some(&space))
+        .await
+        .unwrap();
+    let held = abe.space_rooms(&space).await.unwrap();
+    assert_eq!(
+        held.iter()
+            .map(|room| (room.id.as_str(), room.joined))
+            .collect::<Vec<_>>(),
+        [(wheel.as_str(), true)]
+    );
+
+    // Bea, invited to the space, finds the room in it and joins it, uninvited.
+    let (bea, _bea_sub, mut bea_rooms) = syncing(&store, &lab, &bea_name, "bea-secret-1").await;
+    wait_for(&mut bea_rooms, "the invitation to the space", |list| {
+        find(list, &space).map(|_| ())
+    })
+    .await;
+    bea.join(&space).await.unwrap();
+    let offered = bea.space_rooms(&space).await.unwrap();
+    assert_eq!(
+        offered
+            .iter()
+            .map(|room| (room.id.as_str(), room.joined))
+            .collect::<Vec<_>>(),
+        [(wheel.as_str(), false)]
+    );
+    assert_eq!(bea.join(&wheel).await.unwrap(), wheel);
+    // She does not run the space: it is not hers to put rooms in.
+    assert_eq!(bea.spaces_to_add_to().await, Vec::<String>::new());
+
+    // Cy, who is not in the space, may not join the room.
+    let (cy, _cy_sub, _cy_rooms) = syncing(&store, &lab, &cy_name, "cy-secret-1").await;
+    assert!(cy.join(&wheel).await.is_err());
+}
+
+/// A room taken out of a space leaves no "Unsupported message" behind, in the room or in
+/// the space. Clients and bridges take such a link away with an `m.space.parent` (in the
+/// room) or `m.space.child` (in the space) without content, which the SDK cannot read
+/// (matrix-org/matrix-rust-sdk#7532): it stands in the timeline as the link did, a change
+/// of the room's state that the apps do not draw.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_to_a_space_taken_away_is_no_unsupported_message() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let dora_name = format!("dora{run}");
+    let dora_id = register(&lab, &dora_name, "dora-secret-1").await;
+    let (dora, _dora_sub, _dora_rooms) = syncing(&store, &lab, &dora_name, "dora-secret-1").await;
+    let space = dora.create_space("Studio", &[]).await.unwrap();
+    let room = dora
+        .create_room(Some("Wheel"), &[], false, None)
+        .await
+        .unwrap();
+    let (on_room, room_items) = channel::<Vec<TimelineItem>>();
+    let room_timeline = dora.open_timeline(&room, on_room).await.unwrap();
+    let (on_space, space_items) = channel::<Vec<TimelineItem>>();
+    let space_timeline = dora.open_timeline(&space, on_space).await.unwrap();
+
+    // Each link put in place and taken away again over the plain API, as another client
+    // does: with the servers to join through, then without any content.
+    let server = dora_id.server_name().to_string();
+    let link = |at: &str, kind: &str, key: &str, content: serde_json::Value| {
+        let url = format!("{lab}/_matrix/client/v3/rooms/{at}/state/{kind}/{key}");
+        let token = token(&dora);
+        async move {
+            let answer: serde_json::Value = reqwest::Client::new()
+                .put(url)
+                .bearer_auth(token)
+                .json(&content)
+                .send()
+                .await
+                .expect("lab server reachable")
+                .error_for_status()
+                .expect("the link sent")
+                .json()
+                .await
+                .expect("a JSON response");
+            answer["event_id"].as_str().expect("an event ID").to_owned()
+        }
+    };
+    let state = |event_type: &str| EventBody::State {
+        event_type: event_type.to_owned(),
+    };
+    let via = serde_json::json!({ "via": [server] });
+    let parent = link(&room, "m.space.parent", &space, via.clone()).await;
+    let put = body_in(&room_timeline, &room_items, &parent).await;
+    assert_eq!(put, state("m.space.parent"));
+    let child = link(&space, "m.space.child", &room, via).await;
+    let put = body_in(&space_timeline, &space_items, &child).await;
+    assert_eq!(put, state("m.space.child"));
+
+    let no_parent = link(&room, "m.space.parent", &space, serde_json::json!({})).await;
+    let no_child = link(&space, "m.space.child", &room, serde_json::json!({})).await;
+    let taken = body_in(&room_timeline, &room_items, &no_parent).await;
+    assert_eq!(taken, state("m.space.parent"), "the link taken away");
+    let taken = body_in(&space_timeline, &space_items, &no_child).await;
+    assert_eq!(taken, state("m.space.child"), "the link taken away");
+    for (place, items) in [("room", &room_items), ("space", &space_items)] {
+        let items = items.borrow();
+        let unsupported: Vec<_> = items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item,
+                    TimelineItem::Event {
+                        body: EventBody::Unsupported { .. },
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert!(unsupported.is_empty(), "in the {place}: {unsupported:?}");
+    }
+}
+
+/// What the event `event_id` says in a timeline, once it is there. It is looked for as a
+/// view does: going back where the SDK let go of what came before (a sync answer that
+/// brought only the latest of what came, as one can on a busy machine, leaves only that).
+async fn body_in(
+    timeline: &TimelineHandle,
+    items: &watch::Receiver<Vec<TimelineItem>>,
+    event_id: &str,
+) -> EventBody {
+    let body = |items: &[TimelineItem]| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                event_id: Some(id),
+                body,
+                ..
+            } if id == event_id => Some(body.clone()),
+            _ => None,
+        })
+    };
+    let found = paginate_until(timeline, items, |items| body(items).is_some()).await;
+    assert!(found, "{event_id} never came: {:?}", items.borrow());
+    body(&items.borrow()).unwrap()
+}
+
+/// The poll among these items, if it is there: its item's ID and what it says.
+fn poll_in(items: &[TimelineItem]) -> Option<(String, Vec<smaltino_core::PollAnswer>, bool, bool)> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            id,
+            body:
+                EventBody::Poll {
+                    answers,
+                    shows_votes,
+                    ended,
+                    ..
+                },
+            ..
+        } => Some((id.clone(), answers.clone(), *shows_votes, *ended)),
+        _ => None,
+    })
+}
+
+/// A poll is asked with a command, shows its answers to everyone, counts each person's
+/// latest vote, and takes no more once it has ended.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_poll_is_asked_voted_in_and_ended() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (wout_name, ymke_name) = (format!("wout{run}"), format!("ymke{run}"));
+    register(&lab, &wout_name, "wout-secret-1").await;
+    let ymke_id = register(&lab, &ymke_name, "ymke-secret-1").await;
+    let (wout, _wout_sub, _wout_rooms) = syncing(&store, &lab, &wout_name, "wout-secret-1").await;
+    let (ymke, _ymke_sub, mut ymke_rooms) =
+        syncing(&store, &lab, &ymke_name, "ymke-secret-1").await;
+    let room = wout
+        .create_room(Some("Kiln day"), &[ymke_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut ymke_rooms, "ymke's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    ymke.join_room(&room).await.unwrap();
+    wait_until_known(&wout, &ymke).await;
+
+    let (on_wout, mut wout_items) = channel::<Vec<TimelineItem>>();
+    let wout_timeline = wout.open_timeline(&room, on_wout).await.unwrap();
+    let (on_ymke, mut ymke_items) = channel::<Vec<TimelineItem>>();
+    let ymke_timeline = ymke.open_timeline(&room, on_ymke).await.unwrap();
+
+    // A poll needs a question and at least two answers.
+    assert!(matches!(
+        wout.run_command(&room, "/poll Which day? | Friday").await,
+        Err(smaltino_core::Error::CommandNeeds(..))
+    ));
+    let asked = wout
+        .run_command(&room, "/poll Which day? | Friday | Saturday")
+        .await
+        .unwrap();
+    assert!(asked.done);
+
+    let (at_ymke, answers, shows_votes, ended) =
+        wait_for(&mut ymke_items, "the poll at ymke", |items| poll_in(items)).await;
+    assert_eq!(
+        answers.iter().map(|a| a.text.as_str()).collect::<Vec<_>>(),
+        ["Friday", "Saturday"]
+    );
+    assert!(shows_votes && !ended);
+    assert!(answers.iter().all(|a| a.voters.is_empty()));
+
+    // Yara votes, and then thinks again: only her latest choice counts.
+    ymke_timeline
+        .vote(&at_ymke, vec![answers[0].id.clone()])
+        .await
+        .unwrap();
+    wait_for(&mut wout_items, "ymke's vote at wout", |items| {
+        let (_, answers, ..) = poll_in(items)?;
+        (answers[0].voters == [ymke_id.to_string()]).then_some(())
+    })
+    .await;
+    ymke_timeline
+        .vote(&at_ymke, vec![answers[1].id.clone()])
+        .await
+        .unwrap();
+    let at_wout = wait_for(&mut wout_items, "ymke's second thought at wout", |items| {
+        let (id, answers, ..) = poll_in(items)?;
+        (answers[0].voters.is_empty() && answers[1].voters == [ymke_id.to_string()]).then_some(id)
+    })
+    .await;
+
+    wout_timeline.end_poll(&at_wout).await.unwrap();
+    wait_for(&mut ymke_items, "the end of the poll at ymke", |items| {
+        let (_, answers, shows_votes, ended) = poll_in(items)?;
+        (ended && shows_votes && answers[1].voters.len() == 1).then_some(())
+    })
+    .await;
+
+    // One asked from the screen for it: several answers may be chosen, and who chose what
+    // is kept until it has ended. Nothing to ask without two answers.
+    assert!(matches!(
+        wout_timeline
+            .send_poll(
+                "Which glazes?",
+                &["celadon".to_owned(), " ".to_owned()],
+                true,
+                true
+            )
+            .await,
+        Err(smaltino_core::Error::PollShape)
+    ));
+    let glazes = ["celadon", "tenmoku", "shino"].map(str::to_owned);
+    wout_timeline
+        .send_poll("Which glazes?", &glazes, true, true)
+        .await
+        .unwrap();
+    wait_for(&mut ymke_items, "the second poll at ymke", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body:
+                    EventBody::Poll {
+                        question,
+                        answers,
+                        max_selections: 3,
+                        shows_votes: false,
+                        ended: false,
+                    },
+                ..
+            } if question == "Which glazes?" && answers.len() == 3 => Some(()),
+            _ => None,
+        })
+    })
+    .await;
+}
+
+/// A place sent in a message (MSC3488): where the sender is, with how far off that may be,
+/// and a pin they placed, with words; each arrives as a place, encrypted as the room is.
+/// What is no place on earth is not sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_is_sent_and_arrives() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (gijs_name, hanna_name) = (format!("gijs{run}"), format!("hanna{run}"));
+    register(&lab, &gijs_name, "gijs-secret-1").await;
+    let hanna_id = register(&lab, &hanna_name, "hanna-secret-1").await;
+    let (gijs, _gijs_sub, _gijs_rooms) = syncing(&store, &lab, &gijs_name, "gijs-secret-1").await;
+    let (hanna, _hanna_sub, mut hanna_rooms) =
+        syncing(&store, &lab, &hanna_name, "hanna-secret-1").await;
+    let room = gijs
+        .create_room(Some("Kiln day"), &[hanna_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut hanna_rooms, "hanna's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    hanna.join_room(&room).await.unwrap();
+    wait_until_known(&gijs, &hanna).await;
+
+    let (on_gijs, _gijs_items) = channel::<Vec<TimelineItem>>();
+    let gijs_timeline = gijs.open_timeline(&room, on_gijs).await.unwrap();
+    let (on_hanna, mut hanna_items) = channel::<Vec<TimelineItem>>();
+    let _hanna_timeline = hanna.open_timeline(&room, on_hanna).await.unwrap();
+
+    assert!(matches!(
+        gijs_timeline
+            .send_location(91.0, 4.9, None, None, true)
+            .await,
+        Err(smaltino_core::Error::NotAPlace)
+    ));
+    gijs_timeline
+        .send_location(52.370_216, 4.895_168, Some(12.4), None, true)
+        .await
+        .unwrap();
+    gijs_timeline
+        .send_location(52.358_4, 4.881_1, None, Some("The kiln".to_owned()), false)
+        .await
+        .unwrap();
+
+    let places = wait_for(&mut hanna_items, "both places at hanna", |items| {
+        let places: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                TimelineItem::Event {
+                    body:
+                        EventBody::Location {
+                            place: Some(place),
+                            description,
+                            sender_was_there,
+                            ..
+                        },
+                    ..
+                } => Some((*place, description.clone(), *sender_was_there)),
+                _ => None,
+            })
+            .collect();
+        (places.len() == 2).then_some(places)
+    })
+    .await;
+    let (here, words, there) = &places[0];
+    assert!((here.latitude - 52.370_216).abs() < 1e-6 && (here.longitude - 4.895_168).abs() < 1e-6);
+    assert_eq!(here.uncertainty, Some(12.0));
+    assert!(words.is_none() && *there);
+    let (pin, words, there) = &places[1];
+    assert!((pin.latitude - 52.358_4).abs() < 1e-6 && pin.uncertainty.is_none());
+    assert_eq!(words.as_deref(), Some("The kiln"));
+    assert!(!there);
+
+    // In the list of rooms: what it is, in words.
+    wait_for(&mut hanna_rooms, "the place in hanna's list", |rooms| {
+        let latest = find(rooms, &room)?.latest.clone()?;
+        (latest.text == "[Location] The kiln").then_some(())
+    })
+    .await;
+}
+
+/// A forwarded message among `items` that says something `like` takes: who sent it here,
+/// and where it says it was first written.
+fn forwarded(
+    items: &[TimelineItem],
+    like: impl Fn(&TimelineItem) -> bool,
+) -> Option<(String, smaltino_core::ForwardedFrom)> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            sender,
+            forwarded_from: Some(from),
+            ..
+        } if like(item) => Some((sender.clone(), from.clone())),
+        _ => None,
+    })
+}
+
+/// Invites `guest` into a new room of `host`'s, waits until they are in it and, in an
+/// encrypted one, until `host` knows their device; returns the room's ID.
+async fn room_of_two(
+    host: &App,
+    guest: &App,
+    guest_rooms: &mut watch::Receiver<Vec<RoomSummary>>,
+    name: &str,
+    encrypted: bool,
+) -> String {
+    let room = host
+        .create_room(Some(name), &[guest.user_id().to_owned()], encrypted, None)
+        .await
+        .unwrap();
+    wait_for(guest_rooms, &format!("the invitation to {name}"), |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    guest.join_room(&room).await.unwrap();
+    if encrypted {
+        wait_until_known(host, guest).await;
+    }
+    room
+}
+
+/// A message forwarded to another room says whose it was, in which room, which one and
+/// when (MSC2723): in an encrypted room as in one that is not, a place as words are, and to
+/// someone who shares no room with its writer, who has the name the forward brings along.
+/// A link leads to it for whoever is in its room. Forwarded on again, it still names where
+/// it was first written, not the room it came through.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_forwarded_message_says_where_it_was_first_written() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (tessel_name, wouter_name, xandra_name) = (
+        format!("tessel{run}"),
+        format!("wouter{run}"),
+        format!("xandra{run}"),
+    );
+    let tessel_id = register(&lab, &tessel_name, "tessel-secret-1").await;
+    register(&lab, &wouter_name, "wouter-secret-1").await;
+    register(&lab, &xandra_name, "xandra-secret-1").await;
+    let (tessel, _tessel_sub, _tessel_rooms) =
+        syncing(&store, &lab, &tessel_name, "tessel-secret-1").await;
+    let (wouter, _wouter_sub, mut wouter_rooms) =
+        syncing(&store, &lab, &wouter_name, "wouter-secret-1").await;
+    let (xandra, _xandra_sub, mut xandra_rooms) =
+        syncing(&store, &lab, &xandra_name, "xandra-secret-1").await;
+    let tessel_shown = format!("Tessel {run}");
+    tessel.set_display_name(&tessel_shown).await.unwrap();
+
+    // Tessel and Wouter in the kiln, Wouter and Xandra in the shed (both encrypted);
+    // Xandra and Wouter in the yard, which is not. Xandra shares no room with Tessel.
+    let kiln = room_of_two(&tessel, &wouter, &mut wouter_rooms, "Kiln", true).await;
+    let shed = room_of_two(&wouter, &xandra, &mut xandra_rooms, "Shed", true).await;
+    let yard = room_of_two(&xandra, &wouter, &mut wouter_rooms, "Yard", false).await;
+
+    let (on_items, mut tessel_items) = channel::<Vec<TimelineItem>>();
+    let tessel_kiln = tessel.open_timeline(&kiln, on_items).await.unwrap();
+    tessel_kiln.send_text("the glaze is ready").await.unwrap();
+    tessel_kiln
+        .send_location(52.358_4, 4.881_1, None, Some("The kiln".to_owned()), false)
+        .await
+        .unwrap();
+    let said = |item: &TimelineItem| text_of(item) == Some("the glaze is ready");
+    let place = |item: &TimelineItem| {
+        matches!(
+            item,
+            TimelineItem::Event {
+                body: EventBody::Location { description: Some(d), .. },
+                ..
+            } if d == "The kiln"
+        )
+    };
+    // Tessel's message, not a forward itself; when it was written, as the server has it.
+    let original = wait_for(&mut tessel_items, "tessel's message sent", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                event_id: Some(id),
+                forwarded_from: None,
+                ..
+            } if said(item) => Some(id.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    let written = reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/rooms/{kiln}/event/{original}"
+        ))
+        .bearer_auth(token(&tessel))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json::<serde_json::Value>()
+        .await
+        .unwrap()["origin_server_ts"]
+        .as_u64()
+        .expect("the time the server has");
+
+    // Wouter forwards both to the shed.
+    let (on_items, mut wouter_items) = channel::<Vec<TimelineItem>>();
+    let wouter_kiln = wouter.open_timeline(&kiln, on_items).await.unwrap();
+    let ids = wait_for(
+        &mut wouter_items,
+        "tessel's message and place at wouter",
+        |items| {
+            let id = |like: &dyn Fn(&TimelineItem) -> bool| {
+                items.iter().find_map(|item| match item {
+                    TimelineItem::Event {
+                        id,
+                        actionable: true,
+                        ..
+                    } if like(item) => Some(id.clone()),
+                    _ => None,
+                })
+            };
+            Some((id(&said)?, id(&place)?))
+        },
+    )
+    .await;
+    wouter_kiln.forward(&ids.0, &shed).await.unwrap();
+    wouter_kiln.forward(&ids.1, &shed).await.unwrap();
+
+    // Xandra has it as Wouter's message, from Tessel in the kiln, with the name Wouter's app
+    // gave along; she is not in the kiln, so nothing leads there.
+    let (on_items, mut xandra_items) = channel::<Vec<TimelineItem>>();
+    let xandra_shed = xandra.open_timeline(&shed, on_items).await.unwrap();
+    let (by, from) = wait_for(&mut xandra_items, "the forward at xandra", |items| {
+        forwarded(items, said)
+    })
+    .await;
+    assert_eq!(by, wouter.user_id());
+    assert_eq!(from.sender, tessel_id.as_str());
+    assert_eq!(from.sender_name.as_deref(), Some(tessel_shown.as_str()));
+    assert_eq!(from.room_id, kiln);
+    assert_eq!(from.event_id.as_deref(), Some(original.as_str()));
+    assert_eq!(from.timestamp, written);
+    assert_eq!(from.link, None);
+    let (by, from) = wait_for(
+        &mut xandra_items,
+        "the forwarded place at xandra",
+        |items| forwarded(items, place),
+    )
+    .await;
+    assert_eq!(
+        (by.as_str(), from.sender.as_str()),
+        (wouter.user_id(), tessel_id.as_str())
+    );
+    assert_eq!(from.room_id, kiln);
+
+    // Wouter is in the kiln: the link leads to Tessel's message there.
+    let (on_items, mut wouter_shed_items) = channel::<Vec<TimelineItem>>();
+    let _wouter_shed = wouter.open_timeline(&shed, on_items).await.unwrap();
+    let (_, from) = wait_for(&mut wouter_shed_items, "the forward at wouter", |items| {
+        forwarded(items, said)
+    })
+    .await;
+    let link = from
+        .link
+        .expect("a link to the original for one in its room");
+    let target = wouter.link_target(&link).await.unwrap().unwrap();
+    assert_eq!(target.room_id.as_deref(), Some(kiln.as_str()));
+    assert_eq!(target.event_id.as_deref(), Some(original.as_str()));
+    assert!(target.joined);
+
+    // Xandra forwards the forward on to the yard: it still comes from Tessel in the kiln.
+    let again = wait_for(&mut xandra_items, "the forward sent at xandra", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                actionable: true,
+                forwarded_from: Some(_),
+                ..
+            } if said(item) => Some(id.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    xandra_shed.forward(&again, &yard).await.unwrap();
+    let (on_items, mut wouter_yard_items) = channel::<Vec<TimelineItem>>();
+    let _wouter_yard = wouter.open_timeline(&yard, on_items).await.unwrap();
+    let (by, from) = wait_for(
+        &mut wouter_yard_items,
+        "the forward of the forward at wouter",
+        |items| forwarded(items, said),
+    )
+    .await;
+    assert_eq!(by, xandra.user_id());
+    assert_eq!(from.sender, tessel_id.as_str());
+    assert_eq!(from.sender_name.as_deref(), Some(tessel_shown.as_str()));
+    assert_eq!(from.room_id, kiln);
+    assert_eq!(from.event_id.as_deref(), Some(original.as_str()));
+    assert_eq!(from.timestamp, written);
+    assert!(from.link.is_some());
+}
+
+/// One's place shared as it changes (live location): started for a while in a room anyone in
+/// it may share in (as smaltino makes them), each new place arriving on the one item, stopped,
+/// and over there; the device knows where it shares, to go on with it after a restart.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_place_is_shared_as_it_changes_and_then_stopped() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (nel_name, oor_name) = (format!("nel{run}"), format!("oor{run}"));
+    let nel_id = register(&lab, &nel_name, "nel-secret-1").await;
+    register(&lab, &oor_name, "oor-secret-1").await;
+    let (nel, _nel_sub, mut nel_rooms) = syncing(&store, &lab, &nel_name, "nel-secret-1").await;
+    let (oor, _oor_sub, mut oor_rooms) = syncing(&store, &lab, &oor_name, "oor-secret-1").await;
+    // Oor makes the room and Nel, who only joins it, shares: anyone in it may.
+    let room = oor
+        .create_room(Some("Walk to the kiln"), &[nel_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut nel_rooms, "nel's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    nel.join_room(&room).await.unwrap();
+    wait_until_known(&oor, &nel).await;
+    let (on_oor, mut oor_items) = channel::<Vec<TimelineItem>>();
+    let _oor_timeline = oor.open_timeline(&room, on_oor).await.unwrap();
+
+    assert!(matches!(
+        nel.start_sharing_location(&room, 0).await,
+        Err(smaltino_core::Error::NotLongEnough)
+    ));
+    let before = now_ms();
+    nel.start_sharing_location(&room, 15).await.unwrap();
+    let shares = nel.sharing_location().await.unwrap();
+    assert_eq!(shares.len(), 1, "{shares:?}");
+    assert_eq!(shares[0].room_id, room);
+    let quarter = 15 * 60 * 1000;
+    assert!(
+        (before + quarter - 5_000..=now_ms() + quarter + 5_000).contains(&shares[0].until),
+        "{shares:?}"
+    );
+    let live = |items: &[TimelineItem]| {
+        items.iter().rev().find_map(|item| match item {
+            TimelineItem::Event {
+                sender,
+                body:
+                    EventBody::LiveLocation {
+                        place, live, until, ..
+                    },
+                ..
+            } if *sender == nel_id.as_str() => Some((*place, *live, *until)),
+            _ => None,
+        })
+    };
+    // Before a place comes, the share is there without one.
+    wait_for(
+        &mut oor_items,
+        "the share at oor, without a place",
+        |items| {
+            live(items)
+                .filter(|(place, on, _)| place.is_none() && *on)
+                .map(|_| ())
+        },
+    )
+    .await;
+
+    assert!(matches!(
+        nel.share_location_now(&room, 91.0, 4.9, None).await,
+        Err(smaltino_core::Error::NotAPlace)
+    ));
+    nel.share_location_now(&room, 52.370_2, 4.895_1, Some(10.0))
+        .await
+        .unwrap();
+    wait_for(&mut oor_items, "the first place at oor", |items| {
+        let (place, on, until) = live(items)?;
+        let place = place?;
+        assert_eq!(until, shares[0].until);
+        (on && (place.latitude - 52.370_2).abs() < 1e-6).then_some(())
+    })
+    .await;
+    nel.share_location_now(&room, 52.380_9, 4.902_7, None)
+        .await
+        .unwrap();
+    wait_for(
+        &mut oor_items,
+        "the next place, on the same item",
+        |items| {
+            let items_shared: Vec<_> = items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item,
+                        TimelineItem::Event {
+                            body: EventBody::LiveLocation { .. },
+                            ..
+                        }
+                    )
+                })
+                .collect();
+            let (place, _, _) = live(items)?;
+            (items_shared.len() == 1 && (place?.latitude - 52.380_9).abs() < 1e-6).then_some(())
+        },
+    )
+    .await;
+    // In the room list: what it is, in words.
+    wait_for(&mut oor_rooms, "the share in oor's list", |rooms| {
+        let latest = find(rooms, &room)?.latest.clone()?;
+        (latest.text == "[Live location]").then_some(())
+    })
+    .await;
+
+    nel.stop_sharing_location(&room).await.unwrap();
+    wait_for(&mut oor_items, "the share over at oor", |items| {
+        live(items)
+            .filter(|(place, on, _)| !on && place.is_some())
+            .map(|_| ())
+    })
+    .await;
+    // Stopped twice is stopped; no place goes with a share that is over.
+    nel.stop_sharing_location(&room).await.unwrap();
+    for _ in 0..100 {
+        if nel.sharing_location().await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(nel.sharing_location().await.unwrap(), []);
+    assert!(matches!(
+        nel.share_location_now(&room, 52.0, 4.0, None).await,
+        Err(smaltino_core::Error::NotSharingLocation(_))
+    ));
+}
+
+/// A conversation exported from its start, oldest first, as the device reads it: what was
+/// changed as it is now, marked so; an answer in a thread in its place, marked so; a place
+/// as a place. And the same as JSON, with the room's name.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_conversation_is_exported_from_its_start() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let pip_name = format!("pip{run}");
+    register(&lab, &pip_name, "pip-secret-1").await;
+    let (pip, _pip_sub, _pip_rooms) = syncing(&store, &lab, &pip_name, "pip-secret-1").await;
+    let room = pip
+        .create_room(Some("Glaze notes"), &[], true, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = pip.open_timeline(&room, on_items).await.unwrap();
+    let mine = |items: &[TimelineItem], wanted: &str| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(event_id),
+                body: EventBody::Text { text, .. },
+                ..
+            } if text == wanted => Some((id.clone(), event_id.clone())),
+            _ => None,
+        })
+    };
+    timeline.send_text("first coat thin").await.unwrap();
+    let (_, first) = wait_for(&mut items, "the first sent", |items| {
+        mine(items, "first coat thin")
+    })
+    .await;
+    timeline.send_text("second coat tick").await.unwrap();
+    let (second, _) = wait_for(&mut items, "the second sent", |items| {
+        mine(items, "second coat tick")
+    })
+    .await;
+    timeline.edit(&second, "second coat thick").await.unwrap();
+    wait_for(&mut items, "the second changed", |items| {
+        mine(items, "second coat thick")
+    })
+    .await;
+    let (on_thread, mut thread_items) = channel::<Vec<TimelineItem>>();
+    let thread = pip.open_thread(&room, &first, on_thread).await.unwrap();
+    thread.send_text("and let it dry").await.unwrap();
+    wait_for(&mut thread_items, "the answer in the thread", |items| {
+        is_sent(items, "and let it dry")
+    })
+    .await;
+    timeline
+        .send_location(52.37, 4.89, None, Some("The kiln".to_owned()), false)
+        .await
+        .unwrap();
+    wait_for(&mut items, "the place sent", |items| {
+        items
+            .iter()
+            .any(|item| {
+                matches!(
+                    item,
+                    TimelineItem::Event {
+                        event_id: Some(_),
+                        body: EventBody::Location { .. },
+                        ..
+                    }
+                )
+            })
+            .then_some(())
+    })
+    .await;
+
+    let (on_progress, mut progress) = channel::<ExportProgress>();
+    let exported = pip
+        .export_room(&room, ExportPeriod::default(), on_progress)
+        .await
+        .unwrap();
+    let last = *progress.borrow_and_update();
+    assert_eq!(last.done, Some(1.0), "{last:?}");
+    assert_eq!(last.gathered as usize, exported.len(), "{last:?}");
+    let said: Vec<_> = exported
+        .iter()
+        .filter_map(|event| match &event.body {
+            EventBody::Text { text, .. } => Some((text.as_str(), event.edited, event.in_thread)),
+            EventBody::Location { description, .. } => Some((
+                description.as_deref().unwrap_or(""),
+                event.edited,
+                event.in_thread,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("first coat thin", false, false),
+            ("second coat thick", true, false),
+            ("and let it dry", false, true),
+            ("The kiln", false, false),
+        ],
+    );
+    assert!(
+        exported
+            .windows(2)
+            .all(|two| two[0].timestamp <= two[1].timestamp)
+    );
+    // From its very start: the room's creation is there too.
+    assert!(exported.iter().any(|event| matches!(&event.body, EventBody::State { event_type } if event_type == "m.room.create")));
+
+    let (on_progress, _progress) = channel::<ExportProgress>();
+    let json: serde_json::Value = serde_json::from_str(
+        &pip.export_room_json(&room, ExportPeriod::default(), on_progress)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["room_id"], room.as_str());
+    assert!(json.get("period").is_none());
+    assert_eq!(json["name"], "Glaze notes");
+    assert_eq!(json["events"].as_array().unwrap().len(), exported.len());
+    assert!(
+        json["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["body"]["type"] == "text"
+                && event["body"]["text"] == "second coat thick"
+                && event["edited"] == true)
+    );
+}
+
+/// A stretch of a conversation exported: only what was said in it, and the gathering stops
+/// once it is back past the stretch's start. How far it has come is told as it goes, in
+/// time: rising, between nothing and all while it goes, all at the end.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_stretch_of_a_conversation_is_exported_and_its_progress_told() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let rex_name = format!("rex{run}");
+    register(&lab, &rex_name, "rex-secret-1").await;
+    let (rex, _rex_sub, mut rex_rooms) = syncing(&store, &lab, &rex_name, "rex-secret-1").await;
+    let room = rex
+        .create_room(Some("Firing log"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut rex_rooms, "the room", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let token = common::token(&rex);
+    let http = reqwest::Client::new();
+    // Sends a message over the API, and gives its ID.
+    let sends = |text: String| {
+        let (http, token, lab, room) = (http.clone(), token.clone(), lab.clone(), room.clone());
+        async move {
+            let sent: serde_json::Value = http
+                .put(format!(
+                    "{lab}/_matrix/client/v3/rooms/{room}/send/m.room.message/{}",
+                    uuid_like(&text)
+                ))
+                .bearer_auth(&token)
+                .json(&serde_json::json!({"msgtype": "m.text", "body": text}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            sent["event_id"].as_str().unwrap().to_owned()
+        }
+    };
+    // The same, and gives the time the server gave it.
+    let says = |text: String| {
+        let (http, token, lab, room) = (http.clone(), token.clone(), lab.clone(), room.clone());
+        let sent = sends(text);
+        async move {
+            let event_id = sent.await;
+            let event: serde_json::Value = http
+                .get(format!(
+                    "{lab}/_matrix/client/v3/rooms/{room}/event/{event_id}"
+                ))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            event["origin_server_ts"].as_u64().unwrap()
+        }
+    };
+    // Every report of an export, kept.
+    let told = || {
+        let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ExportProgress>::new()));
+        let keeping = kept.clone();
+        let callback: smaltino_core::Callback<ExportProgress> =
+            Box::new(move |progress| keeping.lock().unwrap().push(progress));
+        (callback, kept)
+    };
+    let texts = |exported: &[smaltino_core::ExportedEvent]| -> Vec<String> {
+        exported
+            .iter()
+            .filter_map(|event| match &event.body {
+                EventBody::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Pages of the export's (a hundred) more than once over, the stretch among the last of
+    // them; said elsewhere while this device is away, so that it holds only the newest when
+    // it is back (syncing all along, it would hold all of the room, and an export would have
+    // nothing to go back for). (Its own messages: read, so nothing is gone back for to count
+    // them.)
+    rex.stop_sync().await;
+    let loaded = says("load 1".to_owned()).await;
+    for n in 2..=250 {
+        sends(format!("load {n}")).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let from = says("bisque at 950".to_owned()).await;
+    let until = says("glaze at 1240".to_owned()).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    for n in 1..=5 {
+        says(format!("cooling {n}")).await;
+    }
+    assert!(until >= from);
+    rex.start_sync().await;
+    wait_for(&mut rex_rooms, "the newest in the list", |rooms| {
+        (find(rooms, &room)?.latest.as_ref()?.text == "cooling 5").then_some(())
+    })
+    .await;
+
+    // The stretch first, while the device holds no more of the room than sync brought:
+    // only what was said in it; and the gathering stopped once back past its start, well
+    // before the room's (how much a page brings is the server's and the device's store's to
+    // say; once it holds all of the room, one page is all of it).
+    let (callback, kept) = told();
+    let stretch = rex
+        .export_room(
+            &room,
+            ExportPeriod {
+                from: Some(from),
+                until: Some(until),
+            },
+            callback,
+        )
+        .await
+        .unwrap();
+    assert_eq!(texts(&stretch), ["bisque at 950", "glaze at 1240"]);
+    assert!(
+        stretch
+            .iter()
+            .all(|event| event.timestamp >= from && event.timestamp <= until)
+    );
+    let reports = kept.lock().unwrap().clone();
+    let last = *reports.last().unwrap();
+    assert_eq!(last.done, Some(1.0), "{reports:?}");
+    assert_eq!(last.gathered as usize, stretch.len(), "{reports:?}");
+    let reached = last.reached.unwrap();
+    assert!(reached < from && reached > loaded, "{reports:?}");
+
+    // The whole of it: told more than once, rising, between nothing and all on the way, and
+    // all of it at the end.
+    let (callback, kept) = told();
+    let all = rex
+        .export_room(&room, ExportPeriod::default(), callback)
+        .await
+        .unwrap();
+    assert_eq!(texts(&all).len(), 257, "{:?}", texts(&all).len());
+    let reports = kept.lock().unwrap().clone();
+    assert!(reports.len() >= 2, "{reports:?}");
+    let first = reports[0];
+    let done = first
+        .done
+        .unwrap_or_else(|| panic!("no share told: {first:?}"));
+    assert!(done > 0.0 && done < 1.0, "{reports:?}");
+    assert!(first.reached.is_some(), "{reports:?}");
+    assert!(
+        reports
+            .windows(2)
+            .all(|two| two[0].done <= two[1].done && two[0].gathered <= two[1].gathered),
+        "{reports:?}"
+    );
+    let last = *reports.last().unwrap();
+    assert_eq!(last.done, Some(1.0), "{reports:?}");
+    assert_eq!(last.gathered as usize, all.len(), "{reports:?}");
+
+    // From a moment on: what came since. And the JSON says the stretch.
+    let (callback, _kept) = told();
+    let since = rex
+        .export_room(
+            &room,
+            ExportPeriod {
+                from: Some(until),
+                until: None,
+            },
+            callback,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        texts(&since),
+        [
+            "glaze at 1240",
+            "cooling 1",
+            "cooling 2",
+            "cooling 3",
+            "cooling 4",
+            "cooling 5"
+        ]
+    );
+    let (callback, _kept) = told();
+    let json: serde_json::Value = serde_json::from_str(
+        &rex.export_room_json(
+            &room,
+            ExportPeriod {
+                from: Some(from),
+                until: Some(until),
+            },
+            callback,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["period"]["from"], from);
+    assert_eq!(json["period"]["until"], until);
+    assert_eq!(json["events"].as_array().unwrap().len(), stretch.len());
+}
+
+/// A room that was busy while it was only in the list is exported going back through it
+/// once. Each answer of the sync that brought less than had come leaves a gap in the room's
+/// store, and going back through the room's own timeline went all the way back again from
+/// each gap: on the lab asaroton, which answers quickly, 26 times for 157 events, and a big
+/// room's export took very long. The export has a
+/// timeline of its own, focused on the room's last event.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_busy_out_of_sight_is_exported_going_back_once() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let tia_name = format!("tia{run}");
+    register(&lab, &tia_name, "tia-secret-1").await;
+    let (tia, _tia_sub, mut tia_rooms) = syncing(&store, &lab, &tia_name, "tia-secret-1").await;
+    let room = tia
+        .create_room(Some("Busy kiln"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut tia_rooms, "the room", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    // Said elsewhere, one after another, while the room is only in this device's list.
+    let token = common::token(&tia);
+    let http = reqwest::Client::new();
+    for n in 1..=150 {
+        http.put(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/send/m.room.message/{}",
+            uuid_like(&format!("busy {n}"))
+        ))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"msgtype": "m.text", "body": format!("busy {n}")}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    wait_for(&mut tia_rooms, "the newest in the list", |rooms| {
+        (find(rooms, &room)?.latest.as_ref()?.text == "busy 150").then_some(())
+    })
+    .await;
+    // Then opened, as one does before exporting.
+    let (on_items, _items) = channel::<Vec<TimelineItem>>();
+    let _open = tia.open_timeline(&room, on_items).await.unwrap();
+
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ExportProgress>::new()));
+    let keeping = kept.clone();
+    let exported = tia
+        .export_room(
+            &room,
+            ExportPeriod::default(),
+            Box::new(move |progress| keeping.lock().unwrap().push(progress)),
+        )
+        .await
+        .unwrap();
+    let said = exported
+        .iter()
+        .filter(|event| matches!(&event.body, EventBody::Text { text, .. } if text.starts_with("busy ")))
+        .count();
+    assert_eq!(said, 150);
+    // Pages of a hundred: twice back, and the room's start (a page or two more at most).
+    let reports = kept.lock().unwrap().clone();
+    assert!(
+        reports.len() <= 4,
+        "{} pages back: {reports:?}",
+        reports.len()
+    );
+    assert_eq!(reports.last().unwrap().done, Some(1.0));
+}
+
+/// Going to a date: the first event on or after a moment, the room's very start for the
+/// beginning, and nothing for a moment after the last.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_event_from_a_moment_on_is_found() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let wyn_name = format!("wyn{run}");
+    register(&lab, &wyn_name, "wyn-secret-1").await;
+    let (wyn, _wyn_sub, _wyn_rooms) = syncing(&store, &lab, &wyn_name, "wyn-secret-1").await;
+    let room = wyn
+        .create_room(Some("Kiln log"), &[], true, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = wyn.open_timeline(&room, on_items).await.unwrap();
+    let sent = |items: &[TimelineItem], wanted: &str| {
+        items.iter().find_map(|item| match item {
+            // As the server has it, with the server's time: what a device shows of what it
+            // sent has the device's own until then, which can be well before (the first
+            // message of an encrypted room waits for its key to be shared).
+            TimelineItem::Event {
+                event_id: Some(event_id),
+                timestamp,
+                body: EventBody::Text { text, .. },
+                send_state: None,
+                ..
+            } if text == wanted => Some((event_id.clone(), *timestamp)),
+            _ => None,
+        })
+    };
+    timeline.send_text("lit at six").await.unwrap();
+    let (_, lit) = wait_for(&mut items, "the first sent", |items| {
+        sent(items, "lit at six")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    timeline.send_text("1200 degrees by nine").await.unwrap();
+    let (hot, hot_at) = wait_for(&mut items, "the second sent", |items| {
+        sent(items, "1200 degrees by nine")
+    })
+    .await;
+    assert!(hot_at > lit + 1, "{lit} {hot_at}");
+
+    let between = lit + (hot_at - lit) / 2;
+    assert_eq!(wyn.event_at(&room, between).await.unwrap(), Some(hot));
+    let start = wyn
+        .event_at(&room, 0)
+        .await
+        .unwrap()
+        .expect("the room's start");
+    let first = items.borrow().iter().find_map(|item| match item {
+        TimelineItem::Event {
+            event_id: Some(id),
+            body: EventBody::State { event_type },
+            ..
+        } if event_type == "m.room.create" => Some(id.clone()),
+        _ => None,
+    });
+    if let Some(first) = first {
+        assert_eq!(start, first);
+    }
+    assert_eq!(wyn.event_at(&room, hot_at + 60_000).await.unwrap(), None);
+}
+
+/// A room left stands among the rooms left, not in the list; forgotten, it is gone from
+/// there too, and from the device. Invited again later, the user joins and reads it as
+/// before, without starting the app again.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_room_left_is_listed_and_forgotten() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (xan_name, yuk_name) = (format!("xian{run}"), format!("yuki{run}"));
+    register(&lab, &xan_name, "xian-secret-1").await;
+    let yuk_id = register(&lab, &yuk_name, "yuki-secret-1").await;
+    let (xan, _xan_sub, _xan_rooms) = syncing(&store, &lab, &xan_name, "xian-secret-1").await;
+    let (yuk, _yuk_sub, mut yuk_rooms) = syncing(&store, &lab, &yuk_name, "yuki-secret-1").await;
+    let room = xan
+        .create_room(Some("Old glazes"), &[yuk_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut yuk_rooms, "yuki's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    yuk.join_room(&room).await.unwrap();
+    wait_until_known(&xan, &yuk).await;
+    let (on_xan, _xan_items) = channel::<Vec<TimelineItem>>();
+    let xan_timeline = xan.open_timeline(&room, on_xan).await.unwrap();
+    xan_timeline.send_text("ash glaze notes").await.unwrap();
+
+    yuk.leave_room(&room).await.unwrap();
+    wait_for(&mut yuk_rooms, "the room out of yuki's list", |rooms| {
+        find(rooms, &room).is_none().then_some(())
+    })
+    .await;
+    let mut left = Vec::new();
+    for _ in 0..100 {
+        left = yuk.left_rooms().await.unwrap();
+        if left.iter().any(|r| r.room_id == room) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let old = left
+        .iter()
+        .find(|r| r.room_id == room)
+        .expect("the room among those left");
+    assert_eq!(old.name, "Old glazes");
+    assert!(!old.banned && !old.is_direct);
+
+    yuk.forget_room(&room).await.unwrap();
+    assert!(
+        !yuk.left_rooms()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.room_id == room)
+    );
+    // The device let go of it as well: there is nothing left of it to forget once more.
+    let again = yuk.forget_room(&room).await;
+    assert!(
+        matches!(again, Err(smaltino_core::Error::UnknownRoom(_))),
+        "{again:?}"
+    );
+
+    // Invited again: joined, and the conversation there to read.
+    xan.invite(&room, yuk_id.as_str()).await.unwrap();
+    wait_for(&mut yuk_rooms, "yuki invited again", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    yuk.join_room(&room).await.unwrap();
+    let (on_yuk, mut yuk_items) = channel::<Vec<TimelineItem>>();
+    let yuk_timeline = yuk.open_timeline(&room, on_yuk).await.unwrap();
+    xan_timeline.send_text("and the new ones").await.unwrap();
+    wait_for(
+        &mut yuk_items,
+        "the conversation, after joining again",
+        |items| has_text(items, "and the new ones"),
+    )
+    .await;
+    drop(yuk_timeline);
+}
+
+/// The emoji picked are the account's: picked on one device, offered on the other, the most
+/// often picked first and of those picked as often the latest; on the device that picked,
+/// counted at once. The account keeps them as Element writes them: in the order they were
+/// last picked, each with how often.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_emoji_picked_most_often_are_shared_between_devices() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("zora{}", common::run());
+    let zora = register(&lab, &name, "zora-secret-1").await;
+    let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "zora-secret-1").await;
+    let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "zora-secret-1").await;
+    assert_eq!(laptop.recent_emoji().await.unwrap(), Vec::<String>::new());
+
+    phone.emoji_picked("🎉").await.unwrap();
+    phone.emoji_picked("👍").await.unwrap();
+    phone.emoji_picked("🎉").await.unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..150 {
+        seen = laptop.recent_emoji().await.unwrap();
+        if seen == ["🎉", "👍"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(seen, ["🎉", "👍"]);
+
+    // Picked once, just now: behind the one picked twice before it, and ahead of the one
+    // picked once before it. On the device that picked it at once, before sync brings the
+    // account's list back.
+    laptop.emoji_picked("🚀").await.unwrap();
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["🎉", "🚀", "👍"]);
+    for _ in 0..150 {
+        seen = phone.recent_emoji().await.unwrap();
+        if seen == ["🎉", "🚀", "👍"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(seen, ["🎉", "🚀", "👍"]);
+    // Picked a second time: as often as the first, and later, so ahead of it; counted at
+    // once on the device that picked, and so it stays once the account's list comes back.
+    phone.emoji_picked("👍").await.unwrap();
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🎉", "🚀"]);
+    for _ in 0..150 {
+        seen = laptop.recent_emoji().await.unwrap();
+        if seen == ["👍", "🎉", "🚀"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(seen, ["👍", "🎉", "🚀"]);
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🎉", "🚀"]);
+
+    // At the server, the list is as Element keeps it and reads it: the latest first, each
+    // with how often it was picked.
+    let kept: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/user/{zora}/account_data/io.element.recent_emoji"
+        ))
+        .bearer_auth(common::token(&phone))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        kept,
+        serde_json::json!({ "recent_emoji": [["👍", 2], ["🚀", 1], ["🎉", 2]] })
+    );
+}
+
+/// Hiding pictures from strangers: when pictures show by themselves, and whether
+/// invitations show pictures, kept with the account: set on one device, held on the other,
+/// which hears of the change.
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_are_hidden_as_the_account_says() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("zyta{}", common::run());
+    register(&lab, &name, "zyta-secret-1").await;
+    let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "zyta-secret-1").await;
+    let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "zyta-secret-1").await;
+    // Nothing kept: everything shown.
+    let everything = smaltino_core::PictureRules {
+        media: smaltino_core::ShowMedia::Always,
+        invite_pictures: true,
+    };
+    assert_eq!(laptop.picture_rules().await.unwrap(), everything);
+    let (on_rules, mut rules) = channel::<Option<smaltino_core::PictureRules>>();
+    let _rules_sub = laptop
+        .subscribe_picture_rules(Box::new(move |told| on_rules(Some(told))))
+        .await
+        .unwrap();
+
+    let now = phone
+        .set_media_shown(smaltino_core::ShowMedia::PrivateRooms)
+        .await
+        .unwrap();
+    assert_eq!(now.media, smaltino_core::ShowMedia::PrivateRooms);
+    let now = phone.set_invite_pictures(false).await.unwrap();
+    assert_eq!(
+        now,
+        smaltino_core::PictureRules {
+            media: smaltino_core::ShowMedia::PrivateRooms,
+            invite_pictures: false,
+        }
+    );
+    wait_for(&mut rules, "the laptop told", |told| {
+        (*told == Some(now)).then_some(())
+    })
+    .await;
+    assert_eq!(laptop.picture_rules().await.unwrap(), now);
+    let never = phone
+        .set_media_shown(smaltino_core::ShowMedia::Never)
+        .await
+        .unwrap();
+    assert_eq!(never.media, smaltino_core::ShowMedia::Never);
+    assert!(!never.invite_pictures);
+}
+
+/// The theme is the account's: chosen on one device, held on the other, which hears of the
+/// change; kept as account data that says what was chosen.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_theme_is_kept_with_the_account() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("tilde{}", common::run());
+    register(&lab, &name, "tilde-secret-1").await;
+    let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "tilde-secret-1").await;
+    let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "tilde-secret-1").await;
+    // Nothing kept: smaltino's own, with the gold.
+    assert_eq!(laptop.theme_choice().await, ThemeChoice::default());
+    let (on_choice, mut choices) = channel::<Option<ThemeChoice>>();
+    let _choice_sub = laptop
+        .subscribe_theme_choice(Box::new(move |told| on_choice(Some(told))))
+        .await
+        .unwrap();
+    wait_for(&mut choices, "told what is kept", |told| {
+        (*told == Some(ThemeChoice::default())).then_some(())
+    })
+    .await;
+
+    let nord = ThemeChoice {
+        theme: "nord".to_owned(),
+        accent: "gold".to_owned(),
+    };
+    phone.set_theme_choice(nord.clone()).await.unwrap();
+    assert_eq!(phone.theme_choice().await, nord);
+    wait_for(&mut choices, "the laptop told of Nord", |told| {
+        (*told == Some(nord.clone())).then_some(())
+    })
+    .await;
+    assert_eq!(laptop.theme_choice().await, nord);
+
+    let teal = ThemeChoice {
+        theme: "smaltino".to_owned(),
+        accent: "teal".to_owned(),
+    };
+    laptop.set_theme_choice(teal.clone()).await.unwrap();
+    // At the server, as it was chosen.
+    let kept: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/user/{}/account_data/net.oele.smaltino.theme",
+            laptop.user_id()
+        ))
+        .bearer_auth(common::token(&laptop))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        kept,
+        serde_json::json!({ "theme": "smaltino", "accent": "teal" })
+    );
+    // And the phone takes it up.
+    for _ in 0..100 {
+        if phone.theme_choice().await == teal {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(phone.theme_choice().await, teal);
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// A room keeps a pack of stickers: one who may change the room adds a picture, anyone in
+/// The packs that rooms hold, of those on offer in a room: without the user's own, which
+/// is always there.
+async fn room_packs(app: &App, room: &str) -> Vec<smaltino_core::ImagePack> {
+    let all = app.image_packs(room).await.unwrap();
+    assert!(all[0].room_id.is_none() && all[0].may_change, "{all:?}");
+    all.into_iter()
+        .filter(|pack| pack.room_id.is_some())
+        .collect()
+}
+
+/// it sends that as a sticker, and whoever likes the pack has it in their other rooms too.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (abel_name, bente_name) = (format!("abel{run}"), format!("bente{run}"));
+    register(&lab, &abel_name, "abel-secret-1").await;
+    let bente_id = register(&lab, &bente_name, "bente-secret-1").await;
+    let (abel, _abel_sub, _abel_rooms) = syncing(&store, &lab, &abel_name, "abel-secret-1").await;
+    let (bente, _bente_sub, mut bente_rooms) =
+        syncing(&store, &lab, &bente_name, "bente-secret-1").await;
+    let room = abel
+        .create_room(Some("Sticker club"), &[bente_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut bente_rooms, "bente's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    bente.join_room(&room).await.unwrap();
+    wait_until_known(&abel, &bente).await;
+
+    // Before there is a pack: one to fill for who made the room, nothing for a guest.
+    let packs = room_packs(&abel, &room).await;
+    assert_eq!(packs.len(), 1);
+    assert!(packs[0].may_change && packs[0].images.is_empty() && packs[0].key.is_empty());
+    assert_eq!(packs[0].name, "Sticker club");
+    assert_eq!(room_packs(&bente, &room).await, []);
+
+    let name = abel
+        .add_to_pack(
+            &room,
+            "",
+            "wave hello.png",
+            "image/png",
+            PICTURE.to_vec(),
+            Some(2),
+            Some(2),
+            PackUse::Sticker,
+        )
+        .await
+        .unwrap();
+    assert_eq!(name, "wave_hello_png");
+    assert!(matches!(
+        abel.add_to_pack(
+            &room,
+            "",
+            " … ",
+            "image/png",
+            PICTURE.to_vec(),
+            None,
+            None,
+            PackUse::Both,
+        )
+        .await,
+        Err(smaltino_core::Error::StickerNeedsAName)
+    ));
+    let packs = room_packs(&bente, &room).await;
+    assert_eq!(packs.len(), 1);
+    assert!(!packs[0].may_change && !packs[0].everywhere);
+    let sticker = packs[0].images[0].clone();
+    assert_eq!(sticker.name, "wave_hello_png");
+    assert_eq!(sticker.mime.as_deref(), Some("image/png"));
+    assert_eq!((sticker.width, sticker.height), (Some(2), Some(2)));
+    assert!(sticker.url.starts_with("mxc://"));
+
+    // Sent, it is a picture in the conversation, for both.
+    let (on_abel, mut abel_items) = channel::<Vec<TimelineItem>>();
+    let _abel_timeline = abel.open_timeline(&room, on_abel).await.unwrap();
+    let (on_bente, _bente_items) = channel::<Vec<TimelineItem>>();
+    let bente_timeline = bente.open_timeline(&room, on_bente).await.unwrap();
+    bente_timeline.send_sticker(sticker.clone()).await.unwrap();
+    let source = wait_for(&mut abel_items, "the sticker at abel", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body:
+                    EventBody::Media {
+                        media: MediaKind::Image,
+                        filename,
+                        source,
+                        ..
+                    },
+                ..
+            } if filename == "wave_hello_png" => Some(source.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    assert_eq!(abel.media(&source).await.unwrap(), PICTURE);
+
+    // Bente takes the pack along: it is there in a room of her own, until she lets go.
+    let elsewhere = bente
+        .create_room(Some("Notes"), &[], false, None)
+        .await
+        .unwrap();
+    let taken_along = |packs: &[smaltino_core::ImagePack]| {
+        packs
+            .iter()
+            .any(|p| p.room_id.as_deref() == Some(room.as_str()) && p.everywhere)
+    };
+    assert!(!taken_along(&room_packs(&bente, &elsewhere).await));
+    // Switching it on is done once this device knows of it, so it is there at once.
+    bente.set_pack_everywhere(&room, "", true).await.unwrap();
+    assert!(taken_along(&room_packs(&bente, &elsewhere).await));
+    assert!(room_packs(&bente, &room).await[0].everywhere);
+    bente.set_pack_everywhere(&room, "", false).await.unwrap();
+    assert!(!taken_along(&room_packs(&bente, &elsewhere).await));
+
+    // Only who may change the room takes a picture out; then the pack is empty again.
+    assert!(bente.remove_from_pack(&room, "", &name).await.is_err());
+    abel.remove_from_pack(&room, "", &name).await.unwrap();
+    assert_eq!(room_packs(&abel, &room).await[0].images, []);
+    assert_eq!(room_packs(&bente, &room).await, []);
+}
+
+/// A picture in a room's pack is an emoji of the room's own: written as `:name:`, it
+/// arrives as that picture (with the name in the plain text), and a reaction with it is
+/// that picture too. A name that is no emoji stays as written.
+#[tokio::test(flavor = "multi_thread")]
+async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (hilde_name, ivo_name) = (format!("hilde{run}"), format!("ivo{run}"));
+    register(&lab, &hilde_name, "hilde-secret-1").await;
+    let ivo_id = register(&lab, &ivo_name, "ivo-secret-1").await;
+    let (hilde, _hilde_sub, _hilde_rooms) =
+        syncing(&store, &lab, &hilde_name, "hilde-secret-1").await;
+    let (ivo, _ivo_sub, mut ivo_rooms) = syncing(&store, &lab, &ivo_name, "ivo-secret-1").await;
+    let room = hilde
+        .create_room(Some("Emoji club"), &[ivo_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut ivo_rooms, "ivo's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    ivo.join_room(&room).await.unwrap();
+    wait_until_known(&hilde, &ivo).await;
+    hilde
+        .add_to_pack(
+            &room,
+            "",
+            "blobcat",
+            "image/png",
+            PICTURE.to_vec(),
+            Some(2),
+            Some(2),
+            PackUse::Emoji,
+        )
+        .await
+        .unwrap();
+    // An emoji only: not among the stickers.
+    assert!(
+        ivo.image_packs(&room)
+            .await
+            .unwrap()
+            .iter()
+            .all(|pack| pack.images.iter().all(|image| image.name != "blobcat"))
+    );
+    let packs = ivo.emoticon_packs(&room).await.unwrap();
+    let blobcat = packs
+        .iter()
+        .flat_map(|pack| &pack.images)
+        .find(|image| image.name == "blobcat")
+        .cloned()
+        .unwrap_or_else(|| panic!("no blobcat among {packs:?}"));
+
+    let (on_hilde, mut hilde_items) = channel::<Vec<TimelineItem>>();
+    let hilde_timeline = hilde.open_timeline(&room, on_hilde).await.unwrap();
+    let (on_ivo, mut ivo_items) = channel::<Vec<TimelineItem>>();
+    let ivo_timeline = ivo.open_timeline(&room, on_ivo).await.unwrap();
+    let said = "look :blobcat: and :nope:";
+    ivo_timeline.send_text(said).await.unwrap();
+    let html = wait_for(&mut hilde_items, "ivo's emoji at hilde", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body: EventBody::Text { text, html },
+                ..
+            } if text == said => html.clone(),
+            _ => None,
+        })
+    })
+    .await;
+    assert_eq!(
+        html,
+        format!(
+            r#"look <img data-mx-emoticon="" data-mxc="{}" alt=":blobcat:" title=":blobcat:"> and :nope:"#,
+            blobcat.url
+        )
+    );
+
+    // A reaction with it.
+    let at_hilde = wait_for(&mut hilde_items, "ivo's message sent", |items| {
+        sent_message(items, said)
+    })
+    .await;
+    hilde_timeline
+        .toggle_reaction(&at_hilde, &blobcat.url)
+        .await
+        .unwrap();
+    wait_for(&mut ivo_items, "hilde's reaction at ivo", |items| {
+        (reaction(items, said, &blobcat.url) == Some((1, false))).then_some(())
+    })
+    .await;
+}
+
+/// The message with this text among these items, once the server has it: its event ID and
+/// what it says of its thread.
+fn message_and_thread(
+    items: &[TimelineItem],
+    wanted: &str,
+) -> Option<(String, Option<smaltino_core::ThreadSummary>)> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            event_id: Some(event_id),
+            body: EventBody::Text { text, .. },
+            thread,
+            ..
+        } if text == wanted => Some((event_id.clone(), thread.clone())),
+        _ => None,
+    })
+}
+
+/// A thread hangs under a message: what is said in it is read there and not in the
+/// conversation, where the message says how many answers it has and what the latest is.
+#[allow(clippy::too_many_lines)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_keeps_its_answers_apart() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (coen_name, dirk_name) = (format!("coen{run}"), format!("dirk{run}"));
+    register(&lab, &coen_name, "coen-secret-1").await;
+    let dirk_id = register(&lab, &dirk_name, "dirk-secret-1").await;
+    let (coen, _coen_sub, _coen_rooms) = syncing(&store, &lab, &coen_name, "coen-secret-1").await;
+    let (dirk, _dirk_sub, mut dirk_rooms) =
+        syncing(&store, &lab, &dirk_name, "dirk-secret-1").await;
+    let room = coen
+        .create_room(Some("Firing plan"), &[dirk_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut dirk_rooms, "dirk's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    dirk.join_room(&room).await.unwrap();
+    wait_until_known(&coen, &dirk).await;
+
+    let (on_coen, mut coen_items) = channel::<Vec<TimelineItem>>();
+    let coen_timeline = coen.open_timeline(&room, on_coen).await.unwrap();
+    let (on_dirk, mut dirk_items) = channel::<Vec<TimelineItem>>();
+    let _dirk_timeline = dirk.open_timeline(&room, on_dirk).await.unwrap();
+    coen_timeline
+        .send_text("who fires on Friday?")
+        .await
+        .unwrap();
+    let (question, thread) = wait_for(&mut dirk_items, "the question at dirk", |items| {
+        message_and_thread(items, "who fires on Friday?")
+    })
+    .await;
+    assert_eq!(thread, None);
+
+    // Dirk answers in a thread: an empty one until then, with the question on top.
+    let (on_dirk_thread, mut dirk_thread_items) = channel::<Vec<TimelineItem>>();
+    let dirk_thread = dirk
+        .open_thread(&room, &question, on_dirk_thread)
+        .await
+        .unwrap();
+    wait_for(
+        &mut dirk_thread_items,
+        "the question on top of dirk's thread",
+        |items| has_text(items, "who fires on Friday?"),
+    )
+    .await;
+    dirk_thread.send_text("I can, from nine").await.unwrap();
+    wait_for(
+        &mut dirk_thread_items,
+        "the answer in dirk's thread",
+        |items| has_text(items, "I can, from nine"),
+    )
+    .await;
+
+    // In the conversation the question says so, at both; the answer itself is not there.
+    for (who, items) in [("coen", &mut coen_items), ("dirk", &mut dirk_items)] {
+        let now = wait_for(
+            items,
+            &format!("the thread under the question at {who}"),
+            |items| {
+                let (_, thread) = message_and_thread(items, "who fires on Friday?")?;
+                let thread = thread?;
+                (thread.replies == 1 && thread.latest_text.as_deref() == Some("I can, from nine"))
+                    .then(|| items.clone())
+            },
+        )
+        .await;
+        assert_eq!(has_text(&now, "I can, from nine"), None, "at {who}");
+    }
+
+    // Coen opens the thread, reads it from the top, and answers there too.
+    let (on_coen_thread, mut coen_thread_items) = channel::<Vec<TimelineItem>>();
+    let coen_thread = coen
+        .open_thread(&room, &question, on_coen_thread)
+        .await
+        .unwrap();
+    wait_for(&mut coen_thread_items, "the thread at coen", |items| {
+        has_text(items, "who fires on Friday?")?;
+        has_text(items, "I can, from nine")
+    })
+    .await;
+    coen_thread.send_text("then I glaze").await.unwrap();
+    wait_for(
+        &mut dirk_thread_items,
+        "coen's answer in dirk's thread",
+        |items| has_text(items, "then I glaze"),
+    )
+    .await;
+    wait_for(&mut dirk_items, "two answers under the question", |items| {
+        let (_, thread) = message_and_thread(items, "who fires on Friday?")?;
+        let thread = thread?;
+        (thread.replies == 2 && thread.latest_text.as_deref() == Some("then I glaze")).then_some(())
+    })
+    .await;
+
+    // What is said in the conversation stays out of the thread.
+    coen_timeline
+        .send_text("and the kiln is booked")
+        .await
+        .unwrap();
+    wait_for(&mut dirk_items, "the next message at dirk", |items| {
+        has_text(items, "and the kiln is booked")
+    })
+    .await;
+    let in_thread = dirk_thread_items.borrow().clone();
+    assert_eq!(has_text(&in_thread, "and the kiln is booked"), None);
+
+    // The room's threads in a list: this one, with its two answers. (The room is
+    // encrypted: the latest answer comes from the server encrypted, and is not read here.)
+    let threads = coen.room_threads(&room).await.unwrap();
+    assert_eq!(threads.len(), 1, "{threads:?}");
+    assert_eq!(threads[0].root_event_id, question);
+    assert_eq!(threads[0].text, "who fires on Friday?");
+    assert_eq!(threads[0].replies, 2);
+    assert_eq!(threads[0].sender.user_id, coen.user_id());
+}
+
+/// A thread answered before one came, far back, is read first, as a find said in it is (the
+/// thread opens over the conversation, which then goes to the message it hangs under): that
+/// message still says how many answers it has, and the latest, in the part of the room opened
+/// at it afterwards, and in the conversation paged back to it. With matrix-sdk 0.20.0,
+/// opening the thread had the event cache keep a record of it that counted no answers (they
+/// came from the server's list of them, not by sync), which the timeline took over the
+/// server's own count: "0 replies" (vendor/README.md; iOS `ThreadTests`, 2026-12-01). And a
+/// thread opened under a message and left without an answer puts no thread under it.
+#[allow(clippy::too_many_lines)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_read_first_still_counts_its_answers_under_its_message() {
+    const AFTER: usize = 50;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (yke_name, xan_name) = (format!("ykef{run}"), format!("xanf{run}"));
+    register(&lab, &yke_name, "yke-secret-1").await;
+    let xan_id = register(&lab, &xan_name, "xan-secret-1").await;
+    let (yke, _yke_sub, _yke_rooms) = syncing(&store, &lab, &yke_name, "yke-secret-1").await;
+    let room = yke
+        .create_room(Some("Glaze notes"), &[xan_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let (on_yke, mut yke_items) = channel::<Vec<TimelineItem>>();
+    let yke_timeline = yke.open_timeline(&room, on_yke).await.unwrap();
+    yke_timeline
+        .send_text("which glaze for the tall vases?")
+        .await
+        .unwrap();
+    let (question, _) = wait_for(&mut yke_items, "the question, sent", |items| {
+        message_and_thread(items, "which glaze for the tall vases?")
+    })
+    .await;
+    let (on_yke_thread, mut yke_thread_items) = channel::<Vec<TimelineItem>>();
+    let yke_thread = yke
+        .open_thread(&room, &question, on_yke_thread)
+        .await
+        .unwrap();
+    for answer in ["the celadon, thinly", "or the tenmoku over iron"] {
+        yke_thread.send_text(answer).await.unwrap();
+        wait_for(&mut yke_thread_items, answer, |items| {
+            is_sent(items, answer)
+        })
+        .await;
+    }
+    drop(yke_thread);
+    // More after it than a sync brings of a room that is joined: the answers come to Xan
+    // only from the server's list of the thread's answers, as with a find far back.
+    for n in 1..=AFTER {
+        yke_timeline
+            .send_text(&format!("vase {n} is trimmed"))
+            .await
+            .unwrap();
+    }
+    wait_while_sending(&mut yke_items, "all of it sent", |items| {
+        is_sent(items, &format!("vase {AFTER} is trimmed"))
+    })
+    .await;
+
+    let (xan, _xan_sub, mut xan_rooms) = syncing(&store, &lab, &xan_name, "xan-secret-1").await;
+    wait_for(&mut xan_rooms, "xan's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    xan.join_room(&room).await.unwrap();
+    let counted = |items: &Vec<TimelineItem>| {
+        let (_, thread) = message_and_thread(items, "which glaze for the tall vases?")?;
+        let thread = thread?;
+        (thread.replies == 2 && thread.latest_text.as_deref() == Some("or the tenmoku over iron"))
+            .then_some(())
+    };
+
+    // The thread first, with both answers in it.
+    let (on_xan_thread, mut xan_thread_items) = channel::<Vec<TimelineItem>>();
+    let xan_thread = xan
+        .open_thread(&room, &question, on_xan_thread)
+        .await
+        .unwrap();
+    wait_for(&mut xan_thread_items, "the thread at xan", |items| {
+        has_text(items, "which glaze for the tall vases?")?;
+        has_text(items, "the celadon, thinly")?;
+        has_text(items, "or the tenmoku over iron")
+    })
+    .await;
+
+    // Then the room, opened at the question: two answers under it, and the latest.
+    let (on_xan_at, mut xan_at_items) = channel::<Vec<TimelineItem>>();
+    let _xan_at = xan
+        .open_timeline_at(&room, &question, on_xan_at)
+        .await
+        .unwrap();
+    wait_for(
+        &mut xan_at_items,
+        "two answers under the question, where the room is opened at it",
+        counted,
+    )
+    .await;
+    drop(xan_thread);
+
+    // And the conversation, paged back to the question.
+    let (on_xan, mut xan_items) = channel::<Vec<TimelineItem>>();
+    let xan_timeline = xan.open_timeline(&room, on_xan).await.unwrap();
+    let mut steps = 0;
+    while message_and_thread(&xan_items.borrow(), "which glaze for the tall vases?").is_none() {
+        if xan_timeline.paginate_backwards(20).await.unwrap() {
+            break;
+        }
+        steps += 1;
+        assert!(steps < 20, "the question was never reached");
+    }
+    wait_for(
+        &mut xan_items,
+        "two answers under the question, in the conversation",
+        counted,
+    )
+    .await;
+
+    // A thread opened under a message and left without an answer is no thread there.
+    let latest = format!("vase {AFTER} is trimmed");
+    let (vase, _) = wait_for(&mut xan_items, "the latest message", |items| {
+        message_and_thread(items, &latest)
+    })
+    .await;
+    let (on_empty, mut empty_items) = channel::<Vec<TimelineItem>>();
+    let empty = xan.open_thread(&room, &vase, on_empty).await.unwrap();
+    wait_for(&mut empty_items, "the empty thread", |items| {
+        has_text(items, &latest)
+    })
+    .await;
+    drop(empty);
+    drop(xan_timeline);
+    let (on_again, mut again_items) = channel::<Vec<TimelineItem>>();
+    let _again = xan.open_timeline(&room, on_again).await.unwrap();
+    let (_, thread) = wait_for(&mut again_items, "the latest message, again", |items| {
+        message_and_thread(items, &latest)
+    })
+    .await;
+    assert_eq!(thread, None, "no thread under the latest message");
+}
+
+/// What stands in a conversation, in order: the text of each message, and `"(new)"` for
+/// the line above what is new.
+fn texts_and_new_line(items: &[TimelineItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            TimelineItem::ReadMarker { .. } => Some("(new)".to_owned()),
+            other => text_of(other).map(str::to_owned),
+        })
+        .collect()
+}
+
+/// The line above what is new stands where the reader was when they left the
+/// conversation, however much was said since and however fast it is read on coming back.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_new_line_stands_where_the_reader_left() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (emma_name, finn_name) = (format!("emma{run}"), format!("finn{run}"));
+    register(&lab, &emma_name, "emma-secret-1").await;
+    let finn_id = register(&lab, &finn_name, "finn-secret-1").await;
+    let (emma, _emma_sub, _emma_rooms) = syncing(&store, &lab, &emma_name, "emma-secret-1").await;
+    let (finn, _finn_sub, mut finn_rooms) =
+        syncing(&store, &lab, &finn_name, "finn-secret-1").await;
+    let room = emma
+        .create_room(Some("Glaze notes"), &[finn_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut finn_rooms, "finn's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    finn.join_room(&room).await.unwrap();
+    let (on_emma, _emma_items) = channel::<Vec<TimelineItem>>();
+    let emma_timeline = emma.open_timeline(&room, on_emma).await.unwrap();
+
+    // Finn reads the first message, and leaves.
+    let (on_finn, mut finn_items) = channel::<Vec<TimelineItem>>();
+    let finn_timeline = finn.open_timeline(&room, on_finn).await.unwrap();
+    emma_timeline.send_text("one").await.unwrap();
+    let (one, _) = wait_for(&mut finn_items, "the first message at finn", |items| {
+        message_and_thread(items, "one")
+    })
+    .await;
+    finn_timeline.mark_as_read().await.unwrap();
+    finn_timeline.mark_left_at(&one).await.unwrap();
+    drop(finn_timeline);
+
+    // More is said. Back, Finn reads it all at once, as an interface does on opening.
+    for text in ["two", "three", "four"] {
+        emma_timeline.send_text(text).await.unwrap();
+    }
+    wait_for(&mut finn_rooms, "the news in finn's list", |rooms| {
+        (find(rooms, &room)?.latest.as_ref()?.text == "four").then_some(())
+    })
+    .await;
+    let (on_finn, mut finn_items) = channel::<Vec<TimelineItem>>();
+    let finn_timeline = finn.open_timeline(&room, on_finn).await.unwrap();
+    finn_timeline.mark_as_read().await.unwrap();
+    wait_for(
+        &mut finn_items,
+        "the line after the first message",
+        |items| {
+            (texts_and_new_line(items) == ["one", "(new)", "two", "three", "four"]).then_some(())
+        },
+    )
+    .await;
+    // It stays there while he looks, also when something more comes in.
+    emma_timeline.send_text("five").await.unwrap();
+    wait_for(
+        &mut finn_items,
+        "the line still after the first message",
+        |items| {
+            (texts_and_new_line(items) == ["one", "(new)", "two", "three", "four", "five"])
+                .then_some(())
+        },
+    )
+    .await;
+}
+
+/// Leaving a conversation without closing it, as an app that is put away with it open
+/// does, moves its line too: back, what is new begins where the reader left it then, and
+/// the way to what is new leads there; not to where they had left it the time before it
+/// was opened. (It led there on iOS after a night away, far above what came in the night,
+/// 25 November 2026.)
+#[tokio::test(flavor = "multi_thread")]
+async fn the_new_line_follows_a_reader_who_left_it_open() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (nell_name, otto_name) = (format!("nell{run}"), format!("otto{run}"));
+    register(&lab, &nell_name, "nell-secret-1").await;
+    let otto_id = register(&lab, &otto_name, "otto-secret-1").await;
+    let (nell, _nell_sub, _nell_rooms) = syncing(&store, &lab, &nell_name, "nell-secret-1").await;
+    let (otto, _otto_sub, mut otto_rooms) =
+        syncing(&store, &lab, &otto_name, "otto-secret-1").await;
+    let room = nell
+        .create_room(Some("Kiln log"), &[otto_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut otto_rooms, "otto's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    otto.join_room(&room).await.unwrap();
+    let (on_nell, _nell_items) = channel::<Vec<TimelineItem>>();
+    let nell_timeline = nell.open_timeline(&room, on_nell).await.unwrap();
+
+    // Otto reads the first message and closes the conversation; more is said, and he
+    // opens it again: the line stands after the first message.
+    let (on_otto, mut otto_items) = channel::<Vec<TimelineItem>>();
+    let otto_timeline = otto.open_timeline(&room, on_otto).await.unwrap();
+    nell_timeline.send_text("one").await.unwrap();
+    let (one, _) = wait_for(&mut otto_items, "the first message at otto", |items| {
+        message_and_thread(items, "one")
+    })
+    .await;
+    otto_timeline.mark_as_read().await.unwrap();
+    otto_timeline.mark_left_at(&one).await.unwrap();
+    drop(otto_timeline);
+    nell_timeline.send_text("two").await.unwrap();
+    wait_for(&mut otto_rooms, "the news in otto's list", |rooms| {
+        (find(rooms, &room)?.latest.as_ref()?.text == "two").then_some(())
+    })
+    .await;
+    let (on_otto, mut otto_items) = channel::<Vec<TimelineItem>>();
+    let otto_timeline = otto.open_timeline(&room, on_otto).await.unwrap();
+    wait_for(
+        &mut otto_items,
+        "the line after the first message",
+        |items| (texts_and_new_line(items) == ["one", "(new)", "two"]).then_some(()),
+    )
+    .await;
+    assert_eq!(otto_timeline.left_at().as_deref(), Some(one.as_str()));
+
+    // He reads on while it is open, and puts the app away with it open: that is leaving.
+    nell_timeline.send_text("three").await.unwrap();
+    let (three, _) = wait_for(&mut otto_items, "the third message at otto", |items| {
+        message_and_thread(items, "three")
+    })
+    .await;
+    otto_timeline.mark_as_read().await.unwrap();
+    otto_timeline.mark_left_at(&three).await.unwrap();
+    assert_eq!(
+        otto_timeline.left_at().as_deref(),
+        Some(three.as_str()),
+        "the way to what is new leads to where he left it now"
+    );
+    // (No line with nothing under it.)
+    wait_for(&mut otto_items, "no line at the foot", |items| {
+        (texts_and_new_line(items) == ["one", "two", "three"]).then_some(())
+    })
+    .await;
+
+    // What is said while he is away comes in under the line where he left.
+    for text in ["four", "five"] {
+        nell_timeline.send_text(text).await.unwrap();
+    }
+    wait_for(&mut otto_items, "the line after where he left", |items| {
+        (texts_and_new_line(items) == ["one", "two", "three", "(new)", "four", "five"])
+            .then_some(())
+    })
+    .await;
+}
+
+/// What a conversation shows, in order, for the line above what is new: the words of each
+/// message (a picture's caption, else its file's name; a poll's question), and `"(new)"`
+/// for the line.
+fn said_and_new_line(items: &[TimelineItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            TimelineItem::ReadMarker { .. } => Some("(new)".to_owned()),
+            TimelineItem::Event { body, .. } => Some(match body {
+                EventBody::Media { text, filename, .. } if text.is_empty() => filename.clone(),
+                EventBody::Text { text, .. } | EventBody::Media { text, .. } => text.clone(),
+                EventBody::Poll { question, .. } => question.clone(),
+                _ => return None,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The event ID of what says `words` (as `said_and_new_line` has it), once it has one.
+fn sent_as(items: &[TimelineItem], words: &str) -> Option<String> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            event_id: Some(id), ..
+        } if said_and_new_line(std::slice::from_ref(item)) == [words] => Some(id.clone()),
+        _ => None,
+    })
+}
+
+/// Up to where `app`'s account has read `room`, as the server keeps it (`m.fully_read`).
+async fn fully_read_at(lab: &str, app: &App, room: &str) -> Option<String> {
+    let me = app.user_id().replace('@', "%40").replace(':', "%3A");
+    let room = room.replace('!', "%21").replace(':', "%3A");
+    let answer: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/user/{me}/rooms/{room}/account_data/m.fully_read"
+        ))
+        .bearer_auth(token(app))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    answer["event_id"].as_str().map(str::to_owned)
+}
+
+/// Waits until the server has `app`'s account read `room` up to `event`.
+async fn wait_for_fully_read(lab: &str, app: &App, room: &str, event: &str) {
+    let started = std::time::Instant::now();
+    loop {
+        let now = fully_read_at(lab, app, room).await;
+        if now.as_deref() == Some(event) {
+            eprintln!(
+                "{:>6} ms  read up to {event} at the server",
+                started.elapsed().as_millis()
+            );
+            return;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the server never had the room read up to {event}: {now:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// What one writes oneself is never new to one. Sent with the conversation open, two
+/// pictures, the first with a caption, and a message right after them; a poll; a message
+/// forwarded from another room: no line above what is new comes over any of them, the
+/// way to what is new leads nowhere, and nothing is unread in the list; the place the
+/// reader has read up to moves down past them, at the server too, so that another device
+/// of theirs draws no line over them either. Only what others say after them comes under
+/// the line.
+///
+/// Opened again, the conversation also has her messages in the order sent. As soon as the
+/// pictures and the message are sent she opens the frame shop, and three more rooms beside
+/// it at once, the conversation still open: the studio wall is one of the list from then
+/// on, as a room left for one other was before such a room stayed delivered in full for a
+/// while (`full_rooms.rs`: ten minutes, and the three read last). What the sync had not
+/// brought of it yet then comes "limited" where it is more than one, and stays where the
+/// SDK put it (`pictures_files_and_words_reach_the_room_in_the_order_sent`). With our change
+/// to matrix-sdk switched off, the second picture stood above the first in 16 of 40 runs
+/// on asaroton; with the shop alone, opened after the poll, the order opened again was
+/// right in every run (2 of 20 failed before that, where the place read up to stopped
+/// short). That the studio wall is one of the list is checked at the proxy, in what her
+/// room list asks for.
+#[allow(clippy::too_many_lines)] // one story, told in order
+#[tokio::test(flavor = "multi_thread")]
+async fn ones_own_messages_are_never_new() {
+    let Some(lab) = lab_url() else { return };
+    // Pia through the proxy, which sees what her room list asks for.
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (pia_name, rob_name) = (format!("pia{run}"), format!("rob{run}"));
+    register(&lab, &pia_name, "pia-secret-1").await;
+    let rob_id = register(&lab, &rob_name, "rob-secret-1").await;
+    let (pia, _pia_sub, mut pia_rooms) =
+        syncing(&store, proxy.url(), &pia_name, "pia-secret-1").await;
+    let (rob, _rob_sub, mut rob_rooms) = syncing(&store, &lab, &rob_name, "rob-secret-1").await;
+    let room = pia
+        .create_room(Some("Studio wall"), &[rob_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let elsewhere = pia
+        .create_room(Some("Frame shop"), &[rob_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let mut beside = Vec::new();
+    for name in ["Gallery", "Hanging plan", "Invoices"] {
+        beside.push(pia.create_room(Some(name), &[], false, None).await.unwrap());
+    }
+    wait_for(&mut pia_rooms, "pia's rooms", |rooms| {
+        beside
+            .iter()
+            .all(|other| find(rooms, other).is_some())
+            .then_some(())
+    })
+    .await;
+    wait_for(&mut rob_rooms, "rob's invitations", |rooms| {
+        (find(rooms, &room).is_some() && find(rooms, &elsewhere).is_some()).then_some(())
+    })
+    .await;
+    rob.join_room(&room).await.unwrap();
+    rob.join_room(&elsewhere).await.unwrap();
+    let (on_rob, _rob_items) = channel::<Vec<TimelineItem>>();
+    let rob_timeline = rob.open_timeline(&room, on_rob).await.unwrap();
+
+    // Pia reads what Rob says, and leaves the conversation there.
+    let (on_pia, mut pia_items) = channel::<Vec<TimelineItem>>();
+    let pia_timeline = pia.open_timeline(&room, on_pia).await.unwrap();
+    rob_timeline.send_text("the frames came").await.unwrap();
+    let frames = wait_for(&mut pia_items, "rob's message at pia", |items| {
+        sent_as(items, "the frames came")
+    })
+    .await;
+    pia_timeline.mark_as_read().await.unwrap();
+    pia_timeline.mark_left_at(&frames).await.unwrap();
+    drop(pia_timeline);
+    wait_for_fully_read(&lab, &pia, &room, &frames).await;
+    // (Read as far as the device counts too: else something was unread as the
+    // conversation was opened again, and the way to what is new rightly led to it.)
+    wait_for(&mut pia_rooms, "rob's message read, in the list", |rooms| {
+        let summary = find(rooms, &room)?;
+        (summary.latest.as_ref()?.text == "the frames came" && summary.unread_messages == 0)
+            .then_some(())
+    })
+    .await;
+
+    // Back in it, she sends two pictures, the first with a caption, and a message right
+    // after them, without waiting for any of them.
+    let (on_pia, mut pia_seen) = collecting::<Vec<TimelineItem>>();
+    let pia_timeline = pia.open_timeline(&room, on_pia).await.unwrap();
+    let latest = |seen: &Vec<Vec<TimelineItem>>| seen.last().cloned().unwrap_or_default();
+    wait_for(&mut pia_seen, "the conversation at pia", |seen| {
+        has_text(&latest(seen), "the frames came")
+    })
+    .await;
+    let picture = |filename: &str, caption: Option<&str>| Attachment {
+        filename: filename.to_owned(),
+        mime: "image/png".to_owned(),
+        bytes: PICTURE.to_vec(),
+        width: Some(64),
+        height: Some(48),
+        duration: None,
+        caption: caption.map(str::to_owned),
+        thumbnail: None,
+        voice: None,
+    };
+    pia_timeline
+        .send_file(picture("before.png", Some("the wall, before")))
+        .await
+        .unwrap();
+    pia_timeline
+        .send_file(picture("after.png", None))
+        .await
+        .unwrap();
+    pia_timeline.send_text("and after").await.unwrap();
+    let last = wait_for(&mut pia_seen, "all three sent", |seen| {
+        let items = latest(seen);
+        sent_as(&items, "the wall, before")?;
+        sent_as(&items, "after.png")?;
+        sent_as(&items, "and after")
+    })
+    .await;
+    // Then she opens the frame shop, and three more rooms beside it, the conversation still
+    // open; from now on the studio wall is one of the list.
+    let asked_before = room_list_asked(&proxy, &pia).await;
+    let (on_shop, mut shop_items) = channel::<Vec<TimelineItem>>();
+    let (shop, opened) = tokio::join!(
+        pia.open_timeline(&elsewhere, on_shop),
+        futures_util::future::join_all(beside.iter().map(|other| {
+            let (on_other, _other_items) = channel::<Vec<TimelineItem>>();
+            pia.open_timeline(other, on_other)
+        })),
+    );
+    let shop = shop.unwrap();
+    let _beside: Vec<_> = opened.into_iter().map(Result::unwrap).collect();
+    one_of_the_list_again(&proxy, &pia, &room, asked_before).await;
+    wait_for_fully_read(&lab, &pia, &room, &last).await;
+
+    // A poll, and a message forwarded from the shop.
+    pia_timeline
+        .send_poll(
+            "Which frame?",
+            &["oak".to_owned(), "ash".to_owned()],
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let poll = wait_for(&mut pia_seen, "the poll sent", |seen| {
+        sent_as(&latest(seen), "Which frame?")
+    })
+    .await;
+    wait_for_fully_read(&lab, &pia, &room, &poll).await;
+    let (on_rob_shop, _rob_shop_items) = channel::<Vec<TimelineItem>>();
+    let rob_shop = rob.open_timeline(&elsewhere, on_rob_shop).await.unwrap();
+    rob_shop.send_text("oak is on offer").await.unwrap();
+    let offer = wait_for(&mut shop_items, "the offer at pia", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event { id, .. } if text_of(item) == Some("oak is on offer") => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+    })
+    .await;
+    shop.forward(&offer, &room).await.unwrap();
+    let forwarded = wait_for(&mut pia_seen, "the forwarded message", |seen| {
+        sent_as(&latest(seen), "oak is on offer")
+    })
+    .await;
+    wait_for_fully_read(&lab, &pia, &room, &forwarded).await;
+
+    // None of it ever came under a line, and the way to what is new leads nowhere.
+    let all = pia_seen.borrow().clone();
+    if let Some(lined) = all
+        .iter()
+        .map(|items| said_and_new_line(items))
+        .find(|said| said.iter().any(|s| s == "(new)"))
+    {
+        panic!("a line over her own messages: {lined:?}");
+    }
+    assert_eq!(pia_timeline.left_at(), None, "the way to what is new");
+
+    // Nothing unread, as the list says and as the device counts it, which has her read up
+    // to the last of it.
+    wait_for(&mut pia_rooms, "nothing unread in the list", |rooms| {
+        let summary = find(rooms, &room)?;
+        (summary.latest.as_ref()?.text.contains("oak is on offer")
+            && summary.unread_messages == 0
+            && summary.unread_notifications == 0
+            && summary.unread_mentions == 0
+            && !summary.marked_unread)
+            .then_some(())
+    })
+    .await;
+    let sdk_room = pia
+        .client()
+        .get_room(<&matrix_sdk::ruma::RoomId>::try_from(room.as_str()).unwrap())
+        .unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        let receipts = sdk_room.read_receipts();
+        let at = receipts
+            .latest_active
+            .as_ref()
+            .map(|r| r.event_id.to_string());
+        if at.as_deref() == Some(forwarded.as_str()) && receipts.num_unread == 0 {
+            break;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "read up to {at:?}, {} unread",
+            receipts.num_unread
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // Opened again, and on another device of hers: no line over any of it.
+    drop(pia_timeline);
+    let (on_pia, mut pia_items) = channel::<Vec<TimelineItem>>();
+    let pia_timeline = pia.open_timeline(&room, on_pia).await.unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    let other_store = StoreConfig {
+        base: other_dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (pia_too, _pia_too_sub, mut pia_too_rooms) =
+        syncing(&other_store, &lab, &pia_name, "pia-secret-1").await;
+    wait_for(
+        &mut pia_too_rooms,
+        "the room on her other device",
+        |rooms| find(rooms, &room).map(|_| ()),
+    )
+    .await;
+    let (on_pia_too, mut pia_too_items) = channel::<Vec<TimelineItem>>();
+    let pia_too_timeline = pia_too.open_timeline(&room, on_pia_too).await.unwrap();
+    let everything = [
+        "the frames came",
+        "the wall, before",
+        "after.png",
+        "and after",
+        "Which frame?",
+        "oak is on offer",
+    ];
+    // (What came before is loaded where it is not held, as an app does: her other device
+    // has of the room what the sync brought since it signed in, and here what had not come
+    // yet when the other rooms were opened came as to a room of the list, "limited" where it
+    // was more than one, and the device kept only the latest of it.)
+    for (timeline, items) in [
+        (&pia_timeline, &mut pia_items),
+        (&pia_too_timeline, &mut pia_too_items),
+    ] {
+        let started = std::time::Instant::now();
+        while has_text(&items.borrow(), "the frames came").is_none() {
+            assert!(started.elapsed() < TIMEOUT, "rob's message never loaded");
+            timeline.paginate_backwards(20).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    for (items, whose) in [
+        (&mut pia_items, "here"),
+        (&mut pia_too_items, "on her other device"),
+    ] {
+        wait_for(
+            items,
+            &format!("all of it, without a line, {whose}"),
+            |items| {
+                let said = said_and_new_line(items);
+                let at = said.iter().position(|s| s == "the frames came")?;
+                (said[at..] == everything).then_some(())
+            },
+        )
+        .await;
+    }
+    assert_eq!(
+        pia_timeline.left_at(),
+        None,
+        "the way to what is new, opened again"
+    );
+    assert_eq!(
+        pia_too_timeline.left_at(),
+        None,
+        "the way to what is new, elsewhere"
+    );
+
+    // What Rob says now is new: it comes under the line, under all of hers.
+    rob_timeline.send_text("oak it is").await.unwrap();
+    for (items, whose) in [
+        (&mut pia_items, "here"),
+        (&mut pia_too_items, "on her other device"),
+    ] {
+        wait_for(
+            items,
+            &format!("rob's answer under the line, {whose}"),
+            |items| {
+                let said = said_and_new_line(items);
+                let at = said.iter().position(|s| s == "the frames came")?;
+                let (hers, new) = said[at..].split_at((said.len() - at).checked_sub(2)?);
+                (hers == everything && new == ["(new)", "oak it is"]).then_some(())
+            },
+        )
+        .await;
+    }
+}
+
+/// What a conversation shows of each message of one's own, in order: its words (a file's
+/// caption, else its name; a poll's question; a place's description).
+fn shown_in_order(items: &[TimelineItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            TimelineItem::Event { body, .. } => match body {
+                EventBody::Media { text, filename, .. } if text.is_empty() => {
+                    Some(filename.clone())
+                }
+                EventBody::Text { text, .. } | EventBody::Media { text, .. } => Some(text.clone()),
+                EventBody::Poll { question, .. } => Some(question.clone()),
+                EventBody::Location { description, .. } => description.clone(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The event IDs of `room`'s messages in the order in which the server holds them, as
+/// `/messages` gives them, once all of `ids` are among them. (Synapse may leave one just
+/// sent out of it for a moment.)
+async fn held_in_order(lab: &str, app: &App, room: &str, ids: &[String]) -> Vec<String> {
+    let http = reqwest::Client::new();
+    let started = std::time::Instant::now();
+    loop {
+        let history: serde_json::Value = http
+            .get(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/messages?dir=f&limit=200"
+            ))
+            .bearer_auth(token(app))
+            .send()
+            .await
+            .expect("lab server reachable")
+            .json()
+            .await
+            .expect("a JSON response");
+        let held: Vec<String> = history["chunk"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .filter_map(|event| event["event_id"].as_str().map(str::to_owned))
+            .filter(|id| ids.contains(id))
+            .collect();
+        if held.len() == ids.len() {
+            return held;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the server never held all of {ids:?}, only {held:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// The room list's sync requests that `app` has sent through `proxy`, as a query of its log.
+fn room_list_of(app: &App) -> serde_json::Value {
+    serde_json::json!({
+        "path": ANY_SYNC, "body": r#""conn_id":"room-list""#, "token": common::token(app),
+        "bodies": true,
+    })
+}
+
+/// The number of the last request of `app`'s room list that `proxy` has seen (0 for none).
+async fn room_list_asked(proxy: &Proxy, app: &App) -> u64 {
+    proxy
+        .log(&room_list_of(app))
+        .await
+        .last()
+        .map_or(0, |p| p.id)
+}
+
+/// Waits until `app`'s room list, in a request after the one numbered `after`, no longer asks
+/// the sync for `room` in full (`full_rooms.rs`): the room is one of the list again, of which
+/// the sync brings the newest event alone, and says "limited" when more came.
+async fn one_of_the_list_again(proxy: &Proxy, app: &App, room: &str, after: u64) {
+    let what = format!("{room} no longer asked for in full");
+    proxy
+        .wait_for(&what, &room_list_of(app), |passed| {
+            passed
+                .iter()
+                .filter(|p| p.id > after)
+                .filter_map(|p| serde_json::from_str::<serde_json::Value>(p.body.as_deref()?).ok())
+                .any(|asked| asked["room_subscriptions"].get(room).is_none())
+                .then_some(())
+        })
+        .await;
+}
+
+/// What is sent in a room reaches it in the order in which it was sent, whatever it is, and
+/// the conversation shows it in that order. A picture's file is uploaded before its message
+/// can go, while words go at once; and the SDK puts each message it sent at the end of the
+/// room at once, and once more where the sync brings it. When the sync brought the pictures
+/// after the words written right after them had been put in, the words stood above the
+/// pictures, and stayed there when the sync never brought them but in a limited answer, as
+/// for a room no longer on screen: opened again, the conversation had a message sent after
+/// two pictures above them, on asaroton often (2 December 2026). Our change to matrix-sdk
+/// keeps what the send queue put in behind what the sync brings (vendor/README.md).
+///
+/// Sent as the apps send, each without waiting for the one before, and the conversation is
+/// left for others as soon as they are sent, while someone else goes on in it: shown in the
+/// order sent as they are queued, held in it by the server, and shown in it when the
+/// conversation is opened again. A few rounds, as the sync does not always answer at that
+/// moment. Left for four rooms at once: a room left for another is still delivered in full
+/// for ten minutes, and so are the three read last (`full_rooms.rs`). Left for one, the
+/// darkroom stayed delivered in full, and the test passed on asaroton with our change to
+/// matrix-sdk switched off (5 of 5; left for four, 0 of 5). At once, so that it is let go of
+/// as soon as Sjoerd goes, as it was for one room before. That it is a room of the list
+/// again is checked at the proxy, in what his room list asks for.
+#[allow(clippy::too_many_lines)] // one story, told in order
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_files_and_words_reach_the_room_in_the_order_sent() {
+    let Some(lab) = lab_url() else { return };
+    // Sjoerd through the proxy, which sees what his room list asks for.
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (sjoerd_name, wobbe_name) = (format!("sjoerd{run}"), format!("wobbe{run}"));
+    register(&lab, &sjoerd_name, "sjoerd-secret-1").await;
+    let wobbe_id = register(&lab, &wobbe_name, "wobbe-secret-1").await;
+    let (sjoerd, _sjoerd_sub, mut sjoerd_rooms) =
+        syncing(&store, proxy.url(), &sjoerd_name, "sjoerd-secret-1").await;
+    let (wobbe, _wobbe_sub, mut wobbe_rooms) =
+        syncing(&store, &lab, &wobbe_name, "wobbe-secret-1").await;
+    let room = sjoerd
+        .create_room(Some("Darkroom"), &[wobbe_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let mut elsewhere = Vec::new();
+    for name in ["Supply shop", "Frame maker", "Paper mill", "Chemist"] {
+        elsewhere.push(
+            sjoerd
+                .create_room(Some(name), &[], false, None)
+                .await
+                .unwrap(),
+        );
+    }
+    wait_for(&mut wobbe_rooms, "wobbe's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    wobbe.join_room(&room).await.unwrap();
+    let (on_wobbe, _wobbe_items) = channel::<Vec<TimelineItem>>();
+    let wobbe_timeline = wobbe.open_timeline(&room, on_wobbe).await.unwrap();
+    wait_for(&mut sjoerd_rooms, "all the rooms at sjoerd", |rooms| {
+        (find(rooms, &room).is_some() && elsewhere.iter().all(|other| find(rooms, other).is_some()))
+            .then_some(())
+    })
+    .await;
+    let picture = |filename: String, caption: Option<String>| Attachment {
+        filename,
+        mime: "image/png".to_owned(),
+        bytes: PICTURE.to_vec(),
+        width: Some(64),
+        height: Some(48),
+        duration: None,
+        caption,
+        thumbnail: None,
+        voice: None,
+    };
+    for round in 1..=3 {
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let timeline = std::sync::Arc::new(sjoerd.open_timeline(&room, on_items).await.unwrap());
+        let written = [
+            format!("negative-{round}.png"),
+            format!("the print, round {round}"),
+            format!("dry by noon, round {round}"),
+            format!("notes-{round}.txt"),
+            format!("framed by friday, round {round}"),
+        ];
+        // Each sent on its own, as the apps do. (Started in the order in which they were
+        // made, as on an app's main thread: tokio's own threads would start them in any
+        // order.)
+        let sending = tokio::task::LocalSet::new();
+        sending
+            .run_until(async {
+                let [first, caption, words, file, last] = written.clone();
+                let calls = [
+                    tokio::task::spawn_local({
+                        let timeline = timeline.clone();
+                        async move { timeline.send_file(picture(first, None)).await }
+                    }),
+                    tokio::task::spawn_local({
+                        let timeline = timeline.clone();
+                        let name = format!("print-{round}.png");
+                        async move { timeline.send_file(picture(name, Some(caption))).await }
+                    }),
+                    tokio::task::spawn_local({
+                        let timeline = timeline.clone();
+                        async move { timeline.send_text(&words).await }
+                    }),
+                    tokio::task::spawn_local({
+                        let timeline = timeline.clone();
+                        async move {
+                            timeline
+                                .send_file(Attachment {
+                                    filename: file,
+                                    mime: "text/plain".to_owned(),
+                                    bytes: b"stop bath 30 s, fixer 5 min".to_vec(),
+                                    width: None,
+                                    height: None,
+                                    duration: None,
+                                    caption: None,
+                                    thumbnail: None,
+                                    voice: None,
+                                })
+                                .await
+                        }
+                    }),
+                    tokio::task::spawn_local({
+                        let timeline = timeline.clone();
+                        async move { timeline.send_text(&last).await }
+                    }),
+                ];
+                for call in calls {
+                    call.await.unwrap().unwrap();
+                }
+            })
+            .await;
+        // Shown at once in the order sent, as they are queued. (Each once: for a moment a
+        // message can be there both as sent and as being sent.)
+        let queued = wait_for(&mut items, "all of them shown", |items| {
+            let ours = ours_in_order(items, &written);
+            let mut each = ours.clone();
+            each.sort();
+            each.dedup();
+            (ours.len() == written.len() && each.len() == written.len()).then_some(ours)
+        })
+        .await;
+        assert_eq!(queued, written, "as they were queued, round {round}");
+
+        // Once they are all sent, Sjoerd goes elsewhere at once, and Wobbe goes on in the
+        // darkroom.
+        wait_for(&mut items, "all of them sent", |items| {
+            written
+                .iter()
+                .all(|said| sent_as_shown(items, said).is_some())
+                .then_some(())
+        })
+        .await;
+        let asked_before = room_list_asked(&proxy, &sjoerd).await;
+        let opened = futures_util::future::join_all(elsewhere.iter().map(|other| {
+            let (on_other, _other_items) = channel::<Vec<TimelineItem>>();
+            sjoerd.open_timeline(other, on_other)
+        }))
+        .await;
+        let shops: Vec<_> = opened.into_iter().map(Result::unwrap).collect();
+        one_of_the_list_again(&proxy, &sjoerd, &room, asked_before).await;
+        drop(timeline);
+        let answer = format!("lovely, round {round}");
+        wobbe_timeline.send_text(&answer).await.unwrap();
+        wait_for(
+            &mut sjoerd_rooms,
+            "wobbe's answer in sjoerd's list",
+            |rooms| (find(rooms, &room)?.latest.as_ref()?.text == answer).then_some(()),
+        )
+        .await;
+        drop(shops);
+
+        // Back in the darkroom: in the order sent, as far as it is paged back, and at the
+        // server.
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let timeline = sjoerd.open_timeline(&room, on_items).await.unwrap();
+        let started = std::time::Instant::now();
+        while ours_in_order(&items.borrow(), &written).len() < written.len()
+            || has_text(&items.borrow(), &answer).is_none()
+        {
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "never all of it, round {round}: {:?}",
+                shown_in_order(&items.borrow())
+            );
+            timeline.paginate_backwards(20).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let shown = wait_for(&mut items, "all of it sent, opened again", |items| {
+            written
+                .iter()
+                .map(|said| sent_as_shown(items, said))
+                .collect::<Option<Vec<_>>>()
+                .map(|ids| (ours_in_order(items, &written), ids))
+        })
+        .await;
+        let (shown, ids) = shown;
+        assert_eq!(shown, written, "opened again, round {round}");
+        let held = held_in_order(&lab, &sjoerd, &room, &ids).await;
+        let held: Vec<_> = held
+            .iter()
+            .map(|id| written[ids.iter().position(|sent| sent == id).unwrap()].clone())
+            .collect();
+        assert_eq!(held, written, "at the server, round {round}");
+    }
+}
+
+/// Of `written`, those that `items` shows, in the order in which it shows them.
+fn ours_in_order(items: &[TimelineItem], written: &[String]) -> Vec<String> {
+    shown_in_order(items)
+        .into_iter()
+        .filter(|said| written.contains(said))
+        .collect()
+}
+
+/// The event ID of the message that shows `words` (as `shown_in_order` has them), once it
+/// has one.
+fn sent_as_shown(items: &[TimelineItem], words: &str) -> Option<String> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            event_id: Some(id), ..
+        } if shown_in_order(std::slice::from_ref(item)) == [words] => Some(id.clone()),
+        _ => None,
+    })
+}
+
+/// A room is opened at a message from long ago: that message is there at once with
+/// what was said around it, and the rest comes as the reader moves, down to the latest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_is_opened_at_a_message_from_long_ago() {
+    const SAID: usize = 150;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (gerda_name, hein_name) = (format!("gerda{run}"), format!("hein{run}"));
+    register(&lab, &gerda_name, "gerda-secret-1").await;
+    let hein_id = register(&lab, &hein_name, "hein-secret-1").await;
+    let (gerda, _gerda_sub, _gerda_rooms) =
+        syncing(&store, &lab, &gerda_name, "gerda-secret-1").await;
+    let room = gerda
+        .create_room(Some("Long talk"), &[hein_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let (on_gerda, mut gerda_items) = channel::<Vec<TimelineItem>>();
+    let gerda_timeline = gerda.open_timeline(&room, on_gerda).await.unwrap();
+    for n in 1..=SAID {
+        gerda_timeline
+            .send_text(&format!("word {n}"))
+            .await
+            .unwrap();
+    }
+    let early = wait_while_sending(&mut gerda_items, "all of it sent", |items| {
+        is_sent(items, &format!("word {SAID}"))?;
+        Some(message_and_thread(items, "word 20")?.0)
+    })
+    .await;
+
+    // Hein comes later, and goes straight to a word from near the beginning.
+    let (hein, _hein_sub, mut hein_rooms) =
+        syncing(&store, &lab, &hein_name, "hein-secret-1").await;
+    wait_for(&mut hein_rooms, "hein's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    hein.join_room(&room).await.unwrap();
+    let (on_hein, mut hein_items) = channel::<Vec<TimelineItem>>();
+    let there = hein.open_timeline_at(&room, &early, on_hein).await.unwrap();
+    wait_for(&mut hein_items, "the word and its neighbours", |items| {
+        has_text(items, "word 20")?;
+        has_text(items, "word 15")?;
+        has_text(items, "word 25")
+    })
+    .await;
+    assert_eq!(
+        has_text(&hein_items.borrow(), &format!("word {SAID}")),
+        None
+    );
+
+    // Down to the latest, in steps; and up to the first.
+    let mut steps = 0;
+    while !there.paginate_forwards(40).await.unwrap() {
+        steps += 1;
+        assert!(steps < 20, "the latest was never reached");
+    }
+    wait_for(&mut hein_items, "the latest word", |items| {
+        has_text(items, &format!("word {SAID}"))
+    })
+    .await;
+    let mut steps = 0;
+    while !there.paginate_backwards(40).await.unwrap() {
+        steps += 1;
+        assert!(steps < 20, "the start was never reached");
+    }
+    wait_for(&mut hein_items, "the first word", |items| {
+        has_text(items, "word 1")
+    })
+    .await;
+    // Nothing twice, and all in order.
+    let words: Vec<String> = hein_items
+        .borrow()
+        .iter()
+        .filter_map(|item| text_of(item).map(str::to_owned))
+        .collect();
+    let wanted: Vec<String> = (1..=SAID).map(|n| format!("word {n}")).collect();
+    assert_eq!(words, wanted);
+}
+
+/// The list that `batches` of changes make, from nothing (`App::open_timeline_changes`).
+fn made_by(batches: &[Vec<TimelineChange>]) -> Vec<TimelineItem> {
+    let mut list = Vec::new();
+    for change in batches.iter().flatten() {
+        assert!(
+            change.clone().apply_to(&mut list),
+            "{change:?} does not fit a list of {}",
+            list.len()
+        );
+    }
+    list
+}
+
+/// The conversation on screen is told what changed, not the whole list every time
+/// (`open_timeline_changes`). In a long conversation, read back to its start, a message
+/// that comes in is a change or two, not the whole list again; the changes make the room as
+/// it is, in order; and the whole list comes again when asked for (`resend`).
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_long_conversation_is_told_what_changed() {
+    const SAID: usize = 120;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (anke_name, bram_name) = (format!("changeanke{run}"), format!("changebram{run}"));
+    register(&lab, &anke_name, "anke-secret-1").await;
+    let bram = register(&lab, &bram_name, "bram-secret-1").await;
+    let anke_token = api_login(&lab, &anke_name, "anke-secret-1").await;
+    let bram_token = api_login(&lab, &bram_name, "bram-secret-1").await;
+    // A room of the two with a long past, all over the plain API.
+    let created: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(&anke_token)
+        .json(&serde_json::json!({"name": "Long", "preset": "private_chat", "invite": [bram]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room = created["room_id"].as_str().unwrap().to_owned();
+    api_join(&lab, &bram_token, &room).await;
+    for n in 1..=SAID {
+        api_say(&lab, &anke_token, &room, &format!("line {n}")).await;
+    }
+
+    let (bram, _bram_sub, mut bram_rooms) =
+        syncing(&store, &lab, &bram_name, "bram-secret-1").await;
+    wait_for(&mut bram_rooms, "the room at bram", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_changes, mut batches) = collecting::<Vec<TimelineChange>>();
+    let timeline = bram.open_timeline_changes(&room, on_changes).await.unwrap();
+    wait_for(&mut batches, "the latest line", |batches| {
+        has_text(&made_by(batches), &format!("line {SAID}"))
+    })
+    .await;
+    assert!(
+        matches!(
+            batches.borrow()[0].as_slice(),
+            [TimelineChange::Reset { .. }]
+        ),
+        "the first is not the whole list: {:?}",
+        batches.borrow()[0]
+    );
+    let mut steps = 0;
+    while !timeline.paginate_backwards(50).await.unwrap() {
+        steps += 1;
+        assert!(steps < 20, "the start was never reached");
+    }
+    wait_for(&mut batches, "the first line", |batches| {
+        has_text(&made_by(batches), "line 1")
+    })
+    .await;
+    // Until nothing more comes for a while: what was loaded settles.
+    let quiet = Duration::from_secs(2);
+    let started = std::time::Instant::now();
+    while tokio::time::timeout(quiet, batches.changed()).await.is_ok() {
+        assert!(started.elapsed() < TIMEOUT, "the timeline never settled");
+    }
+    let (before, length) = {
+        let batches = batches.borrow_and_update();
+        (batches.len(), made_by(&batches).len())
+    };
+    assert!(length > SAID, "only {length} items");
+
+    // One more line, in a list of more than a hundred items.
+    let next = format!("line {}", SAID + 1);
+    api_say(&lab, &anke_token, &room, &next).await;
+    let list = wait_for(&mut batches, "the line that came in", |batches| {
+        let list = made_by(batches);
+        has_text(&list, &next).map(|()| list)
+    })
+    .await;
+    let live: Vec<TimelineChange> = batches.borrow()[before..].concat();
+    let named: usize = live
+        .iter()
+        .map(|change| match change {
+            TimelineChange::Reset { items } | TimelineChange::Insert { items, .. } => items.len(),
+            TimelineChange::Remove { count, .. } => usize::try_from(*count).unwrap(),
+            TimelineChange::Set { .. } => 1,
+        })
+        .sum();
+    eprintln!(
+        "{} items; the line came as {} changes naming {named} items",
+        list.len(),
+        live.len()
+    );
+    assert!(
+        !live
+            .iter()
+            .any(|change| matches!(change, TimelineChange::Reset { .. })),
+        "the whole list again: {live:?}"
+    );
+    assert!(named <= 6, "{named} items for one line: {live:?}");
+    // (A day may have begun meanwhile, with a divider of its own.)
+    assert!(
+        (length + 1..=length + 2).contains(&list.len()),
+        "{length} items before, {} after",
+        list.len()
+    );
+    let lines: Vec<String> = list
+        .iter()
+        .filter_map(|item| text_of(item).map(str::to_owned))
+        .collect();
+    let wanted: Vec<String> = (1..=SAID + 1).map(|n| format!("line {n}")).collect();
+    assert_eq!(lines, wanted);
+
+    // The whole list again, when asked for.
+    let asked = batches.borrow_and_update().len();
+    timeline.resend();
+    let again = wait_for(&mut batches, "the whole list again", |batches| {
+        batches[asked..]
+            .iter()
+            .find_map(|batch| match batch.as_slice() {
+                [TimelineChange::Reset { items }] => Some(items.clone()),
+                _ => None,
+            })
+    })
+    .await;
+    assert_eq!(again, made_by(&batches.borrow()[..asked]));
+}
+
+/// The texts of the messages in `items`, in order.
+fn texts_of(items: &[TimelineItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| text_of(item).map(str::to_owned))
+        .collect()
+}
+
+/// A room opened from the list, paged back to its start: the paging stops there, and what it
+/// brought is in order all the way. The list's answer brought the newest message with a gap
+/// before it, the room's own subscription its newest twenty with another gap before those,
+/// and the first gap was left before the second with nothing between them. Paging back went
+/// on after the start over that first gap: the whole room a second time, the user's own
+/// messages put before the room's start on the way ("line 1" to "line 39" above "the oldest
+/// thing said", which stood between "line 39" and "line 40"), on both lab servers (the web's
+/// "scrolling back goes on past a stretch of history that has nothing to show", 2026-12-03).
+/// A stretch of changes to the room with nothing to show lies between the oldest thing said
+/// and the talk, as in that test, and all of it is the user's own, which the SDK does not
+/// take for known when it comes again.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_a_room_opened_from_the_list_stops_at_its_start() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("depthann{}", common::run());
+    register(&lab, &name, "ann-secret-1").await;
+    let token = api_login(&lab, &name, "ann-secret-1").await;
+    let created: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "name": "Depth" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room = created["room_id"].as_str().unwrap().to_owned();
+    api_say(&lab, &token, &room, "the oldest thing said").await;
+    for n in 0..80 {
+        let response = reqwest::Client::new()
+            .put(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/state/org.example.noise/{n}"
+            ))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "n": n }))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_success(),
+            "noise: {}",
+            response.status()
+        );
+    }
+    for n in 1..=40 {
+        api_say(&lab, &token, &room, &format!("line {n}")).await;
+    }
+
+    let (ann, _ann_sub, mut ann_rooms) = syncing(&store, &lab, &name, "ann-secret-1").await;
+    wait_for(&mut ann_rooms, "the room at ann", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = ann.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut items, "the latest line", |items| {
+        has_text(items, "line 40")
+    })
+    .await;
+
+    let mut wanted = vec!["the oldest thing said".to_owned()];
+    wanted.extend((1..=40).map(|n| format!("line {n}")));
+    let in_order = |shown: &[String]| {
+        let place = |text: &String| wanted.iter().position(|w| w == text);
+        shown
+            .iter()
+            .map(place)
+            .collect::<Option<Vec<_>>>()
+            .is_some_and(|at| at.is_sorted())
+    };
+    let mut steps = 0;
+    let mut after_the_oldest = 0;
+    loop {
+        let at_start = timeline.paginate_backwards(20).await.unwrap();
+        // (What a page brought shows a moment after it is done.)
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let shown = texts_of(&items.borrow());
+        assert!(
+            in_order(&shown),
+            "out of order after {steps} pages: {shown:?}"
+        );
+        if at_start {
+            break;
+        }
+        if shown.iter().any(|text| text == "the oldest thing said") {
+            after_the_oldest += 1;
+            assert!(
+                after_the_oldest < 2,
+                "the start was held, but paging back went on: {shown:?}"
+            );
+        }
+        steps += 1;
+        assert!(steps < 20, "the start was never reached");
+    }
+    wait_for(&mut items, "the whole room, once and in order", |items| {
+        (texts_of(items) == wanted).then_some(())
+    })
+    .await;
+}
+
+/// The conversation on screen, read back to its start, keeps what it holds, and the place the
+/// reader is at, through a burst of messages: sixty that come between two answers of the
+/// sync, of which the room's subscription brings the newest twenty, and says "limited". The
+/// SDK let go of all it held of the room but those twenty, and the conversation showed them
+/// alone, from the start (`full_rooms.rs`; seen in the web's tail window test,
+/// 2026-12-03). Now the event cache of a room that is open keeps what it holds, and fills
+/// the hole between that and the twenty from the server. Here the reader's sync answer is
+/// held back at the lab proxy while the burst is sent, as on a slow device.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_burst_into_the_open_conversation_keeps_the_readers_place() {
+    const SAID: usize = 100;
+    const BURST: usize = 60;
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (anke_name, bram_name) = (format!("burstanke{run}"), format!("burstbram{run}"));
+    register(&lab, &anke_name, "anke-secret-1").await;
+    let bram = register(&lab, &bram_name, "bram-secret-1").await;
+    let anke_token = api_login(&lab, &anke_name, "anke-secret-1").await;
+    let bram_token = api_login(&lab, &bram_name, "bram-secret-1").await;
+    let created: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(&anke_token)
+        .json(&serde_json::json!({"name": "Burst", "preset": "private_chat", "invite": [bram]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room = created["room_id"].as_str().unwrap().to_owned();
+    api_join(&lab, &bram_token, &room).await;
+    for n in 1..=SAID {
+        api_say(&lab, &anke_token, &room, &format!("line {n}")).await;
+    }
+
+    // Bram, through the proxy, reads the conversation back to its start.
+    let (bram, _bram_sub, mut bram_rooms) =
+        syncing(&store, proxy.url(), &bram_name, "bram-secret-1").await;
+    wait_for(&mut bram_rooms, "the room at bram", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_changes, mut batches) = collecting::<Vec<TimelineChange>>();
+    let timeline = bram.open_timeline_changes(&room, on_changes).await.unwrap();
+    wait_for(&mut batches, "the latest line", |batches| {
+        has_text(&made_by(batches), &format!("line {SAID}"))
+    })
+    .await;
+    let mut steps = 0;
+    while !timeline.paginate_backwards(50).await.unwrap() {
+        steps += 1;
+        assert!(steps < 20, "the start was never reached");
+    }
+    wait_for(&mut batches, "the first line", |batches| {
+        has_text(&made_by(batches), "line 1")
+    })
+    .await;
+    // Until nothing more comes for a while: what was loaded settles.
+    let quiet = Duration::from_secs(2);
+    let started = std::time::Instant::now();
+    while tokio::time::timeout(quiet, batches.changed()).await.is_ok() {
+        assert!(started.elapsed() < TIMEOUT, "the timeline never settled");
+    }
+    let (before, read) = {
+        let batches = batches.borrow_and_update();
+        (batches.len(), made_by(&batches))
+    };
+    // The reader is up at "line 10": the interface keeps its place by that item.
+    let id_of = |items: &[TimelineItem], text: &str| {
+        items
+            .iter()
+            .find(|item| text_of(item) == Some(text))
+            .map(|item| item.id().to_owned())
+    };
+    let anchor = id_of(&read, "line 10").expect("line 10 is shown");
+    let lines: Vec<(String, String)> = (1..=SAID)
+        .map(|n| format!("line {n}"))
+        .map(|text| (id_of(&read, &text).expect("every line is shown"), text))
+        .collect();
+
+    // The burst. Bram's waiting sync request is answered at the first message of it, and
+    // that answer is held at the proxy until the rest is sent: his next request is answered
+    // with all the rest at once, the newest twenty of it, limited.
+    let held = proxy
+        .add(&serde_json::json!({
+            "action": "hold", "path": "sync", "body": "\"lists\"",
+            "token": common::token(&bram), "times": 1,
+        }))
+        .await;
+    api_say(&lab, &anke_token, &room, "burst 1").await;
+    proxy
+        .wait_for(
+            "bram's sync answer held",
+            &serde_json::json!({ "path": "sync", "token": common::token(&bram) }),
+            |passed| passed.iter().any(|p| p.rule == Some(held)).then_some(()),
+        )
+        .await;
+    for n in 2..=BURST {
+        api_say(&lab, &anke_token, &room, &format!("burst {n}")).await;
+    }
+    proxy.remove(held).await;
+
+    let mut wanted: Vec<String> = (1..=SAID).map(|n| format!("line {n}")).collect();
+    wanted.extend((1..=BURST).map(|n| format!("burst {n}")));
+    let after = wait_for(
+        &mut batches,
+        "the whole burst, after what was read",
+        |batches| {
+            let list = made_by(batches);
+            (texts_of(&list) == wanted).then_some(list)
+        },
+    )
+    .await;
+    // Nothing was let go of on the way: no change made the list anew, no line was taken
+    // out, and each is the item it was, the reader's among them.
+    let resets = batches.borrow()[before..]
+        .iter()
+        .flatten()
+        .filter(|change| matches!(change, TimelineChange::Reset { .. }))
+        .count();
+    assert_eq!(resets, 0, "the list was made anew");
+    assert_eq!(id_of(&after, "line 10").as_deref(), Some(anchor.as_str()));
+    for (id, text) in &lines {
+        assert_eq!(
+            id_of(&after, text).as_ref(),
+            Some(id),
+            "{text} is another item now"
+        );
+    }
+}
+
+/// Back to a conversation left open while the device did not sync (the app put away), with
+/// more in it than one answer of the sync brings: eighty messages in the night, after the
+/// reader had read up to the last of thirty in the evening. What she had read stays as it
+/// was, not made anew from the night's newest twenty, and the night comes in under the line
+/// where she left, all of it at once: never its newest right under the line with a hole
+/// between, which an app takes for the line seen (4 December 2026).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_night_away_from_an_open_conversation_comes_in_whole_under_the_line() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (bas_name, uma_name) = (format!("bas{run}"), format!("uma{run}"));
+    register(&lab, &bas_name, "bas-secret-1").await;
+    let uma_id = register(&lab, &uma_name, "uma-secret-1").await;
+    let (bas, _bas_sub, _bas_rooms) = syncing(&store, &lab, &bas_name, "bas-secret-1").await;
+    let (uma, _uma_sub, mut uma_rooms) = syncing(&store, &lab, &uma_name, "uma-secret-1").await;
+    let room = bas
+        .create_room(Some("Night watch"), &[uma_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut uma_rooms, "uma's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    uma.join_room(&room).await.unwrap();
+    let bas_token = token(&bas);
+    for n in 1..=30 {
+        api_say(&lab, &bas_token, &room, &format!("in the evening {n}")).await;
+    }
+    api_say(&lab, &bas_token, &room, "read before the night").await;
+    let (on_uma, mut uma_seen) = collecting::<Vec<TimelineItem>>();
+    let uma_timeline = uma.open_timeline(&room, on_uma).await.unwrap();
+    let latest = |seen: &Vec<Vec<TimelineItem>>| seen.last().cloned().unwrap_or_default();
+    let (read, _) = wait_for(&mut uma_seen, "the last of the evening", |seen| {
+        message_and_thread(&latest(seen), "read before the night")
+    })
+    .await;
+    uma_timeline.mark_as_read().await.unwrap();
+    uma_timeline.mark_left_at(&read).await.unwrap();
+    uma.pause().await.unwrap();
+    let before = uma_seen.borrow().len();
+
+    for n in 1..=80 {
+        api_say(&lab, &bas_token, &room, &format!("in the night {n}")).await;
+    }
+    uma.resume().await.unwrap();
+    let mut wanted = vec!["read before the night".to_owned(), "(new)".to_owned()];
+    wanted.extend((1..=80).map(|n| format!("in the night {n}")));
+    wait_for(&mut uma_seen, "the night under the line", |seen| {
+        texts_and_new_line(&latest(seen))
+            .ends_with(&wanted)
+            .then_some(())
+    })
+    .await;
+    // Every state of it on the way: what she had read stays, and under the line comes the
+    // first of the night.
+    let shown: Vec<Vec<String>> = uma_seen.borrow()[before..]
+        .iter()
+        .map(|items| texts_and_new_line(items))
+        .collect();
+    for said in &shown {
+        assert!(
+            said.iter().any(|text| text == "read before the night"),
+            "what she had read let go of: {:?}",
+            &said[..said.len().min(3)]
+        );
+        if let Some(line) = said.iter().position(|text| text == "(new)") {
+            let under = said.get(line + 1).map(String::as_str);
+            assert!(
+                under.is_none_or(|under| under == "in the night 1"),
+                "{under:?} right under the line: {:?}",
+                &said[line.saturating_sub(2)..(line + 4).min(said.len())]
+            );
+        }
+    }
+    eprintln!("NOTED: the night came in {} updates", shown.len());
+}
+
+/// A room keeps messages pinned: who may change the room pins and unpins, and everyone
+/// in it finds what is pinned, the latest pinned first.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_are_pinned_and_unpinned() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ilse_name, joop_name) = (format!("ilse{run}"), format!("joop{run}"));
+    register(&lab, &ilse_name, "ilse-secret-1").await;
+    let joop_id = register(&lab, &joop_name, "joop-secret-1").await;
+    let (ilse, _ilse_sub, _ilse_rooms) = syncing(&store, &lab, &ilse_name, "ilse-secret-1").await;
+    let (joop, _joop_sub, mut joop_rooms) =
+        syncing(&store, &lab, &joop_name, "joop-secret-1").await;
+    let room = ilse
+        .create_room(Some("Kiln rules"), &[joop_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut joop_rooms, "joop's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    joop.join_room(&room).await.unwrap();
+    wait_until_known(&ilse, &joop).await;
+    let (on_ilse, mut ilse_items) = channel::<Vec<TimelineItem>>();
+    let ilse_timeline = ilse.open_timeline(&room, on_ilse).await.unwrap();
+    let (on_joop, mut joop_items) = channel::<Vec<TimelineItem>>();
+    let _joop_timeline = joop.open_timeline(&room, on_joop).await.unwrap();
+    ilse_timeline.send_text("never open it hot").await.unwrap();
+    ilse_timeline.send_text("sign the rota").await.unwrap();
+    let (hot, rota) = wait_for(&mut ilse_items, "both rules sent", |items| {
+        Some((
+            message_and_thread(items, "never open it hot")?.0,
+            message_and_thread(items, "sign the rota")?.0,
+        ))
+    })
+    .await;
+    wait_for(&mut joop_items, "the rules at joop", |items| {
+        has_text(items, "sign the rota")
+    })
+    .await;
+
+    // Nothing pinned yet. Ilse, whose room it is, may pin; a guest may not.
+    let none = ilse.pins(&room).await.unwrap();
+    assert!(none.may_change);
+    assert_eq!(none.messages, []);
+    assert!(!joop.pins(&room).await.unwrap().may_change);
+    assert!(joop.set_pinned(&room, &hot, true).await.is_err());
+
+    ilse.set_pinned(&room, &hot, true).await.unwrap();
+    ilse.set_pinned(&room, &rota, true).await.unwrap();
+    // Pinning what is pinned changes nothing.
+    ilse.set_pinned(&room, &rota, true).await.unwrap();
+    let pinned = ilse.pins(&room).await.unwrap().messages;
+    let said: Vec<_> = pinned.iter().map(|p| p.text.as_deref()).collect();
+    assert_eq!(said, [Some("sign the rota"), Some("never open it hot")]);
+    assert_eq!(pinned[0].event_id, rota);
+    assert_eq!(pinned[0].sender.as_deref(), Some(ilse_name.as_str()));
+    assert!(pinned[0].timestamp.is_some());
+
+    // Joop finds them too, in a moment, readable though the room is encrypted.
+    let mut at_joop = Vec::new();
+    for _ in 0..100 {
+        at_joop = joop.pins(&room).await.unwrap().messages;
+        if at_joop.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let said: Vec<_> = at_joop.iter().map(|p| p.text.as_deref()).collect();
+    assert_eq!(said, [Some("sign the rota"), Some("never open it hot")]);
+    assert!(at_joop.iter().all(|p| !p.edited));
+
+    pinned_and_corrected(&ilse, &joop, &ilse_timeline, &mut ilse_items, &room, &hot).await;
+
+    ilse.set_pinned(&room, &rota, false).await.unwrap();
+    let left = ilse.pins(&room).await.unwrap().messages;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].event_id, hot);
+
+    pinned_on_a_fresh_device(&lab, &ilse, &ilse_name, &room, &hot, &rota).await;
+}
+
+/// A pinned message that its sender corrects is listed as it reads now, marked as
+/// corrected, as the conversation has it: at the sender and at someone else. At the sender as soon as the
+/// conversation shows the correction, while it may still be on its way to the server (the
+/// web's list, asked again then, kept the old words on Synapse, 2026-12-03). `hot` is
+/// pinned; so is "sign the rota", which stays as it was.
+async fn pinned_and_corrected(
+    ilse: &App,
+    joop: &App,
+    ilse_timeline: &smaltino_core::TimelineHandle,
+    ilse_items: &mut watch::Receiver<Vec<TimelineItem>>,
+    room: &str,
+    hot: &str,
+) {
+    let item = (ilse_items.borrow().iter())
+        .find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(event_id),
+                ..
+            } if event_id == hot => Some(id.clone()),
+            _ => None,
+        })
+        .expect("the pinned message in the conversation");
+    ilse_timeline
+        .edit(&item, "never open it while hot")
+        .await
+        .unwrap();
+    wait_for(ilse_items, "the correction", |items| {
+        has_text(items, "never open it while hot")
+    })
+    .await;
+    for (who, app) in [("ilse", ilse), ("joop", joop)] {
+        let mut listed = app.pins(room).await.unwrap().messages;
+        // (Someone else has it once sync brings it.)
+        for _ in 0..100 {
+            if who == "ilse"
+                || listed
+                    .iter()
+                    .any(|p| p.text.as_deref() == Some("never open it while hot"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            listed = app.pins(room).await.unwrap().messages;
+        }
+        let said: Vec<_> = (listed.iter())
+            .map(|p| (p.text.as_deref(), p.edited))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (Some("sign the rota"), false),
+                (Some("never open it while hot"), true)
+            ],
+            "at {who}"
+        );
+        assert_eq!(listed[1].event_id, hot, "the message itself, at {who}");
+    }
+}
+
+/// A device signed in afresh has the room from the room list, without the room's pinned
+/// state (that comes with opening the room, later): it is told what is pinned all the
+/// same, and a pin made there keeps the one there was. (It was told "nothing", and pinned
+/// over what was.) `hot` is pinned, `rota` is not.
+async fn pinned_on_a_fresh_device(
+    lab: &str,
+    ilse: &App,
+    ilse_name: &str,
+    room: &str,
+    hot: &str,
+    rota: &str,
+) {
+    let fresh_dir = tempfile::tempdir().unwrap();
+    let fresh_store = StoreConfig {
+        base: fresh_dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (fresh, _fresh_sub, mut fresh_rooms) =
+        syncing(&fresh_store, lab, ilse_name, "ilse-secret-1").await;
+    wait_for(&mut fresh_rooms, "the room on ilse's new device", |rooms| {
+        find(rooms, room).map(|_| ())
+    })
+    .await;
+    let told: Vec<_> = (fresh.pins(room).await.unwrap().messages)
+        .into_iter()
+        .map(|p| p.event_id)
+        .collect();
+    assert_eq!(told, [hot], "what is pinned, on a device just signed in");
+    fresh.set_pinned(room, rota, true).await.unwrap();
+    let mut at_ilse = Vec::new();
+    for _ in 0..100 {
+        at_ilse = (ilse.pins(room).await.unwrap().messages)
+            .into_iter()
+            .map(|p| p.event_id)
+            .collect();
+        if at_ilse.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(at_ilse, [rota, hot], "both pinned");
+    let told: Vec<_> = (fresh.pins(room).await.unwrap().messages)
+        .into_iter()
+        .map(|p| p.event_id)
+        .collect();
+    assert_eq!(told, [rota, hot], "and so on the new device");
+}
+
+/// Asks for what came before until `done` holds, as a view does with a timeline that the
+/// SDK emptied; whether it came to hold.
+async fn paginate_until(
+    timeline: &smaltino_core::TimelineHandle,
+    items: &watch::Receiver<Vec<TimelineItem>>,
+    done: impl Fn(&[TimelineItem]) -> bool,
+) -> bool {
+    for _ in 0..60 {
+        if done(&items.borrow()) {
+            return true;
+        }
+        let _ = timeline.paginate_backwards(30).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    done(&items.borrow())
+}
+
+/// Someone ignored is out of the timelines: what they wrote before, once the timeline is
+/// filled again (the SDK empties it when the list changes and asks the server anew, and a
+/// server need not leave their messages out of that answer), and what they write after.
+/// Who they are as a member stays. No longer ignored, what they wrote before is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ignored_person_stays_out_of_the_timeline() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (rika_name, teun_name) = (format!("rika{run}"), format!("teun{run}"));
+    register(&lab, &rika_name, "rika-secret-1").await;
+    let teun_id = register(&lab, &teun_name, "teun-secret-1").await;
+    let (rika, _rika_sub, _rika_rooms) = syncing(&store, &lab, &rika_name, "rika-secret-1").await;
+    let (teun, _teun_sub, mut teun_rooms) =
+        syncing(&store, &lab, &teun_name, "teun-secret-1").await;
+    let room = rika
+        .create_room(Some("Glaze shelf"), &[teun_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut teun_rooms, "teun's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    teun.join_room(&room).await.unwrap();
+    let (on_rika, mut rika_items) = channel::<Vec<TimelineItem>>();
+    let rika_timeline = rika.open_timeline(&room, on_rika).await.unwrap();
+    let (on_teun, _teun_items) = channel::<Vec<TimelineItem>>();
+    let teun_timeline = teun.open_timeline(&room, on_teun).await.unwrap();
+    wait_until_known(&teun, &rika).await;
+    wait_until_known(&rika, &teun).await;
+    teun_timeline
+        .send_text("the celadon is mine")
+        .await
+        .unwrap();
+    rika_timeline
+        .send_text("the shelf is shared")
+        .await
+        .unwrap();
+    wait_for(&mut rika_items, "both messages at rika", |items| {
+        has_text(items, "the celadon is mine")?;
+        has_text(items, "the shelf is shared")
+    })
+    .await;
+
+    // Ignored: told so at once, and their message gone, also once the timeline is filled
+    // again. The SDK empties it first, and a view fills it by asking for what came before,
+    // as this does: rika's own message back means it was.
+    rika.set_ignored(teun_id.as_str(), true).await.unwrap();
+    assert!(
+        rika.standing(&room, teun_id.as_str())
+            .await
+            .unwrap()
+            .ignored
+    );
+    let refilled = |items: &[TimelineItem]| {
+        has_text(items, "the shelf is shared").is_some()
+            && has_text(items, "the celadon is mine").is_none()
+    };
+    let done = paginate_until(&rika_timeline, &rika_items, refilled).await;
+    let texts = |items: &[TimelineItem]| {
+        items
+            .iter()
+            .filter_map(text_of)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        done,
+        "rika's message without teun's: {:?}",
+        texts(&rika_items.borrow())
+    );
+    // What they write now does not come either.
+    teun_timeline.send_text("the tenmoku too").await.unwrap();
+    rika_timeline.send_text("the kiln at nine").await.unwrap();
+    wait_for(&mut rika_items, "rika's next message", |items| {
+        has_text(items, "the kiln at nine")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let items = rika_items.borrow().clone();
+    assert_eq!(has_text(&items, "the celadon is mine"), None);
+    assert_eq!(has_text(&items, "the tenmoku too"), None);
+
+    // No longer ignored: what they wrote before is there again.
+    rika.set_ignored(teun_id.as_str(), false).await.unwrap();
+    assert!(
+        !rika
+            .standing(&room, teun_id.as_str())
+            .await
+            .unwrap()
+            .ignored
+    );
+    let back = paginate_until(&rika_timeline, &rika_items, |items| {
+        has_text(items, "the celadon is mine").is_some()
+    })
+    .await;
+    assert!(
+        back,
+        "teun's first message back: {:?}",
+        texts(&rika_items.borrow())
+    );
+}
+
+/// When the list of who is ignored changes, the SDK empties its cache of every room and
+/// fills it again: a message that comes in before a room is filled again is the latest,
+/// with all that came before it still to be fetched, not the whole conversation. For that
+/// the SDK needs the sync answer to say where to page back from (`prev_batch`), which
+/// asaroton's sliding sync left out of an answer that is not limited (2 December 2026):
+/// the new message was all there was, as in `an_ignored_person_stays_out_of_the_timeline`
+/// in the soak, once a late sync answer brought Rika's own message back after the cache
+/// was emptied.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_after_the_ignore_list_changed_keeps_what_came_before() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (rika_name, teun_name, mats_name) = (
+        format!("sien{run}"),
+        format!("lotje{run}"),
+        format!("mats{run}"),
+    );
+    register(&lab, &rika_name, "rika-secret-1").await;
+    let teun_id = register(&lab, &teun_name, "teun-secret-1").await;
+    let mats_id = register(&lab, &mats_name, "mats-secret-1").await;
+    let (rika, _rika_sub, _rika_rooms) = syncing(&store, &lab, &rika_name, "rika-secret-1").await;
+    let (teun, _teun_sub, mut teun_rooms) =
+        syncing(&store, &lab, &teun_name, "teun-secret-1").await;
+    let room = rika
+        .create_room(Some("Glaze shelf"), &[teun_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut teun_rooms, "teun's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    teun.join_room(&room).await.unwrap();
+    let (on_rika, mut rika_items) = channel::<Vec<TimelineItem>>();
+    let rika_timeline = rika.open_timeline(&room, on_rika).await.unwrap();
+    let (on_teun, _teun_items) = channel::<Vec<TimelineItem>>();
+    let teun_timeline = teun.open_timeline(&room, on_teun).await.unwrap();
+    wait_until_known(&teun, &rika).await;
+    wait_until_known(&rika, &teun).await;
+    // One after the other on the server too: sending only puts a message in line.
+    teun_timeline
+        .send_text("the celadon is mine")
+        .await
+        .unwrap();
+    wait_for(&mut rika_items, "teun's message at rika", |items| {
+        has_text(items, "the celadon is mine")
+    })
+    .await;
+    rika_timeline
+        .send_text("the shelf is shared")
+        .await
+        .unwrap();
+    wait_for(&mut rika_items, "rika's message on the server", |items| {
+        is_sent(items, "the shelf is shared")
+    })
+    .await;
+
+    // Rika ignores someone who is not in the room: her conversation is emptied, to be
+    // filled again. Teun writes before it is. (The SDK empties its cache a moment after it
+    // holds the new list, which is when `set_ignored` is done. Waiting for the timeline
+    // to be seen empty does not do on Synapse, which sends the room again at once.)
+    rika.set_ignored(mats_id.as_str(), true).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    teun_timeline.send_text("the raku too").await.unwrap();
+    wait_for(&mut rika_items, "teun's new message at rika", |items| {
+        has_text(items, "the raku too")
+    })
+    .await;
+    let whole = |items: &[TimelineItem]| {
+        has_text(items, "the celadon is mine").is_some()
+            && has_text(items, "the shelf is shared").is_some()
+            && has_text(items, "the raku too").is_some()
+    };
+    let back = paginate_until(&rika_timeline, &rika_items, whole).await;
+    let texts: Vec<String> = (rika_items.borrow().iter())
+        .filter_map(text_of)
+        .map(str::to_owned)
+        .collect();
+    assert!(back, "what came before the new message: {texts:?}");
+    assert_eq!(
+        texts,
+        ["the celadon is mine", "the shelf is shared", "the raku too"],
+        "in order, once each"
+    );
+}
+
+/// A pack of one's own is kept with the account: filled from any room, there in every
+/// room, and what is in it is sent as a sticker like any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn ones_own_pack_of_stickers_goes_everywhere() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (kees_name, lot_name) = (format!("kees{run}"), format!("lot{run}"));
+    register(&lab, &kees_name, "kees-secret-1").await;
+    let lot_id = register(&lab, &lot_name, "lot-secret-1").await;
+    let (kees, _kees_sub, _kees_rooms) = syncing(&store, &lab, &kees_name, "kees-secret-1").await;
+    let (lot, _lot_sub, mut lot_rooms) = syncing(&store, &lab, &lot_name, "lot-secret-1").await;
+    // A room that is not Lot's to change: her own pack is on offer there all the same.
+    let room = kees
+        .create_room(Some("Sticker swap"), &[lot_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut lot_rooms, "lot's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    lot.join_room(&room).await.unwrap();
+    let own = lot.image_packs(&room).await.unwrap().remove(0);
+    assert!(own.room_id.is_none() && own.may_change && own.everywhere);
+    assert_eq!((own.name.as_str(), own.images.len()), ("My stickers", 0));
+
+    let url = lot
+        .upload_for_pack("image/png", PICTURE.to_vec())
+        .await
+        .unwrap();
+    assert!(url.starts_with("mxc://"));
+    let wave = smaltino_core::PackImage {
+        name: "wave".to_owned(),
+        url,
+        body: "A hand waving".to_owned(),
+        mime: Some("image/png".to_owned()),
+        width: Some(2),
+        height: Some(2),
+        size: Some(PICTURE.len() as u64),
+    };
+    lot.put_in_own_pack(vec![wave.clone()], Some("Drawn by Lot"), PackUse::Both)
+        .await
+        .unwrap();
+    // It is there at once, as it was put, with whom it is owed to.
+    let own = lot.image_packs(&room).await.unwrap().remove(0);
+    assert_eq!(own.images, std::slice::from_ref(&wave));
+    assert_eq!(own.attribution.as_deref(), Some("Drawn by Lot"));
+
+    let (on_kees, mut kees_items) = channel::<Vec<TimelineItem>>();
+    let _kees_timeline = kees.open_timeline(&room, on_kees).await.unwrap();
+    let (on_lot, _lot_items) = channel::<Vec<TimelineItem>>();
+    let lot_timeline = lot.open_timeline(&room, on_lot).await.unwrap();
+    lot_timeline.send_sticker(wave).await.unwrap();
+    wait_for(&mut kees_items, "the sticker at kees", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body: EventBody::Media { filename, .. },
+                ..
+            } if filename == "A hand waving" => Some(()),
+            _ => None,
+        })
+    })
+    .await;
+
+    lot.remove_from_own_pack("wave").await.unwrap();
+    assert_eq!(lot.image_packs(&room).await.unwrap()[0].images, []);
+    assert!(lot.remove_from_own_pack("wave").await.is_err());
+}
+
+/// A room is run by those its rules let: who may come in, who may read what went before,
+/// its address, encryption, what it takes to do each thing, and who has which role.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_room_is_run_by_its_settings() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (mies_name, noor_name) = (format!("mies{run}"), format!("noor{run}"));
+    let mies_id = register(&lab, &mies_name, "mies-secret-1").await;
+    let noor_id = register(&lab, &noor_name, "noor-secret-1").await;
+    let (mies, _mies_sub, _mies_rooms) = syncing(&store, &lab, &mies_name, "mies-secret-1").await;
+    let (noor, _noor_sub, mut noor_rooms) =
+        syncing(&store, &lab, &noor_name, "noor-secret-1").await;
+    let room = mies
+        .create_room(Some("Wheel room"), &[noor_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut noor_rooms, "noor's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    noor.join_room(&room).await.unwrap();
+    // The room's state is with both, in full.
+    let (on_mies, _mies_items) = channel::<Vec<TimelineItem>>();
+    let _mies_timeline = mies.open_timeline(&room, on_mies).await.unwrap();
+    let (on_noor, _noor_items) = channel::<Vec<TimelineItem>>();
+    let _noor_timeline = noor.open_timeline(&room, on_noor).await.unwrap();
+
+    // As it was made: by invitation, its history for members, no address, not encrypted;
+    // all of it Mies's to change, none of it Noor's.
+    let made = mies.room_settings(&room).await.unwrap();
+    assert_eq!(
+        (
+            made.joining,
+            made.history,
+            made.address.as_deref(),
+            made.encrypted
+        ),
+        (Joining::Invited, History::Everything, None, false)
+    );
+    assert!(
+        made.may_set_joining
+            && made.may_set_history
+            && made.may_set_address
+            && made.may_encrypt
+            && made.may_set_levels
+    );
+    let guest = noor.room_settings(&room).await.unwrap();
+    assert!(!guest.may_set_joining && !guest.may_set_levels && !guest.may_encrypt);
+    assert!(noor.set_joining(&room, Joining::Anyone).await.is_err());
+
+    mies.set_joining(&room, Joining::Anyone).await.unwrap();
+    mies.set_history(&room, History::SinceJoined).await.unwrap();
+    let address = format!("#wheel-room-{run}:{}", mies_id.server_name());
+    mies.set_address(&room, Some(&address)).await.unwrap();
+    // The lab's Synapse lets nobody list a room; where it can be listed, it then is.
+    let listed = mies.set_listed(&room, true).await.is_ok();
+    let now = mies.room_settings(&room).await.unwrap();
+    assert_eq!(now.listed, listed);
+    assert_eq!(
+        (now.joining, now.history, now.address.as_deref()),
+        (
+            Joining::Anyone,
+            History::SinceJoined,
+            Some(address.as_str())
+        )
+    );
+    assert!(matches!(
+        mies.set_address(&room, Some("wheel room")).await,
+        Err(smaltino_core::Error::NotARoomAddress(_))
+    ));
+    assert!(mies.set_joining(&room, Joining::Other).await.is_err());
+
+    // What it takes to invite is raised, and Noor is raised with it.
+    let mut levels = now.levels;
+    assert_eq!((levels.say, levels.invite), (Role::Member, Role::Member));
+    levels.invite = Role::Moderator;
+    levels.delete = Role::Admin;
+    mies.set_levels(&room, levels).await.unwrap();
+    assert_eq!(mies.room_settings(&room).await.unwrap().levels, levels);
+    mies.set_role(&room, noor_id.as_str(), Role::Moderator)
+        .await
+        .unwrap();
+    assert!(
+        mies.set_role(&room, noor_id.as_str(), Role::Creator)
+            .await
+            .is_err()
+    );
+    // A moderator may change who comes in, which Noor could not before.
+    let mut raised = false;
+    for _ in 0..100 {
+        raised = noor.room_settings(&room).await.unwrap().may_set_joining;
+        if raised {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(raised, "noor was not made a moderator");
+    assert!(!noor.room_settings(&room).await.unwrap().may_set_levels);
+
+    // The address is taken away again; encryption is switched on, and stays on.
+    mies.set_address(&room, None).await.unwrap();
+    mies.encrypt_room(&room).await.unwrap();
+    let last = mies.room_settings(&room).await.unwrap();
+    assert_eq!(last.address, None);
+    assert!(last.encrypted && !last.may_encrypt);
+}
+
+/// A stand-in for a push gateway: takes what a homeserver posts and keeps it.
+async fn listening_gateway() -> (
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Not 127.0.0.1: a homeserver rightly refuses to call its own machine for a user,
+    // and the lab's is told of this one address that it may (scripts/lab.sh).
+    let listener = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
+    let address = format!(
+        "http://{}/_matrix/push/v1/notify",
+        listener.local_addr().unwrap()
+    );
+    let (send, posted) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let send = send.clone();
+            tokio::spawn(async move {
+                // One request: its head, then as much body as the head says there is.
+                let mut read = Vec::new();
+                let mut buffer = [0; 4096];
+                let body = loop {
+                    let Ok(n) = stream.read(&mut buffer).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    read.extend_from_slice(&buffer[..n]);
+                    let Some(end) = read.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&read[..end]).to_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if read.len() >= end + 4 + length {
+                        break read[end + 4..end + 4 + length].to_vec();
+                    }
+                };
+                if let Ok(posted) = serde_json::from_slice(&body) {
+                    let _ = send.send(posted);
+                }
+                let answer = r#"{"rejected":[]}"#;
+                let _ = stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                            answer.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            });
+        }
+    });
+    (address, posted)
+}
+
+/// The pushers the homeserver keeps for the account of `app`.
+async fn pushers(lab: &str, app: &App) -> Vec<serde_json::Value> {
+    let said: serde_json::Value = reqwest::Client::new()
+        .get(format!("{lab}/_matrix/client/v3/pushers"))
+        .bearer_auth(token(app))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    said["pushers"].as_array().cloned().unwrap_or_default()
+}
+
+/// A device that asked to be woken is woken: the homeserver posts to the gateway which
+/// event in which room, and nothing of what was said, but the tag of the account the app
+/// made the pusher with. Asked to stop, it stops.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_pusher_has_the_homeserver_knock_at_the_gateway() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (okke_name, pien_name) = (format!("okke{run}"), format!("pien{run}"));
+    register(&lab, &okke_name, "okke-secret-1").await;
+    let pien_id = register(&lab, &pien_name, "pien-secret-1").await;
+    let (okke, _okke_sub, mut okke_rooms) =
+        syncing(&store, &lab, &okke_name, "okke-secret-1").await;
+    let (pien, _pien_sub, _pien_rooms) = syncing(&store, &lab, &pien_name, "pien-secret-1").await;
+
+    let (gateway, mut posted) = listening_gateway().await;
+    // A key of this run's own: a homeserver may take a key away from whoever had it before
+    // (`append` false, as Synapse does), and the soak runs this test in three strands at once.
+    let pushkey = format!("piens-phone-{run}");
+    // Asked twice, there is still one. The second time with a tag for the account, as an
+    // app that is woken for several accounts through one key gives it (iOS): it goes into
+    // the pusher's data, in the place of none.
+    let tag = "5e0b9a7c41d2";
+    for account in [None, Some(tag)] {
+        pien.set_pusher(
+            &gateway,
+            "net.oele.smaltino",
+            &pushkey,
+            "Pien's phone",
+            "nl",
+            account,
+        )
+        .await
+        .unwrap();
+    }
+    let kept = pushers(&lab, &pien).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["pushkey"], pushkey);
+    assert_eq!(kept[0]["app_id"], "net.oele.smaltino");
+    assert_eq!(kept[0]["kind"], "http");
+    assert_eq!(kept[0]["data"]["account"], tag, "{kept:?}");
+    // What the settings ask, to say whether push works: this key yes, another not.
+    assert!(
+        pien.has_pusher("net.oele.smaltino", &pushkey)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !pien
+            .has_pusher("net.oele.smaltino", "someone-elses")
+            .await
+            .unwrap()
+    );
+    assert!(!pien.has_pusher("another.app", &pushkey).await.unwrap());
+    assert_eq!(kept[0]["data"]["url"], gateway.as_str());
+    assert_eq!(kept[0]["data"]["format"], "event_id_only");
+
+    let room = okke
+        .create_room(Some("Glazes"), &[pien_id.to_string()], false, None)
+        .await
+        .unwrap();
+    pien.join_room(&room).await.unwrap();
+    wait_for(&mut okke_rooms, "pien in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    let (on_items, mut okke_items) = channel::<Vec<TimelineItem>>();
+    let okke_timeline = okke.open_timeline(&room, on_items).await.unwrap();
+    okke_timeline
+        .send_text("the celadon came out well")
+        .await
+        .unwrap();
+    wait_for(&mut okke_items, "okke's message sent", |items| {
+        sent_message(items, "the celadon came out well")
+    })
+    .await;
+
+    // The lab's Synapse runs where this machine's own addresses are not; the lab's
+    // asaroton does not federate, and then calls no gateway (its issue 52).
+    if !common::known_issue("lab-server-cannot-reach-this-machine")
+        && !common::known_issue("asaroton#52")
+    {
+        // The knock for a message in this room (one for the invitation, which is of
+        // the room too but before she was in it, may come first on some servers).
+        // (Not soon, under load: asaroton pushes for one event after the other, and in
+        // the first pass of a soak it came 40 to 50 s after the message; asaroton-ops
+        // issue 66.)
+        let knock = tokio::time::timeout(TIMEOUT * 3, async {
+            loop {
+                let posted = posted.recv().await.expect("the gateway stopped listening");
+                if posted["notification"]["room_id"] == room.as_str() {
+                    break posted;
+                }
+            }
+        })
+        .await
+        .expect("the homeserver never knocked at the gateway for the message");
+        let notification = &knock["notification"];
+        assert!(
+            notification["event_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with('$')),
+            "{notification}"
+        );
+        assert_eq!(notification["devices"][0]["pushkey"], pushkey);
+        assert_eq!(notification["devices"][0]["app_id"], "net.oele.smaltino");
+        // The account's tag comes along, for the gateway to pass on to the device.
+        assert_eq!(
+            notification["devices"][0]["data"]["account"], tag,
+            "{notification}"
+        );
+        // Only where to look: not who said what.
+        assert!(notification.get("content").is_none(), "{notification}");
+        assert!(notification.get("sender").is_none(), "{notification}");
+    }
+
+    pien.remove_pusher("net.oele.smaltino", &pushkey)
+        .await
+        .unwrap();
+    assert_eq!(pushers(&lab, &pien).await, Vec::<serde_json::Value>::new());
+    assert!(
+        !pien
+            .has_pusher("net.oele.smaltino", &pushkey)
+            .await
+            .unwrap()
+    );
+}
+
+/// The gateway's next knock for an event of `kind` in `room`, the others passed over.
+async fn knock(
+    posted: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    room: &str,
+    kind: &str,
+) -> serde_json::Value {
+    let started = std::time::Instant::now();
+    let knocked = tokio::time::timeout(TIMEOUT * 3, async {
+        loop {
+            let knocked = posted.recv().await.expect("the gateway stopped listening");
+            if knocked["notification"]["room_id"] == room && knocked["notification"]["type"] == kind
+            {
+                break knocked;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the homeserver never knocked at the gateway for {kind}"));
+    eprintln!(
+        "{:>6} ms  the knock for {kind} in {room}",
+        started.elapsed().as_millis()
+    );
+    knocked
+}
+
+/// A browser's pusher (Web Push): the homeserver keeps the browser's subscription with it,
+/// passes it on to the gateway with each knock, and with it the names of the room and of who
+/// wrote, which the browser's notification says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_s_pusher_carries_its_subscription_and_the_names() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (tijs_name, sanne_name) = (format!("webtijs{run}"), format!("websanne{run}"));
+    register(&lab, &tijs_name, "tijs-secret-1").await;
+    let sanne_id = register(&lab, &sanne_name, "sanne-secret-1").await;
+    let (tijs, _tijs_sub, mut tijs_rooms) =
+        syncing(&store, &lab, &tijs_name, "tijs-secret-1").await;
+    let (sanne, _sanne_sub, _sanne_rooms) =
+        syncing(&store, &lab, &sanne_name, "sanne-secret-1").await;
+    tijs.set_display_name("Tijs").await.unwrap();
+
+    let (gateway, mut posted) = listening_gateway().await;
+    // The browser's key ends in this run's own characters: a homeserver may take a key away
+    // from whoever had it before (`append` false, as Synapse does), and the soak runs this test
+    // in three strands at the same moment.
+    let browser_key =
+        "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+    let key = &format!("{}{run}", &browser_key[..browser_key.len() - run.len()]);
+    let (endpoint, auth) = (
+        "https://push.example/send/sanne-browser",
+        "BTBZMqHH6r4Tts7J_aSIgg",
+    );
+    for _ in 0..2 {
+        sanne
+            .set_web_pusher(
+                &gateway,
+                "net.oele.smaltino.web",
+                endpoint,
+                key,
+                auth,
+                "smaltino in Firefox",
+                "en",
+            )
+            .await
+            .unwrap();
+    }
+    let kept = pushers(&lab, &sanne).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0]["pushkey"], *key);
+    assert_eq!(kept[0]["app_id"], "net.oele.smaltino.web");
+    assert_eq!(kept[0]["data"]["url"], gateway.as_str());
+    assert_eq!(kept[0]["data"]["endpoint"], endpoint);
+    assert_eq!(kept[0]["data"]["auth"], auth);
+    // Not "event ID only": the names are wanted.
+    assert!(kept[0]["data"].get("format").is_none(), "{kept:?}");
+    assert!(
+        sanne
+            .has_pusher("net.oele.smaltino.web", key)
+            .await
+            .unwrap()
+    );
+
+    let room = tijs
+        .create_room(Some("Kiln"), &[sanne_id.to_string()], false, None)
+        .await
+        .unwrap();
+    // The invitation knocks first (as `.m.rule.invite_for_me` has it), with the room's
+    // name: an invitation the browser says as one.
+    if !common::known_issue("lab-server-cannot-reach-this-machine") {
+        let invited = knock(&mut posted, &room, "m.room.member").await;
+        let notification = &invited["notification"];
+        assert_eq!(notification["user_is_target"], true, "{notification}");
+        assert_eq!(
+            notification["content"]["membership"], "invite",
+            "{notification}"
+        );
+        assert_eq!(notification["room_name"], "Kiln", "{notification}");
+    }
+    sanne.join_room(&room).await.unwrap();
+    wait_for(&mut tijs_rooms, "sanne in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    let (on_items, mut tijs_items) = channel::<Vec<TimelineItem>>();
+    let tijs_timeline = tijs.open_timeline(&room, on_items).await.unwrap();
+    tijs_timeline.send_text("cone 6 reached").await.unwrap();
+    wait_for(&mut tijs_items, "tijs's message sent", |items| {
+        sent_message(items, "cone 6 reached")
+    })
+    .await;
+
+    if !common::known_issue("lab-server-cannot-reach-this-machine") {
+        let knocked = knock(&mut posted, &room, "m.room.message").await;
+        let notification = &knocked["notification"];
+        assert_eq!(notification["room_name"], "Kiln", "{notification}");
+        assert_eq!(
+            notification["sender_display_name"], "Tijs",
+            "{notification}"
+        );
+        let device = &notification["devices"][0];
+        assert_eq!(device["pushkey"], *key);
+        assert_eq!(device["data"]["endpoint"], endpoint);
+        assert_eq!(device["data"]["auth"], auth);
+    }
+
+    sanne
+        .remove_pusher("net.oele.smaltino.web", key)
+        .await
+        .unwrap();
+    assert_eq!(pushers(&lab, &sanne).await, Vec::<serde_json::Value>::new());
+}
+
+/// The code and the link in a lab mail.
+fn code_and_link(mail: &str) -> (String, String) {
+    let code = mail
+        .lines()
+        .find_map(|line| line.strip_prefix("The code is: "))
+        .expect("a code in the mail")
+        .trim()
+        .to_owned();
+    let link = mail
+        .lines()
+        .find(|line| line.starts_with("http"))
+        .expect("a link in the mail")
+        .trim()
+        .to_owned();
+    (code, link)
+}
+
+/// Email addresses on the account: one added with the code from its mail, one by the link
+/// in it, after the password; one taken off. What can go wrong on the way says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn email_addresses_are_added_by_code_or_link_and_taken_off() {
+    let Some(lab) = lab_url() else { return };
+    if common::known_issue("lab-server-sends-no-mail") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (name, other_name) = (format!("mailer{run}"), format!("mailother{run}"));
+    register(&lab, &name, "mailer-secret-1").await;
+    register(&lab, &other_name, "mailother-secret-1").await;
+    let (app, _sub, _rooms) = syncing(&store, &lab, &name, "mailer-secret-1").await;
+    let (other, _other_sub, _other_rooms) =
+        syncing(&store, &lab, &other_name, "mailother-secret-1").await;
+    let [first, second, third] =
+        ["first", "second", "third"].map(|which| format!("{name}.{which}@example.org"));
+
+    let none = app.email_addresses().await.unwrap();
+    assert_eq!(none.addresses, Vec::<String>::new());
+    assert!(none.can_change);
+    assert!(matches!(
+        app.add_email(&first, None, "mailer-secret-1").await,
+        Err(Error::NoEmailCode)
+    ));
+    assert!(matches!(
+        app.send_email_code("not an address").await,
+        Err(Error::NotAnEmail)
+    ));
+
+    // By the code: a wrong one, then the right one with a wrong password, then the password.
+    app.send_email_code(&first).await.unwrap();
+    let (code, _) = code_and_link(&common::mail_to(&first).await);
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    assert!(matches!(
+        app.add_email(&first, Some(wrong.to_owned()), "mailer-secret-1")
+            .await,
+        Err(Error::WrongEmailCode)
+    ));
+    assert!(matches!(
+        app.add_email(&first, Some(code.clone()), "not-the-password")
+            .await,
+        Err(Error::WrongPassword)
+    ));
+    // (The code again, as a screen gives it again: it was taken already.)
+    app.add_email(&first, Some(code), "mailer-secret-1")
+        .await
+        .unwrap();
+    assert_eq!(
+        app.email_addresses().await.unwrap().addresses,
+        std::slice::from_ref(&first)
+    );
+
+    // An address is on one account only.
+    assert!(matches!(
+        other.send_email_code(&first).await,
+        Err(Error::EmailInUse)
+    ));
+
+    // By the link, opened as from the mail.
+    app.send_email_code(&second).await.unwrap();
+    let (_, link) = code_and_link(&common::mail_to(&second).await);
+    let opened = reqwest::get(&link).await.unwrap();
+    assert!(opened.status().is_success(), "{}", opened.status());
+    app.add_email(&second, None, "mailer-secret-1")
+        .await
+        .unwrap();
+
+    // Not confirmed yet, and a second mail asked for too soon.
+    app.send_email_code(&third).await.unwrap();
+    assert!(matches!(
+        app.add_email(&third, None, "mailer-secret-1").await,
+        Err(Error::EmailNotConfirmed)
+    ));
+    assert!(matches!(
+        app.send_email_code(&third).await,
+        Err(Error::EmailTooSoon)
+    ));
+
+    app.remove_email(&first).await.unwrap();
+    assert_eq!(app.email_addresses().await.unwrap().addresses, [second]);
+}
+
+/// Who is in a call in a room is part of what the list of rooms says about it: there as
+/// soon as someone joins the call from any app, gone when they leave it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_of_rooms_says_who_is_in_a_call() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (vera_name, wout_name) = (format!("incallvera{run}"), format!("incallwout{run}"));
+    let vera_id = register(&lab, &vera_name, "vera-secret-1").await;
+    let wout_id = register(&lab, &wout_name, "wout-secret-1").await;
+    let (vera, _vera_sub, _vera_rooms) = syncing(&store, &lab, &vera_name, "vera-secret-1").await;
+    let (wout, _wout_sub, mut wout_rooms) =
+        syncing(&store, &lab, &wout_name, "wout-secret-1").await;
+    let room = vera
+        .create_room(Some("Firing"), &[wout_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wout.join_room(&room).await.unwrap();
+    wait_for(
+        &mut wout_rooms,
+        "the room at wout, nobody in a call",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Joined && r.in_call.is_empty())
+                .map(|_| ())
+        },
+    )
+    .await;
+
+    // Vera joins the call the way a call app does: an event of her own in the room's
+    // state, for her device, that says so for an hour unless she takes it back.
+    let device = vera.session().matrix.meta.device_id.to_string();
+    let hers = format!(
+        "{lab}/_matrix/client/v3/rooms/{room}/state/org.matrix.msc3401.call.member/_{vera_id}_{device}"
+    );
+    let put = |content: serde_json::Value| {
+        let (hers, token) = (hers.clone(), token(&vera));
+        async move {
+            let answer = reqwest::Client::new()
+                .put(hers)
+                .bearer_auth(token)
+                .json(&content)
+                .send()
+                .await
+                .unwrap();
+            assert!(answer.status().is_success(), "{}", answer.status());
+        }
+    };
+    put(serde_json::json!({
+        "application": "m.call", "call_id": "", "scope": "m.room", "device_id": device,
+        "expires": 3_600_000,
+        "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+        "foci_preferred": [{ "type": "livekit", "livekit_service_url": "https://sfu.example", "livekit_alias": room }],
+    }))
+    .await;
+    let seen = wait_for(&mut wout_rooms, "vera in the call, at wout", |rooms| {
+        find(rooms, &room)
+            .filter(|r| !r.in_call.is_empty())
+            .map(|r| r.in_call.clone())
+    })
+    .await;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].user_id, vera_id.as_str());
+
+    // She leaves it: the event is emptied, and nobody is in a call.
+    put(serde_json::json!({})).await;
+    wait_for(&mut wout_rooms, "the call over, at wout", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.in_call.is_empty())
+            .map(|_| ())
+    })
+    .await;
+}
+
+/// Gives `app`'s account a new identity, with the password where the server asks for it.
+async fn start_over(app: &App, password: &str) {
+    match app.reset_identity().await.unwrap() {
+        IdentityReset::Done => {}
+        IdentityReset::Password => app
+            .confirm_identity_reset(Some(password.to_owned()))
+            .await
+            .unwrap(),
+        IdentityReset::Approval { url } => {
+            panic!("the lab signs in with passwords, yet asks for approval at {url}")
+        }
+    }
+}
+
+/// Whether the message with `text` is among `items`, carrying `shield`.
+fn marked(items: &[TimelineItem], text: &str, shield: Option<Shield>) -> bool {
+    items.iter().any(|item| {
+        matches!(item, TimelineItem::Event { shield: carried, .. }
+            if text_of(item) == Some(text) && *carried == shield)
+    })
+}
+
+/// A message from a device its owner never verified carries a shield; one from a device
+/// that is verified does not. Someone whose identity changes is listed for the room, and
+/// is no longer once that is taken note of. Someone who was verified and whose identity
+/// changes is listed as such, their messages carry a shield of their own, and they are no
+/// longer listed once the verification is withdrawn.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn shields_and_identities_that_changed() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (tamsin_name, ugo_name) = (format!("tamsin{run}"), format!("ugo{run}"));
+    register(&lab, &tamsin_name, "tamsin-secret-1").await;
+    let ugo_id = register(&lab, &ugo_name, "ugo-secret-1").await;
+    let (tamsin, _tamsin_sub, _tamsin_rooms) =
+        syncing(&store, &lab, &tamsin_name, "tamsin-secret-1").await;
+    let (ugo, _ugo_sub, mut ugo_rooms) = syncing(&store, &lab, &ugo_name, "ugo-secret-1").await;
+    for (app, what) in [
+        (&tamsin, "tamsin's device verified"),
+        (&ugo, "ugo's device verified"),
+    ] {
+        let (_sub, mut trust) = security(app);
+        wait_for(&mut trust, what, is_trusted).await;
+    }
+    let room_id = api_create_encrypted_room(&lab, &token(&tamsin), "Shields", &ugo_id).await;
+    wait_for(&mut ugo_rooms, "the invitation", |rooms| {
+        find(rooms, &room_id).map(|_| ())
+    })
+    .await;
+    ugo.join_room(&room_id).await.unwrap();
+
+    // A second device of Ugo's, which he never verifies.
+    let (second, _second_sub, mut second_rooms) =
+        syncing(&store, &lab, &ugo_name, "ugo-secret-1").await;
+    wait_for(
+        &mut second_rooms,
+        "the room on the second device",
+        |rooms| {
+            find(rooms, &room_id)
+                .filter(|room| room.membership == Membership::Joined)
+                .map(|_| ())
+        },
+    )
+    .await;
+
+    let (on_items, _ugo_items) = channel::<Vec<TimelineItem>>();
+    let ugo_timeline = ugo.open_timeline(&room_id, on_items).await.unwrap();
+    let (on_items, _second_items) = channel::<Vec<TimelineItem>>();
+    let second_timeline = second.open_timeline(&room_id, on_items).await.unwrap();
+    // Tamsin speaks first, which has her look up Ugo's devices: a message from a device she
+    // does not know has a shield of its own.
+    let (on_items, mut tamsin_items) = channel::<Vec<TimelineItem>>();
+    let tamsin_timeline = tamsin.open_timeline(&room_id, on_items).await.unwrap();
+    tamsin_timeline.send_text("hello both").await.unwrap();
+    wait_for(&mut tamsin_items, "tamsin's message sent", |items| {
+        is_sent(items, "hello both")
+    })
+    .await;
+    wait_until_known(&tamsin, &second).await;
+    ugo_timeline
+        .send_text("from the first device")
+        .await
+        .unwrap();
+    second_timeline
+        .send_text("from the second device")
+        .await
+        .unwrap();
+    wait_for(
+        &mut tamsin_items,
+        "a shield on the second device's message alone",
+        |items| {
+            (marked(items, "from the first device", None)
+                && marked(
+                    items,
+                    "from the second device",
+                    Some(Shield::UnverifiedDevice),
+                ))
+            .then_some(())
+        },
+    )
+    .await;
+
+    // Ugo starts over with a new identity: Tamsin, who never verified him, is told.
+    let (on_changes, mut identity_changes) = channel::<Vec<IdentityChange>>();
+    let _changes = tamsin
+        .subscribe_identity_changes(&room_id, on_changes)
+        .unwrap();
+    start_over(&ugo, "ugo-secret-1").await;
+    let ugo_change = wait_for(&mut identity_changes, "ugo's identity changed", |changed| {
+        changed
+            .iter()
+            .find(|change| change.person.user_id == ugo_id.as_str())
+            .cloned()
+    })
+    .await;
+    assert!(!ugo_change.was_verified, "{ugo_change:?}");
+    tamsin.accept_identity(ugo_id.as_str()).await.unwrap();
+    wait_for(
+        &mut identity_changes,
+        "ugo's new identity taken note of",
+        |changed| changed.is_empty().then_some(()),
+    )
+    .await;
+
+    // Tamsin verifies the new one, and Ugo starts over again.
+    tamsin
+        .client()
+        .encryption()
+        .get_user_identity(&ugo_id)
+        .await
+        .unwrap()
+        .expect("ugo's identity known")
+        .verify()
+        .await
+        .unwrap();
+    // Only once Tamsin's device holds Ugo's identity as verified is a change of it a
+    // verification that no longer holds; before that it is a change like the first.
+    let started = std::time::Instant::now();
+    while !tamsin
+        .client()
+        .encryption()
+        .get_user_identity(&ugo_id)
+        .await
+        .unwrap()
+        .is_some_and(|identity| identity.is_verified())
+    {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "tamsin never held ugo as verified"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    start_over(&ugo, "ugo-secret-1").await;
+    let ugo_change = wait_for(
+        &mut identity_changes,
+        "ugo's verified identity changed",
+        |changed| {
+            changed
+                .iter()
+                .find(|change| change.person.user_id == ugo_id.as_str())
+                .cloned()
+        },
+    )
+    .await;
+    assert!(ugo_change.was_verified, "{ugo_change:?}");
+    // The SDK judges a message key once, as it arrives: one Ugo made before starting over
+    // keeps the verdict it had. Someone who starts over has new devices with new keys; here
+    // the device is the same, so its key is made anew.
+    ugo.client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&room_id).unwrap())
+        .unwrap()
+        .discard_room_key()
+        .await
+        .unwrap();
+    ugo_timeline
+        .send_text("after starting over again")
+        .await
+        .unwrap();
+    wait_for(
+        &mut tamsin_items,
+        "the shield of a changed identity",
+        |items| {
+            (marked(
+                items,
+                "after starting over again",
+                Some(Shield::IdentityChanged),
+            ))
+            .then_some(())
+        },
+    )
+    .await;
+    tamsin.withdraw_verification(ugo_id.as_str()).await.unwrap();
+    wait_for(
+        &mut identity_changes,
+        "the verification withdrawn",
+        |changed| changed.is_empty().then_some(()),
+    )
+    .await;
+
+    for app in [second, ugo, tamsin] {
+        app.logout().await.unwrap();
+    }
+}
+
+/// A ring that is not answered, because the one who called gave up, is a missed call;
+/// nothing is missed before then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_given_up_is_a_missed_call() {
+    use smaltino_core::{CallStatus, CallUpdate};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (zora_name, abel_name) = (format!("misszora{run}"), format!("missabel{run}"));
+    let zora_id = register(&lab, &zora_name, "zora-secret-1").await;
+    let abel_id = register(&lab, &abel_name, "abel-secret-1").await;
+    let (zora, _zora_sub, _zora_rooms) = syncing(&store, &lab, &zora_name, "zora-secret-1").await;
+    let (abel, _abel_sub, mut abel_rooms) =
+        syncing(&store, &lab, &abel_name, "abel-secret-1").await;
+    let room = zora
+        .create_room(Some("Kiln"), &[abel_id.to_string()], true, None)
+        .await
+        .unwrap();
+    abel.join_room(&room).await.unwrap();
+    wait_for(&mut abel_rooms, "the room at abel", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+    let (to_rings, mut abel_rings) = common::collecting::<Vec<smaltino_core::Ring>>();
+    let _ringing = abel.subscribe_rings(to_rings);
+    let (to_missed, mut abel_missed) = common::collecting::<smaltino_core::Ring>();
+    let _missing = abel.subscribe_missed_calls(to_missed);
+
+    let (to_zora, mut zora_heard) = common::collecting::<CallUpdate>();
+    let Ok(zoras) = zora.join_call(&room, to_zora).await else {
+        eprintln!("SKIPPED: this homeserver offers no calls");
+        return;
+    };
+    let joined = wait_for(&mut zora_heard, "zora joined, or told why not", |all| {
+        all.iter().find_map(|u| match u {
+            CallUpdate::Status {
+                status: CallStatus::Joined,
+            } => Some(true),
+            CallUpdate::Ended { problem: Some(_) } => Some(false),
+            _ => None,
+        })
+    })
+    .await;
+    if !joined {
+        eprintln!("SKIPPED: this homeserver offers no calls");
+        return;
+    }
+    wait_for(&mut abel_rings, "a ring at abel", |all| {
+        all.last().and_then(|rings| rings.first().cloned())
+    })
+    .await;
+    // Not missed while it rings.
+    assert!(abel_missed.borrow().is_empty());
+    // Zora gives up: the ring stops, and it was missed, from her.
+    zoras.leave();
+    let missed = wait_for(&mut abel_missed, "a missed call at abel", |all| {
+        all.first().cloned()
+    })
+    .await;
+    assert_eq!(missed.room_id, room);
+    assert_eq!(missed.caller.user_id, zora_id.as_str());
+    wait_for(&mut abel_rings, "the ring gone", |all| {
+        all.last().filter(|rings| rings.is_empty()).map(|_| ())
+    })
+    .await;
+}
+
+/// A ring answered from its notification, by its event, before the device's sync brought
+/// it: an iPhone woken for the notification's "Answer" joins the room's call before its
+/// core has heard the ring (3 December 2026). The ring never rings there afterwards, and is
+/// no missed call when it runs out; one that was not answered rings, and is missed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_answered_by_its_event_before_it_is_heard_never_rings() {
+    let Some(lab) = lab_url() else { return };
+    let now = || {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("answeruma", "answervic"),
+        "Lathe",
+        false,
+    ))
+    .await;
+    let (to_rings, mut rings) = common::collecting::<Vec<smaltino_core::Ring>>();
+    let _ringing = reader.subscribe_rings(to_rings);
+    let (to_missed, mut missed) = common::collecting::<smaltino_core::Ring>();
+    let _missing = reader.subscribe_missed_calls(to_missed);
+    let room = writer
+        .app
+        .client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap())
+        .unwrap();
+    let send = |content: serde_json::Value| {
+        let room = room.clone();
+        async move {
+            room.send_raw("org.matrix.msc4075.rtc.notification", content)
+                .await
+                .unwrap()
+                .response
+                .event_id
+                .to_string()
+        }
+    };
+    let everyone = serde_json::json!({ "room": true });
+
+    // Out of sight, the device does not sync: the ring comes meanwhile, and is answered
+    // from its notification, by its event.
+    reader.pause().await.unwrap();
+    let answered = send(word_of_a_call("ring", &everyone, now(), 30_000)).await;
+    reader.dismiss_ring_event(&writer.room, &answered).unwrap();
+    reader.resume().await.unwrap();
+
+    // Another, which nobody answers, after it, from the one who calls in the call: it
+    // rings, and once they leave it, it is missed. The one before has come by long since.
+    in_call_by_state(&room, writer.id.as_str()).await;
+    let other = send(word_of_a_call("ring", &everyone, now(), 30_000)).await;
+    wait_for(&mut rings, "the other ring", |all| {
+        all.iter()
+            .flatten()
+            .find(|ring| ring.event_id == other)
+            .map(|_| ())
+    })
+    .await;
+    out_of_call_by_state(&room, writer.id.as_str()).await;
+    wait_for(&mut missed, "the other ring, missed", |all| {
+        all.iter().find(|ring| ring.event_id == other).map(|_| ())
+    })
+    .await;
+    assert!(
+        !rings
+            .borrow()
+            .iter()
+            .flatten()
+            .any(|ring| ring.event_id == answered),
+        "the ring answered from its notification rang"
+    );
+    assert!(
+        !missed.borrow().iter().any(|ring| ring.event_id == answered),
+        "the ring answered from its notification was missed"
+    );
+}
+
+/// A ring that is on while the app pauses: the app lets go of its stores, and can no longer
+/// read who is in the call. That is not taken for the one who called having given up: an
+/// iPhone woken out of sight heard a ring, paused again, and six seconds later said the
+/// ring, still on, was a missed call; declined from its notification a moment after, it
+/// counted all the same (a test, 3 December 2026). Back, the ring is still on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_is_not_missed_while_the_app_is_paused() {
+    let Some(lab) = lab_url() else { return };
+    let now = || {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("pausedwes", "pausedxia"),
+        "Kettle",
+        false,
+    ))
+    .await;
+    let (to_rings, mut rings) = common::collecting::<Vec<smaltino_core::Ring>>();
+    let _ringing = reader.subscribe_rings(to_rings);
+    let (to_missed, missed) = common::collecting::<smaltino_core::Ring>();
+    let _missing = reader.subscribe_missed_calls(to_missed);
+    let client = writer.app.client();
+    let room = client
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap())
+        .unwrap();
+
+    // The one who calls is in the call, by a membership in the room's state, and rings.
+    in_call_by_state(&room, writer.id.as_str()).await;
+    let everyone = serde_json::json!({ "room": true });
+    let rung = room
+        .send_raw(
+            "org.matrix.msc4075.rtc.notification",
+            word_of_a_call("ring", &everyone, now(), 40_000),
+        )
+        .await
+        .unwrap()
+        .response
+        .event_id
+        .to_string();
+    wait_for(&mut rings, "the ring", |all| {
+        all.last()
+            .and_then(|on| on.iter().find(|ring| ring.event_id == rung))
+            .map(|_| ())
+    })
+    .await;
+
+    // Paused for longer than the one who called may be missing from the call.
+    reader.pause().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(
+        missed.borrow().is_empty(),
+        "a ring said to be missed while the app was paused"
+    );
+    reader.resume().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(missed.borrow().is_empty(), "a ring missed after the resume");
+    assert!(
+        rings
+            .borrow()
+            .last()
+            .is_some_and(|on| on.iter().any(|ring| ring.event_id == rung)),
+        "the ring is no longer on after the resume"
+    );
+}
+
+/// How the call stands that the word of a call `event_id` started, as its item says it.
+fn call_standing(items: &[TimelineItem], event_id: &str) -> Option<smaltino_core::CallStanding> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            event_id: Some(id),
+            body: EventBody::Call { standing },
+            ..
+        } if id == event_id => Some(*standing),
+        _ => None,
+    })
+}
+
+/// The word that someone started a call says how the call stands, as it goes on: while it
+/// is on, that it started (and the apps offer the way into it); once it is over, that it
+/// ended, and how long it lasted; a ring nobody answered, unanswered for the one who rang
+/// and missed for the one it rang for. Before, it said for ever that someone started a call,
+/// and nothing that it had stopped. The calls are made of
+/// memberships in the room's state, as calls kept them before sticky events (MSC3401), with
+/// no SFU: so on any homeserver.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn the_word_of_a_call_says_how_the_call_stands() {
+    use smaltino_core::CallStanding;
+    let Some(lab) = lab_url() else { return };
+    let now = || {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (mut writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("callword", "callhear"),
+        "Bell",
+        false,
+    ))
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = reader.open_timeline(&writer.room, on_items).await.unwrap();
+    let room_id = matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap();
+    let room = writer.app.client().get_room(&room_id).unwrap();
+    let readers_room = reader.client().get_room(&room_id).unwrap();
+    let reader_id = reader.client().user_id().unwrap().to_owned();
+    let everyone = serde_json::json!({ "room": true });
+    let send = |kind: &'static str| {
+        let (room, everyone) = (room.clone(), everyone.clone());
+        async move {
+            room.send_raw(
+                "org.matrix.msc4075.rtc.notification",
+                word_of_a_call(kind, &everyone, now(), 30_000),
+            )
+            .await
+            .unwrap()
+            .response
+            .event_id
+            .to_string()
+        }
+    };
+
+    // A call told of in the room: on while the writer is in it, with a later word of the
+    // same call; once he has left, over, and how long it lasted.
+    in_call_by_state(&room, writer.id.as_str()).await;
+    let begun = std::time::Instant::now();
+    let told = send("notification").await;
+    wait_for(&mut items, "the call on, at the reader", |all| {
+        (call_standing(all, &told) == Some(CallStanding::Ongoing)).then_some(())
+    })
+    .await;
+    let again = send("notification").await;
+    wait_for(
+        &mut items,
+        "only the later word of the call on, at the reader",
+        |all| {
+            (call_standing(all, &again) == Some(CallStanding::Ongoing)
+                && call_standing(all, &told) == Some(CallStanding::Started))
+            .then_some(())
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    out_of_call_by_state(&room, writer.id.as_str()).await;
+    let lasted = begun.elapsed();
+    let ended = wait_for(
+        &mut items,
+        "the call over, at the reader",
+        |all| match call_standing(all, &again) {
+            Some(CallStanding::Ended { duration_ms }) => Some(duration_ms),
+            _ => None,
+        },
+    )
+    .await;
+    let ended = ended.expect("how long the call lasted");
+    // (By the server's clock, from his join to his leave: about what it took here.)
+    let lasted = u64::try_from(lasted.as_millis()).unwrap();
+    assert!(
+        ended + 1_000 >= lasted && ended <= lasted + 1_000,
+        "the call lasted {ended} ms by its word, {lasted} ms here"
+    );
+    assert_eq!(
+        call_standing(&items.borrow(), &told),
+        Some(CallStanding::Started),
+        "the earlier word of the call"
+    );
+    wait_for(&mut writer.items, "the call over, at the writer", |all| {
+        (call_standing(all, &again)
+            == Some(CallStanding::Ended {
+                duration_ms: Some(ended),
+            }))
+        .then_some(())
+    })
+    .await;
+
+    // A ring nobody answers: on while it rings; once the one who rang gave up, unanswered
+    // for him, and missed for the one it rang for. The call before is over still.
+    in_call_by_state(&room, writer.id.as_str()).await;
+    let rung = send("ring").await;
+    wait_for(&mut items, "the ring on, at the reader", |all| {
+        (call_standing(all, &rung) == Some(CallStanding::Ongoing)).then_some(())
+    })
+    .await;
+    out_of_call_by_state(&room, writer.id.as_str()).await;
+    wait_for(&mut items, "the ring missed, at the reader", |all| {
+        (call_standing(all, &rung) == Some(CallStanding::Missed)).then_some(())
+    })
+    .await;
+    wait_for(
+        &mut writer.items,
+        "the ring unanswered, at the writer",
+        |all| (call_standing(all, &rung) == Some(CallStanding::Unanswered)).then_some(()),
+    )
+    .await;
+    assert_eq!(
+        call_standing(&items.borrow(), &again),
+        Some(CallStanding::Ended {
+            duration_ms: Some(ended)
+        }),
+        "the call before"
+    );
+
+    // A ring answered: the reader joins, then both leave. Over, at both, with how long.
+    in_call_by_state(&room, writer.id.as_str()).await;
+    let answered = send("ring").await;
+    wait_for(&mut items, "the ring on, at the reader", |all| {
+        (call_standing(all, &answered) == Some(CallStanding::Ongoing)).then_some(())
+    })
+    .await;
+    in_call_by_state(&readers_room, reader_id.as_str()).await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    out_of_call_by_state(&room, writer.id.as_str()).await;
+    // (Still on, with the reader in it.)
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert_eq!(
+        call_standing(&items.borrow(), &answered),
+        Some(CallStanding::Ongoing),
+        "the call with the reader still in it"
+    );
+    out_of_call_by_state(&readers_room, reader_id.as_str()).await;
+    let talked =
+        wait_for(
+            &mut items,
+            "the answered call over, at the reader",
+            |all| match call_standing(all, &answered) {
+                Some(CallStanding::Ended {
+                    duration_ms: Some(ms),
+                }) => Some(ms),
+                _ => None,
+            },
+        )
+        .await;
+    assert!(talked >= 1_500, "the answered call lasted {talked} ms");
+    wait_for(
+        &mut writer.items,
+        "the answered call over, at the writer",
+        |all| {
+            (call_standing(all, &answered)
+                == Some(CallStanding::Ended {
+                    duration_ms: Some(talked),
+                }))
+            .then_some(())
+        },
+    )
+    .await;
+}
+
+/// Puts the device of `room`'s client in the room's call by a membership in its state, as
+/// calls did before sticky events (MSC3401), with nothing else of a call: no SFU is asked.
+async fn in_call_by_state(room: &matrix_sdk::Room, user_id: &str) {
+    let device = room.client().device_id().unwrap().to_string();
+    room.send_state_event_raw(
+        "org.matrix.msc3401.call.member",
+        &format!("_{user_id}_{device}"),
+        serde_json::json!({
+            "application": "m.call", "call_id": "", "scope": "m.room", "device_id": device,
+            "expires": 3_600_000,
+            "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+            "foci_preferred": [{
+                "type": "livekit", "livekit_service_url": "https://sfu.example",
+                "livekit_alias": room.room_id().as_str(),
+            }],
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+/// Takes the device of `room`'s client out of the room's call ([`in_call_by_state`]).
+async fn out_of_call_by_state(room: &matrix_sdk::Room, user_id: &str) {
+    let device = room.client().device_id().unwrap().to_string();
+    room.send_state_event_raw(
+        "org.matrix.msc3401.call.member",
+        &format!("_{user_id}_{device}"),
+        serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+}
+
+/// A ring whose caller hung up while the app was away (paused, as iOS has it out of sight,
+/// or not started) comes in with what became of it once the app is back: it never rings,
+/// and is a missed call at once. An iPhone opened after Element X had hung up rang again,
+/// with its sound, "phonetest is calling", and said the call was missed only some seconds
+/// later (build 1238, 3 December 2026). One whose caller is still in the call when the app
+/// is back rings.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_ring_whose_caller_left_while_the_app_was_away_never_rings() {
+    let Some(lab) = lab_url() else { return };
+    let now = || {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("awayyara", "awayzeno"),
+        "Saggar",
+        false,
+    ))
+    .await;
+    let (to_rings, rings) = common::collecting::<Vec<smaltino_core::Ring>>();
+    let _ringing = reader.subscribe_rings(to_rings);
+    let (to_missed, mut missed) = common::collecting::<smaltino_core::Ring>();
+    let _missing = reader.subscribe_missed_calls(to_missed);
+    let room = writer
+        .app
+        .client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap())
+        .unwrap();
+    let send_ring = || {
+        let room = room.clone();
+        let everyone = serde_json::json!({ "room": true });
+        async move {
+            room.send_raw(
+                "org.matrix.msc4075.rtc.notification",
+                word_of_a_call("ring", &everyone, now(), 90_000),
+            )
+            .await
+            .unwrap()
+            .response
+            .event_id
+            .to_string()
+        }
+    };
+    let rang = |event_id: &str| {
+        rings
+            .borrow()
+            .iter()
+            .flatten()
+            .any(|ring| ring.event_id == event_id)
+    };
+
+    // Away, the device does not sync: the one who calls joins, rings, and hangs up.
+    reader.pause().await.unwrap();
+    in_call_by_state(&room, writer.id.as_str()).await;
+    let over = send_ring().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    out_of_call_by_state(&room, writer.id.as_str()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Back, as from the ring's notification: its room opens, and brings what was said there.
+    let back = std::time::Instant::now();
+    reader.resume().await.unwrap();
+    let (on_items, _items) = channel::<Vec<TimelineItem>>();
+    let _timeline = reader.open_timeline(&writer.room, on_items).await.unwrap();
+    wait_for(&mut missed, "the ring that was over, missed", |all| {
+        all.iter().find(|ring| ring.event_id == over).map(|_| ())
+    })
+    .await;
+    eprintln!(
+        "{:>6} ms  back, and the call missed",
+        back.elapsed().as_millis()
+    );
+    assert!(
+        back.elapsed() < Duration::from_secs(5),
+        "said missed only after {:?}",
+        back.elapsed()
+    );
+    // Some more time, for a ring that would still come.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !rang(&over),
+        "the ring that was over rang: {:?}",
+        rings.borrow()
+    );
+
+    // Away again: the one who calls rings and stays. Back, it rings.
+    reader.pause().await.unwrap();
+    in_call_by_state(&room, writer.id.as_str()).await;
+    let on = send_ring().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    reader.resume().await.unwrap();
+    let mut rings_now = rings.clone();
+    wait_for(&mut rings_now, "the ring still on, ringing", |all| {
+        all.last()
+            .and_then(|on_now| on_now.iter().find(|ring| ring.event_id == on))
+            .map(|_| ())
+    })
+    .await;
+    out_of_call_by_state(&room, writer.id.as_str()).await;
+    wait_for(&mut missed, "the ring given up, missed", |all| {
+        all.iter().find(|ring| ring.event_id == on).map(|_| ())
+    })
+    .await;
+
+    // Rung with the app on screen, which leaves it ringing; the one who calls hangs up
+    // meanwhile. Back, the ring is over with the first answer of the sync, before the app
+    // would show or sound it again (`rings_looked_at`), and missed. (Element X gave up on
+    // a ring an iPhone had left ringing, and the app opened again rang on for five seconds:
+    // the Element X peer, 3 December 2026.)
+    in_call_by_state(&room, writer.id.as_str()).await;
+    let left_on = send_ring().await;
+    wait_for(&mut rings_now, "the ring, on screen", |all| {
+        all.last()
+            .and_then(|on_now| on_now.iter().find(|ring| ring.event_id == left_on))
+            .map(|_| ())
+    })
+    .await;
+    reader.pause().await.unwrap();
+    out_of_call_by_state(&room, writer.id.as_str()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let back = std::time::Instant::now();
+    reader.resume().await.unwrap();
+    let still = reader.rings_looked_at().await;
+    eprintln!(
+        "{:>6} ms  back, and the rings looked at: {} still on",
+        back.elapsed().as_millis(),
+        still.len()
+    );
+    assert!(
+        still.iter().all(|ring| ring.event_id != left_on),
+        "back, the ring whose caller left meanwhile was still on once looked at"
+    );
+    wait_for(&mut missed, "the ring left on, missed", |all| {
+        all.iter().find(|ring| ring.event_id == left_on).map(|_| ())
+    })
+    .await;
+    assert!(
+        back.elapsed() < Duration::from_secs(5),
+        "said missed only after {:?}",
+        back.elapsed()
+    );
+}
+
+/// What became of a ring, as a device woken for it reads it in the time it has
+/// (`ring_end`, for iOS's extension for notifications, which has some thirty seconds and no
+/// sync): the one who called gave up, the user answered on another device, or declined
+/// there; or nothing yet, when its time is up. Each is read within seconds of happening:
+/// an iPhone out of sight and locked kept the ring's notification until the ring's own time
+/// was up, half a minute and more after the one who called had hung up, because nothing of a
+/// leave is pushed (3 December 2026). In a plain room, and in an encrypted one, where the ring
+/// and the decline are encrypted. Memberships through the API: no SFU, both lab servers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_woken_device_reads_what_became_of_a_ring() {
+    for encrypted in [false, true] {
+        what_became_of_a_ring(encrypted).await;
+    }
+}
+
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn what_became_of_a_ring(encrypted: bool) {
+    use smaltino_core::{RingEnd, ring_end};
+    let Some(lab) = lab_url() else { return };
+    let now = || {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let names = if encrypted {
+        ("endsara", "endtomas")
+    } else {
+        ("endulla", "endvito")
+    };
+    let (writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        names,
+        "Glaze",
+        encrypted,
+    ))
+    .await;
+    let room_id = matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap();
+    let at_writer = writer.app.client().get_room(&room_id).unwrap();
+    let at_reader = reader.client().get_room(&room_id).unwrap();
+    let reader_id = reader.user_id().to_owned();
+    let session = reader.session().clone();
+    let what = if encrypted { "encrypted" } else { "plain" };
+    let send_ring = || {
+        let room = at_writer.clone();
+        let everyone = serde_json::json!({ "room": true });
+        async move {
+            room.send_raw(
+                "org.matrix.msc4075.rtc.notification",
+                word_of_a_call("ring", &everyone, now(), 90_000),
+            )
+            .await
+            .unwrap()
+            .response
+            .event_id
+            .to_string()
+        }
+    };
+    // Looks at the ring `event_id` for `seconds` in a task of its own, as the extension does.
+    let watch = |event_id: String, seconds: u64| {
+        let (session, room) = (session.clone(), writer.room.clone());
+        tokio::spawn(async move {
+            let began = std::time::Instant::now();
+            let end = ring_end(&session, &room, &event_id, Duration::from_secs(seconds)).await;
+            (end, began.elapsed())
+        })
+    };
+    // What it read, and how long after `done` it was.
+    let read = |looking: tokio::task::JoinHandle<(RingEnd, Duration)>, done: std::time::Instant| async move {
+        let (end, _) = looking.await.unwrap();
+        (end, done.elapsed())
+    };
+
+    // The one who called gives up: given up.
+    in_call_by_state(&at_writer, writer.id.as_str()).await;
+    let ring = send_ring().await;
+    let looking = watch(ring, 25);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !looking.is_finished(),
+        "{what}: over before anything happened"
+    );
+    out_of_call_by_state(&at_writer, writer.id.as_str()).await;
+    let (end, after) = read(looking, std::time::Instant::now()).await;
+    eprintln!(
+        "{:>6} ms  {what}: {end:?}, after the one who called left",
+        after.as_millis()
+    );
+    assert_eq!(end, RingEnd::GivenUp, "{what}");
+    assert!(
+        after < Duration::from_secs(4),
+        "{what}: read only after {after:?}"
+    );
+
+    // The user answers on another device: answered.
+    in_call_by_state(&at_writer, writer.id.as_str()).await;
+    let ring = send_ring().await;
+    let looking = watch(ring, 25);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !looking.is_finished(),
+        "{what}: over before it was answered"
+    );
+    in_call_by_state(&at_reader, &reader_id).await;
+    let (end, after) = read(looking, std::time::Instant::now()).await;
+    eprintln!(
+        "{:>6} ms  {what}: {end:?}, after the user joined",
+        after.as_millis()
+    );
+    assert_eq!(end, RingEnd::Answered, "{what}");
+    assert!(
+        after < Duration::from_secs(4),
+        "{what}: read only after {after:?}"
+    );
+    out_of_call_by_state(&at_reader, &reader_id).await;
+
+    // The user declines on another device: declined.
+    let ring = send_ring().await;
+    let looking = watch(ring.clone(), 25);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !looking.is_finished(),
+        "{what}: over before it was declined"
+    );
+    reader
+        .decline_ring_event(&writer.room, &ring)
+        .await
+        .unwrap();
+    let (end, after) = read(looking, std::time::Instant::now()).await;
+    eprintln!(
+        "{:>6} ms  {what}: {end:?}, after the user declined",
+        after.as_millis()
+    );
+    assert_eq!(end, RingEnd::Declined, "{what}");
+    assert!(
+        after < Duration::from_secs(4),
+        "{what}: read only after {after:?}"
+    );
+
+    // Nothing happens: still on when the time is up, and not before.
+    let ring = send_ring().await;
+    let (end, took) = watch(ring, 5).await.unwrap();
+    assert_eq!(end, RingEnd::Unknown, "{what}");
+    assert!(
+        took >= Duration::from_millis(4_900),
+        "{what}: gave up after {took:?}"
+    );
+    out_of_call_by_state(&at_writer, writer.id.as_str()).await;
+}
+
+/// A call whose memberships are sticky events alone (MSC4354), as the reference client can
+/// make one, with nothing of it in the room's state, is a call all the same. Whoever it
+/// rings is rung until the one who called leaves: smaltino read who is in a call from the
+/// room's state only, took the caller for gone, and stopped the ring after six seconds as
+/// given up (2026-12-01). The room list says that the call is going on, and that it is over
+/// once the caller has left. And a membership that is never taken back, as of a device that
+/// went away, goes from the list when it runs out, with nothing else happening in the room.
+/// In a room without encryption, and in an encrypted one, where the membership can come
+/// before its key.
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_call_in_sticky_events_alone(encrypted: bool) {
+    use futures_util::StreamExt;
+    use vermiculatum::{Format, Slot, call::Event, notification::Kind, upkeep::Status};
+    /// How long the membership of a device that goes away is sticky.
+    const STICKY_MS: u64 = 10_000;
+    let Some(lab) = lab_url() else { return };
+    if !common::advertises(&lab, "org.matrix.msc4354").await {
+        eprintln!("SKIPPED: this homeserver has no sticky events");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    // (Both variants run side by side in one program, which has one `run`.)
+    let variant = if encrypted { "e" } else { "p" };
+    let (xena_name, yuri_name) = (
+        format!("onlyxena{variant}{run}"),
+        format!("onlyyuri{variant}{run}"),
+    );
+    let xena_id = register(&lab, &xena_name, "xena-secret-1").await;
+    let yuri_id = register(&lab, &yuri_name, "yuri-secret-1").await;
+    let (xena, _xena_sub, _xena_rooms) = syncing(&store, &lab, &xena_name, "xena-secret-1").await;
+    let (yuri, _yuri_sub, mut yuri_rooms) =
+        syncing(&store, &lab, &yuri_name, "yuri-secret-1").await;
+    let room_id = xena
+        .create_room(Some("Frit"), &[yuri_id.to_string()], encrypted, None)
+        .await
+        .unwrap();
+    yuri.join_room(&room_id).await.unwrap();
+    wait_for(
+        &mut yuri_rooms,
+        "the room at yuri, nobody in a call",
+        |rooms| {
+            find(rooms, &room_id)
+                .filter(|r| r.membership == Membership::Joined && r.in_call.is_empty())
+                .map(|_| ())
+        },
+    )
+    .await;
+    let (to_rings, mut yuri_rings) = collecting::<Vec<smaltino_core::Ring>>();
+    let _ringing = yuri.subscribe_rings(to_rings);
+    let (to_missed, mut yuri_missed) = collecting::<smaltino_core::Ring>();
+    let _missing = yuri.subscribe_missed_calls(to_missed);
+
+    // Xena calls, her membership a sticky event, and rings him.
+    let room = xena
+        .client()
+        .get_room(<&matrix_sdk::ruma::RoomId>::try_from(room_id.as_str()).unwrap())
+        .expect("the room, at xena");
+    let mut config = vermiculatum_matrix_sdk::default_config(&room)
+        .await
+        .unwrap();
+    config.membership = Format::Sticky;
+    config.notify = Some(Kind::Ring);
+    let mut xenas =
+        match vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config)).await {
+            Ok(call) => call,
+            Err(e) => {
+                eprintln!("SKIPPED: this homeserver offers no calls ({e})");
+                return;
+            }
+        };
+    // (She is told that she is in it and that she has joined in either order.)
+    tokio::time::timeout(TIMEOUT, async {
+        let (mut joined, mut in_it) = (false, false);
+        while let Some(event) = xenas.events().next().await {
+            match event {
+                Event::Status(Status::Joined) => joined = true,
+                Event::Status(Status::Failed(kind)) => panic!("xena's call failed: {kind:?}"),
+                Event::Members(members) => {
+                    in_it = members.iter().any(|m| m.user_id == xena_id.as_str());
+                }
+                _ => {}
+            }
+            if joined && in_it {
+                return;
+            }
+        }
+        panic!("xena's call ended");
+    })
+    .await
+    .expect("xena in her call, as she sees it");
+    // Nothing of it is in the room's state.
+    let state: serde_json::Value = reqwest::Client::new()
+        .get(format!("{lab}/_matrix/client/v3/rooms/{room_id}/state"))
+        .bearer_auth(token(&xena))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let in_state = state.as_array().unwrap().iter().any(|event| {
+        event["type"] == "org.matrix.msc3401.call.member"
+            && event["content"].as_object().is_some_and(|c| !c.is_empty())
+    });
+    assert!(!in_state, "{state}");
+
+    // Yuri is rung, and his list says that she is in a call.
+    let ring = wait_for(&mut yuri_rings, "the ring at yuri", |all| {
+        all.last().and_then(|rings| rings.first().cloned())
+    })
+    .await;
+    assert_eq!(ring.caller.user_id, xena_id.as_str());
+    assert!(ring.rings);
+    let seen = wait_for(
+        &mut yuri_rooms,
+        "xena in the call, in yuri's list",
+        |rooms| {
+            find(rooms, &room_id)
+                .filter(|r| !r.in_call.is_empty())
+                .map(|r| r.in_call.clone())
+        },
+    )
+    .await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].user_id, xena_id.as_str());
+    // It rings on, past the moments in which the one who called may be missing from it.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let ringing = yuri_rings
+        .borrow()
+        .last()
+        .is_some_and(|rings| rings.iter().any(|r| r.event_id == ring.event_id));
+    assert!(ringing, "the ring stopped while xena was in the call");
+    assert!(yuri_missed.borrow().is_empty());
+
+    // She gives up: the ring stops and was missed, and the list says no call.
+    xenas.leave().await.expect("xena leaves her call");
+    let missed = wait_for(&mut yuri_missed, "a missed call at yuri", |all| {
+        all.first().cloned()
+    })
+    .await;
+    assert_eq!(missed.event_id, ring.event_id);
+    wait_for(&mut yuri_rings, "the ring gone", |all| {
+        all.last().filter(|rings| rings.is_empty()).map(|_| ())
+    })
+    .await;
+    wait_for(&mut yuri_rooms, "the call over, in yuri's list", |rooms| {
+        find(rooms, &room_id)
+            .filter(|r| r.in_call.is_empty())
+            .map(|_| ())
+    })
+    .await;
+
+    // A device of hers says that it is in the call, for a few seconds, and goes away
+    // without a word. Nothing else happens in the room.
+    let device = xena.session().matrix.meta.device_id.to_string();
+    let member_id = vermiculatum::sticky::new_member_id();
+    let content = vermiculatum::sticky::join_content(
+        xena_id.as_str(),
+        &device,
+        &member_id,
+        &Slot::room_call(),
+        &[],
+        Some("m.video"),
+    );
+    // (From before it is sent: the server's clock starts it no earlier.)
+    let sent = std::time::Instant::now();
+    let answer = reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/rooms/{room_id}/send/{}/{member_id}?org.matrix.msc4354.sticky_duration_ms={STICKY_MS}",
+            vermiculatum::sticky::EVENT_TYPE
+        ))
+        .bearer_auth(token(&xena))
+        .json(&content)
+        .send()
+        .await
+        .unwrap();
+    assert!(answer.status().is_success(), "{}", answer.status());
+    wait_for(
+        &mut yuri_rooms,
+        "xena in a call again, in yuri's list",
+        |rooms| {
+            find(rooms, &room_id)
+                .filter(|r| r.in_call.iter().any(|p| p.user_id == xena_id.as_str()))
+                .map(|_| ())
+        },
+    )
+    .await;
+    // It goes from the list when it runs out.
+    wait_for(
+        &mut yuri_rooms,
+        "her membership run out, in yuri's list",
+        |rooms| {
+            find(rooms, &room_id)
+                .filter(|r| r.in_call.is_empty())
+                .map(|_| ())
+        },
+    )
+    .await;
+    let gone = sent.elapsed();
+    eprintln!(
+        "NOTED: a sticky membership of {STICKY_MS} ms went from the list {} ms after it was sent",
+        gone.as_millis()
+    );
+    assert!(
+        gone >= Duration::from_millis(STICKY_MS - 500),
+        "gone after {gone:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_in_sticky_events_alone_rings_and_is_listed() {
+    Box::pin(a_call_in_sticky_events_alone(false)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_call_in_sticky_events_alone_rings_and_is_listed() {
+    Box::pin(a_call_in_sticky_events_alone(true)).await;
+}
+
+/// Two devices in the call of a room: each is told of both of them, has a key of its own
+/// to encrypt with and the other's to decrypt with, and can get into the SFU; and when one
+/// leaves, the other is told so.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn two_in_a_call_know_of_each_other_and_have_each_others_keys() {
+    use smaltino_core::{CallStatus, CallUpdate};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (xena_name, yuri_name) = (format!("callxena{run}"), format!("callyuri{run}"));
+    let xena_id = register(&lab, &xena_name, "xena-secret-1").await;
+    let yuri_id = register(&lab, &yuri_name, "yuri-secret-1").await;
+    let (xena, _xena_sub, _xena_rooms) = syncing(&store, &lab, &xena_name, "xena-secret-1").await;
+    let (yuri, _yuri_sub, mut yuri_rooms) =
+        syncing(&store, &lab, &yuri_name, "yuri-secret-1").await;
+    let room = xena
+        .create_room(Some("Wheel"), &[yuri_id.to_string()], true, None)
+        .await
+        .unwrap();
+    yuri.join_room(&room).await.unwrap();
+    wait_for(&mut yuri_rooms, "the room at yuri", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+
+    // What yuri is rung for, from before there is anything to ring for.
+    let (to_rings, mut yuri_rings) = common::collecting::<Vec<smaltino_core::Ring>>();
+    let _ringing = yuri.subscribe_rings(to_rings);
+
+    let (to_xena, mut xena_heard) = common::collecting::<CallUpdate>();
+    let xenas = match xena.join_call(&room, to_xena).await {
+        Ok(call) => call,
+        // A homeserver without an SFU has no calls to join: nothing to test against it.
+        Err(e) if e.to_string().contains("transport") || e.to_string().contains("SFU") => {
+            eprintln!("SKIPPED: this homeserver offers no calls ({e})");
+            return;
+        }
+        Err(e) => panic!("xena could not join the call: {e}"),
+    };
+    // Joined; or told that this homeserver has no SFU, and then there is nothing to test.
+    let joined = wait_for(&mut xena_heard, "xena joined, or told why not", |all| {
+        all.iter().find_map(|u| match u {
+            CallUpdate::Status {
+                status: CallStatus::Joined,
+            } => Some(true),
+            CallUpdate::Ended { problem: Some(why) } if why.contains("transport") => Some(false),
+            _ => None,
+        })
+    })
+    .await;
+    if !joined {
+        eprintln!("SKIPPED: this homeserver offers no calls");
+        return;
+    }
+    // The list of rooms says so too, at the other.
+    wait_for(
+        &mut yuri_rooms,
+        "xena in the call, in yuri's list",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.in_call.iter().any(|p| p.user_id == xena_id.as_str()))
+                .map(|_| ())
+        },
+    )
+    .await;
+    // And yuri is rung: xena started the call, in a conversation of two.
+    let ring = wait_for(&mut yuri_rings, "a ring at yuri", |all| {
+        all.last().and_then(|rings| rings.first().cloned())
+    })
+    .await;
+    assert_eq!(ring.room_id, room);
+    assert_eq!(ring.caller.user_id, xena_id.as_str());
+    assert!(ring.rings, "a conversation of two is rung, not merely told");
+    assert_eq!(ring.room_name, "Wheel");
+    let sfu = xenas.own_sfu().await.expect("a way into the SFU");
+    assert!(sfu.url.starts_with("ws"), "{}", sfu.url);
+    assert!(
+        sfu.token.split('.').count() == 3,
+        "not a token: {}",
+        sfu.token
+    );
+
+    let (to_yuri, mut yuri_heard) = common::collecting::<CallUpdate>();
+    let yuris = yuri.join_call(&room, to_yuri).await.unwrap();
+    let both = |all: &Vec<CallUpdate>| {
+        all.iter()
+            .rev()
+            .find_map(|u| match u {
+                CallUpdate::Members { members, .. } => Some(members.clone()),
+                _ => None,
+            })
+            .filter(|members| members.len() == 2)
+    };
+    let at_yuri = wait_for(&mut yuri_heard, "both in the call, at yuri", both).await;
+    // Answered, it rings no more.
+    wait_for(
+        &mut yuri_rings,
+        "the ring gone once yuri is in the call",
+        |all| all.last().filter(|rings| rings.is_empty()).map(|_| ()),
+    )
+    .await;
+    let at_xena = wait_for(&mut xena_heard, "both in the call, at xena", both).await;
+    assert_eq!(
+        at_xena
+            .iter()
+            .filter(|m| m.own)
+            .map(|m| m.user_id.as_str())
+            .collect::<Vec<_>>(),
+        [xena_id.as_str()]
+    );
+    assert_eq!(
+        at_yuri
+            .iter()
+            .filter(|m| m.own)
+            .map(|m| m.user_id.as_str())
+            .collect::<Vec<_>>(),
+        [yuri_id.as_str()]
+    );
+    // The one who was there first is first.
+    assert_eq!(at_yuri[0].user_id, xena_id.as_str());
+
+    // Each has a key of its own, and the other's: the same bytes at both ends.
+    let key_of = |whose: String, own: bool| {
+        move |all: &Vec<CallUpdate>| {
+            all.iter().rev().find_map(|u| match u {
+                CallUpdate::Key { key } if key.user_id == whose && key.own == own => {
+                    Some(key.clone())
+                }
+                _ => None,
+            })
+        }
+    };
+    let xenas_own = wait_for(
+        &mut xena_heard,
+        "xena's own key",
+        key_of(xena_id.to_string(), true),
+    )
+    .await;
+    let yuris_own = wait_for(
+        &mut yuri_heard,
+        "yuri's own key",
+        key_of(yuri_id.to_string(), true),
+    )
+    .await;
+    let xenas_at_yuri = wait_for(
+        &mut yuri_heard,
+        "xena's key, at yuri",
+        key_of(xena_id.to_string(), false),
+    )
+    .await;
+    let yuris_at_xena = wait_for(
+        &mut xena_heard,
+        "yuri's key, at xena",
+        key_of(yuri_id.to_string(), false),
+    )
+    .await;
+    assert!(!xenas_own.key.is_empty() && !xenas_own.identities.is_empty());
+    // (A key is replaced when someone joins, so the latest of each is what must agree.)
+    let latest_own = wait_for(&mut xena_heard, "xena's key as yuri has it", |all| {
+        key_of(xena_id.to_string(), true)(all)
+            .filter(|k| k.key == xenas_at_yuri.key && k.index == xenas_at_yuri.index)
+    })
+    .await;
+    assert_eq!(latest_own.identities, xenas_at_yuri.identities);
+    assert_eq!(yuris_at_xena.key, yuris_own.key);
+    // Yuri's media comes from an SFU that xena can get into as well.
+    let yuri_member = at_xena.iter().find(|m| !m.own).unwrap();
+    assert!(
+        xenas
+            .sfu_of(&yuri_member.member_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // Yuri leaves: told to yuri as the end, and to xena as one member fewer.
+    yuris.leave();
+    wait_for(&mut yuri_heard, "the end of the call, at yuri", |all| {
+        all.iter()
+            .any(|u| matches!(u, CallUpdate::Ended { problem: None }))
+            .then_some(())
+    })
+    .await;
+    wait_for(&mut xena_heard, "xena alone in the call", |all| {
+        all.iter()
+            .rev()
+            .find_map(|u| match u {
+                CallUpdate::Members { members, .. } => Some(members.len() == 1),
+                _ => None,
+            })
+            .filter(|alone| *alone)
+            .map(|_| ())
+    })
+    .await;
+    drop(xenas);
+    wait_for(
+        &mut yuri_rooms,
+        "nobody in the call, in yuri's list",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.in_call.is_empty())
+                .map(|_| ())
+        },
+    )
+    .await;
+}
+
+/// A call in a conversation of two is a phone call: answered, and hung up by the one who
+/// called, it is over at the other end too, and nobody is rung again. An iPhone that
+/// answered a ring from Element X stayed in the call alone and rang the caller back when they
+/// hung up (build 1172, 2 December 2026); Element X ends it. In a larger room whoever stays
+/// is left in the call, and so is one who joined a call in a room of two without a ring,
+/// beside someone already in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_of_two_ends_when_the_other_hangs_up_and_rings_nobody_back() {
+    Box::pin(a_rung_call_of_two_ends_when_the_caller_hangs_up(true)).await;
+}
+
+/// The same in a room of two that is no conversation of two here (one made as a room, and
+/// joined without the app's marking it): a call that rang there is a phone call all the
+/// same, and is over at the end that answered once the one who called hangs up. An iPhone
+/// joined to such a room stayed in the call alone, "Calling …", half a minute after the
+/// one who called had hung up (a test on the phone, 3 December 2026).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rung_call_in_a_room_of_two_ends_when_the_caller_hangs_up() {
+    Box::pin(a_rung_call_of_two_ends_when_the_caller_hangs_up(false)).await;
+}
+
+/// Xena calls Yuri in a room of two, `direct` a conversation of two at both ends or a plain
+/// room; he answers, she hangs up: his call ends, and nobody is rung again.
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
+    use smaltino_core::{CallStatus, CallUpdate, Ring};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (xena_name, yuri_name) = if direct {
+        (format!("hangxena{run}"), format!("hangyuri{run}"))
+    } else {
+        (format!("roomxena{run}"), format!("roomyuri{run}"))
+    };
+    let xena_id = register(&lab, &xena_name, "xena-secret-1").await;
+    let yuri_id = register(&lab, &yuri_name, "yuri-secret-1").await;
+    let (xena, _xena_sub, _xena_rooms) = syncing(&store, &lab, &xena_name, "xena-secret-1").await;
+    let (yuri, _yuri_sub, mut yuri_rooms) =
+        syncing(&store, &lab, &yuri_name, "yuri-secret-1").await;
+    // A conversation of two, as "Chat with someone" makes one; or a room with a name.
+    let room = if direct {
+        xena.start_direct_chat(yuri_id.as_str()).await.unwrap()
+    } else {
+        xena.create_room(Some("Kiln"), &[yuri_id.to_string()], true, None)
+            .await
+            .unwrap()
+    };
+    wait_for(&mut yuri_rooms, "the invitation, at yuri", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    yuri.join_room(&room).await.unwrap();
+    wait_for(&mut yuri_rooms, "the room at yuri, as asked", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined && r.is_direct == direct)
+            .map(|_| ())
+    })
+    .await;
+    let (to_rings, mut yuri_rings) = common::collecting::<Vec<Ring>>();
+    let _yuri_ringing = yuri.subscribe_rings(to_rings);
+    // What xena is rung for: nothing, all along.
+    let (to_xena_rings, xena_rings) = common::collecting::<Vec<Ring>>();
+    let _xena_ringing = xena.subscribe_rings(to_xena_rings);
+
+    // Xena calls: yuri is rung.
+    let (to_xena, mut xena_heard) = common::collecting::<CallUpdate>();
+    let xenas = match xena.join_call(&room, to_xena).await {
+        Ok(call) => call,
+        // A homeserver without an SFU has no calls to join: nothing to test against it.
+        Err(e) if e.to_string().contains("transport") || e.to_string().contains("SFU") => {
+            eprintln!("SKIPPED: this homeserver offers no calls ({e})");
+            return;
+        }
+        Err(e) => panic!("xena could not join the call: {e}"),
+    };
+    let joined = wait_for(&mut xena_heard, "xena joined, or told why not", |all| {
+        all.iter().find_map(|u| match u {
+            CallUpdate::Status {
+                status: CallStatus::Joined,
+            } => Some(true),
+            CallUpdate::Ended { problem: Some(why) } if why.contains("transport") => Some(false),
+            _ => None,
+        })
+    })
+    .await;
+    if !joined {
+        eprintln!("SKIPPED: this homeserver offers no calls");
+        return;
+    }
+    let ring = wait_for(&mut yuri_rings, "the ring at yuri", |all| {
+        all.last().and_then(|rings| rings.first().cloned())
+    })
+    .await;
+    assert!(ring.rings, "a conversation of two is rung");
+
+    // Yuri answers, as the apps do: the ring goes, and he joins.
+    yuri.dismiss_ring(&room);
+    let (to_yuri, mut yuri_heard) = common::collecting::<CallUpdate>();
+    let _yuris = yuri.join_call(&room, to_yuri).await.unwrap();
+    let both = |all: &Vec<CallUpdate>| {
+        all.iter()
+            .rev()
+            .find_map(|u| match u {
+                CallUpdate::Members { members, .. } => Some(members.len() == 2),
+                _ => None,
+            })
+            .filter(|both| *both)
+            .map(|_| ())
+    };
+    wait_for(&mut yuri_heard, "both in the call, at yuri", both).await;
+    wait_for(&mut xena_heard, "both in the call, at xena", both).await;
+    // A while together: past the ten seconds that a call of vermiculatum's that would ring
+    // waits for memberships that it cannot read yet.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert!(
+        !yuri_heard
+            .borrow()
+            .iter()
+            .any(|u| matches!(u, CallUpdate::Ended { .. })),
+        "yuri's call ended while xena was in it: {:?}",
+        yuri_heard.borrow()
+    );
+
+    // Xena hangs up: the call is over at yuri too, as left (no trouble to tell of).
+    xenas.leave();
+    let hung_up = std::time::Instant::now();
+    let trouble = wait_for(&mut yuri_heard, "the end of the call, at yuri", |all| {
+        all.iter().find_map(|u| match u {
+            CallUpdate::Ended { problem } => Some(problem.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    assert_eq!(trouble, None, "yuri's call ended with trouble");
+    println!(
+        "NOTED: yuri's call ended {:.1} s after xena hung up",
+        hung_up.elapsed().as_secs_f32()
+    );
+    // Until it ended, his call said that she had left it: not that nobody had come yet (the
+    // phone said "Calling …" for two seconds, 4 December 2026).
+    let last = yuri_heard
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|u| match u {
+            CallUpdate::Members { members, left } => Some((members.clone(), left.clone())),
+            _ => None,
+        })
+        .expect("who is in the call, at yuri");
+    assert!(
+        last.0.iter().all(|m| m.user_id != xena_id.as_str()),
+        "xena still in the call at its end, at yuri: {last:?}"
+    );
+    assert_eq!(
+        last.1.map(|left| left.user_id),
+        Some(xena_id.to_string()),
+        "who left, at yuri"
+    );
+    wait_for(
+        &mut yuri_rooms,
+        "nobody in the call, in yuri's list",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.in_call.is_empty())
+                .map(|_| ())
+        },
+    )
+    .await;
+    // And nobody was rung back.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        xena_rings.borrow().iter().all(Vec::is_empty),
+        "xena was rung back: {:?}",
+        xena_rings.borrow()
+    );
+    assert!(
+        yuri_rings.borrow().last().is_some_and(Vec::is_empty),
+        "a ring at yuri: {:?}",
+        yuri_rings.borrow().last()
+    );
+}
+
+/// A call whose memberships are sticky events (MSC4354), as the reference client sends
+/// them, sends them encrypted in an encrypted room; smaltino's own calls keep theirs in
+/// room state. Only the devices in the room when such a membership goes out get the key to
+/// read it, so someone who joins the room after the call began could not see who is in it
+/// until the next renewal, up to an hour on. The call sends its membership again when
+/// someone joins it (vermiculatum since 9a44786): smaltino, joining the room and then the
+/// call, sees the one who was there within seconds. From the room's screen, as the apps
+/// join a call; and from the list, the room not open, as when a ring is answered.
+///
+/// Of a room that is not open the sync asks for the latest event alone, and the membership
+/// sent again lands beside the ring that the one joining sends: the answer had the ring
+/// only, and the membership was lost until the renewal (three runs in four, four of these
+/// tests side by side, 2026-12-01). Now the room of a call this device is in comes in full
+/// (`full_rooms.rs`).
+///
+/// The key comes on the sync's connection for encryption, the membership on the room
+/// list's, and the membership can be first. vermiculatum before bc51585 heard it unreadable
+/// then, and never again: four side by side, sixteen times each (2026-12-01), five failed
+/// with the room open and six from the list. Since then it reads it when the key comes:
+/// sixteen of sixteen each, the membership read within 0.8 s.
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn an_encrypted_sticky_membership_reaches_who_joins_after_it(open: bool) {
+    use futures_util::StreamExt;
+    use smaltino_core::CallUpdate;
+    use vermiculatum::{Format, Slot, call::Event, upkeep::Status};
+    let Some(lab) = lab_url() else { return };
+    if !common::advertises(&lab, "org.matrix.msc4354").await {
+        eprintln!("SKIPPED: this homeserver has no sticky events");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    // (Both variants run side by side in one program, which has one `run`.)
+    let variant = if open { "o" } else { "l" };
+    let (xena_name, yuri_name) = (
+        format!("stickyxena{variant}{run}"),
+        format!("stickyyuri{variant}{run}"),
+    );
+    let xena_id = register(&lab, &xena_name, "xena-secret-1").await;
+    let yuri_id = register(&lab, &yuri_name, "yuri-secret-1").await;
+    let (xena, _xena_sub, _xena_rooms) = syncing(&store, &lab, &xena_name, "xena-secret-1").await;
+    let room_id = xena
+        .create_room(Some("Glaze"), &[yuri_id.to_string()], true, None)
+        .await
+        .unwrap();
+
+    // Xena's call, in sticky events, while she is alone in the room.
+    let room = xena
+        .client()
+        .get_room(<&matrix_sdk::ruma::RoomId>::try_from(room_id.as_str()).unwrap())
+        .expect("the room, at xena");
+    let mut config = vermiculatum_matrix_sdk::default_config(&room)
+        .await
+        .unwrap();
+    assert!(config.keys.is_some(), "an encrypted room's call");
+    config.membership = Format::Sticky;
+    let mut xenas =
+        match vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config)).await {
+            Ok(call) => call,
+            Err(e) => {
+                eprintln!("SKIPPED: this homeserver offers no calls ({e})");
+                return;
+            }
+        };
+    // Her own membership, once it is out: the member that the call says is her.
+    let own_event = tokio::time::timeout(TIMEOUT, async {
+        let mut joined = false;
+        while let Some(event) = xenas.events().next().await {
+            match event {
+                Event::Status(Status::Joined) => joined = true,
+                Event::Status(Status::Failed(kind)) => panic!("xena's call failed: {kind:?}"),
+                Event::Members(members) if joined => {
+                    if let Some(own) = members.iter().find(|m| m.user_id == xena_id.as_str()) {
+                        return own.event_id.clone();
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("xena's call ended");
+    })
+    .await
+    .expect("xena in her call, as she sees it");
+    // At the server, the membership is encrypted.
+    let sent: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/rooms/{room_id}/event/{own_event}"
+        ))
+        .bearer_auth(token(&xena))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sent["type"], "m.room.encrypted", "{sent}");
+
+    // Yuri signs in and joins the room only now: no device of his had the key to it.
+    let (yuri, _yuri_sub, mut yuri_rooms) =
+        syncing(&store, &lab, &yuri_name, "yuri-secret-1").await;
+    yuri.join_room(&room_id).await.unwrap();
+    wait_for(&mut yuri_rooms, "the room at yuri", |rooms| {
+        find(rooms, &room_id)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+    let (on_items, _yuri_items) = channel::<Vec<TimelineItem>>();
+    let _yuri_timeline = if open {
+        Some(yuri.open_timeline(&room_id, on_items).await.unwrap())
+    } else {
+        None
+    };
+    let started = std::time::Instant::now();
+    let (to_yuri, mut yuri_heard) = common::collecting::<CallUpdate>();
+    let yuris = yuri.join_call(&room_id, to_yuri).await.unwrap();
+    // Within seconds he sees xena in the call: her membership went out again for him.
+    let at_yuri = wait_for(&mut yuri_heard, "xena in the call, at yuri", |all| {
+        all.iter()
+            .rev()
+            .find_map(|u| match u {
+                CallUpdate::Members { members, .. } => Some(members.clone()),
+                _ => None,
+            })
+            .filter(|members| members.iter().any(|m| m.user_id == xena_id.as_str()))
+    })
+    .await;
+    eprintln!(
+        "NOTED: {} ms from joining the call until xena's encrypted membership was read",
+        started.elapsed().as_millis()
+    );
+    assert_eq!(at_yuri.len(), 2, "{at_yuri:?}");
+    assert!(
+        at_yuri
+            .iter()
+            .any(|m| m.own && m.user_id == yuri_id.as_str())
+    );
+
+    yuris.leave();
+    drop(xenas);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_sticky_membership_reaches_who_joins_the_room_after_it() {
+    Box::pin(an_encrypted_sticky_membership_reaches_who_joins_after_it(
+        true,
+    ))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_sticky_membership_reaches_who_joins_from_the_list() {
+    Box::pin(an_encrypted_sticky_membership_reaches_who_joins_after_it(
+        false,
+    ))
+    .await;
+}
+
+/// Parental control: switched on with a code, it lists only the rooms it allows and the
+/// direct conversations with the people it allows; invitations and what is said elsewhere
+/// are not announced; new conversations, joining, inviting and searching are refused. The
+/// code opens it again, and it is kept across a new start of the app.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn parental_control_shows_only_what_it_allows() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (kid_name, pal_name, odd_name) = (
+        format!("kid{run}"),
+        format!("pal{run}"),
+        format!("odd{run}"),
+    );
+    let kid_id = register(&lab, &kid_name, "kid-secret-1").await;
+    let pal_id = register(&lab, &pal_name, "pal-secret-1").await;
+    register(&lab, &odd_name, "odd-secret-1").await;
+    let (kid, _kid_sub, mut kid_rooms) = syncing(&store, &lab, &kid_name, "kid-secret-1").await;
+    let (pal, _pal_sub, _pal_rooms) = syncing(&store, &lab, &pal_name, "pal-secret-1").await;
+    let (odd, _odd_sub, _odd_rooms) = syncing(&store, &lab, &odd_name, "odd-secret-1").await;
+
+    // The kid is in a class room (to be allowed), a direct conversation with a friend (who
+    // is to be allowed), and a room with someone else (not to be).
+    let class = kid
+        .create_room(Some("Class"), &[], false, None)
+        .await
+        .unwrap();
+    let with_pal = kid.start_direct_chat(pal_id.as_str()).await.unwrap();
+    let elsewhere = odd
+        .create_room(Some("Elsewhere"), &[kid_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut kid_rooms, "the invitation elsewhere", |rooms| {
+        find(rooms, &elsewhere).map(|_| ())
+    })
+    .await;
+    kid.join_room(&elsewhere).await.unwrap();
+    pal.join_room(&with_pal).await.unwrap();
+    wait_for(
+        &mut kid_rooms,
+        "all three rooms, the friend in theirs",
+        |rooms| {
+            (find(rooms, &class).is_some()
+                && find(rooms, &with_pal).is_some_and(|r| r.member_count == 2)
+                && find(rooms, &elsewhere).is_some())
+            .then_some(())
+        },
+    )
+    .await;
+    let people: Vec<String> = kid
+        .people_of_rooms()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.user_id)
+        .collect();
+    assert!(people.contains(&pal_id.to_string()), "{people:?}");
+
+    // Not on before there is a code; a code is five digits.
+    assert!(matches!(
+        kid.set_parental(true, vec![class.clone()], vec![pal_id.to_string()])
+            .await,
+        Err(smaltino_core::Error::NoCode)
+    ));
+    assert!(matches!(
+        kid.set_parental_code("1234").await,
+        Err(smaltino_core::Error::CodeForm)
+    ));
+    kid.set_parental_code("24680").await.unwrap();
+    let on = kid
+        .set_parental(true, vec![class.clone()], vec![pal_id.to_string()])
+        .await
+        .unwrap();
+    // Open while its settings are open; locked as they are left.
+    assert!(on.enabled && !on.locked && on.has_code, "{on:?}");
+    assert!(kid.lock_parental().locked);
+
+    // Only the class and the conversation with the friend are listed.
+    wait_for(&mut kid_rooms, "only what is allowed listed", |rooms| {
+        (find(rooms, &class).is_some()
+            && find(rooms, &with_pal).is_some()
+            && find(rooms, &elsewhere).is_none())
+        .then_some(())
+    })
+    .await;
+    // What is said elsewhere is not announced, nor is an invitation; what the friend says is.
+    let (on_announcement, mut news) = collecting::<Announcement>();
+    let _news_sub = kid.subscribe_announcements(on_announcement);
+    let odd_timeline = odd
+        .open_timeline(&elsewhere, Box::new(|_: Vec<TimelineItem>| {}))
+        .await
+        .unwrap();
+    odd_timeline
+        .send_text("come and play elsewhere")
+        .await
+        .unwrap();
+    let other = odd
+        .create_room(Some("Other"), &[kid_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let pal_timeline = pal
+        .open_timeline(&with_pal, Box::new(|_: Vec<TimelineItem>| {}))
+        .await
+        .unwrap();
+    // (After the others, so that once it is there they would have been too.)
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    pal_timeline.send_text("see you at school").await.unwrap();
+    let first = wait_for(&mut news, "the friend's message announced", |news| {
+        news.iter().find(|n| n.room_id == with_pal).cloned()
+    })
+    .await;
+    assert_eq!(first.text, "see you at school");
+    assert!(
+        news.borrow().iter().all(|n| n.room_id == with_pal),
+        "{:?}",
+        news.borrow()
+    );
+    assert!(find(&kid_rooms.borrow(), &other).is_none());
+
+    // What would reach anyone else is refused.
+    for refused in [
+        kid.create_room(Some("Mine"), &[], false, None)
+            .await
+            .map(|_| ()),
+        kid.join_room(&other).await,
+        kid.invite(&class, pal_id.as_str()).await,
+        kid.search_all("play", &SearchFilter::default(), None)
+            .await
+            .map(|_| ()),
+        kid.set_parental(false, vec![], vec![]).await.map(|_| ()),
+        kid.set_parental_code("13579").await.map(|_| ()),
+    ] {
+        assert!(
+            matches!(refused, Err(smaltino_core::Error::ParentalControl)),
+            "{refused:?}"
+        );
+    }
+
+    // The code opens it: everything is listed, the invitation too; locked, it holds again.
+    assert!(matches!(
+        kid.unlock_parental("11111"),
+        Err(smaltino_core::Error::WrongCode)
+    ));
+    let open = kid.unlock_parental("24680").unwrap();
+    assert!(open.enabled && !open.locked, "{open:?}");
+    wait_for(&mut kid_rooms, "everything listed while open", |rooms| {
+        (find(rooms, &elsewhere).is_some() && find(rooms, &other).is_some()).then_some(())
+    })
+    .await;
+    kid.lock_parental();
+    wait_for(
+        &mut kid_rooms,
+        "only what is allowed, locked again",
+        |rooms| {
+            (find(rooms, &elsewhere).is_none()
+                && find(rooms, &other).is_none()
+                && find(rooms, &class).is_some())
+            .then_some(())
+        },
+    )
+    .await;
+
+    // Five wrong codes in a row: the next try waits, even with the right code.
+    for _ in 0..5 {
+        assert!(matches!(
+            kid.unlock_parental("00000"),
+            Err(smaltino_core::Error::WrongCode)
+        ));
+    }
+    assert!(matches!(
+        kid.unlock_parental("24680"),
+        Err(smaltino_core::Error::TooManyTries(seconds)) if seconds > 0 && seconds <= 30
+    ));
+
+    // A new start of the app: it holds from the start, as it was left.
+    let session = smaltino_core::Session::from_json(&kid.session().to_json()).unwrap();
+    drop(odd_timeline);
+    drop(pal_timeline);
+    kid.stop_sync().await;
+    drop(kid);
+    let kid = App::restore(session, None).await.unwrap();
+    let again = kid.parental();
+    assert!(again.enabled && again.locked && again.has_code, "{again:?}");
+    assert_eq!(again.rooms, vec![class.clone()]);
+    kid.start_sync().await;
+    let (on_rooms, mut kid_rooms) = channel::<Vec<RoomSummary>>();
+    let _kid_rooms = kid.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    wait_for(
+        &mut kid_rooms,
+        "only what is allowed, after a new start",
+        |rooms| {
+            (find(rooms, &class).is_some()
+                && find(rooms, &with_pal).is_some()
+                && find(rooms, &elsewhere).is_none())
+            .then_some(())
+        },
+    )
+    .await;
+}
+
+/// The files of a room, as its info lists them: the pictures and
+/// files sent into it, latest first, with who sent them; words are not among them. In an
+/// unencrypted room the server picks them out; of an encrypted one this device does, from
+/// what it decrypts. And a link to the room, to give to others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rooms_files_are_listed_latest_first() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let name = format!("ida{run}");
+    let ida_id = register(&lab, &name, "ida-secret-1").await;
+    let (ida, _nel_sub, mut ida_rooms) = syncing(&store, &lab, &name, "ida-secret-1").await;
+
+    for encrypted in [false, true] {
+        let room = ida
+            .create_room(Some("Slip recipes"), &[], encrypted, None)
+            .await
+            .unwrap();
+        wait_for(&mut ida_rooms, "the new room", |list| {
+            find(list, &room).map(|_| ())
+        })
+        .await;
+        assert_eq!(
+            ida.room_files(&room, None).await.unwrap().files,
+            [],
+            "files in a new room (encrypted: {encrypted})"
+        );
+        let link = ida.room_link(&room).await.unwrap();
+        assert!(
+            link.starts_with(&format!("https://matrix.to/#/{room}")),
+            "{link}"
+        );
+
+        send_a_picture_words_and_a_sound(&ida, &room).await;
+        // Synapse may leave a message just sent out of `/messages` for a moment, while
+        // events of other rooms are still being written (seen beside other tests, 19
+        // November): asked again until both files are there, for a few seconds.
+        let mut found = ida.room_files(&room, None).await.unwrap();
+        for _ in 0..50 {
+            if found.files.len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            found = ida.room_files(&room, None).await.unwrap();
+        }
+        let listed: Vec<(&str, &str)> = found
+            .files
+            .iter()
+            .map(|file| match &file.body {
+                EventBody::Media { filename, .. } => {
+                    (filename.as_str(), file.sender.user_id.as_str())
+                }
+                other => panic!("not a file: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [("tone.ogg", ida_id.as_str()), ("slip.png", ida_id.as_str())],
+            "encrypted: {encrypted}"
+        );
+        assert!(found.files[0].timestamp >= found.files[1].timestamp);
+        // What was found can be fetched, decrypted where it was encrypted.
+        let EventBody::Media { source, .. } = &found.files[1].body else {
+            unreachable!()
+        };
+        assert_eq!(ida.media(source).await.unwrap(), PICTURE);
+        // Asked further back, there is nothing older.
+        if let Some(more) = found.more.as_deref() {
+            assert_eq!(ida.room_files(&room, Some(more)).await.unwrap().files, []);
+        }
+    }
+}
+
+/// Sends a picture, some words and a sound into `room`, one after another, and waits until
+/// the last of them is sent.
+async fn send_a_picture_words_and_a_sound(app: &App, room: &str) {
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = app.open_timeline(room, on_items).await.unwrap();
+    let file = |filename: &str, mime: &str, bytes: &[u8]| Attachment {
+        filename: filename.to_owned(),
+        mime: mime.to_owned(),
+        bytes: bytes.to_vec(),
+        width: None,
+        height: None,
+        duration: None,
+        caption: None,
+        thumbnail: None,
+        voice: None,
+    };
+    timeline
+        .send_file(file("slip.png", "image/png", PICTURE))
+        .await
+        .unwrap();
+    timeline.send_text("kaolin, forty parts").await.unwrap();
+    timeline
+        .send_file(file("tone.ogg", "audio/ogg", TONE))
+        .await
+        .unwrap();
+    wait_for(&mut items, "the sound sent", |items| {
+        items
+            .iter()
+            .any(|item| {
+                matches!(
+                    item,
+                    TimelineItem::Event {
+                        event_id: Some(_),
+                        body: EventBody::Media { filename, .. },
+                        ..
+                    } if filename == "tone.ogg"
+                )
+            })
+            .then_some(())
+    })
+    .await;
+}
+
+/// How long a process woken for one message is given here. A notification extension on
+/// iOS has some twenty of its thirty seconds to spend; these tests share one process, in
+/// which a call waits for the one before it, and a machine that may be busy.
+const WOKEN_WITHIN: Duration = Duration::from_secs(60);
+
+/// The key a reader's store is made with in the tests below, as the apps on a device make
+/// theirs.
+fn store_key() -> Vec<u8> {
+    (0..32u8)
+        .map(|n| n.wrapping_mul(29).wrapping_add(7))
+        .collect()
+}
+
+/// The ID the server gave the message with this text.
+fn event_id_of(items: &[TimelineItem], wanted: &str) -> Option<String> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            event_id: Some(id), ..
+        } if text_of(item) == Some(wanted) => Some(id.clone()),
+        _ => None,
+    })
+}
+
+/// The one who writes in the tests of a device that is woken: in a room with the reader,
+/// with the conversation open.
+struct Writer {
+    app: App,
+    id: matrix_sdk::ruma::OwnedUserId,
+    room: String,
+    timeline: TimelineHandle,
+    items: watch::Receiver<Vec<TimelineItem>>,
+    _rooms: RoomListHandle,
+}
+
+impl Writer {
+    /// Sends `text` and returns the ID the server gave the message: what a push would
+    /// name.
+    async fn send(&mut self, text: &str) -> String {
+        self.timeline.send_text(text).await.unwrap();
+        wait_for(&mut self.items, "the message on the server", |items| {
+            event_id_of(items, text)
+        })
+        .await
+    }
+
+    /// As [`Writer::send`], with a key of its own: the message cannot be read with the key
+    /// of the one before, and its key travels to the reader's device by itself.
+    async fn send_with_a_new_key(&mut self, text: &str) -> String {
+        let room_id = matrix_sdk::ruma::RoomId::parse(&self.room).unwrap();
+        let room = self.app.client().get_room(&room_id).unwrap();
+        room.discard_room_key().await.unwrap();
+        self.send(text).await
+    }
+}
+
+/// A writer and a reader, both signed in and syncing, in a room the writer made: the
+/// reader has joined, and where the room is encrypted the writer can encrypt for the
+/// reader's device.
+async fn writer_and_reader(
+    lab: &str,
+    stores: (&StoreConfig, &StoreConfig),
+    names: (&str, &str),
+    room_name: &str,
+    encrypted: bool,
+) -> (
+    Writer,
+    App,
+    RoomListHandle,
+    watch::Receiver<Vec<RoomSummary>>,
+) {
+    let run = common::run();
+    let (writer_name, reader_name) = (format!("{}{run}", names.0), format!("{}{run}", names.1));
+    let writer_id = register(lab, &writer_name, "writer-secret-1").await;
+    let reader_id = register(lab, &reader_name, "reader-secret-1").await;
+    let (writer, writer_sub, mut writer_rooms) =
+        syncing(stores.0, lab, &writer_name, "writer-secret-1").await;
+    let (reader, reader_sub, mut reader_rooms) =
+        syncing(stores.1, lab, &reader_name, "reader-secret-1").await;
+    let room = writer
+        .create_room(Some(room_name), &[reader_id.to_string()], encrypted, None)
+        .await
+        .unwrap();
+    wait_for(&mut reader_rooms, "the reader's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    reader.join_room(&room).await.unwrap();
+    wait_for(&mut reader_rooms, "the reader in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined && r.is_encrypted == encrypted)
+            .map(|_| ())
+    })
+    .await;
+    wait_for(&mut writer_rooms, "the writer to see the reader", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    if encrypted {
+        wait_until_reachable(lab, &reader).await;
+        wait_until_known(&writer, &reader).await;
+    }
+    let (on_items, items) = channel::<Vec<TimelineItem>>();
+    let timeline = writer.open_timeline(&room, on_items).await.unwrap();
+    let writer = Writer {
+        app: writer,
+        id: writer_id,
+        room,
+        timeline,
+        items,
+        _rooms: writer_sub,
+    };
+    (writer, reader, reader_sub, reader_rooms)
+}
+
+/// Puts the app away as a device does: it no longer syncs and nothing of it is left,
+/// only its store and what it kept to come back with, which is returned.
+async fn put_away(app: App, rooms: RoomListHandle) -> Session {
+    let session = app.session().clone();
+    drop(rooms);
+    app.stop_sync().await;
+    drop(app);
+    session
+}
+
+/// Asks what a process woken for this event would ask, and says how long the answer took.
+async fn woken_for(
+    session: &Session,
+    key: Option<&[u8]>,
+    room: &str,
+    event_id: &str,
+    what: &str,
+) -> Woken {
+    let started = std::time::Instant::now();
+    let woken = announcement_for(session.clone(), key, room, event_id, WOKEN_WITHIN, None).await;
+    let outcome = match &woken {
+        Woken::Announce { .. } => "announced",
+        Woken::Call { .. } => "a call",
+        Woken::Nothing => "nothing to announce",
+        Woken::Unknown => "unknown",
+    };
+    eprintln!(
+        "{:>6} ms  woken for {what}: {outcome}",
+        started.elapsed().as_millis()
+    );
+    woken
+}
+
+/// The announcement in `woken`, which has to be one.
+fn announced_by(woken: Woken) -> (Announcement, bool) {
+    match woken {
+        Woken::Announce {
+            announcement,
+            noisy,
+        } => (announcement, noisy),
+        other => panic!("nothing was announced: {other:?}"),
+    }
+}
+
+/// How many connections to the databases below `dir` this process has open, counted by
+/// the write-ahead logs they hold: one each. (Not by the databases themselves. SQLite
+/// keeps the file of a closed connection open for as long as another connection in the
+/// process has the same database open, and here the app's have: an app that was put
+/// away in a test is out of use, not out of memory.)
+#[cfg(target_os = "linux")]
+fn open_connections_below(dir: &str) -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter(|target| target.starts_with(dir) && target.to_string_lossy().ends_with("-wal"))
+        .count()
+}
+
+/// [`open_connections_below`], once the number has stood still for a second: an app that
+/// was just put away may still be writing down what it heard last.
+#[cfg(target_os = "linux")]
+async fn settled_connections_below(dir: &str) -> usize {
+    let mut open = open_connections_below(dir);
+    let mut since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(1) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let now = open_connections_below(dir);
+        if now != open {
+            (open, since) = (now, std::time::Instant::now());
+        }
+    }
+    open
+}
+
+/// A device woken for a message that nobody encrypted, while its app is not running:
+/// it says who wrote, where, and what, and whether with a sound. An invitation is
+/// announced as one, until it has been taken.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn woken_for_a_plain_message() {
+    // (What is asked can be handed to another thread, as the bindings will.)
+    fn sendable<T: Send>(call: T) -> T {
+        call
+    }
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (mut writer, reader, reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("wakenora", "wakeomar"),
+        "Glaze notes",
+        false,
+    ))
+    .await;
+    let session = put_away(reader, reader_sub).await;
+
+    let event_id = writer.send("the kiln is free at four").await;
+    let woken = sendable(announcement_for(
+        session.clone(),
+        None,
+        &writer.room,
+        &event_id,
+        WOKEN_WITHIN,
+        None,
+    ))
+    .await;
+    let (announcement, noisy) = announced_by(woken);
+    assert_eq!(announcement.text, "the kiln is free at four");
+    assert_eq!(announcement.room_id, writer.room);
+    assert_eq!(announcement.room_name, "Glaze notes");
+    assert_eq!(announcement.event_id.as_deref(), Some(event_id.as_str()));
+    assert_eq!(announcement.sender.user_id, writer.id.as_str());
+    assert!(
+        !announcement.is_invitation && !announcement.is_mention,
+        "{announcement:?}"
+    );
+    assert!(announcement.timestamp > 0);
+    // Between two people a message comes with a sound, as the servers' rules have it.
+    assert!(noisy, "{announcement:?}");
+
+    // Asked again, the answer is the same: nothing was used up by asking.
+    let again = woken_for(&session, None, &writer.room, &event_id, "the same message").await;
+    assert_eq!(announced_by(again).0, announcement);
+
+    // An invitation into a room the device has never heard of is announced as one, by
+    // who sent it. Once the user has joined (here from elsewhere), it is no longer news.
+    let invited_to = writer
+        .app
+        .create_room(
+            Some("Raku day"),
+            &[session.matrix.meta.user_id.to_string()],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = writer
+        .app
+        .open_timeline(&invited_to, on_items)
+        .await
+        .unwrap();
+    let invitation = wait_for(&mut items, "the invitation on the server", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                event_id: Some(id),
+                body:
+                    EventBody::Membership {
+                        user_id, change, ..
+                    },
+                ..
+            } if *user_id == session.matrix.meta.user_id
+                && change.as_deref() == Some("invited") =>
+            {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+    })
+    .await;
+    let woken = woken_for(&session, None, &invited_to, &invitation, "an invitation").await;
+    let (announcement, _) = announced_by(woken);
+    assert!(announcement.is_invitation, "{announcement:?}");
+    assert_eq!(announcement.room_id, invited_to);
+    assert_eq!(announcement.room_name, "Raku day");
+    assert_eq!(announcement.sender.user_id, writer.id.as_str());
+    assert_eq!(announcement.event_id, None);
+    assert_eq!(announcement.text, "");
+    api_join(&lab, &session.matrix.tokens.access_token, &invited_to).await;
+    // Taken at the server is not at once taken in what its sync says: Synapse still gave
+    // the room as an invitation a moment after it had answered the join (in a full check,
+    // 2026-11-22), and a device woken in that moment announces it, rightly. Asked again
+    // until the server has caught up.
+    let mut woken = Woken::Unknown;
+    for _ in 0..40 {
+        woken = woken_for(
+            &session,
+            None,
+            &invited_to,
+            &invitation,
+            "an invitation taken",
+        )
+        .await;
+        if woken == Woken::Nothing {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(woken, Woken::Nothing);
+}
+
+/// The pictures of who wrote and of the room, for a device woken for a message while its
+/// app is away, as iOS's extension asks for them once it knows what the message is: scaled
+/// by the homeserver, in the order asked, none for a picture that is not there. Taken from
+/// the app's cache where the app holds them at that size, and what is fetched is kept there:
+/// a session whose token is refused still has both, at that size and no other.
+#[tokio::test(flavor = "multi_thread")]
+async fn woken_for_the_pictures_of_a_message() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    // (With a key to the stores, as on iOS: the cache of pictures is opened with it too.)
+    let key = vec![5u8; 32];
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: Some(key.clone()),
+    };
+    let (mut writer, reader, reader_sub, mut reader_rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("picnora", "picomar"),
+        "Glaze notes",
+        false,
+    ))
+    .await;
+    let face = writer
+        .app
+        .set_avatar("image/png", PICTURE.to_vec())
+        .await
+        .unwrap();
+    writer
+        .app
+        .set_room_picture(&writer.room, "image/png", PICTURE.to_vec())
+        .await
+        .unwrap();
+    // (Until the room has a picture, a room of two may show the other's: Synapse puts
+    // her new picture on her membership as well.)
+    let room_picture = wait_for(&mut reader_rooms, "the room's picture", |rooms| {
+        find(rooms, &writer.room)
+            .and_then(|room| room.avatar_url.clone())
+            .filter(|picture| *picture != face)
+    })
+    .await;
+    // The app showed who wrote at the size the extension asks for, and so holds it.
+    let size = 120;
+    let shown = reader.avatar(&face, size).await.unwrap();
+    let session = put_away(reader, reader_sub).await;
+
+    let event_id = writer.send("the kiln is free at four").await;
+    let (announcement, _) =
+        announced_by(woken_for(&session, Some(&key), &writer.room, &event_id, "a message").await);
+    assert_eq!(
+        announcement.room_avatar.as_deref(),
+        Some(room_picture.as_str())
+    );
+
+    let asked = [
+        face.clone(),
+        room_picture.clone(),
+        format!(
+            "mxc://{}/nothing-here",
+            face.trim_start_matches("mxc://").split('/').next().unwrap()
+        ),
+    ];
+    let pictures_of = |session: &Session, size: u32| {
+        let session = session.clone();
+        let (key, room, asked) = (key.clone(), writer.room.clone(), asked.clone());
+        async move {
+            let started = std::time::Instant::now();
+            let pictures =
+                pictures_for(session, Some(&key), &room, &asked, size, WOKEN_WITHIN).await;
+            eprintln!(
+                "{:>6} ms  pictures at {size}",
+                started.elapsed().as_millis()
+            );
+            pictures
+        }
+    };
+    let pictures = pictures_of(&session, size).await;
+    assert_eq!(pictures.len(), 3);
+    assert_eq!(
+        pictures[0].as_deref(),
+        Some(shown.as_slice()),
+        "who wrote, as the app holds it"
+    );
+    let of_room = pictures[1].clone().expect("the room's picture");
+    assert!(
+        of_room.starts_with(b"\x89PNG") || of_room.starts_with(b"\xff\xd8"),
+        "not a picture: {:?}",
+        &of_room[..of_room.len().min(16)]
+    );
+    assert_eq!(pictures[2], None, "a picture that is not there");
+
+    // With a token the server refuses: what the app held, and what was fetched above, are
+    // there all the same, from the cache; at another size nothing is.
+    let mut refused = session.clone();
+    refused.matrix.tokens.access_token = "no-such-token".to_owned();
+    let cached = pictures_of(&refused, size).await;
+    assert_eq!(
+        cached[0].as_deref(),
+        Some(shown.as_slice()),
+        "who wrote, from the cache"
+    );
+    assert_eq!(
+        cached[1].as_deref(),
+        Some(of_room.as_slice()),
+        "the room's, kept when it was fetched"
+    );
+    assert_eq!(pictures_of(&refused, 64).await, vec![None, None, None]);
+
+    // And the session itself still works: nothing was spoilt by asking.
+    let woken = woken_for(
+        &session,
+        Some(&key),
+        &writer.room,
+        &event_id,
+        "the same message",
+    )
+    .await;
+    assert_eq!(announced_by(woken).0, announcement);
+}
+
+/// The ring in `woken`, which has to be a call; and whether it comes with a sound.
+fn rung_by(woken: Woken) -> (smaltino_core::Ring, bool) {
+    match woken {
+        Woken::Call { ring, noisy } => (ring, noisy),
+        other => panic!("no call: {other:?}"),
+    }
+}
+
+/// The word that a call has started (MSC4075), as a call app sends it: `kind` "ring" or
+/// "notification", for `mentions`, made at `sender_ts` and good for `lifetime` after.
+fn word_of_a_call(
+    kind: &str,
+    mentions: &serde_json::Value,
+    sender_ts: u64,
+    lifetime: u64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "m.mentions": mentions, "notification_type": kind, "m.call.intent": "audio",
+        "sender_ts": sender_ts, "lifetime": lifetime,
+    })
+}
+
+/// A device woken for the word that someone started a call: a call, said by whom, where
+/// and until when, not a message. In a plain room, where the server's rules and the
+/// device's announce it as one for the whole room (the one who calls made the room, and may
+/// notify all of it); and in an encrypted one, where the one who calls did not make the
+/// room and may not, as anyone who calls the one who made a conversation: the server
+/// announces it as something encrypted in a conversation of two, and the device, once it
+/// has read it, finds no rule for it (`call_passed_over` in woken.rs). One that has run
+/// out is still a call, which the device says was missed; one that tells of a call rather
+/// than rings is said so; one for someone else is nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn woken_for_a_ring() {
+    let Some(lab) = lab_url() else { return };
+    let now = || {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    for (encrypted, names) in [
+        (false, ("ringnora", "ringomar")),
+        (true, ("ringpia", "ringquin")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreConfig {
+            base: dir.path().to_str().unwrap().to_owned(),
+            key: None,
+        };
+        let (writer, reader, reader_sub, _) = Box::pin(writer_and_reader(
+            &lab,
+            (&store, &store),
+            names,
+            "Wheel",
+            encrypted,
+        ))
+        .await;
+        let Writer {
+            app: writer_app,
+            id: writer_id,
+            room: room_id,
+            _rooms: writer_sub,
+            ..
+        } = writer;
+        // Who calls, and the session of the device that is woken: in the plain room the
+        // one who made it calls, in the encrypted one the other (who has to know the
+        // woken device's keys first, to encrypt for it).
+        let (caller, caller_id, _still_syncing, session) = if encrypted {
+            // (A word of the reader's own has its device ask whose devices are in the room.)
+            reader
+                .client()
+                .get_room(&matrix_sdk::ruma::RoomId::parse(&room_id).unwrap())
+                .unwrap()
+                .send_raw(
+                    "m.room.message",
+                    serde_json::json!({ "msgtype": "m.text", "body": "I am here too" }),
+                )
+                .await
+                .unwrap();
+            wait_until_known(&reader, &writer_app).await;
+            let reader_id = UserId::parse(reader.user_id()).unwrap();
+            let session = put_away(writer_app, writer_sub).await;
+            (reader, reader_id, reader_sub, session)
+        } else {
+            let session = put_away(reader, reader_sub).await;
+            (writer_app, writer_id, writer_sub, session)
+        };
+        let room = caller
+            .client()
+            .get_room(&matrix_sdk::ruma::RoomId::parse(&room_id).unwrap())
+            .unwrap();
+        let send = |content: serde_json::Value| {
+            let room = room.clone();
+            async move {
+                room.send_raw("org.matrix.msc4075.rtc.notification", content)
+                    .await
+                    .unwrap()
+                    .response
+                    .event_id
+                    .to_string()
+            }
+        };
+        let what = if encrypted { "encrypted" } else { "plain" };
+        let everyone = serde_json::json!({ "room": true });
+
+        // A ring: by whom, where, and until when.
+        let before = now();
+        let event_id = send(word_of_a_call("ring", &everyone, before, 60_000)).await;
+        let woken = woken_for(&session, None, &room_id, &event_id, what).await;
+        let (ring, _) = rung_by(woken);
+        assert!(ring.rings, "{ring:?}");
+        assert_eq!(ring.room_id, room_id);
+        assert_eq!(ring.room_name, "Wheel");
+        assert_eq!(ring.event_id, event_id);
+        assert_eq!(ring.caller.user_id, caller_id.as_str());
+        assert!(
+            ring.until >= before + 50_000 && ring.until <= now() + 60_000,
+            "{ring:?}"
+        );
+
+        // A call the room is told of, which does not ring.
+        let event_id = send(word_of_a_call("notification", &everyone, now(), 60_000)).await;
+        let woken = woken_for(&session, None, &room_id, &event_id, what).await;
+        assert!(!rung_by(woken).0.rings);
+
+        // One whose time is over: still a call, until a time that is past.
+        let long_ago = now() - 600_000;
+        let event_id = send(word_of_a_call("ring", &everyone, long_ago, 30_000)).await;
+        let woken = woken_for(&session, None, &room_id, &event_id, what).await;
+        let (ring, _) = rung_by(woken);
+        assert!(ring.rings && ring.until < now(), "{ring:?}");
+
+        // One for someone else: nothing for this user.
+        let others = serde_json::json!({ "user_ids": [caller_id.as_str()] });
+        let event_id = send(word_of_a_call("ring", &others, now(), 60_000)).await;
+        let woken = woken_for(&session, None, &room_id, &event_id, what).await;
+        assert_eq!(woken, Woken::Nothing);
+        drop(caller);
+    }
+}
+
+/// A ring is said by itself: the word that rings for the user is not announced as a
+/// message as well ("Call"), which stood beside "Missed call" once the ring was over (the
+/// web and Android, 4 December 2026), where a device woken for it shows the ring alone
+/// (`woken_for_a_ring`). A word that only tells of a call is announced as before, and so
+/// is what is said after the ring.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_is_said_by_itself_not_announced_as_a_message() {
+    let Some(lab) = lab_url() else { return };
+    let now = || {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (mut writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("saidruth", "saidsven"),
+        "Wheel",
+        false,
+    ))
+    .await;
+    let (on_announcement, mut news) = collecting::<Announcement>();
+    let _news_sub = reader.subscribe_announcements(on_announcement);
+    let (to_rings, mut rings) = collecting::<Vec<smaltino_core::Ring>>();
+    let _ringing = reader.subscribe_rings(to_rings);
+    let room = writer
+        .app
+        .client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap())
+        .unwrap();
+    let send = |content: serde_json::Value| {
+        let room = room.clone();
+        async move {
+            room.send_raw("org.matrix.msc4075.rtc.notification", content)
+                .await
+                .unwrap()
+                .response
+                .event_id
+                .to_string()
+        }
+    };
+
+    // The one who made the room rings the other, by name: it rings.
+    let reader_alone = serde_json::json!({ "user_ids": [reader.user_id()] });
+    let ring = send(word_of_a_call("ring", &reader_alone, now(), 60_000)).await;
+    wait_for(&mut rings, "the ring", |all| {
+        all.last()
+            .filter(|on| on.iter().any(|one| one.event_id == ring && one.rings))
+            .map(|_| ())
+    })
+    .await;
+    // A call the room is told of, which does not ring: announced.
+    let everyone = serde_json::json!({ "room": true });
+    let told = send(word_of_a_call("notification", &everyone, now(), 60_000)).await;
+    let announced = wait_for(&mut news, "the call the room is told of", |all| {
+        all.iter()
+            .find(|one| one.event_id.as_deref() == Some(told.as_str()))
+            .cloned()
+    })
+    .await;
+    assert_eq!(announced.text, "Call");
+    // And a message after it: announced too, and the ring was not, before or after.
+    let after = writer.send("on my way").await;
+    wait_for(&mut news, "the message after the ring", |all| {
+        all.iter()
+            .any(|one| one.event_id.as_deref() == Some(after.as_str()))
+            .then_some(())
+    })
+    .await;
+    let said: Vec<_> = news
+        .borrow()
+        .iter()
+        .map(|one| (one.event_id.clone(), one.text.clone()))
+        .collect();
+    assert!(
+        said.iter()
+            .all(|(id, _)| id.as_deref() != Some(ring.as_str())),
+        "the ring announced as a message: {said:?}"
+    );
+}
+
+/// A device woken for an encrypted message that its app had read before it was put
+/// away: the key is on the device, and the answer is, word for word, what the app
+/// itself announced. A store that is encrypted is opened with its key, and what a call
+/// opened is closed again when it has answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn woken_for_an_encrypted_message_the_app_had_read() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let key = store_key();
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: Some(key.clone()),
+    };
+    let (mut writer, reader, reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        ("wakepim", "wakeqing"),
+        "Wheel rota",
+        true,
+    ))
+    .await;
+    let (on_announcement, mut news) = collecting::<Announcement>();
+    let news_sub = reader.subscribe_announcements(on_announcement);
+
+    let event_id = writer.send("wedging at nine, bring an apron").await;
+    let by_the_app = wait_for(&mut news, "the app's own announcement", |news| {
+        news.iter()
+            .find(|n| n.event_id.as_deref() == Some(event_id.as_str()))
+            .cloned()
+    })
+    .await;
+    assert_eq!(by_the_app.text, "wedging at nine, bring an apron");
+    drop(news_sub);
+    let session = put_away(reader, reader_sub).await;
+    #[cfg(target_os = "linux")]
+    let open_before = settled_connections_below(&reader_store.base).await;
+
+    let woken = woken_for(
+        &session,
+        Some(&key),
+        &writer.room,
+        &event_id,
+        "a message the app had read",
+    )
+    .await;
+    assert_eq!(
+        woken,
+        Woken::Announce {
+            announcement: by_the_app,
+            noisy: true
+        }
+    );
+
+    // With the wrong key, or none, the store does not open: nothing is known, and
+    // nothing is harmed, as the right key shows after.
+    let wrong: Vec<u8> = key.iter().map(|byte| byte ^ 0x5a).collect();
+    for bad in [Some(wrong.as_slice()), None] {
+        let woken = woken_for(
+            &session,
+            bad,
+            &writer.room,
+            &event_id,
+            "a store it cannot open",
+        )
+        .await;
+        assert_eq!(woken, Woken::Unknown);
+    }
+    let woken = woken_for(
+        &session,
+        Some(&key),
+        &writer.room,
+        &event_id,
+        "the same message",
+    )
+    .await;
+    assert_eq!(
+        announced_by(woken).0.text,
+        "wedging at nine, bring an apron"
+    );
+
+    // Each call opened the store, and none keeps it open: a process that is woken many
+    // times in its life has little memory to live in.
+    #[cfg(target_os = "linux")]
+    {
+        let started = std::time::Instant::now();
+        while open_connections_below(&reader_store.base) > open_before {
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "{} connections to the reader's store are open, {open_before} before the calls",
+                open_connections_below(&reader_store.base)
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// A device woken for an encrypted message whose key it does not have: its app was put
+/// away before the message was written, so the key waits on the server. The process that
+/// is woken fetches the key itself. The app, back later, reads what was fetched without
+/// it and what comes after, and what it writes is read: the two did not get in each
+/// other's way.
+#[tokio::test(flavor = "multi_thread")]
+async fn woken_for_an_encrypted_message_it_has_no_key_for() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let key = store_key();
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: Some(key.clone()),
+    };
+    let (mut writer, reader, reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        ("wakeravi", "wakesuus"),
+        "Firing log",
+        true,
+    ))
+    .await;
+    let session = put_away(reader, reader_sub).await;
+    let room = writer.room.clone();
+
+    // The first message of the room: its key is made now, for a device that is not there.
+    let first = writer.send("cone six, eight hours").await;
+    let woken = woken_for(&session, Some(&key), &room, &first, "a key not here yet").await;
+    let (announcement, _) = announced_by(woken);
+    assert_eq!(announcement.text, "cone six, eight hours");
+    assert_eq!(announcement.room_name, "Firing log");
+    assert_eq!(announcement.sender.user_id, writer.id.as_str());
+
+    // The next one is read with the key that was fetched; the one after has a key of
+    // its own again.
+    let second = writer.send("peep at the cones at five").await;
+    let woken = woken_for(&session, Some(&key), &room, &second, "the key it fetched").await;
+    assert_eq!(announced_by(woken).0.text, "peep at the cones at five");
+    let third = writer.send_with_a_new_key("lid off tomorrow").await;
+    let woken = woken_for(&session, Some(&key), &room, &third, "another new key").await;
+    assert_eq!(announced_by(woken).0.text, "lid off tomorrow");
+
+    // The app comes back to its store.
+    let reader = App::restore(session, Some(&key)).await.unwrap();
+    reader.start_sync().await;
+    let (on_items, mut reader_items) = channel::<Vec<TimelineItem>>();
+    let reader_timeline = reader.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut reader_items, "what was fetched without the app", |i| {
+        has_text(i, "cone six, eight hours")?;
+        has_text(i, "peep at the cones at five")?;
+        has_text(i, "lid off tomorrow")
+    })
+    .await;
+    writer
+        .send_with_a_new_key("and the shelves need a wash")
+        .await;
+    wait_for(&mut reader_items, "a new message in the app", |i| {
+        has_text(i, "and the shelves need a wash")
+    })
+    .await;
+    reader_timeline
+        .send_text("I will bring the wash")
+        .await
+        .unwrap();
+    wait_for(
+        &mut writer.items,
+        "the reader's answer at the writer",
+        |i| has_text(i, "I will bring the wash"),
+    )
+    .await;
+}
+
+/// The dangerous one: the app is running on its store, syncing, and a second process is
+/// woken for message after message on the same store, each message with a key of its
+/// own. Then the app stops syncing, as one in the background does, and the second process
+/// fetches the keys itself. Then the app syncs again. Through all of it both go on
+/// reading, and what the app writes is read: neither has broken the keys of the other.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn woken_beside_the_app_on_the_same_store() {
+    /// How many messages each part of the story has.
+    const EACH: usize = 6;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let key = store_key();
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: Some(key.clone()),
+    };
+    let (mut writer, reader, reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        ("waketine", "wakeuri"),
+        "Slip trials",
+        true,
+    ))
+    .await;
+    let session = reader.session().clone();
+    let room = writer.room.clone();
+    let (on_items, mut reader_items) = channel::<Vec<TimelineItem>>();
+    let reader_timeline = reader.open_timeline(&room, on_items).await.unwrap();
+
+    // The app syncs, and the second process is woken the moment each message is on the
+    // server: the two are after the same key at the same time. The app holds the lock on
+    // the keys, so the second process leaves the key to it, and cannot always read the
+    // message at once; asked again when the app has read it, it must.
+    let mut late = 0;
+    for n in 1..=EACH {
+        let text = format!("trial {n}: beside the syncing app");
+        let event_id = writer.send_with_a_new_key(&text).await;
+        let woken = woken_for(&session, Some(&key), &room, &event_id, &text).await;
+        if woken == Woken::Unknown {
+            late += 1;
+            wait_for(&mut reader_items, "the message in the app", |i| {
+                has_text(i, &text)
+            })
+            .await;
+            let again = woken_for(&session, Some(&key), &room, &event_id, &text).await;
+            assert_eq!(announced_by(again).0.text, text);
+        } else {
+            assert_eq!(announced_by(woken).0.text, text);
+        }
+        wait_for(&mut reader_items, "the message in the app", |i| {
+            has_text(i, &text)
+        })
+        .await;
+    }
+    if late > 0 {
+        eprintln!(
+            "NOTED: woken beside the syncing app, {late} of {EACH} messages could not be read at the first asking"
+        );
+    }
+
+    // The app no longer syncs, but is still there with all it holds in memory. Now the
+    // second process takes the lock and fetches each key itself.
+    reader.stop_sync().await;
+    let mut while_resting = Vec::new();
+    for n in 1..=EACH {
+        let text = format!("trial {n}: while the app rests");
+        let event_id = writer.send_with_a_new_key(&text).await;
+        let woken = woken_for(&session, Some(&key), &room, &event_id, &text).await;
+        assert_eq!(announced_by(woken).0.text, text);
+        while_resting.push(text);
+    }
+
+    // The app syncs again: it reads what was fetched without it, and what comes now;
+    // and so does the second process, woken beside it once more. (Of what it missed, the
+    // sync brings the last; the rest is asked for, as a view does.)
+    reader.start_sync().await;
+    let all_read = paginate_until(&reader_timeline, &reader_items, |items| {
+        while_resting
+            .iter()
+            .all(|text| has_text(items, text).is_some())
+    })
+    .await;
+    assert!(
+        all_read,
+        "the app does not read what came while it rested: {:#?}",
+        *reader_items.borrow()
+    );
+    for n in 1..=EACH {
+        let text = format!("trial {n}: the app syncs again");
+        let event_id = writer.send_with_a_new_key(&text).await;
+        wait_for(&mut reader_items, "a new message in the app", |i| {
+            has_text(i, &text)
+        })
+        .await;
+        let woken = woken_for(&session, Some(&key), &room, &event_id, &text).await;
+        assert_eq!(announced_by(woken).0.text, text);
+    }
+
+    // What the app writes is read on the other side: its own keys still go out, over
+    // the channel that both processes used.
+    reader_timeline.send_text("all trials seen").await.unwrap();
+    wait_for(&mut writer.items, "the reader's words at the writer", |i| {
+        has_text(i, "all trials seen")
+    })
+    .await;
+    // And once the app is put away, the second process still reads a new key's message.
+    drop(reader_timeline);
+    let session = put_away(reader, reader_sub).await;
+    let event_id = writer
+        .send_with_a_new_key("one more, the app is gone")
+        .await;
+    let woken = woken_for(&session, Some(&key), &room, &event_id, "one more").await;
+    assert_eq!(announced_by(woken).0.text, "one more, the app is gone");
+}
+
+/// Nothing to announce: the user's own message, a message that was deleted, one in a
+/// room they want to hear of only when they are named (and the one that names them is
+/// announced, as a mention), one in a room or from a person that parental control does
+/// not allow, one from someone they ignore.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn woken_for_what_is_not_to_be_announced() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (mut writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("wakevera", "wakewillem"),
+        "Clay order",
+        true,
+    ))
+    .await;
+    let session = reader.session().clone();
+    let (on_items, mut reader_items) = channel::<Vec<TimelineItem>>();
+    let reader_timeline = reader.open_timeline(&writer.room, on_items).await.unwrap();
+    let room = writer.room.clone();
+    // The app is running here, and reads each message before the second process is asked:
+    // what is tested is what is said of a message, not who fetches its key.
+    let seen_by_the_app = reader_items.clone();
+    let read_by_the_app = |text: &'static str| {
+        let mut items = seen_by_the_app.clone();
+        async move {
+            wait_for(&mut items, "the message in the reader's app", |i| {
+                has_text(i, text)
+            })
+            .await;
+        }
+    };
+
+    // A message like any other is announced: the room is set up as it should be.
+    let event_id = writer.send("ten kilos of porcelain?").await;
+    read_by_the_app("ten kilos of porcelain?").await;
+    let woken = woken_for(&session, None, &room, &event_id, "an ordinary message").await;
+    assert_eq!(announced_by(woken).0.text, "ten kilos of porcelain?");
+
+    // The user's own message, written on this device.
+    reader_timeline.send_text("make it twenty").await.unwrap();
+    let own = wait_for(&mut reader_items, "the reader's own message sent", |i| {
+        event_id_of(i, "make it twenty")
+    })
+    .await;
+    let woken = woken_for(&session, None, &room, &own, "the user's own message").await;
+    assert_eq!(woken, Woken::Nothing);
+
+    // A message that was deleted before the device was woken.
+    let event_id = writer.send("no, forget the porcelain").await;
+    let item = wait_for(&mut writer.items, "the message to delete", |i| {
+        sent_message(i, "no, forget the porcelain")
+    })
+    .await;
+    writer.timeline.delete(&item).await.unwrap();
+    // Deleted at the writer's is not yet deleted on the server: their own app shows it
+    // gone at once, before the server has heard. The device is woken once the deletion
+    // has come down to the reader's app, which is when the server has it. (Woken before
+    // that, the message is announced, and rightly: seen so on Synapse, on a busy machine.)
+    for (items, what) in [
+        (&mut writer.items, "the message deleted"),
+        (&mut reader_items, "the message deleted, at the reader's"),
+    ] {
+        wait_for(items, what, |items| {
+            items
+                .iter()
+                .any(|i| {
+                    matches!(
+                        i,
+                        TimelineItem::Event {
+                            event_id: Some(id),
+                            body: EventBody::Redacted,
+                            ..
+                        } if *id == event_id
+                    )
+                })
+                .then_some(())
+        })
+        .await;
+    }
+    let woken = woken_for(&session, None, &room, &event_id, "a deleted message").await;
+    assert_eq!(woken, Woken::Nothing);
+
+    // The room is set to tell of mentions only: a message that names nobody is not
+    // announced, one that names the user is, and as a mention.
+    reader
+        .set_notifying(&room, Notifying::Mentions)
+        .await
+        .unwrap();
+    let event_id = writer.send("stoneware it is").await;
+    read_by_the_app("stoneware it is").await;
+    let woken = woken_for(&session, None, &room, &event_id, "a room on mentions only").await;
+    assert_eq!(woken, Woken::Nothing);
+    writer
+        .timeline
+        .send_message(
+            "@Willem can you fetch it?",
+            &[Mention {
+                user_id: reader.user_id().to_owned(),
+                text: "@Willem".to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+    let event_id = wait_for(&mut writer.items, "the mention on the server", |i| {
+        event_id_of(i, "@Willem can you fetch it?")
+    })
+    .await;
+    read_by_the_app("@Willem can you fetch it?").await;
+    let woken = woken_for(&session, None, &room, &event_id, "a mention").await;
+    let (announcement, _) = announced_by(woken);
+    assert_eq!(announcement.text, "@Willem can you fetch it?");
+    assert!(announcement.is_mention, "{announcement:?}");
+    reader.set_notifying(&room, Notifying::All).await.unwrap();
+
+    // Parental control is switched on and allows another room, not this one. The app has
+    // it open (whoever switched it on is still at its settings); the second process
+    // cannot know that, and goes by what is kept: it holds. Allowing the room lets its
+    // messages through again.
+    let event_id = writer.send("the van comes friday").await;
+    read_by_the_app("the van comes friday").await;
+    // (And a conversation of the two of them alone, for what follows.)
+    let direct = reader.start_direct_chat(writer.id.as_str()).await.unwrap();
+    writer.app.join_room(&direct).await.unwrap();
+    let (on_items, mut direct_items) = channel::<Vec<TimelineItem>>();
+    let direct_timeline = writer.app.open_timeline(&direct, on_items).await.unwrap();
+    let (on_items, mut direct_at_reader) = channel::<Vec<TimelineItem>>();
+    let _direct_at_reader = reader.open_timeline(&direct, on_items).await.unwrap();
+    direct_timeline
+        .send_text("between us: it is a gift")
+        .await
+        .unwrap();
+    let in_direct = wait_for(&mut direct_items, "the message on the server", |i| {
+        event_id_of(i, "between us: it is a gift")
+    })
+    .await;
+    wait_for(&mut direct_at_reader, "the message in the app", |i| {
+        has_text(i, "between us: it is a gift")
+    })
+    .await;
+    reader.set_parental_code("48213").await.unwrap();
+    reader
+        .set_parental(true, vec!["!another:room.example".to_owned()], Vec::new())
+        .await
+        .unwrap();
+    let woken = woken_for(&session, None, &room, &event_id, "a room not allowed").await;
+    assert_eq!(woken, Woken::Nothing);
+    let woken = woken_for(&session, None, &direct, &in_direct, "a person not allowed").await;
+    assert_eq!(woken, Woken::Nothing);
+    reader
+        .set_parental(true, vec![room.clone()], Vec::new())
+        .await
+        .unwrap();
+    let woken = woken_for(&session, None, &room, &event_id, "a room that is allowed").await;
+    assert_eq!(announced_by(woken).0.text, "the van comes friday");
+    // Allowing a person allows the conversation of two with them, and nothing else
+    // they are in.
+    reader
+        .set_parental(true, Vec::new(), vec![writer.id.to_string()])
+        .await
+        .unwrap();
+    let woken = woken_for(
+        &session,
+        None,
+        &direct,
+        &in_direct,
+        "a person who is allowed",
+    )
+    .await;
+    assert_eq!(announced_by(woken).0.text, "between us: it is a gift");
+    let woken = woken_for(&session, None, &room, &event_id, "their other room").await;
+    assert_eq!(woken, Woken::Nothing);
+    reader
+        .set_parental(false, Vec::new(), Vec::new())
+        .await
+        .unwrap();
+
+    // Someone the user ignores (last: the server holds back what they write from here).
+    // What they wrote is never announced. Whether the answer is "nothing" or "unknown" is
+    // the server's doing: one that hands the event over has the SDK refuse it for its
+    // sender, one that keeps an ignored person's events from the user wherever they are
+    // asked for leaves nothing to find. Both lab servers keep them (2026-11-21).
+    reader.set_ignored(writer.id.as_str(), true).await.unwrap();
+    let event_id = writer.send("are you still there?").await;
+    let woken = woken_for(&session, None, &room, &event_id, "an ignored sender").await;
+    assert!(
+        matches!(woken, Woken::Nothing | Woken::Unknown),
+        "{woken:?}"
+    );
+}
+
+/// Unknown: an event that does not exist, a room the account is not in, a store that
+/// is not there, words that are no IDs, no time to look, and a session the server no
+/// longer knows. Each is answered, none panics, and none takes longer than it was given.
+#[tokio::test(flavor = "multi_thread")]
+async fn woken_for_what_cannot_be_known() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("stores").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (mut writer, reader, reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("wakexander", "wakeyfke"),
+        "Open studio",
+        false,
+    ))
+    .await;
+    let session = put_away(reader, reader_sub).await;
+    let room = writer.room.clone();
+    let event_id = writer.send("doors open at ten").await;
+
+    // An event that does not exist.
+    let nowhere = "$nosucheventwasever0000000000000000000000000";
+    let woken = woken_for(&session, None, &room, nowhere, "an event that is not there").await;
+    assert_eq!(woken, Woken::Unknown);
+
+    // A room the account is not in, with a message that does exist.
+    let elsewhere = writer
+        .app
+        .create_room(Some("Committee"), &[], false, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = writer
+        .app
+        .open_timeline(&elsewhere, on_items)
+        .await
+        .unwrap();
+    timeline.send_text("not for everyone").await.unwrap();
+    let hidden = wait_for(&mut items, "the message on the server", |i| {
+        event_id_of(i, "not for everyone")
+    })
+    .await;
+    let woken = woken_for(&session, None, &elsewhere, &hidden, "a room it is not in").await;
+    assert_eq!(woken, Woken::Unknown);
+
+    // A store that is not there: nothing is made in its place.
+    let gone = dir.path().join("moved-away");
+    let lost = session.clone().below(gone.to_str().unwrap());
+    let woken = woken_for(&lost, None, &room, &event_id, "a store that is not there").await;
+    assert_eq!(woken, Woken::Unknown);
+    assert!(!gone.exists(), "a store was made at {}", gone.display());
+
+    // Words that are no IDs.
+    for (bad_room, bad_event) in [("not a room", event_id.as_str()), (room.as_str(), "")] {
+        let woken = woken_for(&session, None, bad_room, bad_event, "what is no ID").await;
+        assert_eq!(woken, Woken::Unknown);
+    }
+
+    // No time to look: the answer is there as soon as the time is up.
+    let started = std::time::Instant::now();
+    let in_no_time = Duration::from_millis(1);
+    let woken = announcement_for(session.clone(), None, &room, &event_id, in_no_time, None).await;
+    assert_eq!(woken, Woken::Unknown);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "an answer due in a millisecond took {:?}",
+        started.elapsed()
+    );
+
+    // A key for a store that was made without one.
+    let key = store_key();
+    let woken = woken_for(&session, Some(&key), &room, &event_id, "a key too many").await;
+    assert_eq!(woken, Woken::Unknown);
+
+    // After all that the message is still found.
+    let woken = woken_for(&session, None, &room, &event_id, "a message that is there").await;
+    assert_eq!(announced_by(woken).0.text, "doors open at ten");
+
+    // The server no longer knows the session (signed out from elsewhere): no token is
+    // renewed, nothing is found.
+    let signed_out = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/logout"))
+        .bearer_auth(&session.matrix.tokens.access_token)
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(signed_out.status().is_success(), "{}", signed_out.status());
+    let woken = woken_for(&session, None, &room, &event_id, "a session that is gone").await;
+    assert_eq!(woken, Woken::Unknown);
+}
+
+/// Every file below `dir` that this process has open. An app that is paused has none below
+/// its store: no database, no write-ahead log, nothing a lock could be on.
+#[cfg(target_os = "linux")]
+fn open_files_below(dir: &str) -> Vec<String> {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter(|target| target.starts_with(dir))
+        .map(|target| target.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// How long a pause may take here when nothing is being sent: less than it waits for the
+/// event cache at most, so that a pause which waited that out fails a test.
+const PAUSED_WITHIN: Duration = Duration::from_millis(2500);
+
+/// Sees that this process holds no file below `dir` open. Within a moment, that is: a
+/// connection is closed by a thread of its own, which the SDK does not wait for, and the
+/// pause gives it a tenth of a second. A machine that is busy may need longer, which is
+/// said then.
+#[cfg(target_os = "linux")]
+async fn nothing_open_below(dir: &str) {
+    let started = std::time::Instant::now();
+    while !open_files_below(dir).is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "still open: {:?}",
+            open_files_below(dir)
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    if started.elapsed() > Duration::from_millis(5) {
+        eprintln!(
+            "NOTED: files of the store were let go of only {} ms after the pause",
+            started.elapsed().as_millis()
+        );
+    }
+}
+#[cfg(not(target_os = "linux"))]
+async fn nothing_open_below(_dir: &str) {}
+
+/// As [`nothing_open_below`], after a test has itself opened the store for a look: what
+/// it opened is closed a moment later.
+#[cfg(target_os = "linux")]
+async fn closed_again_below(dir: &str) {
+    let started = std::time::Instant::now();
+    while !open_files_below(dir).is_empty() {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "still open: {:?}",
+            open_files_below(dir)
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+#[cfg(not(target_os = "linux"))]
+async fn closed_again_below(_dir: &str) {}
+
+/// Whether nobody holds the lock on the keys in the store of `session`: taken here as a
+/// second process takes it, by another name than the app's, and for no time at all. A
+/// lock the app had not given back would keep this out until its lease ran out.
+async fn the_lock_on_the_keys_is_free(session: &Session, key: Option<&[u8]>) -> bool {
+    use matrix_sdk_crypto::store::CryptoStore;
+    let config = matrix_sdk::SqliteStoreConfig::with_low_memory_config(&session.store).key(key);
+    let keys = matrix_sdk::SqliteCryptoStore::open_with_config(&config)
+        .await
+        .unwrap();
+    keys.try_take_leased_lock(0, "cross_process_lock", "a test")
+        .await
+        .unwrap()
+        .is_some()
+}
+
+/// Pauses `app`, and sees that it is paused, soon, holds nothing of its store open, and
+/// has given back its lock on the keys.
+async fn pause(app: &App, store: &StoreConfig) {
+    let started = std::time::Instant::now();
+    app.pause().await.unwrap();
+    let took = started.elapsed();
+    eprintln!("{:>6} ms  paused", took.as_millis());
+    assert!(app.is_paused());
+    assert!(took < PAUSED_WITHIN, "the pause took {took:?}");
+    nothing_open_below(&store.base).await;
+    assert!(
+        the_lock_on_the_keys_is_free(app.session(), store.key.as_deref()).await,
+        "a paused app holds the lock on its keys"
+    );
+    closed_again_below(&store.base).await;
+}
+
+/// Resumes `app`, and says how long it took.
+async fn resume(app: &App) {
+    let started = std::time::Instant::now();
+    app.resume().await.unwrap();
+    eprintln!("{:>6} ms  resumed", started.elapsed().as_millis());
+    assert!(!app.is_paused());
+}
+
+/// The texts in `items` that start with `start`, in the order they stand in.
+fn texts_from(items: &[TimelineItem], start: &str) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(text_of)
+        .filter(|text| text.starts_with(start))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// An app that leaves the screen pauses: it stops syncing and closes its stores, every file
+/// of them. What is written to it meanwhile waits on the server, also a message with a key
+/// of its own; what its user writes meanwhile waits in the app. Resumed, the conversation
+/// that was open goes on as it is: what came is there and readable, what was written goes
+/// out, and both go on reading each other. Ended while paused, as iOS ends an app it has
+/// suspended, it comes back from its store with all of it.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_paused_app_lets_go_of_its_stores_and_goes_on_after() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let key = store_key();
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: Some(key.clone()),
+    };
+    let (mut writer, reader, reader_sub, mut reader_rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        ("pauseada", "pausebram"),
+        "Kiln log",
+        true,
+    ))
+    .await;
+    let room = writer.room.clone();
+    let (on_items, mut reader_items) = channel::<Vec<TimelineItem>>();
+    let reader_timeline = std::sync::Arc::new(reader.open_timeline(&room, on_items).await.unwrap());
+    writer.send("first, before the pause").await;
+    wait_for(&mut reader_items, "a message before the pause", |i| {
+        has_text(i, "first, before the pause")
+    })
+    .await;
+
+    pause(&reader, &reader_store).await;
+    writer.send("second, while it is paused").await;
+    writer
+        .send_with_a_new_key("third, with a key of its own")
+        .await;
+    // What the user does meanwhile waits for the resume: a message, a look further back.
+    let sending = tokio::spawn({
+        let timeline = reader_timeline.clone();
+        async move { timeline.send_text("written while paused").await }
+    });
+    let older = tokio::spawn({
+        let timeline = reader_timeline.clone();
+        async move { timeline.paginate_backwards(20).await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!sending.is_finished(), "a message was sent while paused");
+    assert!(
+        !older.is_finished(),
+        "older messages were asked for while paused"
+    );
+    assert!(
+        has_text(&reader_items.borrow(), "second, while it is paused").is_none(),
+        "a paused app took in a message"
+    );
+    assert!(has_text(&writer.items.borrow(), "written while paused").is_none());
+    // And nothing opened the store behind its back.
+    nothing_open_below(&reader_store.base).await;
+
+    resume(&reader).await;
+    sending.await.unwrap().unwrap();
+    older.await.unwrap().unwrap();
+    // The conversation that was open all along, not one opened anew.
+    wait_for(&mut reader_items, "what came while it was paused", |i| {
+        has_text(i, "second, while it is paused")?;
+        has_text(i, "third, with a key of its own")
+    })
+    .await;
+    wait_for(&mut writer.items, "what was written while paused", |i| {
+        has_text(i, "written while paused")
+    })
+    .await;
+    wait_for(&mut reader_items, "its own message sent", |i| {
+        is_sent(i, "written while paused")
+    })
+    .await;
+    writer.send_with_a_new_key("fourth, after the resume").await;
+    wait_for(&mut reader_items, "a message after the resume", |i| {
+        has_text(i, "fourth, after the resume")
+    })
+    .await;
+    reader_timeline
+        .send_text("fifth, from the app")
+        .await
+        .unwrap();
+    wait_for(&mut writer.items, "the app's words after the resume", |i| {
+        has_text(i, "fifth, from the app")
+    })
+    .await;
+    wait_for(&mut reader_rooms, "the list of rooms going on", |rooms| {
+        find(rooms, &room)
+            .filter(|r| {
+                r.latest
+                    .as_ref()
+                    .is_some_and(|l| l.text == "fifth, from the app")
+            })
+            .map(|_| ())
+    })
+    .await;
+    // (What the app wrote itself is not counted: the SDK now and then lists a sender's own
+    // message twice for a while, pause or no pause. See `faults.rs`.)
+    for text in [
+        "first, before the pause",
+        "second, while it is paused",
+        "third, with a key of its own",
+        "fourth, after the resume",
+    ] {
+        assert_eq!(texts_from(&reader_items.borrow(), text).len(), 1, "{text}");
+    }
+
+    // Ended while paused: started again from its store, it has it all and goes on.
+    pause(&reader, &reader_store).await;
+    writer.send_with_a_new_key("sixth, the app is gone").await;
+    let session = reader.session().clone();
+    drop(reader_timeline);
+    drop(reader_sub);
+    drop(reader);
+    let reader = App::restore(session, Some(&key)).await.unwrap();
+    reader.start_sync().await;
+    let (on_items, reader_items) = channel::<Vec<TimelineItem>>();
+    let reader_timeline = reader.open_timeline(&room, on_items).await.unwrap();
+    // (A new start brings the last of a room; the rest is asked for, as a view does.)
+    let all_there = paginate_until(&reader_timeline, &reader_items, |i| {
+        [
+            "first, before the pause",
+            "third, with a key of its own",
+            "written while paused",
+            "sixth, the app is gone",
+        ]
+        .iter()
+        .all(|text| has_text(i, text).is_some())
+    })
+    .await;
+    assert!(
+        all_there,
+        "not all of it is there after a new start: {:#?}",
+        *reader_items.borrow()
+    );
+    reader_timeline
+        .send_text("seventh, back again")
+        .await
+        .unwrap();
+    wait_for(
+        &mut writer.items,
+        "the app's words after a new start",
+        |i| has_text(i, "seventh, back again"),
+    )
+    .await;
+}
+
+/// Pausing and resuming twice, at the same moment, from several sides and in any order: the
+/// one asked for last is what holds, and the app goes on reading through all of it. Syncing
+/// that is called off or asked for while paused is off or on after the resume.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn pausing_and_resuming_twice_and_out_of_order() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (mut writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        ("pausecato", "pausedirk"),
+        "Order book",
+        false,
+    ))
+    .await;
+    let room = writer.room.clone();
+    let (on_items, mut reader_items) = channel::<Vec<TimelineItem>>();
+    let reader_timeline = reader.open_timeline(&room, on_items).await.unwrap();
+
+    // Resumed without a pause: nothing to do, and it goes on.
+    resume(&reader).await;
+    resume(&reader).await;
+    writer.send("order 1").await;
+    wait_for(&mut reader_items, "a message, never paused", |i| {
+        has_text(i, "order 1")
+    })
+    .await;
+
+    // Paused twice, resumed twice.
+    pause(&reader, &reader_store).await;
+    pause(&reader, &reader_store).await;
+    writer.send("order 2").await;
+    resume(&reader).await;
+    resume(&reader).await;
+    wait_for(&mut reader_items, "a message after two of each", |i| {
+        has_text(i, "order 2")
+    })
+    .await;
+
+    // Both at the same moment: the one asked for last holds. The pause is called off
+    // before it has closed anything.
+    let (paused, resumed) = tokio::join!(reader.pause(), reader.resume());
+    paused.unwrap();
+    resumed.unwrap();
+    assert!(
+        !reader.is_paused(),
+        "a resume asked for after a pause holds"
+    );
+    writer.send("order 3").await;
+    wait_for(
+        &mut reader_items,
+        "a message after a pause called off",
+        |i| has_text(i, "order 3"),
+    )
+    .await;
+    let (resumed, paused) = tokio::join!(reader.resume(), reader.pause());
+    resumed.unwrap();
+    paused.unwrap();
+    assert!(reader.is_paused(), "a pause asked for after a resume holds");
+    nothing_open_below(&reader_store.base).await;
+    writer.send("order 4").await;
+
+    // From several sides at once.
+    let all = tokio::join!(reader.pause(), reader.pause(), reader.pause());
+    assert!(all.0.is_ok() && all.1.is_ok() && all.2.is_ok(), "{all:?}");
+    assert!(reader.is_paused());
+    let both = tokio::join!(reader.resume(), reader.resume());
+    assert!(both.0.is_ok() && both.1.is_ok(), "{both:?}");
+    assert!(!reader.is_paused());
+    wait_for(&mut reader_items, "a message after all at once", |i| {
+        has_text(i, "order 4")
+    })
+    .await;
+
+    // One after the other, with no time between.
+    for round in 1..=6 {
+        pause(&reader, &reader_store).await;
+        writer.send(&format!("round {round}")).await;
+        resume(&reader).await;
+    }
+    wait_for(&mut reader_items, "what came in six short pauses", |i| {
+        (texts_from(i, "round ").len() == 6).then_some(())
+    })
+    .await;
+
+    // Syncing called off while paused stays off after the resume; asked for while paused,
+    // it starts with the resume.
+    pause(&reader, &reader_store).await;
+    reader.stop_sync().await;
+    resume(&reader).await;
+    writer.send("order 5").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        has_text(&reader_items.borrow(), "order 5").is_none(),
+        "syncing went on, though it was called off"
+    );
+    pause(&reader, &reader_store).await;
+    reader.start_sync().await;
+    nothing_open_below(&reader_store.base).await;
+    resume(&reader).await;
+    wait_for(
+        &mut reader_items,
+        "a message once syncing was asked for",
+        |i| has_text(i, "order 5"),
+    )
+    .await;
+
+    // Every message once, in the order they were written; and the app still writes.
+    let orders = texts_from(&reader_items.borrow(), "order ");
+    assert_eq!(
+        orders,
+        ["order 1", "order 2", "order 3", "order 4", "order 5"]
+    );
+    assert!(
+        each_once(&reader_items.borrow()),
+        "{:#?}",
+        *reader_items.borrow()
+    );
+    reader_timeline.send_text("all orders in").await.unwrap();
+    wait_for(&mut writer.items, "the app's words at the writer", |i| {
+        has_text(i, "all orders in")
+    })
+    .await;
+}
+
+/// Paused over and over while messages keep coming in, at whatever point of taking a sync
+/// answer in the pause happens to fall: an answer on its way, one being read, one that the
+/// event cache has not written down yet, the keys of the messages being taken in or tried
+/// on them. Not one message is lost or unreadable, none is there twice, and they stand in
+/// the order they were written. The last two of those points are hit on a busy machine
+/// (`pause.rs`, 5): alone this passed all the same. Two copies of it at once on one core
+/// that three endless loops keep busy (`taskset`) failed 6 of 40 runs without the waits for
+/// keys, and none of 40 with them.
+#[tokio::test(flavor = "multi_thread")]
+async fn pausing_in_the_middle_of_syncing_loses_nothing() {
+    const MESSAGES: usize = 24;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: Some(store_key()),
+    };
+    let (mut writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        ("pauseedo", "pausefenna"),
+        "Packing list",
+        true,
+    ))
+    .await;
+    let room = writer.room.clone();
+    let (on_items, reader_items) = channel::<Vec<TimelineItem>>();
+    let reader_timeline = reader.open_timeline(&room, on_items).await.unwrap();
+
+    let writing = tokio::spawn(async move {
+        for n in 1..=MESSAGES {
+            writer.send(&format!("crate {n:02} is packed")).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        writer
+    });
+    // (Times that differ from one round to the next, and are the same in every run.)
+    let mut seed = 0x2545_f491_u32;
+    let mut some_ms = |below: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        Duration::from_millis(u64::from((seed >> 8) % below))
+    };
+    let mut pauses = 0;
+    while !writing.is_finished() {
+        tokio::time::sleep(some_ms(250)).await;
+        reader.pause().await.unwrap();
+        pauses += 1;
+        nothing_open_below(&reader_store.base).await;
+        tokio::time::sleep(some_ms(120)).await;
+        reader.resume().await.unwrap();
+    }
+    let mut writer = writing.await.unwrap();
+    eprintln!("paused {pauses} times while {MESSAGES} messages came in");
+    assert!(pauses >= 3, "only {pauses} pauses fell among the messages");
+
+    // (More may have come in one pause than a sync answer brings: the rest is asked
+    // for, as a view does.)
+    let all_there = paginate_until(&reader_timeline, &reader_items, |items| {
+        texts_from(items, "crate ").len() >= MESSAGES
+    })
+    .await;
+    let crates = texts_from(&reader_items.borrow(), "crate ");
+    // (A message that is there but cannot be read is lost all the same, and is said apart.)
+    let unreadable = reader_items
+        .borrow()
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                TimelineItem::Event {
+                    body: EventBody::UnableToDecrypt,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert!(
+        all_there,
+        "messages were lost over the pauses, {unreadable} unreadable; there are {crates:#?}"
+    );
+    let wanted: Vec<String> = (1..=MESSAGES)
+        .map(|n| format!("crate {n:02} is packed"))
+        .collect();
+    assert_eq!(crates, wanted);
+    assert!(
+        each_once(&reader_items.borrow()),
+        "{:#?}",
+        *reader_items.borrow()
+    );
+    reader_timeline
+        .send_text("all crates counted")
+        .await
+        .unwrap();
+    wait_for(&mut writer.items, "the app's words at the writer", |i| {
+        has_text(i, "all crates counted")
+    })
+    .await;
+}
+
+/// What sync brought and the event cache never wrote down, because the stores closed in
+/// between, is missed at the resume, and the sync begins anew: the app goes on, with all
+/// that was said in it. The SDK cannot be made to lose an event there (the pause waits
+/// for the cache, and no test got it to close too soon), so the app is told that one was
+/// brought which the cache does not hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_between_the_sync_and_the_event_cache_begins_the_sync_anew() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: Some(store_key()),
+    };
+    let (mut writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        ("pauseilse", "pausejoris"),
+        "Stock room",
+        true,
+    ))
+    .await;
+    let room = writer.room.clone();
+    let (on_items, mut reader_items) = channel::<Vec<TimelineItem>>();
+    let reader_timeline = reader.open_timeline(&room, on_items).await.unwrap();
+    writer.send("ten bags of clay").await;
+    wait_for(&mut reader_items, "a message before the pause", |i| {
+        has_text(i, "ten bags of clay")
+    })
+    .await;
+
+    // The pause waits for the cache to hold the event, as long as it waits for that at
+    // most (three seconds), and closes the stores all the same.
+    reader
+        .pretend_sync_brought(&room, "$neverWrittenDown0000000000000000000000000000")
+        .unwrap();
+    let started = std::time::Instant::now();
+    reader.pause().await.unwrap();
+    let took = started.elapsed();
+    eprintln!(
+        "{:>6} ms  paused, after waiting for the event cache",
+        took.as_millis()
+    );
+    assert!(reader.is_paused());
+    assert!(
+        took >= Duration::from_secs(3),
+        "the pause did not wait for the event cache: {took:?}"
+    );
+    nothing_open_below(&reader_store.base).await;
+    writer.send("two bags of grog").await;
+    writer.send_with_a_new_key("and a bucket of slip").await;
+
+    // The resume misses the event, and has the sync begin anew, once.
+    assert_eq!(reader.syncs_begun_anew(), 0);
+    resume(&reader).await;
+    assert_eq!(reader.syncs_begun_anew(), 1);
+    let said = [
+        "ten bags of clay",
+        "two bags of grog",
+        "and a bucket of slip",
+    ];
+    let all_there = paginate_until(&reader_timeline, &reader_items, |items| {
+        said.iter().all(|text| has_text(items, text).is_some())
+    })
+    .await;
+    assert!(
+        all_there,
+        "the app does not have what was said: {:#?}",
+        *reader_items.borrow()
+    );
+
+    // It goes on from there as ever: a pause with nothing missing, and both read on.
+    pause(&reader, &reader_store).await;
+    writer.send("that is the order").await;
+    resume(&reader).await;
+    assert_eq!(reader.syncs_begun_anew(), 1);
+    wait_for(&mut reader_items, "a message after the second pause", |i| {
+        has_text(i, "that is the order")
+    })
+    .await;
+    reader_timeline.send_text("it is on its way").await.unwrap();
+    wait_for(&mut writer.items, "the app's words at the writer", |i| {
+        has_text(i, "it is on its way")
+    })
+    .await;
+    for text in said {
+        assert_eq!(texts_from(&reader_items.borrow(), text).len(), 1, "{text}");
+    }
+}
+
+/// What the pause is for: while the app is paused, a second process, woken for a message,
+/// takes the locks on the app's stores and reads the message there, fetching its key
+/// itself; then the app resumes on the same stores and reads what the other fetched, what
+/// comes after, and is read. Also with the two at the same moment: woken while the app is
+/// resuming, and while it is pausing.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn woken_while_the_app_is_paused() {
+    /// How many messages each part of the story has.
+    const EACH: usize = 4;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let key = store_key();
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: Some(key.clone()),
+    };
+    let (mut writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        ("pausegijs", "pausehanna"),
+        "Night shift",
+        true,
+    ))
+    .await;
+    let session = reader.session().clone();
+    let room = writer.room.clone();
+    let (on_items, mut reader_items) = channel::<Vec<TimelineItem>>();
+    let reader_timeline = reader.open_timeline(&room, on_items).await.unwrap();
+    writer.send("the day shift has left").await;
+    wait_for(&mut reader_items, "a message before the pause", |i| {
+        has_text(i, "the day shift has left")
+    })
+    .await;
+
+    // The app is paused: it holds no file of its store and no lock in it. The second
+    // process is woken for each message as it is written, each with a key of its own
+    // that waits on the server: it takes the locks, fetches the key and reads the message,
+    // at the first asking, and lets go again.
+    pause(&reader, &reader_store).await;
+    let mut while_paused = Vec::new();
+    for n in 1..=EACH {
+        let text = format!("round {n}: the app is paused");
+        let event_id = writer.send_with_a_new_key(&text).await;
+        let woken = woken_for(&session, Some(&key), &room, &event_id, &text).await;
+        assert_eq!(announced_by(woken).0.text, text);
+        while_paused.push(text);
+    }
+    // (Nor does the second process keep anything open once it has answered.)
+    closed_again_below(&reader_store.base).await;
+    assert!(
+        has_text(&reader_items.borrow(), "round 1: the app is paused").is_none(),
+        "a paused app took in a message"
+    );
+
+    // The app resumes on what the other left: it reads the messages whose keys were
+    // fetched without it, and a new one; and what it writes is read.
+    resume(&reader).await;
+    let all_read = paginate_until(&reader_timeline, &reader_items, |items| {
+        while_paused
+            .iter()
+            .all(|text| has_text(items, text).is_some())
+    })
+    .await;
+    assert!(
+        all_read,
+        "the app does not read what came while it was paused: {:#?}",
+        *reader_items.borrow()
+    );
+    writer
+        .send_with_a_new_key("the app is back, and reads this")
+        .await;
+    wait_for(&mut reader_items, "a new message in the app", |i| {
+        has_text(i, "the app is back, and reads this")
+    })
+    .await;
+    reader_timeline
+        .send_text("back, and writing")
+        .await
+        .unwrap();
+    wait_for(&mut writer.items, "the app's words at the writer", |i| {
+        has_text(i, "back, and writing")
+    })
+    .await;
+
+    // The two at the same moment. Woken while the app resumes: whichever has the lock on
+    // the keys first, the message is read by both in the end.
+    for n in 1..=EACH {
+        pause(&reader, &reader_store).await;
+        let text = format!("round {n}: woken as the app resumes");
+        let event_id = writer.send_with_a_new_key(&text).await;
+        let (woken, resumed) = tokio::join!(
+            woken_for(&session, Some(&key), &room, &event_id, &text),
+            reader.resume()
+        );
+        resumed.unwrap();
+        wait_for(&mut reader_items, "the message in the app", |i| {
+            has_text(i, &text)
+        })
+        .await;
+        // (Beside an app that syncs, the key may be the app's to fetch: asked again once
+        // the app has read the message, the answer is there. See the test above this.)
+        let woken = match woken {
+            Woken::Unknown => woken_for(&session, Some(&key), &room, &event_id, &text).await,
+            known => known,
+        };
+        assert_eq!(announced_by(woken).0.text, text);
+    }
+    // Woken while the app pauses: the message is read there, or once the app has let go.
+    for n in 1..=EACH {
+        let text = format!("round {n}: woken as the app pauses");
+        let event_id = writer.send_with_a_new_key(&text).await;
+        let (woken, paused) = tokio::join!(
+            woken_for(&session, Some(&key), &room, &event_id, &text),
+            reader.pause()
+        );
+        paused.unwrap();
+        let woken = match woken {
+            Woken::Unknown => woken_for(&session, Some(&key), &room, &event_id, &text).await,
+            known => known,
+        };
+        assert_eq!(announced_by(woken).0.text, text);
+        resume(&reader).await;
+        let read = paginate_until(&reader_timeline, &reader_items, |items| {
+            has_text(items, &text).is_some()
+        })
+        .await;
+        assert!(read, "the app does not read {text:?}");
+    }
+
+    // After all of it both still read each other, each message once.
+    writer.send_with_a_new_key("the night shift is in").await;
+    wait_for(&mut reader_items, "a last message in the app", |i| {
+        has_text(i, "the night shift is in")
+    })
+    .await;
+    reader_timeline.send_text("and awake").await.unwrap();
+    wait_for(
+        &mut writer.items,
+        "the app's last words at the writer",
+        |i| has_text(i, "and awake"),
+    )
+    .await;
+    // (Of what the writer wrote; what the app wrote itself is not counted, as above.)
+    let rounds = texts_from(&reader_items.borrow(), "round ");
+    let mut each = rounds.clone();
+    each.sort();
+    each.dedup();
+    assert_eq!(
+        rounds.len(),
+        each.len(),
+        "a message is there twice: {rounds:#?}"
+    );
+}
+
+/// A fresh sign-in counts what came before it: the room list says how many messages wait and
+/// that one names the user, though the sign-in brings only the last message of each room. It
+/// said "1", and no mention, on 24 November. The device has not seen the user's read position
+/// then. On the unstable form of sliding sync the server's counts stand in for its own
+/// (`unread` in rooms.rs); on `/v4/sync`, which has none, the device pages the room back to
+/// the user's own latest event, their joining (`unread_gaps.rs`). A room read in part counts
+/// from the read receipt, which `/v4/sync` gives with the room, not from the user's joining.
+/// (The lab Synapse's unstable form gives no counts: there the device counts what it holds.)
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_fresh_sign_in_counts_what_came_before_it() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ivo_name, jet_name) = (format!("countivo{run}"), format!("countjet{run}"));
+    register(&lab, &ivo_name, "ivo-secret-1").await;
+    let jet = register(&lab, &jet_name, "jet-secret-1").await;
+    let ivo_token = common::api_login(&lab, &ivo_name, "ivo-secret-1").await;
+    let jet_token = common::api_login(&lab, &jet_name, "jet-secret-1").await;
+    let http = reqwest::Client::new();
+    // A room Ivo makes and Jet joins, over the plain API.
+    let shared = |name: &'static str| {
+        let (http, lab, ivo_token, jet_token, jet) = (
+            http.clone(),
+            lab.clone(),
+            ivo_token.clone(),
+            jet_token.clone(),
+            jet.to_string(),
+        );
+        async move {
+            let created: serde_json::Value = http
+                .post(format!("{lab}/_matrix/client/v3/createRoom"))
+                .bearer_auth(&ivo_token)
+                .json(&serde_json::json!({"name": name, "preset": "private_chat", "invite": [jet]}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let room = created["room_id"].as_str().unwrap().to_owned();
+            http.post(format!("{lab}/_matrix/client/v3/join/{room}"))
+                .bearer_auth(&jet_token)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            room
+        }
+    };
+    // Ivo says something in a room; gives the event's ID.
+    let says = |room: String, n: String, content: serde_json::Value| {
+        let (http, lab, ivo_token) = (http.clone(), lab.clone(), ivo_token.clone());
+        async move {
+            let sent: serde_json::Value = http
+                .put(format!(
+                    "{lab}/_matrix/client/v3/rooms/{room}/send/m.room.message/count-{n}"
+                ))
+                .bearer_auth(&ivo_token)
+                .json(&content)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            sent["event_id"].as_str().unwrap().to_owned()
+        }
+    };
+    let line = |text: String| serde_json::json!({"msgtype": "m.text", "body": text});
+
+    let room = shared("Counted").await;
+    // Four lines, then one naming Jet, then one more, while Jet has no device that syncs.
+    for n in 1..=6 {
+        let content = if n == 5 {
+            serde_json::json!({"msgtype": "m.text", "body": format!("{jet_name}, look"),
+                "m.mentions": {"user_ids": [jet.to_string()]}})
+        } else {
+            line(format!("line {n}"))
+        };
+        says(room.clone(), format!("{run}-{n}"), content).await;
+    }
+    // Three lines Jet read elsewhere, then two more.
+    let in_part = shared("Read in part").await;
+    let mut read = String::new();
+    for n in 1..=3 {
+        read = says(
+            in_part.clone(),
+            format!("{run}-part-{n}"),
+            line(format!("part {n}")),
+        )
+        .await;
+    }
+    http.post(format!(
+        "{lab}/_matrix/client/v3/rooms/{in_part}/receipt/m.read/{read}"
+    ))
+    .bearer_auth(&jet_token)
+    .json(&serde_json::json!({}))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    for n in 4..=5 {
+        says(
+            in_part.clone(),
+            format!("{run}-part-{n}"),
+            line(format!("part {n}")),
+        )
+        .await;
+    }
+
+    let (_jet, _jet_sub, mut jet_rooms) = syncing(&store, &lab, &jet_name, "jet-secret-1").await;
+    if !common::counts_what_came_before_a_sign_in(&lab).await {
+        // No counts from the server: the device's own count of what it saw is all there is.
+        wait_for(&mut jet_rooms, "the room, something unread", |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.unread_messages > 0)
+                .map(|_| ())
+        })
+        .await;
+        return;
+    }
+    let (counted, counted_in_part) =
+        wait_for(&mut jet_rooms, "all six counted, and two", |rooms| {
+            let counted = find(rooms, &room)
+                .filter(|r| r.unread_notifications >= 6 && r.unread_mentions >= 1)?;
+            let in_part = find(rooms, &in_part).filter(|r| r.unread_messages >= 2)?;
+            Some((counted.clone(), in_part.clone()))
+        })
+        .await;
+    // No more than came, either.
+    assert_eq!(
+        (
+            counted.unread_messages,
+            counted.unread_notifications,
+            counted.unread_mentions
+        ),
+        (6, 6, 1),
+        "{counted:?}"
+    );
+    assert_eq!(
+        (
+            counted_in_part.unread_messages,
+            counted_in_part.unread_mentions
+        ),
+        (2, 0),
+        "{counted_in_part:?}"
+    );
+}
+
+/// How many messages came in while the app was away, counted when it comes back. On iOS
+/// the app is paused from the moment it leaves the screen; overnight many messages come
+/// into rooms it had read. The sync then brings each room of the list its newest event
+/// only, and says "limited". The device had seen the event its read receipt is on, and
+/// counted what follows it among what it holds: that newest event alone. Every room said
+/// "1".
+async fn counts_what_came_while_away(encrypted: bool) {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (mut writer, reader, _reader_sub, mut reader_rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        if encrypted {
+            ("awaysealer", "awaysealed")
+        } else {
+            ("awaywriter", "awayreader")
+        },
+        "Away",
+        encrypted,
+    ))
+    .await;
+    let room = writer.room.clone();
+    writer.send("read before").await;
+    // The reader sees it in the list and marks the room read from there: the room stays
+    // one of the list, as every room but the one opened last is.
+    wait_for(&mut reader_rooms, "the first message, unread", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages == 1)
+            .map(|_| ())
+    })
+    .await;
+    reader.mark_room_unread(&room, false).await.unwrap();
+    wait_for(&mut reader_rooms, "the room read", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages == 0 && r.unread_notifications == 0)
+            .map(|_| ())
+    })
+    .await;
+
+    pause(&reader, &reader_store).await;
+    let away: u64 = 12;
+    for n in 1..=away {
+        writer.send(&format!("while away {n}")).await;
+    }
+    resume(&reader).await;
+
+    let last = format!("while away {away}");
+    wait_for(
+        &mut reader_rooms,
+        "the newest message in the list",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.latest.as_ref().is_some_and(|l| l.text == last))
+                .map(|_| ())
+        },
+    )
+    .await;
+    let counted = wait_for(&mut reader_rooms, "all that came counted", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages >= away && r.unread_notifications >= away)
+            .cloned()
+    })
+    .await;
+    // Not more than came either: nothing else was said.
+    assert_eq!(counted.unread_messages, away, "{counted:?}");
+    // And the device counts it all itself, once it has paged back to what was read (also
+    // where the server gives no counts, and where it cannot read the room).
+    let sdk_room = reader
+        .client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&room).unwrap())
+        .unwrap();
+    let started = std::time::Instant::now();
+    while sdk_room.read_receipts().num_unread != away {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the device's own count: {:?}",
+            sdk_room.read_receipts()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!(
+        "{:>6} ms  counted by the device itself",
+        started.elapsed().as_millis()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn counts_what_came_while_away_in_a_room() {
+    Box::pin(counts_what_came_while_away(false)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn counts_what_came_while_away_in_an_encrypted_room() {
+    Box::pin(counts_what_came_while_away(true)).await;
+}
+
+/// What waits to be read in a room, for a voice assistant to read out (Siri, in the car with
+/// CarPlay): the messages of others since the read receipt, oldest first, each with who
+/// wrote it and the room's name; a correction as the message now reads, not as one more;
+/// also what came while the app was away, in more than one answer of the sync can hold;
+/// and nothing once the room is read.
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn reads_out_what_waits(encrypted: bool) {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (mut writer, reader, _reader_sub, mut reader_rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        if encrypted {
+            ("outsealer", "outsealed")
+        } else {
+            ("outwriter", "outreader")
+        },
+        "Read out",
+        encrypted,
+    ))
+    .await;
+    let room = writer.room.clone();
+    writer.send("read before").await;
+    wait_for(&mut reader_rooms, "the first message, unread", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages == 1)
+            .map(|_| ())
+    })
+    .await;
+    reader.mark_room_unread(&room, false).await.unwrap();
+    wait_for(&mut reader_rooms, "the room read", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages == 0)
+            .map(|_| ())
+    })
+    .await;
+    nothing_waits(&reader, &room).await;
+
+    for text in ["the kiln is hot", "bring the glaze", "and the tongs"] {
+        writer.send(text).await;
+    }
+    let second = writer
+        .items
+        .borrow()
+        .iter()
+        .find_map(|item| match item {
+            TimelineItem::Event { id, .. } if text_of(item) == Some("bring the glaze") => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    writer
+        .timeline
+        .edit(&second, "bring the celadon glaze")
+        .await
+        .unwrap();
+    wait_for(&mut reader_rooms, "all three unread", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages == 3)
+            .map(|_| ())
+    })
+    .await;
+    let texts = |said: &[Announcement]| said.iter().map(|a| a.text.clone()).collect::<Vec<_>>();
+    let started = std::time::Instant::now();
+    let unread = loop {
+        let unread = reader.unread_messages(&room, 25).await.unwrap();
+        if texts(&unread).get(1).map(String::as_str) == Some("bring the celadon glaze") {
+            break unread;
+        }
+        assert!(started.elapsed() < TIMEOUT, "the correction: {unread:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(
+        texts(&unread),
+        [
+            "the kiln is hot",
+            "bring the celadon glaze",
+            "and the tongs"
+        ]
+    );
+    for said in &unread {
+        assert_eq!(said.sender.user_id, writer.id.as_str(), "{said:?}");
+        assert_eq!(said.room_id, room);
+        assert_eq!(said.room_name, "Read out");
+        assert!(said.event_id.is_some() && !said.is_invitation, "{said:?}");
+    }
+    assert!(
+        unread
+            .windows(2)
+            .all(|two| two[0].timestamp <= two[1].timestamp)
+    );
+    // The newest, where fewer are asked for.
+    assert_eq!(
+        texts(&reader.unread_messages(&room, 2).await.unwrap()),
+        ["bring the celadon glaze", "and the tongs"]
+    );
+
+    // Away meanwhile: more than one answer of the sync holds, all of it read out after.
+    pause(&reader, &reader_store).await;
+    let away = 12;
+    for n in 1..=away {
+        writer.send(&format!("while away {n}")).await;
+    }
+    resume(&reader).await;
+    let last = format!("while away {away}");
+    let started = std::time::Instant::now();
+    let unread = loop {
+        let unread = reader.unread_messages(&room, 25).await.unwrap();
+        if unread.len() == 3 + away && unread.last().is_some_and(|a| a.text == last) {
+            break unread;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "what came while away: {:?}",
+            texts(&unread)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(
+        texts(&unread)[..3],
+        [
+            "the kiln is hot",
+            "bring the celadon glaze",
+            "and the tongs"
+        ]
+    );
+    assert_eq!(texts(&unread)[3], "while away 1");
+
+    reader.mark_room_unread(&room, false).await.unwrap();
+    nothing_waits(&reader, &room).await;
+}
+
+/// Asks what waits to be read in `room` until nothing does: the read receipt counts once
+/// the sync has brought it back.
+async fn nothing_waits(app: &App, room: &str) {
+    let started = std::time::Instant::now();
+    loop {
+        let unread = app.unread_messages(room, 25).await.unwrap();
+        if unread.is_empty() {
+            return;
+        }
+        assert!(started.elapsed() < TIMEOUT, "still unread: {unread:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_out_what_waits_in_a_room() {
+    Box::pin(reads_out_what_waits(false)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_out_what_waits_in_an_encrypted_room() {
+    Box::pin(reads_out_what_waits(true)).await;
+}
+
+/// On a device signed in after the messages came, which was given each room's newest event
+/// alone and saw no read receipt where they begin, what waits is read out as far back as the
+/// room's row counts: more is paged back for it, to the reader's joining on `/v4/sync`. (The
+/// lab Synapse's unstable form gives no counts: there the row counts what the device holds.)
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_out_what_waits_on_a_device_signed_in_after() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (mut writer, reader, _reader_sub, _reader_rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        ("laterwriter", "laterreader"),
+        "Later",
+        false,
+    ))
+    .await;
+    let room = writer.room.clone();
+    let reader_name = reader.client().user_id().unwrap().localpart().to_owned();
+    drop(reader);
+    for text in ["one", "two", "three"] {
+        writer.send(text).await;
+    }
+    let fresh_store = StoreConfig {
+        base: dir.path().join("fresh").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (fresh, _fresh_sub, mut fresh_rooms) =
+        syncing(&fresh_store, &lab, &reader_name, "reader-secret-1").await;
+    wait_for(&mut fresh_rooms, "the room, its newest message", |rooms| {
+        (find(rooms, &room)?.latest.as_ref()?.text == "three").then_some(())
+    })
+    .await;
+    let only_held = !common::counts_what_came_before_a_sign_in(&lab).await;
+    let started = std::time::Instant::now();
+    loop {
+        let unread = fresh.unread_messages(&room, 25).await.unwrap();
+        let texts: Vec<_> = unread.iter().map(|a| a.text.as_str()).collect();
+        if texts == ["one", "two", "three"] || (only_held && texts.ends_with(&["three"])) {
+            break;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "what waits on the new device: {texts:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if !only_held {
+        // And the row says as much.
+        wait_for(&mut fresh_rooms, "the room, three unread", |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.unread_messages == 3)
+                .map(|_| ())
+        })
+        .await;
+    }
+}
+
+/// A read receipt further back than the filling of gaps pages is given up on until it
+/// moves. In a lively room the user does not read, every answer of the sync can be limited
+/// (two messages between answers are enough), and each would page back as far again for
+/// nothing: the SDK lets go of what came before each gap. The room goes on counting more than
+/// a hundred: by the server's counts where it gives them, else by what the device counted
+/// before the gap and what came after it.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_read_receipt_far_back_is_given_up_on() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (mut writer, reader, _reader_sub, mut reader_rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &reader_store),
+        ("farwriter", "farreader"),
+        "Far",
+        false,
+    ))
+    .await;
+    let room = writer.room.clone();
+    writer.send("read here").await;
+    wait_for(&mut reader_rooms, "the first message, unread", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages == 1)
+            .map(|_| ())
+    })
+    .await;
+    reader.mark_room_unread(&room, false).await.unwrap();
+    wait_for(&mut reader_rooms, "the room read", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages == 0)
+            .map(|_| ())
+    })
+    .await;
+    let token = common::token(&writer.app);
+    let http = reqwest::Client::new();
+    let says = |text: String| {
+        let (http, token, lab, room) = (http.clone(), token.clone(), lab.clone(), room.clone());
+        async move {
+            http.put(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/send/m.room.message/{}",
+                uuid_like(&text)
+            ))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({"msgtype": "m.text", "body": text}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        }
+    };
+    // Waits until the filler has handled more limited answers than `before`, and gives its counts.
+    let handled_after = |before: u64| {
+        let reader = &reader;
+        async move {
+            let started = std::time::Instant::now();
+            loop {
+                let (handled, pages) = reader.gaps_filled();
+                if handled > before {
+                    return (handled, pages);
+                }
+                assert!(started.elapsed() < TIMEOUT, "no limited answer handled");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+
+    // A hundred and fifty while the app is away: more than four pages of thirty.
+    pause(&reader, &reader_store).await;
+    for n in 1..=150 {
+        says(format!("far {n}")).await;
+    }
+    let (handled, _) = reader.gaps_filled();
+    resume(&reader).await;
+    wait_for(&mut reader_rooms, "the newest in the list", |rooms| {
+        (find(rooms, &room)?.latest.as_ref()?.text == "far 150").then_some(())
+    })
+    .await;
+    let (handled, pages) = handled_after(handled).await;
+    assert!(pages <= 4, "{pages} pages for the first gap");
+    // More than a hundred counted, which the list shows as "99+": by the server where it
+    // gives counts, else by the device from what the four pages brought.
+    let first = wait_for(&mut reader_rooms, "more than a hundred counted", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages >= 100)
+            .map(|r| r.unread_messages)
+    })
+    .await;
+
+    // Two more while it is away again: a limited answer once more, and no page asked for.
+    pause(&reader, &reader_store).await;
+    says("one more".to_owned()).await;
+    says("and another".to_owned()).await;
+    resume(&reader).await;
+    wait_for(&mut reader_rooms, "the newest in the list again", |rooms| {
+        (find(rooms, &room)?.latest.as_ref()?.text == "and another").then_some(())
+    })
+    .await;
+    let (_, again) = handled_after(handled).await;
+    assert_eq!(
+        again, pages,
+        "pages asked for again for a receipt given up on"
+    );
+    // Still counted after the gap, though the SDK let go of what it had paged back: by the
+    // server where it gives counts; else what the device counted before the gap, and the
+    // newest message after it (the one before it is in the gap).
+    let at_least = if common::server_counts_unread(&lab).await {
+        152
+    } else {
+        first + 1
+    };
+    wait_for(&mut reader_rooms, "all of it counted", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages >= at_least)
+            .map(|_| ())
+    })
+    .await;
+}
+
+/// A transaction ID made of the words of a message, for messages sent over the API.
+fn uuid_like(text: &str) -> String {
+    format!("{}-{}", common::run(), text.replace(' ', "-"))
+}
+
+/// The account's identity (cross-signing) as `app` hears of it from the server, once there is one.
+async fn own_identity(app: &App) -> matrix_sdk::encryption::identities::UserIdentity {
+    let own = UserId::parse(app.user_id()).unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        if let Ok(Some(identity)) = app.client().encryption().request_user_identity(&own).await {
+            return identity;
+        }
+        assert!(started.elapsed() < TIMEOUT, "no identity for {own}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Asking someone into an encrypted room from a device that is not verified yet. The SDK
+/// first hands the newcomer the keys to what was said before (MSC4268), which it does only
+/// from a verified device, and when that failed it sent no invitation at all: "Encryption
+/// failed because your device is not verified". The invitation goes out all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_is_asked_in_from_a_device_not_verified_yet() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let fenna_name = format!("fenna{}", common::run());
+    register(&lab, &fenna_name, "fenna-secret-1").await;
+    let otje_name = format!("otje{}", common::run());
+    let otje_id = register(&lab, &otje_name, "otje-secret-1").await;
+
+    // The first device gives the account its identity; the second knows that identity, but
+    // nothing has verified the second by it.
+    let (first, _first_sub, _first_rooms) =
+        syncing(&store, &lab, &fenna_name, "fenna-secret-1").await;
+    own_identity(&first).await;
+    let (second, _second_sub, _second_rooms) =
+        syncing(&store, &lab, &fenna_name, "fenna-secret-1").await;
+    assert!(!own_identity(&second).await.is_verified());
+    let (_otje, _otje_sub, mut otje_rooms) =
+        syncing(&store, &lab, &otje_name, "otje-secret-1").await;
+
+    // Something said before, so that there are keys to hand over.
+    let room = second
+        .create_room(Some("Unverified"), &[], true, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = second.open_timeline(&room, on_items).await.unwrap();
+    timeline.send_text("before otje").await.unwrap();
+    wait_while_sending(&mut items, "the message to reach the server", |items| {
+        is_sent(items, "before otje")
+    })
+    .await;
+
+    second.invite(&room, otje_id.as_str()).await.unwrap();
+    wait_for(&mut otje_rooms, "otje's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+}
+
+/// A sliding sync request, as the `path` of a proxy query: the older form (Synapse,
+/// asaroton) or the accepted one (`/v4/sync`).
+const ANY_SYNC: &str = "(simplified_msc3575|/v4)/sync";
+/// How long a client is watched doing nothing.
+const IDLE: Duration = Duration::from_secs(60);
+/// The most sync requests one connection may make in [`IDLE`]. With the 30-second long poll
+/// the core asks for, two or three; a server may answer one early, as it may when it has
+/// something after all.
+const MOST_SYNCS_WHEN_IDLE: usize = 8;
+/// An answer that comes back sooner than this was not held as a long poll.
+const AT_ONCE_MS: u64 = 1000;
+/// The most answers in a row that may come back at once while nothing happens.
+const MOST_AT_ONCE_IN_A_ROW: usize = 3;
+
+/// The sync requests of one sliding sync connection (`room-list` or `encryption`) that the
+/// proxy saw after its log entry `since`, oldest first.
+async fn syncs_of(proxy: &Proxy, conn_id: &str, since: u64) -> Vec<Passed> {
+    proxy
+        .log(&serde_json::json!({
+            "path": ANY_SYNC,
+            "body": format!(r#""conn_id":"{conn_id}""#),
+            "since": since,
+        }))
+        .await
+}
+
+/// The id of the newest request the proxy has seen: what a later query starts after.
+async fn newest(proxy: &Proxy) -> u64 {
+    proxy
+        .log(&serde_json::json!({}))
+        .await
+        .last()
+        .map_or(0, |p| p.id)
+}
+
+/// The longest run of requests that were answered at once, one after the other.
+fn most_at_once_in_a_row(syncs: &[Passed]) -> usize {
+    let (mut longest, mut run) = (0, 0);
+    for sync in syncs {
+        if sync.ms.is_some_and(|ms| ms < AT_ONCE_MS) {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    longest
+}
+
+/// A client with nothing to do is quiet: each of its sync connections waits at the server
+/// (a long poll), and asks again when that ends. Checked after the connection has started
+/// again, as on every reload of the web page, every start of an app and after the server
+/// forgot where the connection stood (`M_UNKNOWN_POS`): the room list's connection then
+/// begins without a `pos`, with the `conn_id` it had. A server that answered every request at
+/// once after that (all rooms anew, with the same `pos`) kept a web client at some fifteen
+/// requests a second per device, and every other check stayed green: messages still
+/// arrived. This one counts what the client asks of the server, through the lab proxy, while
+/// nothing happens. Skipped with the known issue `sliding-sync-not-held-after-restart`.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn an_idle_client_is_quiet_after_its_connection_starts_again() {
+    let Some(lab) = lab_url() else { return };
+    if common::known_issue("sliding-sync-not-held-after-restart") {
+        return;
+    }
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    // Names of this test's own: another test registers "ida" in the same run.
+    let (ida_name, jak_name) = (format!("quietida{run}"), format!("quietjak{run}"));
+    register(&lab, &ida_name, "ida-secret-1").await;
+    let jak_id = register(&lab, &jak_name, "jak-secret-1").await;
+    // Ida at the lab server itself; Jak, whose requests are counted, through the proxy.
+    let (ida, _ida_sub, mut ida_rooms) = syncing(&store, &lab, &ida_name, "ida-secret-1").await;
+    let (jak, jak_sub, mut jak_rooms) =
+        syncing(&store, proxy.url(), &jak_name, "jak-secret-1").await;
+
+    // A conversation with a message and a reaction to it, open on Jak's side.
+    let room = ida
+        .create_room(Some("Quiet"), &[jak_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut jak_rooms, "jak's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    jak.join_room(&room).await.unwrap();
+    wait_for(&mut ida_rooms, "jak in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    wait_until_reachable(&lab, &jak).await;
+    let (on_items, mut ida_items) = channel::<Vec<TimelineItem>>();
+    let ida_timeline = ida.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, mut jak_items) = channel::<Vec<TimelineItem>>();
+    let jak_timeline = jak.open_timeline(&room, on_items).await.unwrap();
+    ida_timeline.send_text("anyone there?").await.unwrap();
+    let message = wait_for(&mut jak_items, "ida's message at jak", |items| {
+        sent_message(items, "anyone there?")
+    })
+    .await;
+    jak_timeline.toggle_reaction(&message, "👋").await.unwrap();
+    wait_for(&mut ida_items, "jak's reaction at ida", |items| {
+        (reaction(items, "anyone there?", "👋") == Some((1, false))).then_some(())
+    })
+    .await;
+    // Nothing more happens in the room from here on.
+    drop(ida_timeline);
+    ida.stop_sync().await;
+
+    // Jak's app starts again, as a reload of the page does: the same device and store, and
+    // a sliding sync begun anew, with the conversation open again.
+    let session = jak.session().clone();
+    drop(jak_timeline);
+    drop(jak_sub);
+    jak.stop_sync().await;
+    drop(jak);
+    let restarted = newest(&proxy).await;
+    let jak = App::restore(session, None).await.unwrap();
+    let (on_rooms, mut jak_rooms) = channel::<Vec<RoomSummary>>();
+    let _jak_sub = jak.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    jak.start_sync().await;
+    wait_for(&mut jak_rooms, "the room after the restart", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_items, jak_items) = channel::<Vec<TimelineItem>>();
+    let jak_timeline = jak.open_timeline(&room, on_items).await.unwrap();
+    // The sync begun anew brings the room's newest event alone, Jak's own reaction, and says
+    // "limited": the SDK lets go of what it held before it, as in
+    // `encrypted_conversation_and_restore`, and a view asks for what came before.
+    let both = |items: &[TimelineItem]| reaction(items, "anyone there?", "👋").is_some();
+    assert!(
+        paginate_until(&jak_timeline, &jak_items, both).await,
+        "the message and its reaction after the restart: {:#?}",
+        *jak_items.borrow()
+    );
+
+    // The start's own requests come in a quick row; the watch begins once both connections
+    // have one waiting at the server. A server that never holds one is watched all the same.
+    let settling = std::time::Instant::now();
+    // Per connection: the request it has out, and since when that is seen unanswered.
+    let mut out: [Option<(u64, std::time::Instant)>; 2] = [None, None];
+    loop {
+        let mut waiting = true;
+        for (conn_id, out) in ["room-list", "encryption"].into_iter().zip(&mut out) {
+            let last = syncs_of(&proxy, conn_id, restarted).await.pop();
+            match last.filter(|last| last.ms.is_none()) {
+                Some(last) => {
+                    if out.is_none_or(|(id, _)| id != last.id) {
+                        *out = Some((last.id, std::time::Instant::now()));
+                    }
+                    waiting &= out.is_some_and(|(_, seen)| seen.elapsed() > Duration::from_secs(2));
+                }
+                None => waiting = false,
+            }
+        }
+        if waiting || settling.elapsed() > Duration::from_secs(15) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let since = newest(&proxy).await;
+    eprintln!(
+        "{:>6} ms  both connections waiting at the server, or given up on that",
+        settling.elapsed().as_millis()
+    );
+
+    tokio::time::sleep(IDLE).await;
+    let mut noisy = Vec::new();
+    for conn_id in ["room-list", "encryption"] {
+        let syncs = syncs_of(&proxy, conn_id, since).await;
+        let at_once = most_at_once_in_a_row(&syncs);
+        eprintln!(
+            "the {conn_id} connection asked {} times in {} s of nothing; at most {at_once} answered at once in a row",
+            syncs.len(),
+            IDLE.as_secs()
+        );
+        if syncs.len() > MOST_SYNCS_WHEN_IDLE || at_once > MOST_AT_ONCE_IN_A_ROW {
+            let first: Vec<String> = syncs
+                .iter()
+                .take(10)
+                .map(|s| match (s.status, s.ms) {
+                    (Some(status), Some(ms)) => format!("{status} after {ms} ms"),
+                    _ => format!("{} so far", s.state),
+                })
+                .collect();
+            noisy.push(format!(
+                "the {conn_id} connection asked {} times (at most {MOST_SYNCS_WHEN_IDLE} expected), \
+                 {at_once} answered at once in a row (at most {MOST_AT_ONCE_IN_A_ROW}); the first: {}",
+                syncs.len(),
+                first.join(", ")
+            ));
+        }
+    }
+    assert!(
+        noisy.is_empty(),
+        "while nothing happened for {} s after the sync started again, the server did not hold \
+         the long polls: {}",
+        IDLE.as_secs(),
+        noisy.join("; ")
+    );
+}
+
+/// Sends a message as `token` over the raw API.
+async fn api_say(lab: &str, token: &str, room_id: &str, text: &str) {
+    let txn = format!(
+        "say-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let response = reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"
+        ))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "msgtype": "m.text", "body": text }))
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(
+        response.status().is_success(),
+        "send: {}",
+        response.status()
+    );
+}
+
+/// An account that the server's admin suspends, and later locks (Matrix v1.13 and v1.12;
+/// `restricted.rs`). Suspended, its message is refused, the core says the account is
+/// suspended, and what others would see is refused with words that say so; it still
+/// reads. When the suspension is lifted the core finds that by itself, and the message goes
+/// out when sent again. Locked, the core says so from the sync's refusal and keeps the
+/// session: a start of the app meanwhile shows it locked from the first moment. When it
+/// is unlocked the core finds that by itself, and everything goes on.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn a_suspended_or_locked_account_is_told_so_and_goes_on_after() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ann_name, bob_name) = (format!("restricted{run}"), format!("talker{run}"));
+    let ann_id = register(&lab, &ann_name, "ann-secret-1").await;
+    register(&lab, &bob_name, "bob-secret-1").await;
+    let bob = api_login(&lab, &bob_name, "bob-secret-1").await;
+    let created: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(&bob)
+        .json(&serde_json::json!({ "name": "Restricted", "preset": "public_chat" }))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response");
+    let room_id = created["room_id"].as_str().expect("a room ID").to_owned();
+
+    let (ann, ann_list, mut ann_rooms) = syncing(&store, &lab, &ann_name, "ann-secret-1").await;
+    let (on_state, mut ann_state) = channel::<AccountState>();
+    let state_seen = ann.subscribe_account_state(on_state);
+    ann.join_room(&room_id).await.unwrap();
+    wait_for(&mut ann_rooms, "ann in the room", |rooms| {
+        find(rooms, &room_id)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(drop)
+    })
+    .await;
+    let (on_items, mut ann_items) = channel::<Vec<TimelineItem>>();
+    let ann_timeline = ann.open_timeline(&room_id, on_items).await.unwrap();
+    ann_timeline.send_text("before").await.unwrap();
+    wait_for(&mut ann_items, "ann's first message sent", |i| {
+        is_sent(i, "before")
+    })
+    .await;
+
+    // Suspended.
+    if !lab_admin(&lab, "suspend", ann_id.as_str()).await {
+        return;
+    }
+    assert_eq!(
+        *ann_state.borrow(),
+        AccountState::Usable,
+        "nothing was refused yet"
+    );
+    ann_timeline.send_text("while suspended").await.unwrap();
+    wait_for(&mut ann_state, "ann told she is suspended", |s| {
+        (*s == AccountState::Suspended).then_some(())
+    })
+    .await;
+    let (refused, said) = wait_for(&mut ann_items, "ann's refused message", |items| {
+        items.iter().find_map(|i| match i {
+            TimelineItem::Event {
+                id,
+                send_state: Some(SendState::Failed { message, .. }),
+                ..
+            } if text_of(i) == Some("while suspended") => Some((id.clone(), message.clone())),
+            _ => None,
+        })
+    })
+    .await;
+    assert_eq!(
+        said, "your account is suspended: you can read, but not send",
+        "the refused message says why"
+    );
+    let profile = ann
+        .set_display_name("Ann")
+        .await
+        .expect_err("a suspended account changes no profile");
+    assert_eq!(
+        profile.message(),
+        "your account is suspended: you can read, but not send"
+    );
+    api_say(&lab, &bob, &room_id, "you can still read this").await;
+    wait_for(&mut ann_items, "bob's message read while suspended", |i| {
+        has_text(i, "you can still read this")
+    })
+    .await;
+    assert!(lab_admin(&lab, "unsuspend", ann_id.as_str()).await);
+    wait_for(&mut ann_state, "the suspension seen to be over", |s| {
+        (*s == AccountState::Usable).then_some(())
+    })
+    .await;
+    ann_timeline.retry(&refused).await.unwrap();
+    wait_for(&mut ann_items, "the refused message sent again", |i| {
+        is_sent(i, "while suspended")
+    })
+    .await;
+
+    // Locked: the sync's next request is refused (Bob's message ends the one under way).
+    assert!(lab_admin(&lab, "lock", ann_id.as_str()).await);
+    api_say(&lab, &bob, &room_id, "something for ann's sync").await;
+    wait_for(&mut ann_state, "ann told she is locked", |s| {
+        matches!(s, AccountState::Locked { .. }).then_some(())
+    })
+    .await;
+    assert_eq!(
+        *ann_state.borrow(),
+        AccountState::Locked { reason: None },
+        "the server's words say only that the account is locked"
+    );
+    // The session is kept, and the next start knows at once.
+    let session = ann.session().clone();
+    drop(ann_timeline);
+    drop(state_seen);
+    drop(ann_list);
+    ann.stop_sync().await;
+    drop(ann);
+    let ann = App::restore(session, None).await.unwrap();
+    assert!(
+        matches!(ann.account_state(), AccountState::Locked { .. }),
+        "the start shows the account locked from the first moment: {:?}",
+        ann.account_state()
+    );
+    let (on_state, mut ann_state) = channel::<AccountState>();
+    let _state_seen = ann.subscribe_account_state(on_state);
+    ann.start_sync().await;
+    // (Asked again at the start: still locked.)
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(matches!(*ann_state.borrow(), AccountState::Locked { .. }));
+    assert!(lab_admin(&lab, "unlock", ann_id.as_str()).await);
+    wait_for(&mut ann_state, "the lock seen to be over", |s| {
+        (*s == AccountState::Usable).then_some(())
+    })
+    .await;
+    let (on_items, mut ann_items) = channel::<Vec<TimelineItem>>();
+    let ann_timeline = ann.open_timeline(&room_id, on_items).await.unwrap();
+    api_say(&lab, &bob, &room_id, "after the lock").await;
+    wait_for_within_a_minute(&mut ann_items, "bob's message after the lock", |i| {
+        has_text(i, "after the lock")
+    })
+    .await;
+    ann_timeline.send_text("back again").await.unwrap();
+    wait_for(&mut ann_items, "ann's message after the lock", |i| {
+        is_sent(i, "back again")
+    })
+    .await;
+    ann.logout().await.unwrap();
+}
+
+/// [`wait_for`] for what the sync brings after it was refused for a while: in offline mode
+/// the SDK starts it again up to a minute apart once it keeps failing.
+async fn wait_for_within_a_minute<T: Clone + std::fmt::Debug, R>(
+    rx: &mut watch::Receiver<T>,
+    what: &str,
+    check: impl FnMut(&T) -> Option<R>,
+) -> R {
+    common::wait_within(Duration::from_secs(75), rx, what, check).await
+}

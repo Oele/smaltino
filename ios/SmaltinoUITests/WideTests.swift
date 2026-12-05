@@ -1,0 +1,164 @@
+import UIKit
+import XCTest
+
+/// Where the screen is wide, the list and the open conversation stand side by side, as on
+/// the web: on an iPad, in either orientation (run on an iPad's simulator:
+/// `SMALTINO_IOS_DEVICE="iPad Pro 13-inch (M5)" scripts/ios.sh test`), and on a large
+/// iPhone on its side, as iOS's own Messages has it there. An iPhone upright keeps its one
+/// stack, the conversation over the list. As the web's two panes and Android's wide layout.
+final class WideTests: RoomTest {
+    /// Turns the device on its side, and upright again after the test, whatever came of it.
+    /// (Not in an async `tearDown`: after a failure XCTest waits for that on the main thread,
+    /// which it needs, and the run stood still.)
+    private func onItsSide() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { MainActor.assumeIsolated { XCUIDevice.shared.orientation = .portrait } }
+    }
+
+    /// Both columns from the start, what to do in the conversation's place; a room chosen
+    /// opens beside the list, lit there; a link to another room changes what is beside it;
+    /// the room's info comes in over the conversation, in its column; the list's search takes
+    /// that column until it is closed; turned upright and back, the room stays open.
+    func testTheListAndTheConversationStandSideBySide() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "side by side in any orientation: an iPad's")
+        onItsSide()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("wen\(run)", "wen-secret-1", signedIn: true)
+        let pip = try await lab.register("pip\(run)", "pip-secret-1", signedIn: true)
+        let (kiln, glaze) = ("Kiln \(run)", "Glaze \(run)")
+        let glazeId = try await pip.createRoom(named: glaze, invite: [me.userId])
+        try await me.join(glazeId)
+        try await pip.send("the glaze is mixed", to: glazeId)
+        let kilnId = try await pip.createRoom(named: kiln, invite: [me.userId])
+        try await me.join(kilnId)
+        try await pip.send("the kiln is hot", to: kilnId)
+        let toGlaze = "https://matrix.to/#/\(glazeId)"
+        try await pip.send(toGlaze, to: kilnId)
+
+        signIn(lab, "wen\(run)", "wen-secret-1")
+        let kilnRow = app.buttons["room \(kiln)"]
+        let glazeRow = app.buttons["room \(glaze)"]
+        XCTAssertTrue(kilnRow.waitForExistence(timeout: 60), "the room in the list")
+        XCTAssertTrue(glazeRow.waitForExistence(timeout: 30), "the other room in the list")
+
+        // Beside the list, while no conversation is open: what to do.
+        let pick = element("pick-conversation")
+        XCTAssertTrue(pick.waitForExistence(timeout: 30), "what to do, beside the list")
+        XCTAssertLessThanOrEqual(kilnRow.frame.maxX, pick.frame.minX, "the list at the start, what to do beside it")
+        XCTAssertFalse(kilnRow.isSelected, "no room lit")
+        // (iOS's offer to keep the password, which comes when it likes, answered first.)
+        notNowToSavingThePassword(seconds: 5)
+        shot("wide-nothing-open")
+
+        // A room chosen: its conversation beside the list, which stays, the room lit in it.
+        tap(kilnRow, until: message("the kiln is hot"), "the conversation beside the list")
+        XCTAssertTrue(kilnRow.isHittable, "the list, still there")
+        chosen(kilnRow, "the open room, lit in the list")
+        XCTAssertFalse(glazeRow.isSelected, "the other room, not")
+        XCTAssertLessThanOrEqual(kilnRow.frame.maxX, message("the kiln is hot").frame.minX, "side by side")
+        XCTAssertFalse(pick.exists, "what to do, gone")
+        // (No way back to the list, which is there: the bar has the room's buttons only.)
+        XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30), "the bar over the conversation")
+        shot("wide-ipad-light")
+        shot("wide-room")
+
+        // A link to the other room: that room beside the list instead, lit there.
+        let link = message(toGlaze)
+        XCTAssertTrue(link.waitForExistence(timeout: 30), "the message with the link")
+        for height in [0.5, 0.3, 0.7] where !message("the glaze is mixed").exists {
+            link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: height)).tap()
+            _ = message("the glaze is mixed").waitForExistence(timeout: 10)
+        }
+        XCTAssertTrue(message("the glaze is mixed").waitForExistence(timeout: 30), "the linked room, beside the list")
+        XCTAssertTrue(message("the kiln is hot").waitForNonExistence(timeout: 10), "the first room, gone from beside it")
+        chosen(glazeRow, "the linked room, lit in the list")
+        XCTAssertFalse(kilnRow.isSelected, "the first room, no longer")
+        XCTAssertTrue(glazeRow.isHittable, "the list, still there")
+        shot("wide-linked")
+
+        // The room's info over its conversation, in its column; the list stays. Another room
+        // chosen there: that room's conversation, the info gone with the room it was of.
+        touch(app.buttons["room-title"], until: element("copy-link"), "the room's info")
+        XCTAssertTrue(glazeRow.isHittable, "the list, beside the info")
+        XCTAssertLessThanOrEqual(glazeRow.frame.maxX, element("copy-link").frame.minX, "the info in the conversation's column")
+        shot("wide-info")
+        tap(kilnRow, until: message("the kiln is hot"), "the other room, from beside its info")
+        XCTAssertTrue(element("copy-link").waitForNonExistence(timeout: 10), "the info, gone")
+        chosen(kilnRow, "the room chosen, lit")
+
+        // Upright: still side by side, the room still open and lit. And on its side again.
+        XCUIDevice.shared.orientation = .portrait
+        try await eventually("upright, the room still open") {
+            self.message("the kiln is hot").exists && self.standsBefore(kilnRow, "the kiln is hot")
+        }
+        chosen(kilnRow, "the room, still lit upright")
+        shot("wide-upright")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        try await eventually("on its side again, the room still open") {
+            self.message("the kiln is hot").exists && self.standsBefore(kilnRow, "the kiln is hot")
+        }
+        chosen(kilnRow, "the room, still lit on its side")
+
+        // The list's search, in the conversation's column; closed, the room is back.
+        touch(app.buttons["search-open"], until: element("search"), "the search")
+        XCTAssertTrue(kilnRow.isHittable, "the list, beside the search")
+        XCTAssertLessThanOrEqual(kilnRow.frame.maxX, element("search").frame.minX, "the search in the conversation's column")
+        XCTAssertFalse(kilnRow.isSelected, "no room lit while the search is there")
+        shot("wide-search")
+        touch(app.buttons["search-close"], until: message("the kiln is hot"), "the room, back")
+        chosen(kilnRow, "the room, lit again")
+
+        // Dark, as it looks.
+        appearance("Dark")
+        XCTAssertTrue(message("the kiln is hot").waitForExistence(timeout: 30), "the room, still open")
+        chosen(kilnRow, "the room, lit in the dark")
+        shot("wide-ipad-dark")
+    }
+
+    /// An iPhone turned on its side and back: the open room stays open. Where the screen is
+    /// then wide (the large iPhones), beside the list, lit there; else over the list, as
+    /// upright. Upright again, over the list as before, which the way back leads to.
+    func testAnIPhoneTurnedOnItsSideKeepsTheRoomOpen() async throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "an iPhone's")
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("tam\(run)", "tam-secret-1", signedIn: true)
+        let pip = try await lab.register("pip\(run)", "pip-secret-1", signedIn: true)
+        let wheel = "Wheel \(run)"
+        let wheelId = try await pip.createRoom(named: wheel, invite: [me.userId])
+        try await me.join(wheelId)
+        try await pip.send("the wheel is free", to: wheelId)
+
+        signIn(lab, "tam\(run)", "tam-secret-1")
+        let row = app.buttons["room \(wheel)"]
+        touch(row, until: message("the wheel is free"), "the conversation")
+        try await eventually("upright: the conversation over the list") { !(row.exists && row.isHittable) }
+
+        onItsSide()
+        try await eventually("on its side, the room still open") { self.message("the wheel is free").exists }
+        if row.waitForExistence(timeout: 5) && row.isHittable {
+            // Wide: the list beside the conversation, the room lit in it.
+            XCTAssertTrue(standsBefore(row, "the wheel is free"), "side by side")
+            chosen(row, "the open room, lit in the list")
+            shot("wide-iphone-on-its-side")
+        } else {
+            shot("iphone-on-its-side")
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        try await eventually("upright again, the room open over the list") {
+            self.message("the wheel is free").exists && !(row.exists && row.isHittable)
+        }
+        back()
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the list, by the way back")
+        XCTAssertTrue(message("the wheel is free").waitForNonExistence(timeout: 10), "the conversation, gone")
+        XCTAssertFalse(row.isSelected, "no room lit in the list of the one stack")
+    }
+
+    /// Whether a row of the list stands at the start, before the message that says `text`.
+    private func standsBefore(_ row: XCUIElement, _ text: String) -> Bool {
+        let said = message(text)
+        return row.exists && said.exists && row.isHittable && row.frame.maxX <= said.frame.minX
+    }
+}

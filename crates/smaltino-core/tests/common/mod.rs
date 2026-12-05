@@ -1,0 +1,848 @@
+//! What the end-to-end test files share: signing in against the lab server, waiting for a
+//! state with a reason, and the fault-injecting proxy.
+
+// Each test file uses its own part of this.
+#![allow(dead_code)]
+
+use std::{
+    io::{BufRead, BufReader},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+use matrix_sdk::ruma::{OwnedUserId, UserId};
+use smaltino_core::{
+    App, DeviceTrust, EventBody, RoomListHandle, RoomSummary, Security, StoreConfig, TimelineItem,
+    Verification, VerificationEmoji,
+};
+use tokio::sync::watch;
+
+pub const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// With `SMALTINO_TEST_LOG` set to a tracing filter (`debug`, `matrix_sdk_crypto=trace`, ...),
+/// the SDK's log goes to stderr.
+pub fn init_logging() {
+    if let Ok(filter) = std::env::var("SMALTINO_TEST_LOG") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .try_init();
+    }
+}
+
+pub fn lab_url() -> Option<String> {
+    init_logging();
+    let url = std::env::var("SMALTINO_LAB_URL").ok();
+    if url.is_none() {
+        eprintln!("SMALTINO_LAB_URL is not set: skipping");
+    }
+    url
+}
+
+/// A few letters that are new to the lab server with every run of a test program: names
+/// made with them are free. The number of the process alone is not enough: it comes round
+/// again, and the server remembers who had it last (one run in some hundreds failed to
+/// register for that).
+pub fn run() -> String {
+    static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUN.get_or_init(|| {
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        format!("{:x}{:04x}", std::process::id(), seconds % 0x1_0000)
+    })
+    .clone()
+}
+
+/// Whether the lab server says, in `/versions`, that it takes the unstable feature `name`.
+pub async fn advertises(lab: &str, name: &str) -> bool {
+    let body: serde_json::Value = reqwest::get(format!("{lab}/_matrix/client/versions"))
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response");
+    body["unstable_features"][name].as_bool() == Some(true)
+}
+
+/// Registers a user and returns its full ID, whatever the lab server is called.
+pub async fn register(lab: &str, name: &str, password: &str) -> OwnedUserId {
+    let body = serde_json::json!({
+        "username": name, "password": password, "inhibit_login": true,
+        "auth": { "type": "m.login.dummy" },
+    });
+    let response = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/register"))
+        .json(&body)
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(
+        response.status().is_success(),
+        "register {name}: {}",
+        response.status()
+    );
+    let body: serde_json::Value = response.json().await.expect("a JSON response");
+    UserId::parse(body["user_id"].as_str().expect("a user ID")).unwrap()
+}
+
+/// Signs in over the raw API as a separate device that never publishes keys, and returns
+/// its access token: for arranging rooms before the clients under test exist.
+pub async fn api_login(lab: &str, name: &str, password: &str) -> String {
+    let body = serde_json::json!({
+        "type": "m.login.password", "password": password,
+        "identifier": { "type": "m.id.user", "user": name },
+    });
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/login"))
+        .json(&body)
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response");
+    response["access_token"]
+        .as_str()
+        .expect("an access token")
+        .to_owned()
+}
+
+/// Creates an encrypted room over the raw API and invites `invitee`.
+pub async fn api_create_encrypted_room(
+    lab: &str,
+    token: &str,
+    name: &str,
+    invitee: &UserId,
+) -> String {
+    let body = serde_json::json!({
+        "name": name, "preset": "private_chat", "invite": [invitee],
+        "initial_state": [{
+            "type": "m.room.encryption", "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }],
+    });
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response");
+    response["room_id"].as_str().expect("a room ID").to_owned()
+}
+
+/// Creates a room that anyone may find and join, with an address of its own, through the
+/// plain API. Returns its ID.
+pub async fn api_create_public_room(lab: &str, token: &str, name: &str, alias: &str) -> String {
+    let body = serde_json::json!({
+        "name": name, "preset": "public_chat", "visibility": "public", "room_alias_name": alias,
+    });
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response");
+    response["room_id"].as_str().expect("a room ID").to_owned()
+}
+
+/// Creates a space that anyone may join, with an address of its own, which holds the
+/// rooms `children`, through the plain API. `server` is where those rooms are (a room's ID
+/// no longer says). Returns its ID.
+pub async fn api_create_space(
+    lab: &str,
+    token: &str,
+    name: &str,
+    alias: &str,
+    children: &[&str],
+    server: &str,
+) -> String {
+    let http = reqwest::Client::new();
+    let body = serde_json::json!({
+        "name": name, "preset": "public_chat", "room_alias_name": alias,
+        "creation_content": { "type": "m.space" },
+    });
+    let response: serde_json::Value = http
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response");
+    let space = response["room_id"].as_str().expect("a room ID").to_owned();
+    for child in children {
+        let put = http
+            .put(format!(
+                "{lab}/_matrix/client/v3/rooms/{space}/state/m.space.child/{child}"
+            ))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "via": [server] }))
+            .send()
+            .await
+            .expect("lab server reachable");
+        assert!(put.status().is_success(), "m.space.child: {}", put.status());
+    }
+    space
+}
+
+/// Has the lab server's admin `suspend`, `unsuspend`, `lock` or `unlock` the account `user`
+/// (`scripts/lab-admin.py`, which is the lab's admin where it can be). False, with a line
+/// that says why, where it could not: the test then has nothing to go on.
+pub async fn lab_admin(lab: &str, what: &str, user: &str) -> bool {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/lab-admin.py");
+    let (lab, what, user) = (lab.to_owned(), what.to_owned(), user.to_owned());
+    let done = tokio::task::spawn_blocking(move || {
+        Command::new("python3")
+            .args([script, &what, &user])
+            .env("SMALTINO_LAB_URL", &lab)
+            .env_remove("LAB_SERVER")
+            .output()
+    })
+    .await
+    .expect("the admin's task");
+    match done {
+        Ok(done) if done.status.success() => true,
+        Ok(done) => {
+            eprintln!(
+                "NOTED: the lab's admin could not do that: {}{}",
+                String::from_utf8_lossy(&done.stdout),
+                String::from_utf8_lossy(&done.stderr)
+            );
+            false
+        }
+        Err(e) => {
+            eprintln!("NOTED: scripts/lab-admin.py could not be run: {e}");
+            false
+        }
+    }
+}
+
+/// Whether the server under test has this bug, reported and not fixed yet. `scripts/lab.sh`
+/// keeps the list per server, so that one open bug does not hold up everything else; a
+/// check skipped for it says so, and counts again once the issue is off the list.
+pub fn known_issue(issue: &str) -> bool {
+    let known = std::env::var("SMALTINO_KNOWN_ISSUES")
+        .is_ok_and(|issues| issues.split(',').any(|i| i.trim() == issue));
+    if known {
+        eprintln!("SKIPPED a check because of {issue}");
+    }
+    known
+}
+
+/// Whether the client speaks sliding sync to the lab server as MSC4186 was accepted,
+/// `/v4/sync`: to a server whose `/versions` has `org.matrix.simplified_msc3575.stable`, or
+/// neither flag, as `vendor/matrix-sdk/src/sliding_sync/v4.rs` decides.
+pub async fn speaks_v4(lab: &str) -> bool {
+    advertises(lab, "org.matrix.simplified_msc3575.stable").await
+        || !advertises(lab, "org.matrix.simplified_msc3575").await
+}
+
+/// Whether the lab server's sliding sync gives each room's unread counts
+/// (`notification_count`, `highlight_count`), which the room list takes where the device has
+/// not counted from the read receipt (`unread` in rooms.rs). The unstable form has them;
+/// Synapse's says 0 for both (the known issue `sliding-sync-gives-no-unread-counts`). The
+/// accepted form, `/v4/sync`, has none: MSC4186 dropped them.
+pub async fn server_counts_unread(lab: &str) -> bool {
+    !speaks_v4(lab).await && !known_issue("sliding-sync-gives-no-unread-counts")
+}
+
+/// Whether the room list counts what came before a fresh sign-in in a room in which the
+/// device saw no read receipt of the user's: from the server's counts on the unstable form,
+/// and on `/v4/sync`, which has none, by paging the room back to the user's own latest event
+/// (`unread_gaps.rs`). The lab Synapse's unstable form gives no counts, and there the device
+/// counts only what it holds.
+pub async fn counts_what_came_before_a_sign_in(lab: &str) -> bool {
+    speaks_v4(lab).await || !known_issue("sliding-sync-gives-no-unread-counts")
+}
+
+/// The newest mail the lab server sent to `address`, as text (quoted-printable undone),
+/// once it is there: the lab asaroton writes each mail to a file (`scripts/lab.sh mail`).
+pub async fn mail_to(address: &str) -> String {
+    let folder = std::env::var("SMALTINO_LAB_MAIL")
+        .ok()
+        .filter(|folder| !folder.is_empty())
+        .unwrap_or_else(|| format!("{}/../../.lab/mail", env!("CARGO_MANIFEST_DIR")));
+    let to = format!("To: {address}");
+    let started = std::time::Instant::now();
+    loop {
+        let mut found: Vec<(String, String)> = std::fs::read_dir(&folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let text = std::fs::read_to_string(entry.path()).ok()?;
+                text.lines()
+                    .any(|line| line == to)
+                    .then(|| (entry.file_name().to_string_lossy().into_owned(), text))
+            })
+            .collect();
+        // Their names start with when they were written.
+        found.sort();
+        if let Some((_, text)) = found.pop() {
+            return unquoted(&text);
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "no mail to {address} in {folder}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Quoted-printable undone: soft line breaks joined, `=XX` made the byte it stands for.
+fn unquoted(text: &str) -> String {
+    let joined = text.replace("=\r\n", "").replace("=\n", "");
+    let bytes = joined.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (bytes[i], hex) {
+            (b'=', Some(byte)) => {
+                out.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A callback that publishes every snapshot on a channel the test can wait on.
+pub fn channel<T: Clone + Default + Send + Sync + 'static>()
+-> (Box<dyn Fn(T) + Send + Sync>, watch::Receiver<T>) {
+    let (tx, rx) = watch::channel(T::default());
+    (Box::new(move |value| drop(tx.send(value))), rx)
+}
+
+pub type Collected<T> = (Box<dyn Fn(T) + Send + Sync>, watch::Receiver<Vec<T>>);
+
+/// A callback that keeps everything it is called with, in order, on a channel.
+pub fn collecting<T: Clone + Send + Sync + 'static>() -> Collected<T> {
+    let (tx, rx) = watch::channel(Vec::new());
+    (
+        Box::new(move |value| tx.send_modify(|all| all.push(value))),
+        rx,
+    )
+}
+
+pub async fn wait_for<T: Clone + std::fmt::Debug, R>(
+    rx: &mut watch::Receiver<T>,
+    what: &str,
+    check: impl FnMut(&T) -> Option<R>,
+) -> R {
+    wait_within(TIMEOUT, rx, what, check).await
+}
+
+/// [`wait_for`] for many messages sent one after the other, which a server takes one at a
+/// time: patient for as long as more of them reach it, failing only when none has for
+/// [`TIMEOUT`]. A set time was too short in the first pass of a soak, where every strand
+/// sends its many at the same moment with six test programs at the servers: forty took
+/// Synapse more than half a minute (2026-11-10), and of 150, 94 were through after a
+/// minute and a half, each send taking it one to four seconds (2026-11-13 to 15).
+pub async fn wait_while_sending<R>(
+    rx: &mut watch::Receiver<Vec<TimelineItem>>,
+    what: &str,
+    mut check: impl FnMut(&Vec<TimelineItem>) -> Option<R>,
+) -> R {
+    let on_server = |items: &[TimelineItem]| {
+        items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    TimelineItem::Event {
+                        event_id: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let started = std::time::Instant::now();
+    let (mut through, mut moved) = (0, started);
+    loop {
+        {
+            let items = rx.borrow_and_update();
+            if let Some(found) = check(&items) {
+                eprintln!("{:>6} ms  {what}", started.elapsed().as_millis());
+                return found;
+            }
+            let now = on_server(&items);
+            if now > through {
+                (through, moved) = (now, std::time::Instant::now());
+            }
+        }
+        let left = TIMEOUT.saturating_sub(moved.elapsed());
+        let Ok(changed) = tokio::time::timeout(left, rx.changed()).await else {
+            panic!(
+                "timed out waiting for {what}: {through} events on the server, and no more for {}s; last seen: {:#?}",
+                TIMEOUT.as_secs(),
+                *rx.borrow()
+            );
+        };
+        changed.expect("subscription alive");
+    }
+}
+
+pub async fn wait_within<T: Clone + std::fmt::Debug, R>(
+    patience: Duration,
+    rx: &mut watch::Receiver<T>,
+    what: &str,
+    mut check: impl FnMut(&T) -> Option<R>,
+) -> R {
+    let started = std::time::Instant::now();
+    let found = tokio::time::timeout(patience, async {
+        loop {
+            if let Some(found) = check(&rx.borrow_and_update()) {
+                return found;
+            }
+            rx.changed().await.expect("subscription alive");
+        }
+    })
+    .await;
+    let Ok(found) = found else {
+        panic!(
+            "timed out waiting for {what}; last seen: {:#?}",
+            *rx.borrow()
+        );
+    };
+    // Shown with `--nocapture`: a step that takes seconds usually means a missed wake-up.
+    eprintln!("{:>6} ms  {what}", started.elapsed().as_millis());
+    found
+}
+
+pub fn text_of(item: &TimelineItem) -> Option<&str> {
+    match item {
+        TimelineItem::Event {
+            body: EventBody::Text { text, .. },
+            ..
+        } => Some(text),
+        _ => None,
+    }
+}
+
+pub fn has_text(items: &[TimelineItem], wanted: &str) -> Option<()> {
+    items
+        .iter()
+        .any(|i| text_of(i) == Some(wanted))
+        .then_some(())
+}
+
+pub fn is_sent(items: &[TimelineItem], wanted: &str) -> Option<()> {
+    items
+        .iter()
+        .any(|i| {
+            text_of(i) == Some(wanted)
+                && matches!(
+                    i,
+                    TimelineItem::Event {
+                        event_id: Some(_),
+                        ..
+                    }
+                )
+        })
+        .then_some(())
+}
+
+/// Waits until others can both see `app`'s device and open an encrypted channel to it: the
+/// server lists the device's keys and holds one-time keys for it. Until then a message sent
+/// to it is lost on it for good. The two do not appear at the same instant, and servers
+/// differ in which comes first (asaroton changed its order for
+/// <https://github.com/Oele/asaroton/issues/18>), hence both checks.
+pub async fn wait_until_reachable(lab: &str, app: &App) {
+    let started = std::time::Instant::now();
+    let token = &app.session().matrix.tokens.access_token;
+    let http = reqwest::Client::new();
+    let ask = |path: &'static str, body: serde_json::Value| {
+        let request = http
+            .post(format!("{lab}/_matrix/client/v3/keys/{path}"))
+            .bearer_auth(token)
+            .json(&body);
+        async move {
+            let response = request.send().await.expect("lab server reachable");
+            response
+                .json::<serde_json::Value>()
+                .await
+                .expect("a JSON response")
+        }
+    };
+    loop {
+        // An upload of nothing answers with the current one-time key counts.
+        let counts = ask("upload", serde_json::json!({})).await;
+        let has_one_time_keys = counts["one_time_key_counts"]["signed_curve25519"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0;
+        let listed = ask(
+            "query",
+            serde_json::json!({ "device_keys": { app.user_id(): [] } }),
+        )
+        .await;
+        let is_listed = listed["device_keys"][app.user_id()]
+            .get(app.device_id())
+            .is_some();
+        if has_one_time_keys && is_listed {
+            break;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "{} never published keys",
+            app.user_id()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    eprintln!(
+        "{:>6} ms  {} is reachable",
+        started.elapsed().as_millis(),
+        app.user_id()
+    );
+}
+
+/// Waits until `app` knows the device that `other` is running on. What `app` sends before
+/// then is encrypted for the devices it knew, and stays unreadable on this one for good.
+/// The server says when someone's devices change, and the news can be seconds behind the
+/// device itself when the machine is busy: in a soak with six test programs at once, a
+/// first message went out without its only reader twice in some four hundred passes.
+pub async fn wait_until_known(app: &App, other: &App) {
+    wait_until_client_knows(app.client(), other).await;
+}
+
+/// [`wait_until_known`] for a client of the SDK's own, such as `other_app::another_app`.
+pub async fn wait_until_client_knows(app: &matrix_sdk::Client, other: &App) {
+    let started = std::time::Instant::now();
+    let user = UserId::parse(other.user_id()).expect("a user ID");
+    let device = <&matrix_sdk::ruma::DeviceId>::from(other.device_id());
+    let me = app.user_id().map_or_else(String::new, ToString::to_string);
+    loop {
+        let known = app
+            .encryption()
+            .get_device(&user, device)
+            .await
+            .is_ok_and(|device| device.is_some());
+        if known {
+            break;
+        }
+        // Twice the usual patience. The lab's Synapse tells of the device of someone who
+        // has just joined only when the sync that was waiting gives up, which is after
+        // thirty seconds: seen as waits of 29.9 s, time and again, and as this failing
+        // whenever the machine was busy enough to add a little to that.
+        assert!(
+            started.elapsed() < TIMEOUT * 2,
+            "{me} never learned of the device {device} of {user}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    eprintln!(
+        "{:>6} ms  {me} knows the device {device} of {user}",
+        started.elapsed().as_millis()
+    );
+}
+
+/// Signs in, starts syncing and returns the app with a channel of its room list.
+pub async fn syncing(
+    store: &StoreConfig,
+    lab: &str,
+    name: &str,
+    password: &str,
+) -> (App, RoomListHandle, watch::Receiver<Vec<RoomSummary>>) {
+    let app = App::login(store, lab, name, password, "core test")
+        .await
+        .unwrap();
+    let (on_rooms, rooms) = channel::<Vec<RoomSummary>>();
+    let subscription = app.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    app.start_sync().await;
+    (app, subscription, rooms)
+}
+
+pub fn find<'a>(rooms: &'a [RoomSummary], id: &str) -> Option<&'a RoomSummary> {
+    rooms.iter().find(|r| r.id == id)
+}
+
+/// The security state of `app` on a channel the test can wait on; `None` until first reported.
+pub fn security(
+    app: &App,
+) -> (
+    smaltino_core::Subscription,
+    watch::Receiver<Option<Security>>,
+) {
+    let (on_change, states) = channel::<Option<Security>>();
+    (
+        app.subscribe_security(Box::new(move |state| on_change(Some(state)))),
+        states,
+    )
+}
+
+/// The verification stage of `app` on a channel the test can wait on.
+pub fn verification(app: &App) -> (smaltino_core::Subscription, watch::Receiver<Verification>) {
+    let (on_change, stages) = channel::<Verification>();
+    (app.subscribe_verification(on_change), stages)
+}
+
+pub fn emoji_shown(stage: &Verification) -> Option<Vec<VerificationEmoji>> {
+    match stage {
+        Verification::Comparing { emoji, .. } => Some(emoji.clone()),
+        _ => None,
+    }
+}
+
+// The shape `wait_for` gives its check.
+#[allow(clippy::ref_option, clippy::trivially_copy_pass_by_ref)]
+pub fn is_trusted(security: &Option<Security>) -> Option<()> {
+    security
+        .filter(|s| s.device == DeviceTrust::Verified && s.backing_up)
+        .map(|_| ())
+}
+
+/// Asks the account's other devices to verify `asker` until `other_stage` shows the request.
+///
+/// The SDK drops a request from a device it has not heard of yet, and a device hears of a
+/// new sign-in only a moment later: over Synapse's sliding sync sometimes only when its long
+/// poll ends. The core then refreshes its list of devices, so that asking again works; the
+/// interface has an "Ask again" for it. A person takes seconds to get here; a test does not.
+pub async fn ask_until_seen(asker: &App, other_stage: &mut watch::Receiver<Verification>) {
+    let started = std::time::Instant::now();
+    for attempt in 1..=10 {
+        asker.request_verification().await.unwrap();
+        let seen = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let wanted = matches!(&*other_stage.borrow_and_update(), Verification::Requested { device_id, .. } if device_id == asker.device_id());
+                if wanted {
+                    break;
+                }
+                other_stage.changed().await.expect("subscription alive");
+            }
+        })
+        .await;
+        if seen.is_ok() {
+            eprintln!(
+                "{:>6} ms  the request is on the other device, asked {attempt} time(s)",
+                started.elapsed().as_millis()
+            );
+            return;
+        }
+    }
+    panic!("the other device never showed the verification request");
+}
+
+/// Accepts on `accepter` whatever request is on screen there until the comparison has
+/// started, and returns the emoji of the asking device and of the accepting one.
+///
+/// After asking more than once, the request that shows may be one the asking device has
+/// replaced in the meantime. Accepting that one leads nowhere; the newer request shows up
+/// a moment later, and a person accepts that. So does this.
+///
+/// Patient for as long as either device moves on, and failing only when neither has for
+/// [`TIMEOUT`]. From the acceptance to the emoji five messages go between the two devices
+/// (ready, start, accept, and a key each way), and on a busy machine each can take
+/// seconds: about five apiece with three whole faults programs and twenty copies of one
+/// test at once (2026-12-01), where a limit of [`TIMEOUT`] for all of them together failed
+/// 19 of 21 runs that were still under way.
+pub async fn accept_until_comparing(
+    accepter: &App,
+    accepter_stage: &mut watch::Receiver<Verification>,
+    asker_stage: &mut watch::Receiver<Verification>,
+) -> (Vec<VerificationEmoji>, Vec<VerificationEmoji>) {
+    async fn emoji(stage: &mut watch::Receiver<Verification>) -> Vec<VerificationEmoji> {
+        loop {
+            if let Some(emoji) = emoji_shown(&stage.borrow_and_update()) {
+                return emoji;
+            }
+            stage.changed().await.expect("subscription alive");
+        }
+    }
+    let started = std::time::Instant::now();
+    let (mut accepts, mut moved) = (0, started);
+    let stages = |accepter: &watch::Receiver<Verification>,
+                  asker: &watch::Receiver<Verification>| {
+        (accepter.borrow().clone(), asker.borrow().clone())
+    };
+    let mut last = stages(accepter_stage, asker_stage);
+    loop {
+        if matches!(*accepter_stage.borrow(), Verification::Requested { .. }) {
+            // Refused if the request has just been withdrawn; the next one is on its way.
+            let _ = accepter.accept_verification().await;
+            accepts += 1;
+        }
+        let both = tokio::time::timeout(Duration::from_secs(3), async {
+            (emoji(asker_stage).await, emoji(accepter_stage).await)
+        })
+        .await;
+        if let Ok(both) = both {
+            eprintln!(
+                "{:>6} ms  emoji on both devices, accepted {accepts} time(s)",
+                started.elapsed().as_millis()
+            );
+            return both;
+        }
+        let now = stages(accepter_stage, asker_stage);
+        if now != last {
+            (last, moved) = (now, std::time::Instant::now());
+        }
+        assert!(
+            moved.elapsed() < TIMEOUT,
+            "the comparison never started: neither device moved on for {}s; last seen \
+             (accepting, asking): {last:#?}",
+            TIMEOUT.as_secs()
+        );
+    }
+}
+
+/// The access token of `app`: what a proxy rule tells one device from another by.
+pub fn token(app: &App) -> String {
+    app.session().matrix.tokens.access_token.clone()
+}
+
+/// One request as the proxy saw it; `scripts/lab-proxy.py` says what the fields mean.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Passed {
+    pub id: u64,
+    pub method: String,
+    pub path: String,
+    pub token: Option<String>,
+    /// The User-Agent the request came with.
+    #[serde(default)]
+    pub agent: Option<String>,
+    pub at: u64,
+    pub state: String,
+    pub upstream: Option<u16>,
+    pub status: Option<u16>,
+    pub ms: Option<u64>,
+    pub rule: Option<u64>,
+    pub fault: Option<String>,
+    /// The request's body, when the query asked for it with `"bodies": true`.
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// `scripts/lab-proxy.py` in front of the lab server, for one test. A client that signs in
+/// at [`Proxy::url`] has all its requests pass through it, and the test decides with rules
+/// which of them go wrong and how; the script lists what a rule can say. A client that is
+/// to be left alone signs in at the lab server itself. The proxy stops when this is dropped.
+pub struct Proxy {
+    process: Child,
+    url: String,
+    http: reqwest::Client,
+}
+
+impl Proxy {
+    pub fn start(lab: &str) -> Self {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/lab-proxy.py");
+        let mut process = Command::new("python3")
+            .args([script, lab, "0", "--follow-stdin"])
+            // Held open for as long as the test lives; the proxy exits when it closes.
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("python3 to run the lab proxy");
+        let mut url = String::new();
+        BufReader::new(process.stdout.take().expect("the proxy's output"))
+            .read_line(&mut url)
+            .expect("the proxy's first line");
+        let url = url.trim().to_owned();
+        assert!(url.starts_with("http://"), "the lab proxy did not start");
+        Self {
+            process,
+            url,
+            http: reqwest::Client::new(),
+        }
+    }
+
+    /// The address to use as the homeserver.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    async fn control(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> serde_json::Value {
+        let response = self
+            .http
+            .request(method, format!("{}/_proxy/{path}", self.url))
+            .json(body)
+            .send()
+            .await
+            .expect("lab proxy reachable");
+        let status = response.status();
+        let answer = response.json().await.expect("a JSON response");
+        assert!(status.is_success(), "lab proxy, {path}: {answer}");
+        answer
+    }
+
+    /// Adds a rule, such as `{"action": "hold", "path": "/keys/query$", "token": ...}`, and
+    /// returns its number.
+    pub async fn add(&self, rule: &serde_json::Value) -> u64 {
+        let added = self.control(reqwest::Method::POST, "rules", rule).await;
+        added["id"].as_u64().expect("a rule number")
+    }
+
+    /// Takes a rule out; what it holds is let go.
+    pub async fn remove(&self, rule: u64) {
+        let none = serde_json::json!({});
+        self.control(reqwest::Method::DELETE, &format!("rules/{rule}"), &none)
+            .await;
+    }
+
+    /// Lets go of what a rule holds now. The rule stays and holds what comes next.
+    pub async fn release(&self, rule: u64) {
+        let which = serde_json::json!({ "rule": rule });
+        self.control(reqwest::Method::POST, "release", &which).await;
+    }
+
+    /// The requests so far that `query` selects, oldest first. A query is written like a
+    /// rule without an action: `{"method": ..., "path": ..., "token": ..., "body": ...}`.
+    pub async fn log(&self, query: &serde_json::Value) -> Vec<Passed> {
+        let entries = self.control(reqwest::Method::POST, "log", query).await;
+        serde_json::from_value(entries).expect("log entries")
+    }
+
+    /// Waits until `check` finds what it looks for among the requests that `query` selects.
+    pub async fn wait_for<R>(
+        &self,
+        what: &str,
+        query: &serde_json::Value,
+        mut check: impl FnMut(&[Passed]) -> Option<R>,
+    ) -> R {
+        let started = std::time::Instant::now();
+        loop {
+            let passed = self.log(query).await;
+            if let Some(found) = check(&passed) {
+                eprintln!("{:>6} ms  {what}", started.elapsed().as_millis());
+                return found;
+            }
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "timed out waiting for {what}; the proxy saw: {passed:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}

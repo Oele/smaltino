@@ -1,0 +1,108 @@
+package net.oele.smaltino
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The sign-in form follows what the server offers. Against the lab server that leaves
+ * sign-ins to an authentication service (scripts/lab-mas.sh), where it runs. What happens
+ * in the browser in between is not this test's: the web client's tests go through it.
+ */
+@RunWith(AndroidJUnit4::class)
+class SignInTest : AppTest() {
+    @Test
+    fun aServerWithItsOwnSignInPageIsSignedInToInTheBrowser() {
+        val mas = InstrumentationRegistry.getArguments().getString("smaltinoMas")
+        assumeTrue("no lab server with an authentication service", mas != null)
+
+        // A server that takes a password: the form as it always was.
+        app.onNodeWithTag("server").performTextReplacement(lab)
+        waitFor("the field for the password", hasTestTag("password"))
+
+        // One with its own page: no name and password here, and a button that says where.
+        app.onNodeWithTag("server").performTextReplacement(mas!!)
+        waitFor("the way in through the server's page", hasText("Sign in at $mas"))
+        assertTrue("no password is asked for here", app.onAllNodes(hasTestTag("password")).fetchSemanticsNodes().isEmpty())
+
+        // Begun, the app has the address of the server's page, which says where to come
+        // back to: an address that only this app opens.
+        val page = android.net.Uri.parse(runBlocking { account.signInInBrowser(mas) })
+        assertEquals("${BuildConfig.OAUTH_SCHEME}:/oauth", page.getQueryParameter("redirect_uri"))
+        assertEquals("code", page.getQueryParameter("response_type"))
+
+        // And back to a server that takes a password, the fields are there again.
+        app.onNodeWithTag("server").performTextReplacement(lab)
+        waitFor("the field for the password again", hasTestTag("password"))
+    }
+
+    /** Opens `address` as the browser does, coming back to the app: any app or page can. */
+    private fun comeBack(address: String) {
+        instrumentation.targetContext.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(address))
+                .setClassName(instrumentation.targetContext, MainActivity::class.java.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+
+    /** What the sign-in form says went wrong, if anything. */
+    private fun said(): String? = (account.stage.value as? Stage.SignedOut)?.notice
+
+    /**
+     * Signing in the older way through a browser (single sign-on) takes only the answer to
+     * the sign-in that was begun here: the address the server sends the browser back to
+     * carries a word of this sign-in's own, and an address without it is let be. Any app or
+     * page can open that address: with a login token of an account of theirs, the user was
+     * signed in to it without knowing (and wrote there what was meant for their own).
+     */
+    @Test
+    fun aSingleSignOnAnswerFromElsewhereIsLetBe() {
+        val page = Uri.parse(runBlocking { account.signInInBrowser(lab, sso = true) })
+        val comesBack = page.getQueryParameter("redirectUrl")!!
+        // (What the form said of an earlier test's sign-in stays, until something is done.)
+        val before = said()
+        // From elsewhere: a token, but not this sign-in's word.
+        comeBack("${BuildConfig.OAUTH_SCHEME}:/oauth?loginToken=someone-elses")
+        Thread.sleep(3_000)
+        instrumentation.waitForIdleSync()
+        assertEquals("nothing done with an answer from elsewhere", before, said())
+        // The server's answer, with the word (its token is no good here: the lab server has
+        // no single sign-on, so the server says so, which shows the answer was taken).
+        comeBack("$comesBack${if ('?' in comesBack) '&' else '?'}loginToken=not-a-real-token")
+        waitUntil("the answer taken, and the server's word on its token") { said().let { it != null && it != before } }
+    }
+
+    /**
+     * Signing in at the server's own page (OAuth 2.0) takes only the answer to the sign-in
+     * that was begun: one that is not (another `state`) is let be, and the sign-in goes on.
+     * Any app or page can open the address the browser comes back to, and so ended the
+     * sign-in, which then had to be begun again.
+     */
+    @Test
+    fun anOAuthAnswerFromElsewhereEndsNothing() {
+        val mas = InstrumentationRegistry.getArguments().getString("smaltinoMas")
+        assumeTrue("no lab server with an authentication service", mas != null)
+        val page = Uri.parse(runBlocking { account.signInInBrowser(mas!!) })
+        val state = page.getQueryParameter("state")!!
+        // (What the form said of an earlier test's sign-in stays, until something is done.)
+        val before = said()
+        comeBack("${BuildConfig.OAUTH_SCHEME}:/oauth?code=from-elsewhere&state=not-this-one")
+        Thread.sleep(3_000)
+        instrumentation.waitForIdleSync()
+        assertEquals("nothing done with an answer from elsewhere", before, said())
+        // This sign-in's answer (with a code that is no good: the server says so).
+        comeBack("${BuildConfig.OAUTH_SCHEME}:/oauth?code=not-a-real-code&state=$state")
+        waitUntil("this sign-in's answer taken, and the server's word on its code") { said().let { it != null && it != before } }
+    }
+}

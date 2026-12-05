@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- For the builds that are tried against the lab servers on this machine, and for those
+     only: a call's SFU is reached by Android's own network code, which refuses an address
+     without TLS unless told that this one is meant. (Everything else goes through the
+     core, which makes its own connections.) The published app does not have this.
+     It takes the place of the configuration that rustls-platform-verifier brings, and
+     repeats what that says: res/xml/lab_network.xml. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:networkSecurityConfig="@xml/lab_network"
+        tools:replace="android:networkSecurityConfig" />
+</manifest>

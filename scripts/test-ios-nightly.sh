@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Run both iOS scripts in a temporary checkout with local substitutes for the Mac and labs.
+set -euo pipefail
+scripts=$(dirname "$0")
+sandbox=$(mktemp -d)
+trap 'rm -rf -- "$sandbox"' EXIT
+trap 'echo "iOS nightly fixture failed on line $LINENO" >&2' ERR
+fixture_home=$sandbox/home
+bin=$fixture_home/.local/bin
+mkdir -p "$bin" "$fixture_home/.cargo/git/db/vermiculatum-fixture" "$sandbox/scripts"
+cp "$scripts"/{ios,ios-nightly}.sh "$sandbox/scripts/"
+cd "$sandbox"
+cat > "$bin/git" <<'GIT'
+#!/bin/sh
+case "$1" in ls-files) echo scripts/ios.sh;; rev-parse) echo test-commit;; esac
+GIT
+
+# Freeze the calendar date so that repeat runs are on the same day even at midnight.
+cat > "$bin/date" <<'DATE'
+#!/bin/sh
+if [ "$1" = +%F ]; then echo 2026-12-05; else exec /bin/date "$@"; fi
+DATE
+# The SSH substitute never executes the command it receives. The filesystem plan says
+# which simulator boots, what xcodebuild writes and whether the first attempt needs a retry.
+cat > "$bin/ssh" <<'SSH'
+#!/usr/bin/env bash
+set -eu
+command=${!#}
+step=plan/first
+[ ! -e plan/retried ] || step=plan/retry
+server=asaroton
+case "$command" in *'smaltino-2'*|*'results-synapse'*) server=synapse;; esac
+case "$command" in
+    *'&& rm -rf ios/build '*) touch plan/retried ;;
+    *'xcodebuild build-for-testing '*)
+        if [ -f "$step/build-error" ]; then cat "$step/build-error" >&2; exit 1; fi ;;
+    *'simctl'*'bootstatus'*)
+        if [ ! -f "$step/$server.log" ]; then
+            if [ -f "$step/error" ]; then cat "$step/error" >&2; fi
+            exit 1
+        fi ;;
+    *'xcodebuild test-without-building '*)
+        cat "$step/$server.log"
+        passed=$(cat "$step/$server.count" 2>/dev/null || echo 1)
+        failed=0
+        if [ -f "$step/$server.failed" ]; then passed=0; failed=1; fi
+        printf '{"finishTime":%s,"totalTestCount":%s,"passedTests":%s,"failedTests":%s}\n' \
+            "$(date +%s)" "$((passed + failed))" "$passed" "$failed" > "plan/$server.result"
+        exit "$failed" ;;
+    *'xcresulttool get test-results summary '*)
+        # A previous attempt's bundle may still be on the Mac.
+        touch "$step/$server.queried"
+        cat "plan/$server.result" 2>/dev/null || echo '{}' ;;
+esac
+SSH
+for name in scp rsync; do printf '#!/bin/sh\nexit 0\n' > "$bin/$name"; done
+chmod +x "$bin"/{date,git,ssh,scp,rsync}
+printf '#!/bin/sh\n[ "$1" != url ] || echo http://localhost:8110\n' > scripts/lab.sh
+chmod +x scripts/lab.sh
+printf 'timing_note() { :; }\n' > scripts/timing.sh
+printf 'import sys\nprint("127.0.0.1:45000", flush=True)\nsys.stdin.read()\n' > scripts/lab-proxy.py
+package=ios/Smaltino.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+mkdir -p "$(dirname "$package")"
+touch "$package"
+out=.lab/ios-nightly
+day=$out/2026-12-05
+mkdir -p .lab/ios "$out" plan/{first,retry}
+echo yesterday > "$out/2026-12-04-asaroton.log"
+
+run() {
+    rm -f plan/{first,retry}/*.queried
+    env -i HOME="$fixture_home" PATH=/usr/bin:/bin SMALTINO_MAC=fixture SMALTINO_IOS_TREE= \
+        scripts/ios-nightly.sh > cron-output 2>&1
+    [ ! -s cron-output ]
+    [ "$(cat "$out/2026-12-04-asaroton.log")" = yesterday ]
+    cmp "$out/latest.txt" "$day.txt"
+}
+
+# Boot failure before xcodebuild, with one rolling log present and the other missing.
+echo stale > .lab/ios/test-asaroton.log
+echo 'simulator boot failed' > plan/first/error
+run
+[ ! -e "$day-asaroton.log" ]
+[ ! -e "$day-synapse.log" ]
+[ "$(cat .lab/ios/test-asaroton.log)" = stale ]
+grep -Fq 'FAILED (exit 1)' "$out/latest.txt"
+grep -Fq 'asaroton: no results from tonight' "$out/latest.txt"
+
+# Fresh logs, including empty output from a quiet xcodebuild.
+rm plan/first/error
+echo current > plan/first/asaroton.log
+: > plan/first/synapse.log
+run
+cmp plan/first/asaroton.log "$day-asaroton.log"
+cmp plan/first/synapse.log "$day-synapse.log"
+cmp "$day-asaroton.log" .lab/ios/test-asaroton.log
+grep -Fq ': clean' "$out/latest.txt"
+
+# A same-day repeat reaches only Synapse. Its failing xcodebuild still has a useful log.
+rm plan/first/asaroton.log
+echo 'test failure' > plan/first/synapse.log
+touch plan/first/synapse.failed
+run
+[ ! -e "$day-asaroton.log" ]
+cmp plan/first/synapse.log "$day-synapse.log"
+
+# An xcodebuild failure can produce no console output and still have a result bundle.
+: > plan/first/synapse.log
+run
+cmp plan/first/synapse.log "$day-synapse.log"
+[ -f plan/first/synapse.queried ]
+grep -Fxq 'synapse: 0 passed, 1 failed, 0 skipped' "$out/latest.txt"
+grep -Fq 'FAILED (exit 1)' "$out/latest.txt"
+
+# The diagnostic appended after a zero-test run belongs in both copies.
+echo current > plan/first/asaroton.log
+rm plan/first/synapse.failed
+echo 0 > plan/first/synapse.count
+run
+grep -Fxq 'ios-synapse: no test ran' "$day-synapse.log"
+cmp "$day-synapse.log" .lab/ios/test-synapse.log
+grep -Fq 'FAILED (exit 1)' "$out/latest.txt"
+
+# Only the final attempt supplies the archived logs when the module cache is retried.
+rm plan/first/synapse.count plan/first/synapse.log
+echo 'first attempt' > plan/first/asaroton.log
+echo 37 > plan/first/asaroton.count
+echo 'has been modified since the module file' > plan/first/error
+echo retry > plan/retry/synapse.log
+run
+[ -f plan/retried ]
+[ ! -e "$day-asaroton.log" ]
+grep -Fq '"passedTests":37' plan/asaroton.result
+grep -Fxq 'asaroton: no results from tonight' "$out/latest.txt"
+[ ! -e plan/retry/asaroton.queried ]
+cmp plan/retry/synapse.log "$day-synapse.log"
+grep -Fxq 'synapse: 1 passed, 0 failed, 0 skipped' "$out/latest.txt"
+grep -Fq 'FAILED (exit 1)' "$out/latest.txt"
+
+# The usual module-cache failure is during build-for-testing, before either test log.
+rm plan/retried
+mv plan/first/error plan/first/build-error
+: > plan/retry/asaroton.log
+run
+[ -f plan/retried ]
+cmp plan/retry/asaroton.log "$day-asaroton.log"
+cmp plan/retry/synapse.log "$day-synapse.log"
+grep -Fq ': clean' "$out/latest.txt"

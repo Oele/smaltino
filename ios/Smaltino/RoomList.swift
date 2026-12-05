@@ -1,0 +1,719 @@
+import SwiftUI
+
+/// What is chosen about the room list for as long as its session is on screen, where the
+/// list and what its "+" starts both reach it. As Android keeps it beside its screens
+/// (MainActivity.kt, `Chat`).
+@Observable @MainActor
+final class ListState {
+    /// The space chosen above the list, if one is: the list then holds its rooms only, and
+    /// a room made from the "+" goes into it unless that is changed.
+    var space: String?
+    /// A space that was made or joined here: chosen above the list once the list has it.
+    var awaited: String?
+    /// How many rooms were made from here: the chosen space's rooms are asked again after
+    /// each, as the list has a new room before its space says that it holds it.
+    var made = 0
+    /// How much is heard of each room, as last asked or chosen: ticked in the room's menu in
+    /// the list, which is laid out from what is known when it opens (as a person's menu is:
+    /// PersonMenu.swift). Asked as a room's row comes into sight, and again whenever sync
+    /// brings the account's rules (so that the menu shows a choice made on another device the
+    /// next time it opens: iOS does not change a menu that is open); the room's info says it
+    /// here too, so that a choice in either shows in the other.
+    var heard: [String: Notifying] = [:]
+}
+
+/// The conversation that is on screen, if one is: where the app comes back to when it is
+/// started again, kept for each account. Signing out forgets it. As on Android (Account.kt,
+/// `openRoom`).
+enum OpenRoom {
+    private static func key(_ userId: String) -> String { "open-room:\(userId)" }
+
+    static func kept(for userId: String) -> String? { UserDefaults.standard.string(forKey: key(userId)) }
+
+    static func keep(_ roomId: String?, for userId: String) {
+        guard roomId != kept(for: userId) else { return }
+        if let roomId {
+            UserDefaults.standard.set(roomId, forKey: key(userId))
+        } else {
+            UserDefaults.standard.removeObject(forKey: key(userId))
+        }
+    }
+
+    static func forget(_ userId: String) { UserDefaults.standard.removeObject(forKey: key(userId)) }
+}
+
+/// How the list is arranged, and which of its sections are folded away: kept on this
+/// device, as on Android (ui/Rooms.kt).
+private enum Arranged {
+    private static let groupedKey = "rooms-grouped"
+    private static let foldedKey = "rooms-folded"
+
+    static var grouped: Bool {
+        get { UserDefaults.standard.object(forKey: groupedKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: groupedKey) }
+    }
+
+    static var folded: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: foldedKey) ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: foldedKey) }
+    }
+}
+
+/// A section of the list: what it is called (in English: it is shown translated, and kept
+/// by this name when it is folded away), and which rooms it holds.
+private struct Shelf {
+    let title: String
+    let holds: (RoomSummary) -> Bool
+}
+
+/// The sections of the list, in the order they are shown, as on the web and Android.
+private let apart: [Shelf] = [
+    Shelf(title: "Invites") { $0.membership == .invited },
+    Shelf(title: "Favourites") { $0.membership != .invited && $0.isFavourite },
+    Shelf(title: "People") { $0.membership != .invited && !$0.isFavourite && !$0.isLowPriority && $0.isDirect },
+    Shelf(title: "Rooms") { $0.membership != .invited && !$0.isFavourite && !$0.isLowPriority && !$0.isDirect },
+    // What the user put aside, last.
+    Shelf(title: "Low priority") { $0.membership != .invited && $0.isLowPriority },
+]
+
+/// Everything in one list, with only the invitations apart (they wait for an answer), and
+/// what was put aside last, here too.
+private let oneList: [Shelf] = [
+    Shelf(title: "Invites") { $0.membership == .invited },
+    Shelf(title: "Conversations") { $0.membership != .invited && !$0.isLowPriority },
+    Shelf(title: "Low priority") { $0.membership != .invited && $0.isLowPriority },
+]
+
+/// The rooms of a space, as the server last said.
+private struct SpaceRooms {
+    let space: String
+    let rooms: [PublicRoom]
+}
+
+/// What decides when a space's rooms are asked for again: another space chosen, a room
+/// joined or left, a room made here.
+private struct SpaceAsked: Equatable {
+    let space: String?
+    let joined: Int
+    let made: Int
+}
+
+/// When how much is heard of a room is asked again for its row: for another room, and each
+/// time sync brings the account's rules.
+private struct HearingAsked: Equatable {
+    let room: String
+    let rules: Int
+}
+
+/// The list as it is when no name narrows it down: the spaces to choose from, and how
+/// many rooms the user is in. (A search narrows the core's list itself, spaces and all.)
+private struct Whole: Equatable {
+    var spaces: [RoomSummary] = []
+    var joined = 0
+}
+
+/// How much waits to be read in a room, as its row counts it.
+private func waiting(in room: RoomSummary) -> UInt64 {
+    if room.membership == .invited { return 1 }
+    return room.unreadNotifications > 0 ? room.unreadNotifications : room.unreadMessages
+}
+
+/// The body of the rooms' screen: everything the user is in or invited to, in sections that
+/// fold away (invitations, favourites, people, rooms, low priority; or all in one list), a
+/// space to narrow it down to, the space's other rooms to join, and the rooms that were
+/// left, at its end. A long press on a room offers what can be done about it. As on Android
+/// (ui/Rooms.kt). `notices` are the lines above everything; `sought` is the name the list
+/// is narrowed down to, if any.
+struct RoomListView<Notices: View>: View {
+    let session: Session
+    let sought: String
+    @Binding var path: [String]
+    /// The room lit as the one that is open: where the conversation stands beside the list.
+    var chosen: String?
+    @ViewBuilder let notices: () -> Notices
+
+    @State private var grouped = Arranged.grouped
+    @State private var folded = Arranged.folded
+    /// The room that leaving was chosen for, and whether that is being asked once more.
+    @State private var asked: RoomSummary?
+    @State private var leaving = false
+    /// What went wrong doing something about a room, said above the list.
+    @State private var problem: String?
+    /// The rooms the user has left, asked again as the list changes; and whether they are shown.
+    @State private var left: [LeftRoom] = []
+    @State private var showingLeft = false
+    /// The rooms of a space as the server last said. While another space's are asked for, the
+    /// list stays as it was (the whole list, or the space's before), and narrows when they
+    /// come: not emptied for the moment the server takes. As on Android and the web.
+    @State private var inSpace: SpaceRooms?
+    @State private var spaceProblem: String?
+    /// Whether that is why the space's rooms could not be had (and not a room of it joined);
+    /// and whether they are asked for again after that ("Try again").
+    @State private var spaceFailed = false
+    @State private var askingAgain = false
+    @State private var whole = Whole()
+    /// Whether the conversation that was open was looked for, at the start; and which it was.
+    @State private var cameBack = false
+    @State private var restored: String?
+    /// How often sync brought the account's rules for what is heard while the list was on
+    /// screen: each row asks again how much is heard of its room then.
+    @State private var rules = 0
+
+    private var state: ListState { session.listState }
+    private var narrowed: Bool { !sought.trimmed.isEmpty }
+
+    /// Spaces are groups of rooms, not conversations: they are not in the list themselves.
+    /// One of them can be chosen above it.
+    private var joinedSpaces: [RoomSummary] { session.rooms.filter { $0.isSpace && $0.membership == .joined } }
+    private var spaces: [RoomSummary] { narrowed ? whole.spaces : joinedSpaces }
+
+    /// The rooms the list is narrowed down to: the chosen space's, or while the server is asked
+    /// for those, the space's before; nil when none is chosen, and while the server is asked
+    /// for the first space's (the whole list stays).
+    private var within: [PublicRoom]? {
+        guard state.space != nil else { return nil }
+        return inSpace?.rooms
+    }
+
+    /// Whether the chosen space's rooms are being asked for, with the list as it was meanwhile.
+    private var asking: Bool {
+        guard let space = state.space else { return false }
+        return inSpace?.space != space || askingAgain
+    }
+
+    /// The rooms the list shows: no spaces but those one is invited to, only the chosen
+    /// space's, and not a room replaced by one the user is in (the new one stands for it).
+    private var listed: [RoomSummary] {
+        let joined = Set(session.rooms.filter { $0.membership == .joined }.map(\.id))
+        let ids = within.map { Set($0.map(\.id)) }
+        return session.rooms.filter { room in
+            (room.membership == .invited || !room.isSpace)
+                && (ids?.contains(room.id) ?? true)
+                && !(room.replacedBy.map(joined.contains) ?? false)
+        }
+    }
+
+    /// Those of the chosen space's rooms the user is not in yet, offered below the list.
+    private var more: [PublicRoom] { narrowed ? [] : (within ?? []).filter { !$0.joined } }
+
+    /// Whether the chosen space is no longer one the user is in.
+    private var gone: Bool {
+        guard let space = state.space, !narrowed else { return false }
+        return !joinedSpaces.contains { $0.id == space }
+    }
+
+    var body: some View {
+        let shown = listed
+        let shelves = (grouped ? apart : oneList)
+            .map { (shelf: $0, rooms: shown.filter($0.holds)) }
+            .filter { !$0.rooms.isEmpty }
+        List {
+            Group {
+                notices()
+                if !spaces.isEmpty { spacesBar }
+                if !session.rooms.isEmpty { arrangement }
+                if let problem {
+                    ErrorText(problem, id: "list-problem").listRowSeparator(.hidden)
+                }
+                if let spaceProblem {
+                    // (The space's rooms that could not be had are asked for again; a room of it
+                    // that could not be joined is joined again by its own button.)
+                    ErrorText(spaceProblem, id: "list-problem", retry: spaceFailed ? askSpaceAgain : nil)
+                        .listRowSeparator(.hidden)
+                }
+                // While the rooms come (the core has not handed over its list yet): rows in
+                // their shape, as many as a screen holds. (While a space's rooms are asked for,
+                // the list as it was, under the spaces' loading bar.)
+                if !session.listed {
+                    LoadingRows(shape: .twoLine, count: 8, words: t("Loading your conversations…")).stateRow()
+                }
+                // Nothing to show: said at the list's top, where rooms would be (the empty list
+                // itself is a page, below).
+                if let hint = hint(nothing: shown.isEmpty), hint != t("No conversations yet.") {
+                    EmptyState(text: hint).stateRow()
+                }
+                ForEach(shelves, id: \.shelf.title) { shelf, rooms in
+                    // A section can be folded away under its heading; not while a room is
+                    // looked for by name, which is then not seen.
+                    let closed = folded.contains(shelf.title) && !narrowed
+                    Section {
+                        if !closed {
+                            ForEach(rooms) { room in row(room) }
+                        }
+                    } header: {
+                        heading(shelf.title, closed: closed, holds: rooms.count, unread: rooms.reduce(0) { $0 + waiting(in: $1) })
+                    }
+                }
+                if !more.isEmpty {
+                    // (Not folded away: it is there only while a space is chosen, and short.)
+                    Section {
+                        ForEach(more, id: \.id) { room in offered(room) }
+                    } header: {
+                        SectionHeader(t("More in this space"))
+                            .accessibilityIdentifier("section-More in this space")
+                    }
+                }
+                if session.hasMore {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .onAppear { session.showMore() }
+                }
+                // The rooms left, apart from the list.
+                if !left.isEmpty && !narrowed && state.space == nil {
+                    Button(t("Rooms you left ({n})", ["n": left.count])) { showingLeft = true }
+                        .buttonStyle(.borderless)
+                        .font(.labelLarge)
+                        .frame(minHeight: Touch.least)
+                        .listRowSeparator(.hidden)
+                        .accessibilityIdentifier("rooms-left")
+                }
+            }
+            // (Its rows on the page's own ground where the app draws it: Looks.swift.)
+            .flat()
+        }
+        .listStyle(.plain)
+        // (Its rows and headers of the height they have, as the lists of people: ListRow.swift.)
+        .listOfRows()
+        .surfaces()
+        // A room that something new was said in moves up to its place; rooms come, go and
+        // fold away as rows do (`listMotion`).
+        .listMotion(rows(shelves))
+        // A new account's list, or one the user has left every room of: a page that says so.
+        .emptyPage(hint(nothing: shown.isEmpty) == t("No conversations yet."), t("No conversations yet."),
+                   symbol: "bubble.left.and.bubble.right", id: "rooms-none")
+        .alert(t("Leave {name}?", ["name": named(asked)]), isPresented: $leaving, presenting: asked) { room in
+            Button(t("Leave"), role: .destructive) {
+                tend {
+                    try await $0.leaveRoom(roomId: room.id)
+                    // (What lay ready to be sent there is no longer kept: LaidReady.swift.)
+                    LaidReady.left(room.id, for: session.userId)
+                }
+            }
+            Button(t("Cancel"), role: .cancel) {}
+        } message: { _ in
+            // (Not "a new invitation": a public room is joined again without one.)
+            Text(t("You will stop receiving its messages."))
+        }
+        .sheet(isPresented: $showingLeft) {
+            LeftRooms(session: session, left: $left) { roomId in
+                showingLeft = false
+                path = [roomId]
+            }
+        }
+        // The rooms left are asked again as the list changes. The list can change before a
+        // room counts as left here (sync can tell of a leave before the leave's own answer
+        // is in): asked again after a moment, and after a longer one. As on Android.
+        .task(id: session.rooms.map(\.id)) {
+            for wait in [0, 1500, 3500] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard !Task.isCancelled, let now = try? await session.client.leftRooms() else { return }
+                left = now
+            }
+        }
+        // The chosen space's rooms, asked again when a room was joined or left, and when
+        // one was made here.
+        .task(id: SpaceAsked(space: state.space, joined: whole.joined, made: state.made)) { await askSpace() }
+        .task { await followHearing(session.client) { rules += 1 } }
+        .onChange(of: session.rooms, initial: true) { settle() }
+        .onChange(of: sought) { settle() }
+        .onChange(of: state.awaited) { settle() }
+        // A space that was left is no longer chosen. (Once that has stood for a moment:
+        // the list is without it for an instant while a search is taken away, too.)
+        .task(id: gone) {
+            guard gone else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { state.space = nil }
+        }
+        // A new start of the app begins where the last one was: in the conversation that
+        // was open, if one was.
+        .onAppear {
+            guard !cameBack else { return }
+            cameBack = true
+            // (Not while parental control holds: the room that was open may not be one it allows.
+            // Nor when the app was started for something shared: the list, to choose from.)
+            ShareInbox.shared.look()
+            guard path.isEmpty, !session.client.parental().locked, ShareInbox.shared.waiting == nil,
+                  let roomId = OpenRoom.kept(for: session.userId) else { return }
+            restored = roomId
+            var atOnce = Transaction()
+            atOnce.disablesAnimations = true
+            withTransaction(atOnce) { path = [roomId] }
+        }
+        .onChange(of: path) {
+            OpenRoom.keep(path.last, for: session.userId)
+            if path != restored.map({ [$0] }) { restored = nil }
+        }
+        // Come back to, and left in the meantime (on another device): the list again.
+        .onChange(of: left) {
+            guard let restored, path == [restored], left.contains(where: { $0.roomId == restored }) else { return }
+            path = []
+        }
+    }
+
+    /// What the list shows, in order, by name: the headings of `shelves` and the rooms
+    /// under those not folded away, then the chosen space's other rooms.
+    private func rows(_ shelves: [(shelf: Shelf, rooms: [RoomSummary])]) -> [String] {
+        var rows: [String] = []
+        for (shelf, rooms) in shelves {
+            rows.append(shelf.title)
+            if !folded.contains(shelf.title) || narrowed { rows += rooms.map(\.id) }
+        }
+        return rows + more.map(\.id)
+    }
+
+    private func named(_ room: RoomSummary?) -> String {
+        let name = room?.name ?? ""
+        return name.isEmpty ? t("Unnamed room") : name
+    }
+
+    /// What to say in place of a list that holds nothing.
+    private func hint(nothing: Bool) -> String? {
+        guard nothing, more.isEmpty, !asking, !spaceFailed, !session.hasMore, session.listed else { return nil }
+        if narrowed { return t("No room with that name.") }
+        return state.space != nil ? t("You are in none of this space's rooms yet.") : t("No conversations yet.")
+    }
+
+    /// One room of the list: an invitation with its answers, or a room that opens at a
+    /// touch and offers what can be done about it after a long press.
+    @ViewBuilder private func row(_ room: RoomSummary) -> some View {
+        if room.membership == .invited {
+            InvitationRow(session: session, room: room) {
+                // A space is no conversation to open: it is chosen above the list, once
+                // the list has it.
+                if room.isSpace { state.awaited = room.id } else { path.append(room.id) }
+            }
+        } else {
+            // (A button rather than a link: without the link's arrow at the row's end, the
+            // time and what is unread stand at the edge, as on Android. No lines between the
+            // rows, which Android has none of: ListRow.)
+            RoomRow(session: session, room: room, chosen: room.id == chosen) { path.append(room.id) }
+                .accessibilityIdentifier("room \(room.name)")
+                // (Lifted for its menu in the shape it lights in.)
+                .contentShape(.contextMenuPreview, InsetRow())
+                .contextMenu { tending(room) }
+                // (How much is heard of it, for its menu to tick: asked before the menu opens,
+                // and again as the account's rules come.)
+                .task(id: HearingAsked(room: room.id, rules: rules)) { await askHearing(room.id) }
+        }
+    }
+
+    /// The header of a section, which folds it away and back. Folded away it says how many
+    /// rooms it holds ("Rooms (4)"), and how much in them waits to be read in a badge at its
+    /// end, in line with the rows' badges. As on Android and the web. (To VoiceOver its
+    /// name, and folded, how many and what waits as its value.)
+    private func heading(_ title: String, closed: Bool, holds: Int, unread: UInt64) -> some View {
+        let badge = closed && unread > 0 ? AnyView(Badge(text: unread > 99 ? "99+" : "\(unread)")) : nil
+        let said = unread > 0 ? "\(holds), \(t("{unread} unread", ["unread": unread]))" : "\(holds)"
+        return SectionHeader(expanded: !closed, fold: { fold(title) }, named: t(title), badge: badge) {
+            Text(closed ? "\(t(title)) (\(holds))" : t(title))
+        }
+        .accessibilityValue(closed ? said : "")
+        .accessibilityIdentifier("section-\(title)")
+    }
+
+    /// What the user can do about a room from the list: keep it among the favourites, put
+    /// it aside, mark it as unread or read, choose how much to hear of it, and leave it,
+    /// after saying so once more. As Android's long press on a room has it, in iOS's own
+    /// context menu (the design inventory's 6.4), over the row lifted as its head, leaving in
+    /// its red.
+    @ViewBuilder private func tending(_ room: RoomSummary) -> some View {
+        let unread = room.markedUnread || room.unreadMessages > 0 || room.unreadNotifications > 0
+        Button {
+            tend { try await $0.setFavourite(roomId: room.id, favourite: !room.isFavourite) }
+        } label: {
+            Label(room.isFavourite ? t("Remove from favourites") : t("Add to favourites"),
+                  systemImage: room.isFavourite ? "star.slash" : "star")
+        }
+        .accessibilityIdentifier("room-favourite")
+        // Put aside, last in the list; a favourite no more (and the other way round).
+        Button {
+            tend { try await $0.setLowPriority(roomId: room.id, low: !room.isLowPriority) }
+        } label: {
+            Label(room.isLowPriority ? t("Remove from low priority") : t("Mark as low priority"),
+                  systemImage: room.isLowPriority ? "arrow.up.to.line" : "arrow.down.to.line")
+        }
+        .accessibilityIdentifier("room-low-priority")
+        Button {
+            tend { try await $0.markRoomUnread(roomId: room.id, unread: !unread) }
+        } label: {
+            Label(unread ? t("Mark as read") : t("Mark as unread"), systemImage: unread ? "envelope.open" : "envelope.badge")
+        }
+        .accessibilityIdentifier("room-unread")
+        // How much is heard of it: the three of its info, in a menu of their own, the one that
+        // holds ticked as every choice in iOS's menus here is (and none until that is known).
+        let heard = state.heard[room.id]
+        Menu {
+            ForEach(hearingChoices, id: \.name) { how, name in
+                Button { hear(room, how) } label: {
+                    if heard == how { Label(how.words, systemImage: "checkmark") } else { Text(how.words) }
+                }
+                .accessibilityIdentifier("room-hear-\(name)")
+            }
+        } label: {
+            Label(t("Notifications"), systemImage: heard == .mute ? "bell.slash" : "bell")
+        }
+        .accessibilityIdentifier("room-notifications")
+        Divider()
+        Button(role: .destructive) {
+            asked = room
+            leaving = true
+        } label: {
+            Label { Text(t("Leave room")) } icon: { dangerDrawing("rectangle.portrait.and.arrow.right") }
+        }
+        .accessibilityIdentifier("room-leave")
+        // (Not while parental control holds: Parental.swift.)
+        .unlessParental()
+    }
+
+    /// How much is heard of a room, asked as its row comes into sight and whenever sync brings
+    /// the account's rules, for its menu. Only the latest question's answer is taken (an
+    /// older one's task is cancelled), and the same answer as before changes nothing.
+    private func askHearing(_ roomId: String) async {
+        guard let now = try? await session.client.tending(roomId: roomId), !Task.isCancelled,
+              state.heard[roomId] != now.notifying else { return }
+        state.heard[roomId] = now.notifying
+    }
+
+    /// Says how much to hear of a room; its menu here and its info then show what holds.
+    private func hear(_ room: RoomSummary, _ how: Notifying) {
+        guard state.heard[room.id] != how else { return }
+        let listState = state
+        tend { client in
+            try await client.setNotifying(roomId: room.id, how: how)
+            listState.heard[room.id] = (try? await client.tending(roomId: room.id))?.notifying ?? how
+        }
+    }
+
+    /// Does something about a room; a refusal is said above the list.
+    private func tend(_ work: @escaping (Client) async throws -> Void) {
+        problem = nil
+        let client = session.client
+        Task {
+            do {
+                try await work(client)
+            } catch {
+                problem = said(error)
+            }
+        }
+    }
+
+    /// One of the chosen space's rooms that the user is not in: what it is (a row of two
+    /// lines, as the list's), and the way in, filled, at its end. As on Android and the web.
+    private func offered(_ room: PublicRoom) -> some View {
+        let name = room.name ?? room.alias ?? room.id
+        let join = Button(t("Join")) {
+            spaceProblem = nil
+            spaceFailed = false
+            Task {
+                do {
+                    path = [try await session.client.join(address: room.alias ?? room.id)]
+                } catch {
+                    spaceProblem = said(error)
+                }
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        // (Suspended: joining is refused: Restricted.swift.)
+        .disabled(session.account == .suspended)
+        .accessibilityLabel(t("Join: {name}", ["name": name]))
+        .accessibilityIdentifier("join \(name)")
+        return ListRow(name, supporting: room.members == 1 ? t("1 person") : t("{n} people", ["n": room.members]),
+                       leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
+                       trailing: .control(AnyView(join)), density: .twoLine)
+            .accessibilityIdentifier("space-room \(name)")
+    }
+
+    /// The spaces the user is in, to choose one from: the list then holds its rooms only.
+    private var spacesBar: some View {
+        // (Each touched over 44 points, without moving: `SidewaysRow`.)
+        SidewaysRow {
+            HStack(spacing: Space.s) {
+                Chip(t("All"), chosen: state.space == nil) { state.space = nil }
+                    .accessibilityIdentifier("space-all")
+                ForEach(spaces) { one in
+                    let name = one.name.isEmpty ? t("Unnamed space") : one.name
+                    Chip(name, chosen: state.space == one.id) { state.space = one.id }
+                        .accessibilityIdentifier("space \(name)")
+                }
+            }
+            .padding(.horizontal, Space.l)
+        }
+        // While the chosen space's rooms are asked for, a loading bar along the row's foot,
+        // over what is under it (after a moment; at once when asked again).
+        .overlay(alignment: .bottom) {
+            if asking {
+                LoadingBar(words: t("Loading your conversations…"), atOnce: askingAgain).offset(y: 6)
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+        .listRowSeparator(.hidden)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(t("Spaces"))
+    }
+
+    /// How the list is arranged: people and rooms apart, or everything in one list by what
+    /// was said last. Kept on this device.
+    private var arrangement: some View {
+        Picker(t("How the list is arranged"), selection: $grouped) {
+            Text(t("Grouped")).tag(true)
+            Text(t("One list")).tag(false)
+        }
+        .pickerStyle(.segmented)
+        .listRowSeparator(.hidden)
+        .accessibilityIdentifier("arrangement")
+        .onChange(of: grouped) { Arranged.grouped = grouped }
+    }
+
+    private func fold(_ title: String) {
+        if folded.contains(title) { folded.remove(title) } else { folded.insert(title) }
+        Arranged.folded = folded
+    }
+
+    /// Takes in the list as it is while no name narrows it down; and chooses a space that
+    /// was made or joined here, now that the list has it.
+    private func settle() {
+        guard !narrowed else { return }
+        whole = Whole(spaces: joinedSpaces, joined: session.rooms.filter { $0.membership == .joined }.count)
+        if let awaited = state.awaited, joinedSpaces.contains(where: { $0.id == awaited }) {
+            state.space = awaited
+            state.awaited = nil
+        }
+    }
+
+    /// Asks the server again for the space's rooms, which could not be had: the loading bar at
+    /// once while it answers.
+    private func askSpaceAgain() {
+        askingAgain = true
+        Task {
+            await askSpace()
+            askingAgain = false
+        }
+    }
+
+    private func askSpace() async {
+        spaceProblem = nil
+        spaceFailed = false
+        guard let space = state.space else {
+            inSpace = nil
+            return
+        }
+        do {
+            let rooms = try await session.client.spaceRooms(spaceId: space)
+            // (Not for a space chosen before: another one was chosen since.)
+            guard !Task.isCancelled, state.space == space else { return }
+            inSpace = SpaceRooms(space: space, rooms: rooms)
+        } catch {
+            guard !Task.isCancelled, state.space == space else { return }
+            spaceProblem = said(error)
+            spaceFailed = true
+            // (Which of the list's rooms are the space's is not known: none, with what went
+            // wrong in their place. Those known of it before stay, where it was asked again.)
+            if inSpace?.space != space { inSpace = SpaceRooms(space: space, rooms: []) }
+        }
+    }
+}
+
+/// The rooms the user has left (or was banned from): each to join again, where the room
+/// lets them, or to forget, after which the server lets go of it for them, history and all.
+/// As on Android and the web.
+private struct LeftRooms: View {
+    let session: Session
+    @Binding var left: [LeftRoom]
+    /// Called with a room that was joined again, to show it.
+    let joined: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var busy = false
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            // (A flat list in its sheet, as the readers' and where to forward to: each room a
+            // compact row with its picture, and what can be done about it under it, at its
+            // end, as Android's and the web's dialog has it.)
+            List {
+                line(Text(t("Forgetting a room lets your server let go of it for you, and its history with it."))
+                    .font(.bodySmall)
+                    .foregroundStyle(Theme.onSurfaceVariant))
+                if let problem {
+                    line(ErrorText(problem, id: "problem"))
+                }
+                if left.isEmpty {
+                    EmptyState(text: t("No rooms left.")).stateRow()
+                }
+                ForEach(left, id: \.roomId) { room in
+                    VStack(alignment: .leading, spacing: 0) {
+                        ListRow(room.name, supporting: room.banned ? t("You were banned") : nil,
+                                leading: .picture(session, id: room.roomId, name: room.name, mxc: room.avatarUrl),
+                                density: .compact, highlight: .bleed)
+                            .accessibilityIdentifier("left-room \(room.name)")
+                        HStack(spacing: Space.s) {
+                            Spacer(minLength: 0)
+                            Button(t("Forget"), role: .destructive) {
+                                act({ try await session.client.forgetRoom(roomId: room.roomId) }) {
+                                    left.removeAll { $0.roomId == room.roomId }
+                                    LaidReady.left(room.roomId, for: session.userId)
+                                }
+                            }
+                            // (Red words, never a red ground: Buttons.swift.)
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(t("Forget: {name}", ["name": room.name]))
+                            .accessibilityIdentifier("forget \(room.name)")
+                            if !room.banned {
+                                Button(t("Join again")) {
+                                    act({ try await session.client.joinRoom(roomId: room.roomId) }) {
+                                        left.removeAll { $0.roomId == room.roomId }
+                                        joined(room.roomId)
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(session.account == .suspended)
+                                .accessibilityLabel(t("Join again: {name}", ["name": room.name]))
+                                .accessibilityIdentifier("join-again \(room.name)")
+                            }
+                        }
+                        .disabled(busy)
+                        .padding(.leading, Space.l + RowDensity.compact.words)
+                        .padding(.trailing, Space.l)
+                        .padding(.bottom, Space.s)
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("left \(room.name)")
+                }
+            }
+            .listStyle(.plain)
+            .listOfRows()
+            .surfaces()
+            .navigationTitle(t("Rooms you left"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("close")
+                }
+            }
+        }
+    }
+
+    /// Words over the rooms, in line with their pictures.
+    private func line(_ words: some View) -> some View {
+        words
+            .listRowInsets(EdgeInsets(top: Space.s, leading: Space.l, bottom: Space.s, trailing: Space.l))
+            .listRowSeparator(.hidden)
+    }
+
+    private func act(_ work: @escaping () async throws -> Void, then: @escaping () -> Void) {
+        busy = true
+        problem = nil
+        Task {
+            do {
+                try await work()
+                then()
+            } catch {
+                problem = said(error)
+            }
+            busy = false
+        }
+    }
+}

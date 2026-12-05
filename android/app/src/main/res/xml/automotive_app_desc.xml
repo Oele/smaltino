@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What smaltino does in Android Auto: its notifications of messages, read out and answered. -->
+<automotiveApp>
+    <uses name="notification" />
+</automotiveApp>

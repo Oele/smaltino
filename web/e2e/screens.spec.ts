@@ -1,0 +1,400 @@
+// A walk through the screens of a populated account. With SHOTS=1 it saves screenshots to
+// .lab/shots/ so that whoever changes the interface (human or AI) can look at the result;
+// with A11Y=1 it has each screen looked over for accessibility, and fails on what is found.
+// Runs only when asked: SHOTS=1 pnpm exec playwright test screens
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page, test } from "@playwright/test";
+import { THEMES } from "../src/themes";
+import { apiToken, createEncryptedRoom, LAB, register, roomInfo, runId, setAccountData, startNew } from "./lab";
+
+test.skip(!process.env.SHOTS && !process.env.A11Y, "set SHOTS=1 to render screenshots, A11Y=1 to look the screens over");
+
+const SHOTS = "../.lab/shots";
+
+async function signIn(page: Page, name: string, password: string) {
+  await page.goto("/");
+  await page.getByLabel("Server").fill(LAB);
+  await page.getByLabel("Username").fill(name);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("navigation", { name: "Rooms" }).waitFor();
+}
+
+/**
+ * With A11Y=1 every screen that is passed through is also looked over by axe, for what can
+ * be told by rule about its accessibility (names, roles, contrast, landmarks, headings),
+ * in a light desktop window and a dark phone-sized one. Anything it finds fails the test,
+ * which is how scripts/check.sh runs it; the pictures are only kept with SHOTS=1.
+ */
+// (The pages are asked for less motion: a thing is looked over as it stands once it has
+// come, not half-way through coming.)
+const found: string[] = [];
+function watched(page: Page): Page {
+  const picture = page.screenshot.bind(page);
+  page.screenshot = async (options) => {
+    if (process.env.A11Y) {
+      const screen = String(options?.path ?? "").split("/").pop() ?? "";
+      const { violations } = await new AxeBuilder({ page }).analyze();
+      for (const v of violations) {
+        // (With the element as it stood, cut short: what it was is half of what was wrong with it.)
+        for (const n of v.nodes) found.push(`${screen}: ${v.id} (${v.impact}) at ${n.target.join(" ")}: ${n.any.map((c) => c.message).join("; ") || v.help} | ${n.html.slice(0, 260)}`);
+      }
+    }
+    return process.env.SHOTS ? picture(options) : Buffer.alloc(0);
+  };
+  return page;
+}
+
+test("screenshots", async ({ browser }) => {
+  // Looking each screen over takes its time.
+  if (process.env.A11Y) test.setTimeout(300_000);
+  const run = runId();
+  const ada = await register(`ada${run}`);
+  const grace = await register(`grace${run}`);
+  const adaToken = await apiToken(ada);
+  await createEncryptedRoom(adaToken, "Mosaic workshop", [grace]);
+  await createEncryptedRoom(adaToken, "Kiln schedule", [grace]);
+
+  const a = watched(await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 1200, height: 760 } })).newPage());
+  const g = watched(await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 390, height: 780 }, colorScheme: "dark" })).newPage());
+  await a.goto("/");
+  // The form once it is there: before, the page is still starting (no heading yet), and axe
+  // looked at that instead on a busy machine (2026-11-28).
+  await a.getByLabel("Server").waitFor();
+  await a.screenshot({ path: `${SHOTS}/login.png` });
+  await signIn(a, ada.name, ada.password);
+  await signIn(g, grace.name, grace.password);
+
+  // Ada gives herself a name and a picture.
+  await a.getByTitle("Account", { exact: true }).click();
+  await a.getByRole("tab", { name: "Profile" }).click();
+  await a.getByRole("button", { name: "Change name" }).click();
+  await a.getByRole("dialog", { name: "Your name" }).getByLabel("Name", { exact: true }).fill("Ada Mosaic");
+  await a.getByRole("dialog", { name: "Your name" }).getByRole("button", { name: "Save" }).click();
+  await a.locator('input[type="file"][accept="image/*"]').setInputFiles("../tests/fixtures/picture.png");
+  await a.locator(".profile img.avatar").waitFor();
+  await a.screenshot({ path: `${SHOTS}/account.png` });
+  // The settings: this browser's, and what is heard of across the account.
+  await a.getByRole("tab", { name: "Settings" }).click();
+  await a.getByRole("radiogroup", { name: "Groups" }).waitFor();
+  await a.screenshot({ path: `${SHOTS}/settings.png`, fullPage: true });
+  await a.getByRole("button", { name: "Close" }).click();
+
+  await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
+  await g.screenshot({ path: `${SHOTS}/invite-phone-dark.png` });
+  await g.getByRole("button", { name: "Accept" }).click();
+  await g.getByRole("textbox", { name: "Message" }).waitFor();
+  await a.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
+
+  const say = async (page: Page, text: string) => {
+    await page.getByRole("textbox", { name: "Message" }).fill(text);
+    await page.getByRole("textbox", { name: "Message" }).press("Enter");
+    await a.getByRole("list", { name: "Messages" }).getByText(text).waitFor();
+    await g.getByRole("list", { name: "Messages" }).getByText(text).waitFor();
+  };
+  await say(a, "The cobalt glass arrived this morning.");
+  await say(a, "Three sheets, all intact.");
+  await say(g, "Wonderful. Is it the deep blue or the lighter one?");
+  await say(a, "Deep blue. Smaltino, properly speaking: potash glass coloured with cobalt oxide, ground to a pigment since the sixteenth century.");
+  await say(g, "Then we can finish the border this week 🎉");
+  // Markdown, shown as formatting.
+  await a.getByRole("textbox", { name: "Message" }).fill("Still to order:\n- **two** sheets of the pale blue\n- grout, the `G-12` kind\n\nPrices are at https://example.org/glass");
+  await a.getByRole("textbox", { name: "Message" }).press("Enter");
+  await g.getByRole("list", { name: "Messages" }).locator("strong", { hasText: "two" }).waitFor();
+  // A reaction, an answer in the making, and the actions of the message under the pointer.
+  const line = (page: Page, text: string) => page.getByRole("listitem").filter({ has: page.locator(".text", { hasText: text }) });
+  await line(g, "Three sheets, all intact.").hover();
+  await line(g, "Three sheets, all intact.").getByRole("button", { name: "React", exact: true }).click();
+  await line(g, "Three sheets, all intact.").getByRole("button", { name: "React with 🎉" }).click();
+  await line(a, "Three sheets, all intact.").getByRole("button", { name: "🎉, 1" }).waitFor();
+  await line(a, "Wonderful. Is it the deep blue").hover();
+  await line(a, "Wonderful. Is it the deep blue").getByRole("button", { name: "Reply" }).click();
+  await a.getByRole("textbox", { name: "Message" }).fill("The deep one");
+  await line(a, "Then we can finish the border").hover();
+  await a.screenshot({ path: `${SHOTS}/actions-desktop.png` });
+  await a.getByRole("textbox", { name: "Message" }).press("Enter");
+  await line(g, "The deep one").waitFor();
+  await line(g, "The deep one").locator(".line").click();
+  await g.screenshot({ path: `${SHOTS}/actions-phone-dark.png` });
+  await line(g, "The deep one").locator(".line").click();
+
+  // Naming someone: the list while typing an @, then the name as a pill, and the message
+  // marked for Grace on her side.
+  await a.getByRole("textbox", { name: "Message" }).pressSequentially("Could @gr");
+  await a.getByRole("listbox", { name: "People to mention" }).getByRole("option").first().waitFor();
+  await a.screenshot({ path: `${SHOTS}/mention-list.png` });
+  await a.getByRole("textbox", { name: "Message" }).press("Enter");
+  await a.getByRole("textbox", { name: "Message" }).pressSequentially("check the kiln on Friday?");
+  await a.locator(".composer .field-pills .pill").waitFor();
+  await a.screenshot({ path: `${SHOTS}/mention-composer.png` });
+  await a.getByRole("textbox", { name: "Message" }).press("Enter");
+  await g.getByRole("list", { name: "Messages" }).getByRole("link", { name: /grace/ }).waitFor();
+
+  // A voice message from Grace, played on Ada's side so that the bars show progress.
+  await g.getByRole("button", { name: "Record a voice message" }).click();
+  await g.waitForTimeout(1500);
+  // The recording takes the composer's row, its send button where the microphone was.
+  await g.screenshot({ path: `${SHOTS}/recording.png`, clip: (await g.locator(".composer").boundingBox())! });
+  await g.getByRole("button", { name: "Send recording" }).click();
+  const voice = a.getByRole("group", { name: /^Voice message/ });
+  await voice.waitFor();
+  await voice.getByRole("button", { name: "Play voice message" }).click();
+  await voice.getByRole("button", { name: "Pause voice message" }).waitFor();
+  await a.waitForTimeout(600);
+
+  // A picture with a caption, and a file.
+  await g.getByRole("textbox", { name: "Message" }).fill("The sheets, unpacked");
+  await g.locator('.composer input[type="file"]').setInputFiles("../tests/fixtures/picture.png");
+  await g.screenshot({ path: `${SHOTS}/picked-phone-dark.png` });
+  await g.getByRole("button", { name: "Send", exact: true }).click();
+  await a.getByRole("button", { name: "Show picture: The sheets, unpacked" }).locator("img").waitFor();
+  await a.locator('.composer input[type="file"]').setInputFiles({
+    name: "border-pattern.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.alloc(48_200, 1),
+  });
+  await a.getByRole("button", { name: "Send", exact: true }).click();
+  await g.getByRole("button", { name: /border-pattern\.pdf/ }).waitFor();
+  // Grace starts on an answer, so that Ada's side shows someone typing; both have read
+  // everything, which puts their marks on the last message.
+  await g.getByRole("textbox", { name: "Message" }).pressSequentially("Shall I bring the");
+  await a.getByText(/is typing/).waitFor();
+  await a.getByRole("button", { name: /^Read by/ }).waitFor();
+  await a.waitForTimeout(800);
+  await a.screenshot({ path: `${SHOTS}/room-desktop.png` });
+  await g.screenshot({ path: `${SHOTS}/room-phone-dark.png` });
+  // A right click on a message, and on a room in the list: a menu of the app's own.
+  for (const [page, name] of [[a, "desktop"], [g, "phone-dark"]] as const) {
+    await line(page, "Three sheets, all intact.").locator(".text").click({ button: "right", position: { x: 6, y: 6 } });
+    await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem").first().waitFor();
+    await page.screenshot({ path: `${SHOTS}/message-menu-${name}.png` });
+    await page.keyboard.press("Escape");
+  }
+  await a.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click({ button: "right" });
+  await a.getByRole("menu", { name: "Mosaic workshop" }).getByRole("menuitem").first().waitFor();
+  await a.screenshot({ path: `${SHOTS}/room-menu-desktop.png` });
+  await a.keyboard.press("Escape");
+  // A call, where the homeserver has the means for one: begun by Ada, which rings Grace
+  // (they are two in the room). Declined, and left again.
+  await a.getByRole("button", { name: "Start a call" }).click();
+  const calling = a.locator(".in-call-bar");
+  await calling.getByText(/Nobody else is yet|The call ended/).waitFor({ timeout: 30_000 });
+  if (await calling.getByText(/Nobody else is yet/).isVisible()) {
+    const rung = g.getByRole("alert").filter({ hasText: "is calling" });
+    await rung.waitFor({ timeout: 30_000 });
+    await a.screenshot({ path: `${SHOTS}/call-alone-desktop.png` });
+    await g.screenshot({ path: `${SHOTS}/ringing-phone-dark.png` });
+    await rung.getByRole("button", { name: "Decline", exact: true }).click();
+    // With nobody else in it, the call ends for Ada too, and says why (call.ts). (Leaving it
+    // by hand raced that: once the word came first, and stayed.)
+    await calling.getByText(/declined the call/).waitFor();
+    await calling.getByRole("button", { name: "Close" }).click();
+  } else {
+    await calling.getByRole("button", { name: "Close" }).click();
+  }
+  await calling.waitFor({ state: "detached" });
+  await g.getByRole("textbox", { name: "Message" }).fill("");
+
+  // A video and a sound: asked for on the phone, playing on the desktop.
+  await g.locator('.composer input[type="file"]').setInputFiles(["../tests/fixtures/clip.webm", "../tests/fixtures/tone.ogg"]);
+  await g.getByRole("button", { name: "Send", exact: true }).click();
+  await a.getByRole("button", { name: "Play sound: tone.ogg" }).waitFor();
+  await g.getByRole("button", { name: "Play sound: tone.ogg" }).waitFor();
+  await a.getByRole("button", { name: "Play video: clip.webm" }).click();
+  await a.locator("video").waitFor();
+  await a.waitForTimeout(600);
+  await a.screenshot({ path: `${SHOTS}/media-desktop.png` });
+  await g.screenshot({ path: `${SHOTS}/media-phone-dark.png` });
+
+  // The room looked at closely, by the one who may change it and by the one who may not.
+  // Its info, beside the conversation: the topic is changed with "Edit", as on Android.
+  const info = await roomInfo(a);
+  await info.getByRole("button", { name: "Edit" }).click();
+  await a.getByRole("dialog", { name: "Name and topic" }).getByLabel("Topic").fill("Cobalt, grout and the border pattern");
+  await a.screenshot({ path: `${SHOTS}/edit-room-desktop.png` });
+  await a.getByRole("dialog", { name: "Name and topic" }).getByRole("button", { name: "Save" }).click();
+  await g.getByText(/Cobalt, grout/).waitFor();
+  await info.getByText(/Cobalt, grout/).waitFor();
+  await a.screenshot({ path: `${SHOTS}/details-desktop.png` });
+  await info.getByRole("button", { name: /^People/ }).click();
+  await a.getByRole("list", { name: "People" }).getByText("Ada Mosaic").waitFor();
+  await a.screenshot({ path: `${SHOTS}/people-desktop.png` });
+  // And the files sent into the room.
+  await a.getByRole("button", { name: "Back to the room info" }).click();
+  await info.getByRole("button", { name: "Files" }).click();
+  await a.getByRole("list", { name: "Files" }).getByText("border-pattern.pdf").waitFor();
+  await a.screenshot({ path: `${SHOTS}/files-desktop.png` });
+  await a.getByRole("button", { name: "Close" }).click();
+  await roomInfo(g);
+  await g.getByRole("complementary", { name: "Room info" }).getByText(/Cobalt, grout/).waitFor();
+  await g.screenshot({ path: `${SHOTS}/info-phone-dark.png` });
+  await g.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^People/ }).click();
+  await g.getByRole("list", { name: "People" }).getByText("Ada Mosaic").waitFor();
+  await g.screenshot({ path: `${SHOTS}/details-phone-dark.png` });
+  await g.getByRole("button", { name: "Close" }).click();
+  await g.getByRole("button", { name: "Back to rooms" }).click();
+  await g.screenshot({ path: `${SHOTS}/list-phone-dark.png` });
+
+  // Security: a new account is asked to set up recovery and gets a key to keep. Another
+  // sign-in to the same account is then asked to prove itself.
+  await a.getByRole("button", { name: "Set up recovery" }).click();
+  await a.screenshot({ path: `${SHOTS}/security-setup.png` });
+  await a.getByRole("button", { name: "Create recovery key" }).click();
+  await a.getByLabel("Recovery key").waitFor();
+  await a.screenshot({ path: `${SHOTS}/security-key.png` });
+  await a.getByRole("button", { name: "I have saved it" }).click();
+  await a.getByTitle("Account", { exact: true }).click();
+  await a.getByRole("tab", { name: "Security" }).click();
+  // (Not while the device is still being checked, which is a status too.)
+  await a.getByRole("dialog").getByRole("status").filter({ hasText: "This device is verified" }).waitFor();
+  await a.screenshot({ path: `${SHOTS}/security-ok.png` });
+  await a.getByRole("button", { name: "Close" }).click();
+  const a2 = watched(await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 390, height: 780 }, colorScheme: "dark" })).newPage());
+  await signIn(a2, ada.name, ada.password);
+  await a2.getByRole("button", { name: "Verify", exact: true }).waitFor();
+  await a2.screenshot({ path: `${SHOTS}/security-banner-phone-dark.png` });
+  await a2.getByRole("button", { name: "Verify", exact: true }).click();
+  await a2.screenshot({ path: `${SHOTS}/security-verify-phone-dark.png` });
+
+  // The other way to verify: comparing emoji with the device that is already trusted.
+  await a2.getByRole("button", { name: "Verify with another device" }).click();
+  await a2.getByRole("dialog").getByRole("status").waitFor();
+  await a2.screenshot({ path: `${SHOTS}/verify-waiting-phone-dark.png` });
+  const respond = a.getByRole("button", { name: "Respond" });
+  for (let i = 0; i < 5 && !(await respond.isVisible()); i++) {
+    await a.waitForTimeout(2000);
+    if (!(await respond.isVisible())) await a2.getByRole("button", { name: "Ask again" }).click();
+  }
+  await a.screenshot({ path: `${SHOTS}/verify-banner.png` });
+  await respond.click();
+  await a.screenshot({ path: `${SHOTS}/verify-request.png` });
+  await a.getByRole("button", { name: "Accept" }).click();
+  await a.getByRole("list", { name: "Emoji to compare" }).waitFor();
+  await a2.getByRole("list", { name: "Emoji to compare" }).waitFor();
+  await a.screenshot({ path: `${SHOTS}/verify-emoji.png` });
+  await a2.screenshot({ path: `${SHOTS}/verify-emoji-phone-dark.png` });
+  await a2.getByRole("button", { name: "They match" }).click();
+  await a.getByRole("button", { name: "They match" }).click();
+  await a.getByText("verified each other").waitFor();
+  await a.screenshot({ path: `${SHOTS}/verify-done.png` });
+  await a.getByRole("button", { name: "Continue" }).click();
+  // The account's devices, both vouched for now, and the question before signing one out.
+  await a.getByRole("tab", { name: "Devices" }).click({ timeout: 15_000 });
+  const vouched = a.getByRole("list", { name: "Verified devices" });
+  await vouched.getByRole("listitem").first().waitFor({ timeout: 15_000 });
+  await vouched.getByRole("checkbox", { name: "Select: smaltino web" }).check();
+  await a.screenshot({ path: `${SHOTS}/devices.png`, fullPage: true });
+  await a.getByRole("button", { name: "Close" }).click();
+  await a2.close();
+
+  // Starting a conversation: by name through the user directory, and a new room.
+  await startNew(a, "Chat with someone");
+  await a.getByLabel("Who do you want to talk to?").fill("grace");
+  await a.getByRole("button", { name: grace.userId }).waitFor();
+  await a.screenshot({ path: `${SHOTS}/new-chat-person.png` });
+  await a.getByRole("button", { name: "Close" }).click();
+  await startNew(a, "New room");
+  await a.getByLabel("Room name").fill("Tile delivery");
+  await a.getByLabel("Invite someone (optional)").fill(grace.userId);
+  await a.getByRole("button", { name: grace.userId }).click();
+  await a.screenshot({ path: `${SHOTS}/new-chat-room.png` });
+  await a.getByRole("button", { name: "Close" }).click();
+
+  await startNew(g, "Chat with someone");
+  await g.getByLabel("Who do you want to talk to?").fill(grace.userId.replace(/^@[^:]+/, "@nobody"));
+  await g.getByText("Nobody has that address.").waitFor();
+  await g.screenshot({ path: `${SHOTS}/new-chat-phone-dark.png` });
+  await g.getByRole("button", { name: "Close" }).click();
+
+  // Inviting from inside a room, and the question asked before leaving one.
+  // Both from the room's info.
+  const aInfo = await roomInfo(a);
+  await aInfo.getByRole("button", { name: "Invite", exact: true }).click();
+  await a.getByLabel("Who do you want to invite?").fill("gra");
+  await a.waitForTimeout(600);
+  await a.screenshot({ path: `${SHOTS}/invite-desktop.png` });
+  await a.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await aInfo.getByRole("button", { name: "Leave room" }).click();
+  await a.getByRole("alertdialog").waitFor();
+  await a.screenshot({ path: `${SHOTS}/leave-desktop.png` });
+  await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
+  await (await roomInfo(g)).getByRole("button", { name: "Leave room" }).click();
+  await g.getByRole("alertdialog").waitFor();
+  await g.screenshot({ path: `${SHOTS}/leave-phone-dark.png` });
+
+  // A second tab of the same browser is told that the session is in use.
+  const tab = watched(await a.context().newPage());
+  await tab.goto("/");
+  await tab.getByRole("button", { name: "Use it here" }).waitFor();
+  await tab.screenshot({ path: `${SHOTS}/elsewhere.png` });
+  await tab.close();
+  expect(found, "what axe found on the screens passed through").toEqual([]);
+});
+
+// Each theme (themes.ts), pictured: the room list beside a conversation at a desktop's width
+// (theme-<name>-rooms), and a conversation at a device's width (theme-<name>-conversation), in
+// light and dark where it has both, into .lab/design/shots/web. Only with SHOTS=1.
+test("themes", async ({ browser }) => {
+  test.skip(!process.env.SHOTS, "set SHOTS=1 to picture the themes");
+  test.setTimeout(300_000);
+  const run = runId();
+  const ada = await register(`ada${run}`);
+  const grace = await register(`grace${run}`);
+  const adaToken = await apiToken(ada);
+  await createEncryptedRoom(adaToken, "Kiln schedule", [grace]);
+  await createEncryptedRoom(adaToken, "Mosaic workshop", [grace]);
+  const a = await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 1200, height: 760 } })).newPage();
+  const g = await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 390, height: 780 } })).newPage();
+  await signIn(a, ada.name, ada.password);
+  await signIn(g, grace.name, grace.password);
+  await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
+  await g.getByRole("button", { name: "Accept" }).click();
+  await g.getByRole("textbox", { name: "Message" }).waitFor();
+  await a.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
+  const say = async (page: Page, text: string, seen: string) => {
+    await page.getByRole("textbox", { name: "Message" }).fill(text);
+    await page.getByRole("textbox", { name: "Message" }).press("Enter");
+    await a.getByRole("list", { name: "Messages" }).getByText(seen).first().waitFor();
+    await g.getByRole("list", { name: "Messages" }).getByText(seen).first().waitFor();
+  };
+  await say(a, "The cobalt glass arrived this morning.", "The cobalt glass arrived");
+  await say(g, "Wonderful. Is it the deep blue or the lighter one?", "Is it the deep blue");
+  await say(a, "Deep blue. Prices are at https://example.org/glass", "Prices are at");
+  await say(g, "**Then** we can finish the border this week 🎉", "we can finish the border");
+  await g.getByRole("textbox", { name: "Message" }).pressSequentially("Could @ad");
+  await g.getByRole("listbox", { name: "People to mention" }).getByRole("option").first().waitFor();
+  await g.getByRole("textbox", { name: "Message" }).press("Enter");
+  await g.getByRole("textbox", { name: "Message" }).pressSequentially("bring the grout?");
+  await g.getByRole("textbox", { name: "Message" }).press("Enter");
+  await a.getByRole("list", { name: "Messages" }).getByText("bring the grout?").waitFor();
+  const shots = "../.lab/design/shots/web";
+  type Look = [name: string, theme: string, accent: string, scheme: "light" | "dark"];
+  const looks: Look[] = [
+    ["smaltino-light", "smaltino", "gold", "light"],
+    ["smaltino-dark", "smaltino", "gold", "dark"],
+    ["smaltino-teal-light", "smaltino", "teal", "light"],
+    ...THEMES.slice(1).flatMap((theme): Look[] =>
+      theme.light
+        ? [
+            [`${theme.id}-light`, theme.id, "gold", "light"],
+            [`${theme.id}-dark`, theme.id, "gold", "dark"],
+          ]
+        : [[theme.id, theme.id, "gold", "dark"]],
+    ),
+  ];
+  const graceToken = await apiToken(grace);
+  for (const [name, theme, accent, scheme] of looks) {
+    // Chosen for each account as another device of it would, and shown as it arrives.
+    for (const [page, token, user] of [[a, adaToken, ada.userId], [g, graceToken, grace.userId]] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await setAccountData(token, user, "net.oele.smaltino.theme", { theme, accent });
+      if (theme !== "smaltino") await expect(page.locator("html")).toHaveAttribute("data-palette", theme);
+      else if (accent !== "gold") await expect(page.locator("html")).toHaveAttribute("data-accent", accent);
+      else await expect(page.locator("html")).not.toHaveAttribute("data-palette");
+    }
+    await a.waitForTimeout(600);
+    await a.screenshot({ path: `${shots}/theme-${name}-rooms.png` });
+    await g.waitForTimeout(600);
+    await g.screenshot({ path: `${shots}/theme-${name}-conversation.png` });
+  }
+});

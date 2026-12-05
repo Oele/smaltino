@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- For debug builds only, in place of what rustls-platform-verifier brings: see the
+     manifest of this folder. As there, nothing goes without TLS, but for the lab's SFU on
+     this machine. (That library's list of places where certificate authorities keep their
+     revocation lists is left out: the lab has no certificates to revoke.) -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

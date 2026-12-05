@@ -1,0 +1,17 @@
+[package]
+name = "smaltino-channel"
+description = "A Matrix room as a Claude Code channel: its owner's messages go into a session, the session's answers and permission questions come back."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+smaltino-core = { path = "../smaltino-core" }
+# For what the core does not pass on: whom a message mentions (`m.mentions`).
+matrix-sdk = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "io-std", "io-util"] }
+
+[lints]
+workspace = true

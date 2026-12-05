@@ -1,0 +1,4967 @@
+import { t, tx } from "./i18n";
+import { SuspendedBanner, suspendedWords, useSuspended } from "./account";
+import { KnownRooms } from "./known-rooms";
+import { type CSSProperties, type KeyboardEvent, type ReactNode, createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, useCallback } from "react";
+import { Avatar } from "./Avatar";
+import { CallBar, CallsContext, CallStage } from "./CallBar";
+import { EmojiPicker, picked, quickReactions, usePickedMostOften } from "./EmojiPicker";
+import { Picker, Sticker } from "./StickerPicker";
+import { ReactionKey, reactionName } from "./PackPicture";
+import type { Client, CommandHelp, Commanded, EventBody, ForwardedFrom, IdentityChange, Member, Mention, MessageVersion, Person, Pins, Reader, RoomSummary, Shield, Timeline, TimelineItem } from "./core";
+import { ContextMenu, type MenuItem, type MenuPoint, menuPoint } from "./ContextMenu";
+import { copyWhenReady } from "./clipboard";
+import { Button } from "./Button";
+import { ConfirmDialog, Dialog } from "./Dialog";
+import { clockTime, dayAndTime, dayLabel, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
+import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia } from "./media";
+import { codeBlocksIn, MatrixLinks, MessageText, type Named, People, URL_IN_TEXT, withScheme } from "./MessageText";
+import { draftOf, keepDraft, keepLaidReady, keepMentions, type LaidReady, laidReadyIn, mentionsOf, restoredIn } from "./drafts";
+import { LinkCard, RoomContext } from "./LinkCard";
+import { LiveLocationCard, LocationDialog, PlaceCard, SharingHere, placeTitle } from "./Places";
+import { marked } from "./formatting";
+import { PictureRulesContext, useMediaHidden } from "./pictures";
+import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
+import { AskedToJoin, JoinRequests } from "./Knocking";
+import { Continues, Replaced } from "./Upgrades";
+import { attending, onAttention } from "./notify";
+import { effectsWanted, playEffect, stopEffect } from "./effects";
+import { PeoplePicker } from "./PeoplePicker";
+import { PersonPanel } from "./PersonPanel";
+import { type PersonAsk, PersonMenu, PersonWays } from "./PersonMenu";
+import { type InfoStart, RoomInfoPanel } from "./RoomDetails";
+import { RoomLock, warnsUnencrypted } from "./RoomLock";
+import { SearchPanel, type SearchState } from "./SearchPanel";
+import { type From, pictureOf, Viewer } from "./Viewer";
+import { detailedOf, MediaDetailsDialog } from "./MediaDetails";
+import { EventSourceDialog } from "./Sources";
+import { developerMode } from "./developer";
+import { Icon, IconButton } from "./Icon";
+import { type AttachAction, AttachPanel } from "./AttachPanel";
+import { hueOf } from "./hue";
+import { ListRow } from "./ListRow";
+import { Toast, Toasts, useToasts } from "./Toast";
+import { Unfold } from "./Unfold";
+import { Banner } from "./Banner";
+import { EmptyState } from "./EmptyState";
+import { ErrorText, ErrorView } from "./ErrorText";
+import { LoadingInline, LoadingView, useShownAfter } from "./Loading";
+import { WhoReacted } from "./WhoReacted";
+import { arrive, grow } from "./motion";
+import { TextInput } from "./TextInput";
+import { inOrder } from "./sendOrder";
+import { useKeyboardKept, useNarrow } from "./pickerSize";
+
+type EventItem = Extract<TimelineItem, { kind: "event" }>;
+type MediaBody = Extract<EventBody, { type: "media" }>;
+
+/** Something laid ready to send: a file, or a sticker from a pack; `url` shows a picture. */
+type Picked = LaidReady;
+const pickedName = (one: Picked) => one.file?.name ?? one.sticker?.body ?? "";
+/** What the composer is writing: a new message, an answer to one, or a change to one's own. */
+type Draft = { kind: "new" } | { kind: "reply"; to: EventItem } | { kind: "edit"; item: EventItem };
+
+/** How many loads of older messages a search result is looked for before giving up. */
+const SEEK_LOADS = 40;
+/** How many loads of older messages are tried before a room is opened at the message instead. */
+const SEEK_LOADS_AT_HAND = 2;
+/** How new a message must be to play its effect as it arrives: not one of a backlog. */
+const EFFECT_FRESH = 60_000;
+/** How long a message is still waited for once there is nothing older to load. */
+const SEEK_GRACE = 1500;
+/**
+ * How long it is waited for after the last of the loads at hand, before the room is opened
+ * at it instead: what was loaded shows a moment later. (It was SEEK_GRACE too, which made
+ * every result from further back a second and a half slower than it needed to be.)
+ */
+const SEEK_SETTLE = 300;
+/**
+ * How long after a load of older messages failed it is tried again by itself; after each
+ * failure in a row twice as long, up to the most.
+ */
+const OLDER_AGAIN_AFTER = 1000;
+const OLDER_AGAIN_AT_MOST = 15_000;
+/**
+ * How long after a load of older messages is answered what it brought may still come in, the
+ * place being kept meanwhile: its answer and its messages come by separate ways.
+ */
+const OLDER_SHOWS_WITHIN = 1000;
+/**
+ * The most messages that come in at once and still come in one by one, rising into place:
+ * more than that is a backlog (back after a while away), and is simply there.
+ */
+const ARRIVING_AT_ONCE = 5;
+/**
+ * How long after a conversation first shows messages what comes is still part of its
+ * loading (what the server had that this device did not yet), and is simply there.
+ */
+const LOADING_SETTLES = 1000;
+/**
+ * The tail window: how many items of the conversation are drawn at its end, which is where a
+ * reader stays. What is loaded above them is not on the page until the reader goes up to it:
+ * every update of a busy room cost the page in proportion to the rows drawn (57 ms of the main
+ * thread per update with some 960 of them, 24 with 160; 25,000 elements against 4,000),
+ * and a room left open keeps everything that comes. As new messages come at the end, up to
+ * twice as many are drawn before those above the last WINDOW are let go again. (Android's
+ * LazyColumn and iOS's LazyVStack draw only what is near the screen anyway.)
+ */
+const WINDOW = 60;
+/** How many more items are drawn above those drawn as the reader comes near their top. */
+const WINDOW_STEP = 40;
+/**
+ * How much higher, in pixels, what stays drawn at the end must be than the view, for the rows
+ * above it to be let go: a reader at the end is then far enough from the top of what is drawn
+ * not to have more drawn at once (a room of one-line messages on a very tall screen).
+ */
+const WINDOW_SPARE = 600;
+
+/** Whether the window is so narrow that a panel beside the conversation covers it. */
+const isNarrow = () => window.matchMedia("(max-width: 60rem)").matches;
+
+/**
+ * Brings what opens under a message wholly into view, as it opens: under the last message it
+ * would open below the edge, behind the box to write in, and the list moves up to show it.
+ * Only then: it is given as a `ref`, and React calls a ref again whenever it is another
+ * function, as one written in its place is at every drawing. So it was, and the conversation
+ * went back to a message's reactions left open further up whenever it was drawn anew, which
+ * coming near its end by the wheel does, and the button that leads to the latest message
+ * does: the view leapt back up against the wheel, and the button did nothing.
+ */
+const showWhole = (opened: HTMLElement | null) => opened?.scrollIntoView({ block: "nearest" });
+
+/**
+ * The reactions one touch away, under a message: the emoji picked most often, then the usual
+ * ones (`quickReactions`), as they were when the row opened; and after them the way to any
+ * other, from all there are.
+ */
+function QuickReactions({ client, onReact, onMore }: { client: Client; onReact: (key: string) => void; onMore: (at: DOMRect) => void }) {
+  const offered = quickReactions(usePickedMostOften(client));
+  return (
+    <span
+      className="reactions"
+      role="group"
+      aria-label={t("Pick a reaction")}
+      ref={showWhole}
+    >
+      {offered.map((key) => (
+        <button key={key} className="reaction" aria-label={t("React with {key}", { key })} onClick={() => onReact(key)}>
+          {key}
+        </button>
+      ))}
+      <button className="reaction" aria-label={t("More reactions")} title={t("More reactions")} onClick={(e) => onMore(e.currentTarget.getBoundingClientRect())}>
+        <Icon name="more" />
+      </button>
+    </span>
+  );
+}
+
+export function RoomView({
+  client,
+  room,
+  search,
+  onSearch,
+  chats,
+  onChat,
+  found,
+  onFound,
+  onBack,
+  onOpenRoom,
+  onCommand,
+  notices,
+}: {
+  client: Client;
+  room: RoomSummary;
+  /**
+   * What the list says over itself about the whole app (no connection, a call elsewhere):
+   * shown over the conversation as well where the list is out of sight, as on Android.
+   */
+  notices?: ReactNode;
+  /** Called when a command written here, such as "/nick", was done. */
+  onCommand: () => void;
+  /** The search that is going on, in this room or in all of them. */
+  search?: SearchState;
+  onSearch: (change: (search?: SearchState) => SearchState | undefined) => void;
+  /** The conversations whose name has what the search looks for (its Chats), and how one is opened. */
+  chats?: RoomSummary[];
+  onChat?: (roomId: string) => void;
+  /** A message of this room to go to first: one a search found from another room, or a link
+   * names; a new object every time it is asked for, also for the same message once more. */
+  found?: { eventId: string };
+  /** Called to go to a found message in another room. */
+  onFound: (roomId: string, eventId: string) => void;
+  onBack: () => void;
+  /** Called to go to another room, such as the conversation with someone looked at here. */
+  onOpenRoom: (roomId: string) => void;
+}) {
+  const calls = useContext(CallsContext);
+  const [asking, setAsking] = useState<"invite" | "leave">();
+  // Every command there is, while it is shown after "/help".
+  const [help, setHelp] = useState<CommandHelp[]>();
+  // A search belongs here if it is across all conversations or was begun in this one.
+  const searching = search && (search.everywhere || search.roomId === room.id) ? search : undefined;
+  // What is shown beside the conversation: someone, by Matrix ID, or the search. A search
+  // across all conversations comes along from the room it was last looked at in, unless
+  // the panel would cover the found message it has just led to.
+  const [side, setSide] = useState<{ person: string; ask?: { what: PersonAsk } } | { thread: string; sought?: string } | "search" | "pinned" | "info" | undefined>(() =>
+    searching?.everywhere && !(found && isNarrow()) ? "search" : undefined,
+  );
+  // Asked for from outside while this room is open ("Search messages" beside the room
+  // list): the panel comes up here.
+  const everywhere = searching?.everywhere === true;
+  useEffect(() => {
+    if (everywhere) setSide((now) => (now === "search" || (found && isNarrow()) ? now : "search"));
+  }, [everywhere]);
+  // The found message to go to in the conversation; a new object for every time it is asked.
+  const [sought, setSought] = useState<{ eventId: string } | undefined>(() => (found ? { eventId: found.eventId } : undefined));
+  // What the room keeps pinned, asked again when something happens in the room (pinning
+  // is one of the things that happen), when the list of them is opened, as on Android and
+  // iOS, and when one of them is corrected (`Pinning.reload`).
+  const [pins, setPins] = useState<Pins>();
+  const happened = room.latest?.timestamp;
+  const pinnedOpen = side === "pinned";
+  const reloadPins = useCallback(() => {
+    client.pins(room.id).then(setPins, () => undefined);
+  }, [client, room.id]);
+  useEffect(() => {
+    if (room.membership === "joined") reloadPins();
+  }, [reloadPins, room.membership, happened, pinnedOpen]);
+  const pinning = useMemo(
+    () => ({
+      pinned: new Set(pins?.messages.map((m) => m.event_id)),
+      may: pins?.may_change ?? false,
+      set: (eventId: string, pinned: boolean) => client.setPinned(room.id, eventId, pinned).then(reloadPins),
+      reload: reloadPins,
+    }),
+    [client, room.id, pins, reloadPins],
+  );
+
+  // A link followed while this room is open names a message of it too.
+  useEffect(() => {
+    if (found) setSought({ eventId: found.eventId });
+  }, [found]);
+  // A message that was said in a thread is read there: the thread is opened beside the
+  // conversation with that message pointed out, and the conversation goes to the
+  // message the thread hangs under.
+  const inThread = typeof side === "object" && "thread" in side ? side.sought : undefined;
+  const soughtInThread = useMemo(() => (inThread ? { eventId: inThread } : undefined), [inThread]);
+  useEffect(() => {
+    if (!sought) return;
+    let current = true;
+    client.threadOf(room.id, sought.eventId).then(
+      (root) => {
+        if (!current || !root || root === sought.eventId) return;
+        setSide({ thread: root, sought: sought.eventId });
+        setSought({ eventId: root });
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, room.id, sought]);
+  // The one that was asked for and turned out to be out of reach.
+  const [missing, setMissing] = useState<string>();
+  // What was done here ("Invited …"), said for a moment: at the foot of the conversation,
+  // which keeps the way to say it here; over the panel beside it where that panel covers
+  // the conversation (a narrow window). (Not over another room: this is made anew for each.)
+  const sayInConversation = useRef<(text: string) => void>(undefined);
+  const overSide = useToasts();
+  const say = (text: string) => {
+    if (side && isNarrow()) overSide.say(text);
+    else sayInConversation.current?.(text);
+  };
+  const [reading, setReading] = useReading(room.id);
+  const joined = room.membership === "joined";
+  const name = room.name || t("Unnamed room");
+  // An invitation's picture is someone else's choice: shown as the user wants (pictures.ts).
+  const pictureRules = useContext(PictureRulesContext);
+  const roomPicture = room.membership === "invited" && !pictureRules.invite_pictures ? null : room.avatar_url;
+  const known = useContext(KnownRooms);
+  // In a conversation with one other person: whether they are online.
+  const other = room.is_direct ? (room.direct_with ?? undefined) : undefined;
+  // Their status first, then whether they are online.
+  const presence = [statusLine(useStatus(client, other)), presenceLine(usePresence(client, other))].filter(Boolean).join(" · ") || undefined;
+  const warns = warnsUnencrypted(room);
+  // The page of the room's info that the lock's panel leads to, rather than the info itself.
+  const [infoAt, setInfoAt] = useState<{ page: InfoStart }>();
+
+  return (
+    <section className="room" aria-label={name}>
+      <header>
+        <IconButton icon="back" label={t("Back to rooms")} className="back" onClick={onBack} />
+        {/* The picture, the name and the line under them lead to the room's info, for those in
+            it, as in Element X, WhatsApp and Signal; its people are a
+            row there. To the keyboard and to screen readers that is the name, a button; the
+            pointer finds that button anywhere on the three, which its area covers. */}
+        <div className="room-title">
+          <div className="room-heading">
+            <Avatar client={client} id={room.id} url={roomPicture} name={name} small />
+            <div className="room-heading-words">
+              {/* Whether it is encrypted: a lock before the name, as a browser's before an
+                  address, that shows what that means (RoomLock.tsx). */}
+              <div className="room-name-line">
+                {joined && (
+                  <RoomLock
+                    client={client}
+                    room={room}
+                    onPeople={() => {
+                      setInfoAt({ page: "people" });
+                      setSide("info");
+                    }}
+                    onSettings={() => {
+                      setInfoAt({ page: "settings" });
+                      setSide("info");
+                    }}
+                  />
+                )}
+                <h2>
+                  {joined ? (
+                    <button
+                      className="title-button"
+                      title={t("Show the room info")}
+                      aria-expanded={side === "info"}
+                      onClick={() => {
+                        setInfoAt(undefined);
+                        setSide(side === "info" ? undefined : "info");
+                      }}
+                    >
+                      {name}
+                    </button>
+                  ) : (
+                    name
+                  )}
+                </h2>
+              </div>
+              {/* "Not encrypted" first, where that is worth a word, as "Not secure" in an address bar. */}
+              {joined && room.is_direct && (presence || warns) && (
+                <span className="muted small room-about">
+                  {warns && t("Not encrypted")}
+                  {warns && presence && " · "}
+                  {presence && <span aria-live="polite">{presence}</span>}
+                </span>
+              )}
+              {joined && !room.is_direct && (
+                <span className="muted small room-about">
+                  {warns && `${t("Not encrypted")} · `}
+                  {room.member_count === 1 ? t("Only you") : t("{n} people", { n: room.member_count })}
+                  {room.topic && ` · ${room.topic}`}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+        {joined && (
+          <span className="actions">
+            {pins && pins.messages.length > 0 && (
+              <IconButton
+                icon="pin"
+                label={pins.messages.length === 1 ? t("1 pinned message") : t("{n} pinned messages", { n: pins.messages.length })}
+                aria-expanded={side === "pinned"}
+                onClick={() => setSide(side === "pinned" ? undefined : "pinned")}
+              />
+            )}
+            {/* A call: begun here if there is none, joined if there is. Not offered while in it. */}
+            {calls.state?.roomId !== room.id && (
+              <IconButton icon="call" label={room.in_call.length > 0 ? t("Join the call") : t("Start a call")} onClick={() => calls.join(room)} />
+            )}
+            {/* Pins, call, reading view, search: in Android's order. (Inviting, leaving and the
+                rest are in the room's info, behind its name.) */}
+            <IconButton icon="book" label={t("Reading view")} selected={reading} onClick={() => setReading(!reading)} />
+            <IconButton
+              icon="search"
+              label={t("Search")}
+              aria-expanded={side === "search"}
+              onClick={() => {
+                if (side === "search") return setSide(undefined);
+                // Taken up where it was, or begun: in this conversation.
+                if (!searching) onSearch(() => ({ everywhere: false, roomId: room.id, text: "", tab: "messages" }));
+                setSide("search");
+              }}
+            />
+          </span>
+        )}
+      </header>
+      {notices && <div className="room-notices">{notices}</div>}
+      {calls.state?.roomId === room.id ? (
+        // The call this page is in, and what is shown in it; nothing while the call has
+        // the whole page (CallScreen).
+        !calls.screen && (
+          <>
+            <CallBar ownId={client.userId} room={room} />
+            <CallStage ownId={client.userId} room={room} />
+          </>
+        )
+      ) : (
+        <Unfold>
+          {room.in_call.length > 0 && (
+            <Banner
+              tone="info"
+              text={inCallLine(room.in_call, client.userId) ?? ""}
+              icon="call"
+              className="call-bar"
+              actions={joined ? [{ label: t("Join the call"), main: true, onClick: () => calls.join(room) }] : []}
+            />
+          )}
+        </Unfold>
+      )}
+      {joined && <SharingHere client={client} roomId={room.id} />}
+      {help && (
+        <Dialog title={t("Commands")} onClose={() => setHelp(undefined)}>
+          <p className="muted small">{t("Written where a message is written, at its start.")}</p>
+          <dl className="commands">
+            {help.map((command) => (
+              <Fragment key={command.usage}>
+                <dt>
+                  <code>{command.usage}</code>
+                </dt>
+                <dd>{t(command.does)}</dd>
+              </Fragment>
+            ))}
+          </dl>
+        </Dialog>
+      )}
+      {asking === "leave" && (
+        // Asked in a dialog, as on Android and as from the list.
+        <ConfirmDialog
+          title={t("Leave {name}?", { name })}
+          text={t("You will stop receiving its messages.")}
+          action={t("Leave")}
+          busyAction={t("Leaving…")}
+          onConfirm={async () => {
+            await client.leaveRoom(room.id);
+            onBack();
+          }}
+          onCancel={() => setAsking(undefined)}
+        />
+      )}
+      <Pinning.Provider value={pinning}>
+      <div className={side ? "room-body with-side" : "room-body"}>
+        <div className="room-main">
+          {room.membership === "knocked" ? (
+            <AskedToJoin client={client} room={room} onWithdrawn={onBack} />
+          ) : room.membership === "invited" ? (
+            <Invitation client={client} room={room} onDeclined={onBack} />
+          ) : (
+            <>
+            {joined && <JoinRequests client={client} roomId={room.id} />}
+            {/* The way back to an older room this one replaced, where the user is in it. */}
+            <Unfold>{joined && room.replaces && known.some((r) => r.id === room.replaces) && <Continues onOlder={() => onOpenRoom(room.replaces!)} />}</Unfold>
+            <Reading.Provider value={reading}>
+            <JoinTimelineCall.Provider value={joined && calls.state?.roomId !== room.id ? () => calls.join(room) : undefined}>
+            <Conversation
+              client={client}
+              roomId={room.id}
+              sayHere={sayInConversation}
+              sought={sought}
+              onSought={(found) => setMissing(found || !sought ? undefined : sought.eventId)}
+              onOpenRoom={onOpenRoom}
+              onPerson={(person, ask) => setSide({ person, ask: ask && { what: ask } })}
+              onThread={(thread) => setSide({ thread })}
+              onCommanded={(outcome) => {
+                onCommand();
+                if (outcome.help.length > 0) setHelp(outcome.help);
+                // "/part" leaves this room; "/join" and "/msg" lead to another.
+                if (outcome.room) onOpenRoom(outcome.room);
+                else if (outcome.left) onBack();
+              }}
+            />
+            </JoinTimelineCall.Provider>
+            </Reading.Provider>
+            </>
+          )}
+        </div>
+        {side === "search" && searching ? (
+          <SearchPanel
+            client={client}
+            room={room}
+            state={searching}
+            onState={(change) => onSearch((now) => now && change(now))}
+            missing={missing}
+            chats={chats}
+            onChat={onChat}
+            onClose={() => {
+              setSide(undefined);
+              onSearch(() => undefined);
+            }}
+            onJump={(roomId, eventId) => {
+              if (roomId !== room.id) return onFound(roomId, eventId);
+              setMissing(undefined);
+              setSought({ eventId });
+              // Where the panel covers the conversation, it makes way for the message.
+              if (isNarrow()) setSide(undefined);
+            }}
+          />
+        ) : side === "info" ? (
+          <RoomInfoPanel
+            client={client}
+            room={room}
+            start={infoAt}
+            onClose={() => setSide(undefined)}
+            onInvite={() => setAsking("invite")}
+            onLeave={() => setAsking("leave")}
+            onSaid={say}
+            // Someone in its people, looked at closely, takes the info's place beside the conversation.
+            onPerson={(person) => setSide({ person })}
+            // A thread of it takes the info's place beside the conversation.
+            onThread={(root) => setSide({ thread: root })}
+            onOpenRoom={onOpenRoom}
+            onJump={(eventId) => {
+              setMissing(undefined);
+              setSought({ eventId });
+              // Where the panel covers the conversation, it makes way for the message.
+              if (isNarrow()) setSide(undefined);
+            }}
+          />
+        ) : side === "pinned" ? (
+          // What the room keeps pinned: a click leads to the message, wherever it is.
+          <aside className="side pinned" aria-label={t("Pinned messages")}>
+            <div className="side-head">
+              <h3>{t("Pinned messages")}</h3>
+            </div>
+            <IconButton icon="close" label={t("Close")} className="side-close" onClick={() => setSide(undefined)} />
+            {!pins && <LoadingInline />}
+            {pins && pins.messages.length === 0 && <EmptyState text={t("Nothing is pinned here any more.")} />}
+            <ul aria-label={t("Pinned")}>
+              {pins?.messages.map((pinned) => (
+                <li key={pinned.event_id}>
+                  <button
+                    type="button"
+                    className="pinned-message"
+                    onClick={() => {
+                      setMissing(undefined);
+                      setSought({ eventId: pinned.event_id });
+                      // Where the panel covers the conversation, it makes way for the message.
+                      if (isNarrow()) setSide(undefined);
+                    }}
+                  >
+                    {/* As it reads now, marked beside its sender when it was corrected, as
+                        in the conversation (where a long one is cut short, the mark stays). */}
+                    <strong>
+                      {pinned.sender ?? t("Someone")}
+                      {pinned.edited && <span className="edited">{t("(edited)")}</span>}
+                    </strong>
+                    <span>{pinned.text ?? t("A message that cannot be fetched")}</span>
+                  </button>
+                  {pins.may_change && (
+                    <button type="button" className="link small" onClick={() => void pinning.set(pinned.event_id, false)}>
+                      {t("Unpin")}
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </aside>
+        ) : (
+          side &&
+          side !== "search" &&
+          ("thread" in side ? (
+            // A thread: the message it hangs under and the answers given there, with a
+            // box of its own to answer in.
+            <aside className="side thread" aria-label={t("Thread")}>
+              <div className="side-head">
+                <h3>{t("Thread")}</h3>
+              </div>
+              <IconButton icon="close" label={t("Close")} className="side-close" onClick={() => setSide(undefined)} />
+              <Conversation
+                key={side.thread}
+                client={client}
+                roomId={room.id}
+                thread={side.thread}
+                sought={soughtInThread}
+                onSought={() => undefined}
+                onPerson={(person, ask) => setSide({ person, ask: ask && { what: ask } })}
+                onCommanded={() => undefined}
+                onOpenRoom={onOpenRoom}
+              />
+            </aside>
+          ) : (
+            <PersonPanel client={client} room={room} userId={side.person} ask={side.ask} onClose={() => setSide(undefined)} onOpenRoom={onOpenRoom} />
+          ))
+        )}
+        {side && <Toast shown={overSide.shown} />}
+      </div>
+      </Pinning.Provider>
+      {asking === "invite" && (
+        <Dialog title={t("Invite to {name}", { name })} onClose={() => setAsking(undefined)}>
+          <InviteForm
+            client={client}
+            roomId={room.id}
+            onInvited={(who) => {
+              setAsking(undefined);
+              say(t("Invited {who}.", { who }));
+            }}
+          />
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
+/** Every version of a corrected message, oldest first, each with when it was said. */
+function EditHistory({ timeline, id, onClose }: { timeline: Timeline; id: string; onClose: () => void }) {
+  const [versions, setVersions] = useState<MessageVersion[]>();
+  const [problem, setProblem] = useState<string>();
+  useEffect(() => {
+    let current = true;
+    timeline.editHistory(id).then(
+      (all) => current && setVersions(all),
+      (e) => current && setProblem(e instanceof Error ? e.message : String(e)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [timeline, id]);
+  return (
+    <Dialog title={t("Earlier versions")} onClose={onClose}>
+      {problem && <ErrorText text={problem} assertive />}
+      {!versions && !problem && <LoadingView />}
+      {versions && (
+        <ol className="versions" aria-label={t("Earlier versions")}>
+          {versions.map((version, index) => (
+            <li key={`${version.timestamp} ${index}`}>
+              <time className="muted small" dateTime={new Date(version.timestamp).toISOString()}>
+                {index === 0 ? t("Sent {time}", { time: fullTime(version.timestamp) }) : t("Corrected {time}", { time: fullTime(version.timestamp) })}
+              </time>
+              <span className="text">{version.text}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </Dialog>
+  );
+}
+
+/** What a message's shield says, in a line: why it carries one. */
+function shieldText(shield: Shield): string {
+  switch (shield) {
+    case "unverified_device":
+      return t("Sent from a device its owner has not verified.");
+    case "unknown_device":
+      return t("Sent from a device this one does not know, or one that was removed.");
+    case "identity_changed":
+      return t("The sender's identity has changed since you verified them.");
+    case "wrong_sender":
+      return t("The device it came from belongs to someone other than its sender.");
+    case "not_encrypted":
+      return t("Not encrypted.");
+    case "not_proven":
+      return t("Where its key came from cannot be proven on this device.");
+  }
+}
+
+/** What it means for whoever reads the message. */
+function shieldMeaning(shield: Shield): string {
+  switch (shield) {
+    case "not_proven":
+      return t("That happens to keys from an older backup or passed on by another device, and is rarely a cause for worry.");
+    case "not_encrypted":
+      return t("Anyone who can see what passes through the server could read it, or have changed it.");
+    default:
+      return t("It may not be from who it says. If it matters, ask them some other way.");
+  }
+}
+
+/**
+ * Someone in the room whose identity changed, as Element X tells it above the box: the
+ * first of them, and what to do about it. For someone the user had verified it is a
+ * verification that no longer holds, which is withdrawn; anyone else is taken note of.
+ */
+function IdentityNotice({ client, roomId }: { client: Client; roomId: string }) {
+  const [changed, setChanged] = useState<IdentityChange[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  useEffect(() => {
+    setChanged([]);
+    return client.onIdentityChanges(roomId, setChanged);
+  }, [client, roomId]);
+  const first = changed[0];
+  // (It comes and goes as the bars over the conversation do.)
+  if (!first) return <Unfold>{null}</Unfold>;
+  const name = first.person.display_name ?? first.person.user_id;
+  const settle = () => {
+    setBusy(true);
+    setProblem(undefined);
+    const done = first.was_verified ? client.withdrawVerification(first.person.user_id) : client.acceptIdentity(first.person.user_id);
+    done.then(
+      () => setBusy(false),
+      (e) => {
+        setProblem(e instanceof Error ? e.message : String(e));
+        setBusy(false);
+      },
+    );
+  };
+  // Wrong now where they had been verified; else something to know. Its name as the title, as
+  // the words alone do not say whom it is about.
+  return (
+    <Unfold>
+      <Banner
+        tone={first.was_verified ? "error" : "info"}
+        title={
+          first.was_verified ? t("{name}'s identity has changed since you verified them.", { name }) : t("{name}'s identity has changed.", { name })
+        }
+        text={
+          first.was_verified
+            ? t("Their messages carry a warning until you withdraw the verification or verify them again.")
+            : t("If you are not sure it was them, ask them some other way.")
+        }
+        icon="unverified"
+        className={first.was_verified ? "identity-notice serious" : "identity-notice"}
+        actions={[{ label: first.was_verified ? t("Withdraw verification") : t("OK"), main: true, disabled: busy, onClick: settle }]}
+        problem={problem}
+      />
+    </Unfold>
+  );
+}
+
+function InviteForm({ client, roomId, onInvited }: { client: Client; roomId: string; onInvited: (who: string) => void }) {
+  const [problem, setProblem] = useState<string>();
+  // Those in the room or invited already are not offered, as on Android.
+  const [present, setPresent] = useState<string[]>([]);
+  useEffect(() => client.onRoomDetails(roomId, (details) => setPresent(details.members.map((m) => m.user_id))), [client, roomId]);
+  return (
+    <div className="stack">
+      {problem && <ErrorText text={problem} assertive />}
+      <PeoplePicker
+        client={client}
+        label={t("Who do you want to invite?")}
+        exclude={present}
+        autoFocus
+        onPick={(person) => {
+          setProblem(undefined);
+          client.invite(roomId, person.user_id).then(
+            () => onInvited(person.display_name ?? localpart(person.user_id)),
+            (e) => setProblem(e instanceof Error ? e.message : String(e)),
+          );
+        }}
+      />
+    </div>
+  );
+}
+
+function Invitation({ client, room, onDeclined }: { client: Client; room: RoomSummary; onDeclined: () => void }) {
+  const [busy, setBusy] = useState<"join" | "decline">();
+  // Suspended: accepting is joining, which is refused; declining still works.
+  const suspended = useSuspended();
+  const [ignoring, setIgnoring] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const inviter = room.inviter ? (room.inviter.display_name ?? localpart(room.inviter.user_id)) : undefined;
+  const fail = (e: unknown) => {
+    setProblem(e instanceof Error ? e.message : String(e));
+    setBusy(undefined);
+  };
+  return (
+    <div className="invitation">
+      <p>
+        {room.is_direct
+          ? inviter
+            ? t("{inviter} invited you to talk.", { inviter })
+            : t("You are invited to talk.")
+          : inviter
+            ? t("{inviter} invited you to {room}.", { inviter, room: room.name || t("this room") })
+            : t("You are invited to {room}.", { room: room.name || t("this room") })}
+      </p>
+      {room.inviter && <p className="muted small">{room.inviter.user_id}</p>}
+      {/* (Suspended: that, in place of the refusal itself, which says the same.) */}
+      {suspended ? <ErrorText text={suspendedWords()} /> : problem && <ErrorText text={problem} assertive />}
+      {/* An invitation is a question, answered "Decline" or "Accept", as on Android and iOS:
+          the way out first and the main answer last, as a dialog's answers are. */}
+      <span className="actions">
+        <Button
+          kind="text"
+          disabled={busy !== undefined}
+          onClick={() => {
+            setBusy("decline");
+            client.leaveRoom(room.id).then(onDeclined, fail);
+          }}
+        >
+          {busy === "decline" ? t("Declining…") : t("Decline")}
+        </Button>
+        <Button
+          kind="filled"
+          disabled={busy !== undefined || suspended}
+          onClick={() => {
+            setBusy("join");
+            client.joinRoom(room.id).catch(fail);
+          }}
+        >
+          {busy === "join" ? t("Joining…") : t("Accept")}
+        </Button>
+      </span>
+      {/* As Element's "decline and block": declined, and who sent it ignored from then on;
+          under the answers, as on Android. */}
+      {inviter && (
+        <Button kind="text" danger disabled={busy !== undefined} onClick={() => setIgnoring(true)}>
+          {t("Decline and ignore")}
+        </Button>
+      )}
+      {ignoring && inviter && (
+        <ConfirmDialog
+          title={t("Decline and ignore {name}?", { name: inviter })}
+          text={t("Nothing they write is shown to you any more, in any room, and they cannot invite you again. They are not told.")}
+          action={t("Decline and ignore")}
+          onConfirm={() => client.declineAndIgnore(room.id).then(onDeclined)}
+          onCancel={() => setIgnoring(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * The room's people for the mentions in its messages. The members are asked for only once a
+ * message names someone, as the composer asks for them only to complete a name.
+ */
+function useRoomPeople(client: Client, roomId: string) {
+  const [wanted, setWanted] = useState(false);
+  const [members, setMembers] = useState<Member[]>();
+  useEffect(() => {
+    if (!wanted) return;
+    return client.onRoomDetails(roomId, (details) => setMembers(details.members));
+  }, [client, roomId, wanted]);
+  return useMemo(() => {
+    const byId = new Map((members ?? []).map((m) => [m.user_id, m]));
+    return {
+      client,
+      me: client.userId,
+      lookup: (userId: string): Named | undefined => {
+        const member = byId.get(userId);
+        return member && { name: member.display_name?.trim() || member.user_id, avatarUrl: member.avatar_url };
+      },
+      want: () => setWanted(true),
+    };
+  }, [client, members]);
+}
+
+/**
+ * Messages being chosen to be forwarded together: which ones (by item ID), and the way to
+ * choose one or let go of it. Absent while none are being chosen.
+ */
+/**
+ * Whether the room's conversation is shown as the reading view: its words in one column, as
+ * an article, without grounds, pictures of the senders, reactions or receipts; and without
+ * the box to write in. Only the room's own conversation.
+ */
+const Reading = createContext(false);
+
+// Only the room's main conversation offers this action, as its call bar does.
+const JoinTimelineCall = createContext<(() => void) | undefined>(undefined);
+
+function TimelineCallJoin() {
+  const join = useContext(JoinTimelineCall);
+  return join ? <button type="button" className="call-join" onClick={join}>{t("Join")}</button> : null;
+}
+
+const READING_KEY = "smaltino.reading";
+
+/** The rooms the reader chose the reading view for, kept in this browser. */
+function readingRooms(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(READING_KEY) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a room is read in the reading view, and the way to switch it. */
+function useReading(roomId: string): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(() => readingRooms().includes(roomId));
+  useEffect(() => setOn(readingRooms().includes(roomId)), [roomId]);
+  const set = useCallback(
+    (now: boolean) => {
+      setOn(now);
+      const rooms = new Set(readingRooms());
+      if (now) rooms.add(roomId);
+      else rooms.delete(roomId);
+      try {
+        localStorage.setItem(READING_KEY, JSON.stringify([...rooms]));
+      } catch {
+        // Kept for as long as the page is open, then.
+      }
+    },
+    [roomId],
+  );
+  return [on, set];
+}
+
+const Choosing = createContext<{ chosen?: Set<string>; toggle: (id: string) => void; begin: (id: string) => void }>({
+  toggle: () => undefined,
+  begin: () => undefined,
+});
+
+/** Whether a message can be forwarded: it has reached the server, and says something still. */
+function forwardable(item: EventItem): boolean {
+  return item.actionable && item.body.type !== "redacted";
+}
+
+function Conversation({
+  client,
+  roomId,
+  thread,
+  sought,
+  onSought,
+  onPerson,
+  onThread,
+  onCommanded,
+  onOpenRoom,
+  sayHere,
+}: {
+  client: Client;
+  roomId: string;
+  /** For a thread: the event ID of the message it hangs under. Without it, the room. */
+  thread?: string;
+  /** Where the conversation keeps the way to say something for a moment at its foot, for the room around it. */
+  sayHere?: { current?: (text: string) => void };
+  /** Called with the event ID of a message to open the thread under it. Absent in a thread. */
+  onThread?: (eventId: string) => void;
+  /** A message to go to, by event ID; a new object every time it is asked for. */
+  sought?: { eventId: string };
+  /** Called when that message is on screen, with true, or cannot be reached, with false. */
+  onSought: (found: boolean) => void;
+  /** Shows someone beside the conversation, with a question asked about them there for `ask`. */
+  onPerson: (userId: string, ask?: PersonAsk) => void;
+  /** Called when a command written here, such as "/part" or "/join", is done. */
+  onCommanded: (outcome: Commanded) => void;
+  /** Opens another room: the one that replaced this, for one. */
+  onOpenRoom?: (roomId: string) => void;
+}) {
+  const [items, setItems] = useState<TimelineItem[]>([]);
+  const [timeline, setTimeline] = useState<Timeline>();
+  const reading = useContext(Reading);
+  // The room that replaced this one, if one did.
+  const replacedBy = useContext(KnownRooms).find((r) => r.id === roomId)?.replaced_by ?? undefined;
+  const [problem, setProblem] = useState<string>();
+  const [draft, setDraft] = useState<Draft>({ kind: "new" });
+  // The way to the latest message, which the messages keep here for the box: a message
+  // sent while the reader is further up leads there.
+  const latest = useRef<() => void>(undefined);
+  // A pinned message corrected while it is here: the room asks again what is pinned, for
+  // the list of them to say it as it reads now (the panel can be open beside it).
+  const pinning = useContext(Pinning);
+  const pinnedCorrected = items
+    .map((item) =>
+      item.kind === "event" && item.edited && item.event_id && pinning.pinned.has(item.event_id) ? `${item.event_id} ${preview(item.body)}\n` : "",
+    )
+    .join("");
+  useEffect(() => {
+    if (pinnedCorrected) pinning.reload();
+    // (Asked when what they say changes; not again for each new `pinning` that brings.)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinnedCorrected]);
+  // Messages chosen to be forwarded together, while some are being chosen.
+  const [chosen, setChosen] = useState<Set<string>>();
+  useEffect(() => setChosen(undefined), [roomId, thread]);
+  const choosing = useMemo(
+    () => ({
+      chosen,
+      toggle: (id: string) =>
+        setChosen((was) => {
+          const now = new Set(was);
+          if (now.has(id)) now.delete(id);
+          else now.add(id);
+          return now;
+        }),
+      begin: (id: string) => setChosen(new Set([id])),
+    }),
+    [chosen],
+  );
+  // What was just done, said for a moment over the foot of the conversation (Toast.tsx).
+  const toasts = useToasts();
+  useEffect(() => {
+    if (sayHere) sayHere.current = toasts.say;
+  }, [sayHere, toasts.say]);
+  // A message that was asked for and is not among those at hand: the room is opened at
+  // it, by its event ID, with what was said around it, until the reader is back at the
+  // latest. Nothing is written or marked as read from there.
+  const [at, setAt] = useState<string>();
+  // Where the reader left the room the last time, by event ID, and the going there that
+  // the button above the messages asks for: it goes before what was asked for from outside.
+  const [leftAt, setLeftAt] = useState<string>();
+  // (A place, which is not marked: a day, the line above what is new.)
+  const [jump, setJump] = useState<{ eventId: string; place: true }>();
+  const wanted: { eventId: string; place?: boolean } | undefined = jump ?? sought;
+  // What was asked for and has been gone to in such a part: not gone to once more when
+  // the reader is back at the latest.
+  const [gone, setGone] = useState<{ eventId: string; place?: boolean }>();
+  // The way to take the mark off the message gone to, which the messages keep here: the
+  // box takes it off as the user writes.
+  const unmark = useRef<() => void>(undefined);
+  useEffect(() => setJump(undefined), [sought]);
+  useEffect(() => setAt(undefined), [wanted]);
+  // Whether the box holds something not sent yet (words, files laid ready, a recording), as
+  // the box tells it: in an older part of the room it stays for that, rather than hide it.
+  const kept = thread ? `${roomId} ${thread}` : roomId;
+  const [filled, setFilled] = useState(() => draftOf(client.userId, kept).trim() !== "" || laidReadyIn(client.userId, kept).length > 0);
+  const backToLatest = () => {
+    setGone(wanted);
+    setAt(undefined);
+  };
+  // Those who keep order in a room may delete what others wrote there.
+  const [moderating, setModerating] = useState(false);
+  // Asked again as the conversation moves: the room's rules come in their own time.
+  const moved = items.length;
+  useEffect(() => {
+    let current = true;
+    client.mayDeleteOthers(roomId).then(
+      (may) => current && setModerating(may),
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, roomId, moved]);
+
+  // How many times it was asked to open again, after it could not be ("Try again").
+  const [attempts, setAttempts] = useState(0);
+  useEffect(() => {
+    let closed = false;
+    let opened: Timeline | undefined;
+    setTimeline(undefined);
+    setItems([]);
+    setProblem(undefined);
+    client.openTimeline(roomId, (next) => !closed && setItems(next), thread, at).then(
+      (t) => {
+        if (closed) return t.close();
+        setTimeline((opened = t));
+        t.leftAt().then(
+          (left) => !closed && setLeftAt(left),
+          () => undefined,
+        );
+      },
+      (e) => !closed && setProblem(e instanceof Error ? e.message : String(e)),
+    );
+    return () => {
+      closed = true;
+      // Where the reading stopped is noted as a room is left, if the user was looking;
+      // then it is closed. A thread has no such place of its own.
+      const leaving = opened;
+      const last = lastSeen.current;
+      // (Closed once what was sent through it has reached the core, sendOrder.ts: an answer
+      // sent from an older part of the room goes out through that part, which is left for
+      // the latest as it is sent.)
+      const close = () => void inOrder(roomId, async () => leaving?.close());
+      if (leaving && last && !thread && !at && attending()) leaving.markLeftAt(last).then(close, close);
+      else close();
+    };
+  }, [client, roomId, thread, at, attempts]);
+
+  // The last message that was there while the user was looking, by its event ID: where
+  // their reading stops when they leave.
+  const lastSeen = useRef<string>(undefined);
+  const latestItem = items.findLast((i) => i.kind === "event" && i.event_id);
+  const latestEvent = (latestItem?.kind === "event" && latestItem.event_id) || undefined;
+  useEffect(() => {
+    if (latestEvent && !at && attending()) lastSeen.current = latestEvent;
+  }, [latestEvent, at]);
+  useEffect(() => {
+    if (!latestEvent) return;
+    return onAttention(() => {
+      if (attending()) lastSeen.current = latestEvent;
+    });
+  }, [latestEvent]);
+
+  // Tell the server what has been read: when something new is there while the user is
+  // looking, and when they come back to the page.
+  const newest = items.findLast((i) => i.kind === "event" && i.event_id)?.id;
+  useEffect(() => {
+    if (!timeline || !newest || at) return;
+    const read = () => {
+      if (attending()) timeline.markAsRead().catch(() => {});
+    };
+    read();
+    return onAttention(read);
+  }, [timeline, newest]);
+
+  // Looking away from the page is leaving the conversation too, as far as reading goes:
+  // the tab may be closed without another word.
+  useEffect(() => {
+    if (!timeline || thread) return;
+    const away = () => {
+      const last = lastSeen.current;
+      // Back, what is new begins where it was left now, and the way to it leads there: the
+      // core moves the line of the open conversation, and says so here.
+      if (document.visibilityState === "hidden" && last) {
+        timeline
+          .markLeftAt(last)
+          .then(() => timeline.leftAt())
+          .then(setLeftAt, () => {});
+      }
+    };
+    document.addEventListener("visibilitychange", away);
+    return () => document.removeEventListener("visibilitychange", away);
+  }, [timeline, thread]);
+
+  const [typing, setTyping] = useState<Person[]>([]);
+  useEffect(() => client.onTyping(roomId, setTyping), [client, roomId]);
+  const tellTyping = useTypingNotice(client, roomId);
+  const people = useRoomPeople(client, roomId);
+  // In an older part of the room the banner stands in the box's place, with the way back to
+  // the latest; unless something is written there: an answer or a correction chosen in it,
+  // or what was in the box already. Then the box is there, as in Element X, without the view
+  // moving; the way back is the button over the messages, and what is sent leads there.
+  const writable = !(replacedBy && !thread) && !reading;
+  const older = at !== undefined && !(writable && (draft.kind !== "new" || filled));
+  // Whether there is a box to write in under the messages, and the way to name someone in
+  // it from their menu among the messages (PersonMenu.tsx), which the box keeps here.
+  const boxed = !older && !chosen && writable;
+  const suspended = useSuspended();
+  const namer = useRef<(person: Member, among: Member[]) => void>(undefined);
+  const ways = useMemo(
+    () => ({ show: onPerson, mention: boxed ? (person: Member, among: Member[]) => namer.current?.(person, among) : undefined, openRoom: onOpenRoom }),
+    [onPerson, boxed, onOpenRoom],
+  );
+
+  // One that could not be opened says so in its place, with the server's words, and asks
+  // again at a click, the spinner back at once (Q4, Q5 of the design's step 7).
+  if (problem) {
+    return (
+      <ErrorView
+        title={t("Could not open the conversation")}
+        reason={problem}
+        onRetry={() => {
+          setProblem(undefined);
+          setAttempts((n) => n + 1);
+        }}
+      />
+    );
+  }
+  // While it opens (a part of it around a message, a thread): a spinner where the messages
+  // will be.
+  const opening = !timeline && items.length === 0;
+  return (
+    <Toasts.Provider value={toasts.say}>
+      {/* The messages, and what is said for a moment over their foot. */}
+      <div className="conversation-frame">
+      <RoomContext.Provider value={roomId}>
+       <PersonWays.Provider value={ways}>
+       <People.Provider value={people}>
+        <Moderating.Provider value={moderating}>
+         <ThreadOpener.Provider value={onThread}>
+          <Choosing.Provider value={choosing}>
+          {opening ? (
+            <LoadingView key={attempts} words={t("Opening…")} after={attempts > 0 ? 0 : undefined} />
+          ) : (
+          <Messages
+            key={at ?? "live"}
+            client={client}
+            items={items}
+            timeline={timeline}
+            onReply={(to) => setDraft({ kind: "reply", to })}
+            onEdit={(item) => setDraft({ kind: "edit", item })}
+            onPerson={onPerson}
+            sought={wanted === gone ? undefined : wanted}
+            around={at !== undefined}
+            onLatest={backToLatest}
+            downInstead={at !== undefined && !older}
+            answering={draft.kind === "reply" ? draft.to.id : draft.kind === "edit" ? draft.item.id : undefined}
+            latest={latest}
+            leftAt={thread ? undefined : leftAt}
+            onJumpTo={(eventId) => setJump({ eventId, place: true })}
+            toDates={!thread}
+            unmark={unmark}
+            onSought={(found) => {
+              // Not among what is at hand: the room is opened at it. Not there either:
+              // it cannot be shown.
+              if (!found && wanted && !at && !thread) setAt(wanted.eventId);
+              else onSought(found);
+            }}
+          />
+          )}
+          </Choosing.Provider>
+         </ThreadOpener.Provider>
+        </Moderating.Provider>
+       </People.Provider>
+       </PersonWays.Provider>
+      </RoomContext.Provider>
+      {/* Who is typing is told of the room, not of one thread in it: over the foot of the
+          messages, in the place they keep for it under the latest. */}
+      {!thread && <TypingLine typing={typing} />}
+      <Toast shown={toasts.shown} />
+      </div>
+      <IdentityNotice client={client} roomId={roomId} />
+      {/* In the box's place, banners while nothing is written from here: an older part of the
+          room is shown (the way back is here), messages are being chosen, or the room was
+          replaced. Each opens out as it comes and folds away as it goes. */}
+      <Unfold>
+        {older && (
+          <Banner
+            tone="info"
+            placement="foot"
+            text={t("You are looking at older messages.")}
+            className="older-bar"
+            actions={[{ label: t("Back to the latest"), main: true, onClick: backToLatest }]}
+          />
+        )}
+      </Unfold>
+      <Unfold>
+      {chosen && timeline && (
+        <ChoosingBar
+          client={client}
+          roomId={roomId}
+          count={chosen.size}
+          onForward={async (to) => {
+            // In the order they were said, whatever the order they were chosen in.
+            const ids = items.filter((item) => item.kind === "event" && chosen.has(item.id)).map((item) => item.id);
+            setChosen(undefined);
+            try {
+              for (const id of ids) await inOrder(to.id, () => timeline.forward(id, to.id));
+              toasts.say(t("{n} forwarded to {room}.", { n: ids.length, room: to.name || t("the room") }));
+            } catch (e) {
+              toasts.say(e instanceof Error ? e.message : String(e));
+            }
+          }}
+          onCancel={() => setChosen(undefined)}
+        />
+      )}
+      </Unfold>
+      {/* A room that was replaced takes nothing more: the way to the new room instead. */}
+      <Unfold>
+        {at === undefined && !chosen && replacedBy && !thread && onOpenRoom && <Replaced client={client} roomId={roomId} onOpenRoom={onOpenRoom} />}
+      </Unfold>
+      {/* Suspended: the composer's place says so, in every conversation (account.tsx). */}
+      <Unfold>{boxed && suspended && <SuspendedBanner placement="foot" />}</Unfold>
+      {boxed && !suspended && (
+      <Composer
+        client={client}
+        roomId={roomId}
+        thread={thread}
+        timeline={timeline}
+        namer={namer}
+        draft={draft}
+        onDone={() => setDraft({ kind: "new" })}
+        onFilled={setFilled}
+        onTyping={tellTyping}
+        onWrite={() => unmark.current?.()}
+        toLatest={() => latest.current?.()}
+        onCommanded={onCommanded}
+        onEditLast={() => {
+          // The latest message of one's own that can be changed, as Element's arrow up has it.
+          const last = items.findLast((i): i is EventItem => i.kind === "event" && i.is_own && i.editable);
+          if (!last) return false;
+          setDraft({ kind: "edit", item: last });
+          return true;
+        }}
+      />
+      )}
+    </Toasts.Provider>
+  );
+}
+
+/**
+ * In the box's place while messages are being chosen to be forwarded together: how many
+ * are chosen, and the way to forward them, to a room picked from those the user is in, or
+ * to stop choosing.
+ */
+function ChoosingBar({
+  client,
+  roomId,
+  count,
+  onForward,
+  onCancel,
+}: {
+  client: Client;
+  roomId: string;
+  count: number;
+  onForward: (to: RoomSummary) => void;
+  onCancel: () => void;
+}) {
+  const rooms = useContext(KnownRooms);
+  const elsewhere = rooms.filter((r) => r.membership === "joined" && r.id !== roomId);
+  const [picking, setPicking] = useState(false);
+  // Escape stops choosing, as Back does on Android; while the rooms are asked for, it
+  // closes only that.
+  useEffect(() => {
+    if (picking) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) onCancel();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [picking, onCancel]);
+  return (
+    <>
+      <Banner
+        tone="info"
+        placement="foot"
+        text={count === 1 ? t("1 message chosen") : t("{n} messages chosen", { n: count })}
+        label={t("Messages chosen")}
+        className="choosing-bar"
+        actions={[
+          { label: t("Cancel"), onClick: onCancel },
+          { label: t("Forward"), main: true, disabled: count === 0 || elsewhere.length === 0, onClick: () => setPicking(true) },
+        ]}
+      />
+      {picking && (
+        <Dialog title={t("Forward to")} onClose={() => setPicking(false)}>
+          <ul className="forward-to outset" aria-label={t("Rooms to forward to")}>
+            {elsewhere.map((r) => (
+              <li key={r.id}>
+                <ForwardTo
+                  client={client}
+                  room={r}
+                  onClick={() => {
+                    setPicking(false);
+                    onForward(r);
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+/** A room to forward to, in the list of them: a compact row, as a name alone in a dialog is. */
+function ForwardTo({ client, room, onClick }: { client: Client; room: RoomSummary; onClick: () => void }) {
+  const name = room.name || t("Unnamed room");
+  return <ListRow density="compact" headline={name} leading={{ avatar: { client, id: room.id, url: room.avatar_url, name } }} onClick={onClick} />;
+}
+
+/**
+ * Who is typing, at the foot of the conversation, over the place the messages keep for it
+ * under the latest whether anyone types or not: the conversation does not move when someone
+ * starts or stops, and no band of its own stands between the messages and the box. Scrolled up, the
+ * messages run on under it, down to the box. The words fade in and out (at the motion token
+ * "medium"; at once where less motion is asked for), and stay while they fade out.
+ */
+function TypingLine({ typing }: { typing: Person[] }) {
+  const [fading, setFading] = useState<Person[]>([]);
+  useEffect(() => {
+    if (typing.length > 0) return setFading(typing);
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const gone = setTimeout(() => setFading([]), still ? 0 : TYPING_FADES_MS);
+    return () => clearTimeout(gone);
+  }, [typing]);
+  const shown = typing.length > 0 ? typing : fading;
+  return (
+    <p className={typing.length > 0 ? "typing" : "typing quiet"} aria-live="polite">
+      <span>{shown.length > 0 && typingLine(shown)}</span>
+    </p>
+  );
+}
+
+/** How long the typing line takes to fade out: the motion token "medium" (tokens.css). */
+const TYPING_FADES_MS = 300;
+
+/**
+ * "Ann is typing", "Ann and Bob are typing", "Ann, Bob and 2 others are typing": the names
+ * in bold and no dots after it, as Element X has it.
+ */
+function typingLine(people: Person[]): ReactNode {
+  const names = people.map((p) => p.display_name ?? localpart(p.user_id));
+  if (names.length === 0) return "";
+  const [one = "", other = ""] = names;
+  const line =
+    names.length === 1
+      ? t("{name} is typing", { name: one })
+      : names.length === 2
+        ? t("{one} and {other} are typing", { one, other })
+        : names.length === 3
+          ? t("{one}, {other} and 1 other are typing", { one, other })
+          : t("{one}, {other} and {n} others are typing", { one, other, n: names.length - 2 });
+  const parts: ReactNode[] = [];
+  let from = 0;
+  for (const name of names.slice(0, 2)) {
+    const at = line.indexOf(name, from);
+    if (at < 0) continue;
+    parts.push(line.slice(from, at), <strong key={parts.length}>{name}</strong>);
+    from = at + name.length;
+  }
+  parts.push(line.slice(from));
+  return parts;
+}
+
+/** How long a typing notice is taken to hold before the room is told again. */
+const TYPING_REPEAT = 3000;
+/** How long after the last key the user is taken to have stopped. */
+const TYPING_PAUSE = 5000;
+
+/**
+ * Tells the room while the user is typing. The result is called with true at every key
+ * that leaves text in the box and with false when the box is empty or its text was sent.
+ */
+function useTypingNotice(client: Client, roomId: string): (typing: boolean) => void {
+  const state = useRef<{ told: number; pause?: ReturnType<typeof setTimeout> }>({ told: 0 });
+  const tell = useRef((typing: boolean) => {
+    const s = state.current;
+    clearTimeout(s.pause);
+    if (typing) {
+      if (Date.now() - s.told >= TYPING_REPEAT) {
+        s.told = Date.now();
+        client.setTyping(roomId, true).catch(() => {});
+      }
+      s.pause = setTimeout(() => tell.current(false), TYPING_PAUSE);
+    } else if (s.told > 0) {
+      s.told = 0;
+      client.setTyping(roomId, false).catch(() => {});
+    }
+  });
+  // Leaving the room is stopping, too.
+  useEffect(() => {
+    const stop = tell.current;
+    return () => stop(false);
+  }, []);
+  return tell.current;
+}
+
+/** How far from the end, in pixels, the reader is taken to have moved away from it. */
+const AWAY_FROM_END = 240;
+
+/**
+ * Whether the view of the conversation `el` stands above its end by a pixel or more, where a
+ * reader who follows the end is brought down to it; less than a pixel is at the end. (Only by
+ * more than a pixel, as it was, left the view a pixel short: a bar opening out over the
+ * conversation takes the view's height away by fractions of a pixel in its last frames, which
+ * left it one pixel above the end once in six against the lab Synapse, 3 December 2026.)
+ */
+function shortOfEnd(el: HTMLElement) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight >= 1;
+}
+
+/**
+ * For how long, in milliseconds, after the reader last did something that moves the
+ * conversation by hand (the wheel, a key, the pointer on its scrollbar or a finger moving on
+ * it, a page up or down from the box) a move of it is taken for theirs. The browser moves it
+ * too, by itself.
+ */
+const BY_HAND = 600;
+
+/** Whether the user may delete what others wrote in the conversation that is open. */
+const Moderating = createContext(false);
+
+/**
+ * What the open room keeps pinned, whether the user may change that, and the changing;
+ * `reload` asks again what is pinned, for the list of them to say what they read now.
+ */
+const Pinning = createContext<{
+  pinned: Set<string>;
+  may: boolean;
+  set: (eventId: string, pinned: boolean) => Promise<void>;
+  reload: () => void;
+}>({
+  pinned: new Set(),
+  may: false,
+  set: () => Promise.resolve(),
+  reload: () => undefined,
+});
+
+/**
+ * Opens the thread under a message, by its event ID. Absent where there is no going into
+ * a thread: inside one.
+ */
+const ThreadOpener = createContext<((eventId: string) => void) | undefined>(undefined);
+
+/**
+ * The rooms of the list as they are at this moment, for forwarding a message: read as its row
+ * is drawn for that (its menu, its dialog), which the list moving is no reason to do.
+ */
+const RoomsNow = createContext<() => RoomSummary[]>(() => []);
+
+/**
+ * Brings a player that has come in a message into view, once the browser knows how long it
+ * plays (`Playing`): all of it, where it does not fit the conversation; the conversation keeps
+ * the end instead where the reader follows it (`Messages`).
+ */
+const IntoView = createContext<(element: Element) => void>((element) => element.scrollIntoView({ block: "nearest" }));
+
+/** `value` as it was the last time, for as long as `same` holds of it and the one before. */
+function useSteady<T>(value: T, same: (was: T, now: T) => boolean): T {
+  const kept = useRef(value);
+  if (kept.current !== value && !same(kept.current, value)) kept.current = value;
+  return kept.current;
+}
+
+/**
+ * What the rows of the messages read of the rooms (whether this one is public or encrypted,
+ * its name, whether one is direct): not their order, latest message or counts, which change
+ * with everything said anywhere.
+ */
+const roomsRead = new WeakMap<RoomSummary[], string>();
+function roomsKey(rooms: RoomSummary[]): string {
+  let key = roomsRead.get(rooms);
+  if (key === undefined) {
+    key = JSON.stringify(rooms.map((r) => [r.id, r.name, r.is_public, r.is_encrypted, r.is_direct]).sort());
+    roomsRead.set(rooms, key);
+  }
+  return key;
+}
+
+/** The start of the day `daysBack` days before today, or `monthsBack` months, here. */
+function dayStart(daysBack: number, monthsBack = 0): number {
+  const at = new Date();
+  at.setHours(0, 0, 0, 0);
+  at.setDate(at.getDate() - daysBack);
+  at.setMonth(at.getMonth() - monthsBack);
+  return at.getTime();
+}
+
+/**
+ * Going to other days from the line of a day among the messages (as Element's does):
+ * yesterday, a week or a month back, the room's beginning, or a day chosen. The room is
+ * opened at its first message from then, as at a message found by searching. Kept by the
+ * list, not by the line: a line is drawn anew as older messages come in, and the menu
+ * opened from it stays.
+ */
+function DayMenus({ client, at, onClose, onJumpTo }: { client: Client; at?: MenuPoint; onClose: () => void; onJumpTo: (eventId: string) => void }) {
+  const roomId = useContext(RoomContext);
+  const [choosing, setChoosing] = useState(false);
+  // Where there is nothing to go to, that is said for a moment at the foot of the conversation.
+  const say = useContext(Toasts);
+  const go = (from: number) => {
+    if (!roomId) return;
+    client.eventAt(roomId, from).then(
+      (found) => (found ? onJumpTo(found) : say(t("Nothing was said from then on."))),
+      (e) => say(e instanceof Error ? e.message : String(e)),
+    );
+  };
+  return (
+    <>
+      {at && (
+        <ContextMenu
+          at={at}
+          label={t("Go to a date")}
+          items={[
+            { label: t("Yesterday"), onSelect: () => go(dayStart(1)) },
+            { label: t("A week ago"), onSelect: () => go(dayStart(7)) },
+            { label: t("A month ago"), onSelect: () => go(dayStart(0, 1)) },
+            { label: t("The beginning"), onSelect: () => go(0) },
+            { label: t("Choose a date…"), apart: true, onSelect: () => setChoosing(true) },
+          ]}
+          onClose={onClose}
+        />
+      )}
+      {choosing && (
+        <DateDialog
+          onChosen={(day) => {
+            setChoosing(false);
+            go(day);
+          }}
+          onClose={() => setChoosing(false)}
+        />
+      )}
+    </>
+  );
+}
+
+/** Choosing a day to go to: up to today. */
+function DateDialog({ onChosen, onClose }: { onChosen: (dayStart: number) => void; onClose: () => void }) {
+  const today = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  const max = `${today.getFullYear()}-${two(today.getMonth() + 1)}-${two(today.getDate())}`;
+  const [day, setDay] = useState(max);
+  return (
+    <Dialog title={t("Go to a date")} onClose={onClose}>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const [y, m, d] = day.split("-").map(Number);
+          if (y && m && d) onChosen(new Date(y, m - 1, d).getTime());
+        }}
+      >
+        <TextInput kind="date" label={t("Date")} value={day} max={max} required onChange={setDay} />
+        <span className="dialog-actions">
+          <Button kind="text" onClick={onClose}>
+            {t("Cancel")}
+          </Button>
+          <Button kind="text" type="submit">
+            {t("Go")}
+          </Button>
+        </span>
+      </form>
+    </Dialog>
+  );
+}
+
+function Messages({
+  client,
+  items,
+  timeline,
+  onReply,
+  onEdit,
+  onPerson,
+  sought,
+  onSought,
+  around,
+  onLatest,
+  downInstead,
+  answering,
+  latest,
+  leftAt,
+  onJumpTo,
+  toDates,
+  unmark,
+}: {
+  client: Client;
+  items: TimelineItem[];
+  timeline?: Timeline;
+  onReply: (item: EventItem) => void;
+  onEdit: (item: EventItem) => void;
+  /** Called with the Matrix ID of someone whose name in a message was clicked. */
+  onPerson: (userId: string) => void;
+  /** A message to go to; a place (a day, the line above what is new) is not marked. */
+  sought?: { eventId: string; place?: boolean };
+  onSought: (found: boolean) => void;
+  /** Whether this is a part of the room around an older message, not its latest. */
+  around?: boolean;
+  /** Called when the reader has moved down to the latest from such a part. */
+  onLatest?: () => void;
+  /** Whether the box stands under such a part, in the place of the banner that leads back: then the button in the corner does. */
+  downInstead?: boolean;
+  /** The message being answered or changed in the box, by its item ID: it stays in sight as the box makes room for its card. */
+  answering?: string;
+  /** Where the way to the latest message is kept, for what leads there from outside the messages: the box, when it sends. */
+  latest?: { current: (() => void) | undefined };
+  /** Where the reader left the room the last time, by event ID; it need not be loaded. */
+  leftAt?: string;
+  /** Called to go to a message that is not among those loaded. */
+  onJumpTo?: (eventId: string) => void;
+  /** Whether a day's line leads to other days (in the room's own conversation, not a thread). */
+  toDates?: boolean;
+  /** Where the way to take the mark off the message gone to is kept, for the box: writing does. */
+  unmark?: { current: (() => void) | undefined };
+}) {
+  const reading = useContext(Reading);
+  const scroller = useRef<HTMLDivElement>(null);
+  // The menu of a day's line, where one is open.
+  const [dayMenuAt, setDayMenuAt] = useState<MenuPoint>();
+  // A message that arrives while the conversation is open, or is sent from here, and asks
+  // for an effect plays it over the messages: once, and only if it is new, not one that
+  // was there when the conversation was opened or that is loaded from further back.
+  const newestSeen = useRef<string>(undefined);
+  useEffect(() => {
+    const events = items.filter((i): i is EventItem => i.kind === "event");
+    const before = newestSeen.current;
+    newestSeen.current = events.at(-1)?.id;
+    if (!before || around) return;
+    const at = events.findIndex((e) => e.id === before);
+    if (at < 0) return;
+    const asked = events.slice(at + 1).findLast((e) => e.effect && Date.now() - e.timestamp < EFFECT_FRESH);
+    if (asked?.effect && scroller.current && effectsWanted()) playEffect(asked.effect, scroller.current);
+  }, [items, around]);
+  useEffect(() => () => stopEffect(), []);
+  const pinned = useRef(!around); // whether the view follows new messages
+  // While it does, the browser keeps no place of its own among them (`overflow-anchor`): the
+  // view is brought to the end here after every change, and a place that the browser kept as
+  // well moved it up again (Safari's engine did, as the place of who has read went from one
+  // message to the next). Away from the end the browser keeps the place, where it can: what
+  // comes in or grows above does not move what is being read. (Set as it changes, before the
+  // next change to the messages is laid out.)
+  const anchoring = useRef<boolean>(undefined);
+  const follow = (on: boolean) => {
+    pinned.current = on;
+    if (anchoring.current === !on) return;
+    anchoring.current = !on;
+    scroller.current?.style.setProperty("overflow-anchor", on ? "none" : "auto");
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => follow(pinned.current), []);
+  // The place kept while older messages load: a message in sight and how far down the view its
+  // foot stood (see `placeHeld`), and how far the view stood from the end of the conversation,
+  // for where that message is gone.
+  const anchor = useRef<{ row: Element | undefined; foot: number; fromEnd: number }>(undefined);
+  const height = useRef(0); // how high all the messages were after the last update
+  const fits = useRef(0); // how much of them the view had room for then
+  const lastTop = useRef(0); // where the view stood at the last scroll
+  const lastHeight = useRef(0); // and how high the messages were then
+  const lastRoom = useRef(0); // and how much room the view had for them
+  const movedUp = useRef(0); // when the reader last moved towards older messages
+  // When the reader last did what moves the view itself (BY_HAND), and whether that was a
+  // moment ago: the wheel, a finger that moves, a key, the scrollbar (a press on the scroller's
+  // own), the wheel's button; a scroll in that moment counts as well, as a drag or a fling goes
+  // on. Not a click or a tap on something in it, nor Enter or Space on that, which only change
+  // what is there: a press on "Play video" is not a move away from the end.
+  const scrolled = useRef(0);
+  const scrolling = () => performance.now() - scrolled.current < BY_HAND;
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const noted = (e: Event) => {
+      const inside = e.target instanceof Node && el.contains(e.target);
+      const paging = e instanceof KeyboardEvent && (e.key === "PageUp" || e.key === "PageDown");
+      const pressing = e.target !== el && (e instanceof KeyboardEvent ? e.key === "Enter" || e.key === " " : e.type === "touchstart" || (e instanceof PointerEvent && e.button === 0));
+      if ((inside && !pressing) || paging) scrolled.current = performance.now();
+    };
+    const kinds = ["wheel", "keydown", "pointerdown", "touchstart", "touchmove"];
+    for (const kind of kinds) window.addEventListener(kind, noted, { capture: true, passive: true });
+    return () => {
+      for (const kind of kinds) window.removeEventListener(kind, noted, { capture: true });
+    };
+  }, []);
+  const loading = useRef(false);
+  /**
+   * The place to keep while older messages load (`anchor`): the first message at least partly
+   * in sight (not a day's line, which moves up as more of its day comes in above it), and how
+   * far down the view its foot stands (its foot: the first of a run of one sender's messages
+   * loses their name at its top once more of theirs comes in above it). Not only how far the
+   * view stands from the end, as it was: a message that came in below while the load was on its
+   * way grew the conversation as well, and was taken for what came in above, so that the
+   * reader's view moved down by its row (a video's test, once against the lab asaroton on 3
+   * December 2026, where the wheel had gone up near the top).
+   */
+  const placeHeld = (el: HTMLElement) => {
+    const view = el.getBoundingClientRect().top;
+    let row: Element | undefined;
+    for (const li of list.current?.children ?? []) {
+      if (!(li instanceof HTMLElement) || li.dataset.item === undefined || li.classList.contains("divider")) continue;
+      row = li;
+      if (li.getBoundingClientRect().bottom > view) break;
+    }
+    return { row, foot: row ? row.getBoundingClientRect().bottom - view : 0, fromEnd: el.scrollHeight - el.scrollTop };
+  };
+  const atStart = items.some((i) => i.kind === "timeline_start");
+  const visible = withoutEmptyDays(items.filter((i) => i.kind !== "event" || isVisible(i.body)));
+
+  /**
+   * Where the window would begin for its first item to be the one at `index`: the nearest
+   * message there or above it (not a line, as of a day or of what is new, which can move or
+   * be drawn anew), or the very first item.
+   */
+  const startAt = (index: number) => {
+    for (let at = Math.min(index, visible.length - 1); at > 0; at--) {
+      if (visible[at]!.kind === "event") return visible[at]!.id;
+    }
+    return undefined;
+  };
+
+  // The tail window (WINDOW): what is drawn begins at the item `from`, by its ID, so that what
+  // is loaded above it or taken away does not move it; without one, at the first item.
+  // (A part of the room around an older message is drawn whole: it does not stay open long.)
+  // Where `from` is gone (the line above what is new moved, the room was read in anew after a
+  // gap in the sync), the first item still there of those drawn the last time takes its place.
+  // (A conversation that opens with many items, as one this device holds much of may, opens
+  // with the last WINDOW of them drawn, not all of them for a moment.)
+  const [from, setFrom] = useState<string | undefined>(() => (around || visible.length <= 2 * WINDOW ? undefined : startAt(visible.length - WINDOW)));
+  const drawn = useRef<Set<string>>(new Set());
+  let first = 0;
+  if (from !== undefined && !around) {
+    first = visible.findIndex((i) => i.id === from);
+    if (first < 0) first = Math.max(0, visible.findIndex((i) => drawn.current.has(i.id)));
+  }
+  useLayoutEffect(() => {
+    drawn.current = new Set(visible.slice(first).map((i) => i.id));
+  });
+  // Where the window was made to begin higher up while what is read stays where it is: the
+  // row that was the first drawn, and how far down the messages it stood. In the drawing that
+  // has what came above it, the view is moved down by as much as that row was (Safari's engine
+  // keeps no place of its own), and meanwhile the browser keeps none either. (Not as far from
+  // the end as the view was at the word of the last scroll, as for older messages that come
+  // in: an update so soon after a scroll comes before the word of the next one, and that put
+  // the view back by one turn of the wheel.)
+  const growing = useRef<{ to: string | undefined; row: HTMLElement; top: number }>(undefined);
+  /** How far down the messages `row` stands, whatever the view's place among them. */
+  const downTo = (row: Element, el: HTMLElement) => row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+  /** Lets the window begin at `to`; with `keep`, what is read stays where it is meanwhile. */
+  const drawFrom = (to: string | undefined, keep = false) => {
+    const el = scroller.current;
+    const row = keep ? list.current?.querySelector<HTMLElement>(":scope > li[data-item]") : null;
+    growing.current = el && row ? { to, row, top: downTo(row, el) } : undefined;
+    el?.style.setProperty("overflow-anchor", growing.current || !anchoring.current ? "none" : "auto");
+    // (Where all is drawn, "Show earlier messages" goes: if it has the focus, which coming to it
+    // by the keys scrolls up to the top and so has more drawn, the focus goes to the first row,
+    // not to the page.)
+    if (to === undefined && earlierButton.current && document.activeElement === earlierButton.current) bring.current = visible[0]?.id;
+    setFrom(to);
+  };
+  /**
+   * Draws WINDOW_STEP more items above those drawn, where there are any, the view staying where
+   * it is (the reader near the top of what is drawn); false where all that is loaded is drawn.
+   */
+  function drawEarlier(): boolean {
+    if (first === 0) return false;
+    drawFrom(startAt(first - WINDOW_STEP), true);
+    return true;
+  }
+  /**
+   * Lets go of what is drawn above the last WINDOW items, where twice that are drawn: for a
+   * reader at the end only, whom the view is then brought to anyway (what goes is never seen).
+   */
+  function trimWindow() {
+    const el = scroller.current;
+    if (!el || around || seeking || visible.length - first <= 2 * WINDOW) return;
+    const to = startAt(visible.length - WINDOW);
+    const row = to === undefined ? null : list.current?.querySelector(`:scope > [data-item="${CSS.escape(to)}"]`);
+    // (Where the rest would not reach far above the view, nothing goes: see WINDOW_SPARE.)
+    if (row && el.scrollHeight - downTo(row, el) < el.clientHeight + WINDOW_SPARE) return;
+    drawFrom(to);
+  }
+
+  // In a part of the room around an older message, newer ones are loaded as the reader
+  // moves down; at the latest, the room as it goes on takes over.
+  const loadingNewer = useRef(false);
+  function loadNewer() {
+    if (!around || !timeline || loadingNewer.current) return;
+    loadingNewer.current = true;
+    timeline
+      .paginateForwards()
+      .then((latest) => latest && onLatest?.())
+      .catch((e) => console.warn("could not load newer messages", e))
+      .finally(() => {
+        loadingNewer.current = false;
+      });
+  }
+
+  // A load of older messages that failed is said where they would be, and tried again by
+  // itself a while later, later after every failure in a row, for as long as the reader is at
+  // the top. It was tried again only when something else drew the conversation anew. A gap in
+  // what the sync brought (a night away, every start of the page where the newest message is
+  // one's own) leaves a conversation with its newest message alone until older ones are
+  // loaded; where that load failed and nothing else happened in the room, it stayed so, a
+  // conversation of one message with nothing above it, until the page was loaded again. (A load that is never answered is given up in the
+  // worker, core/patience.ts, and so fails too.)
+  const [olderFailed, setOlderFailed] = useState(false);
+  const againAfter = useRef(0);
+  const again = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(again.current), []);
+  // (When the place is let go of after a load: OLDER_SHOWS_WITHIN.)
+  const letGo = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(letGo.current), []);
+
+  function loadOlder() {
+    const el = scroller.current;
+    if (!el || !timeline || loading.current || atStart) return;
+    loading.current = true;
+    clearTimeout(again.current);
+    clearTimeout(letGo.current);
+    anchor.current = placeHeld(el);
+    timeline
+      .paginateBackwards()
+      .then(
+        (reachedStart) => {
+          againAfter.current = 0;
+          setOlderFailed(false);
+          return reachedStart;
+        },
+        (e) => {
+          console.warn("could not load older messages", e);
+          againAfter.current = Math.min(againAfter.current * 2 || OLDER_AGAIN_AFTER, OLDER_AGAIN_AT_MOST);
+          again.current = setTimeout(() => {
+            const now = scroller.current;
+            if (now && now.scrollTop < 300) older.current();
+          }, againAfter.current);
+          setOlderFailed(true);
+          return undefined;
+        },
+      )
+      .then((reachedStart) => {
+        loading.current = false;
+        // What the load brought can come after its answer as well as before it: the place is
+        // kept a moment longer. (It was let go of at once, and what came after that, the line
+        // of the room's beginning, say, moved what was read down: in Chromium at the very top,
+        // where it keeps no place of its own, and in Safari anywhere.)
+        clearTimeout(letGo.current);
+        letGo.current = setTimeout(() => (anchor.current = undefined), OLDER_SHOWS_WITHIN);
+        // A message that is being looked for is looked for again now that the next load
+        // may begin, whatever the items did. Its next step waited for the items to change
+        // once; but what a load brings can come before its answer does, or nothing comes
+        // at all (a load that failed, or one of the part of the room that was left as
+        // another opened), and then the looking stood still for good: a day chosen after
+        // "The beginning", once in 19 against Synapse on 26 November 2026, where the load
+        // of the part left behind answered after the latest had opened.
+        setSeeking((now) => now && { ...now });
+        // A stretch of history can hold nothing that is shown (changes to the room that
+        // are no one's words): then nothing moved, the reader is still at the top, and
+        // there is no scrolling left to ask for the next stretch with. So it is asked
+        // for here, until something appears above or the room begins.
+        if (reachedStart === false) {
+          requestAnimationFrame(() => {
+            const now = scroller.current;
+            if (now && now.scrollTop < 300) older.current();
+          });
+        }
+      });
+  }
+  // The newest version of the above, for when it calls on itself after an update; where not
+  // all that is loaded is drawn, more of that is drawn first.
+  const older = useRef(loadOlder);
+  older.current = () => {
+    if (!drawEarlier()) loadOlder();
+  };
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    // Where the reader is, read off the view itself: its place now, against the height
+    // it had before this update. Not what the last scroll event said: an update can
+    // come between a scroll and the word of it, and would then undo the scroll.
+    const was = height.current;
+    const grew = el.scrollHeight - was;
+    // (Against the room the view had then, too: the box for writing a message coming
+    // or going changes how much of the conversation fits, without anyone scrolling.)
+    // (And when there is less than there was, as when a long message is cut short or the
+    // conversation is read in anew, the view is brought down to the new end by the
+    // browser: a reader who is found there was at the end, however far that moved.)
+    // (And whoever has not moved it a moment ago has not moved it: the browser has, in the
+    // very layout that put messages in. Safari's engine did, by 20 to 28 pixels in
+    // Playwright's WebKit on Linux, and by the look of it by more now and then on a Mac:
+    // taken for the reader having moved up from the end, what came next was not followed,
+    // with no button to the latest either, which is offered only from further up,
+    // AWAY_FROM_END.)
+    // (Moved it as `scrolling` has it: a press on something in the view is no move of it. A
+    // press counted once: older messages that came in a moment after "Play video" was pressed
+    // at the end of a short conversation came with the view 60 pixels up in Playwright's
+    // WebKit, which let go of the end, and the player was then brought into view by its edges,
+    // 109 pixels above it: chat.spec's video in a low view, 5 times in 6 against the lab
+    // Synapse, 4 December 2026.)
+    const stillAtEnd = grew < 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    const atEnd = pinned.current && (was === 0 || was - el.scrollTop - fits.current < 60 || stillAtEnd || !scrolling());
+    follow(atEnd);
+    // (The window drawn from higher up as the reader came near its top: in the drawing that
+    // has it, see `growing`.)
+    const grown = growing.current && growing.current.to === from ? growing.current : undefined;
+    if (grown) {
+      growing.current = undefined;
+      el.style.setProperty("overflow-anchor", anchoring.current ? "auto" : "none");
+    }
+    if (atEnd) el.scrollTop = el.scrollHeight;
+    else if (grown) {
+      if (grown.row.isConnected) el.scrollTop += downTo(grown.row, el) - grown.top;
+    }
+    // Older messages came in above: what was on screen stays where it was. (Only for
+    // what came: moving up by what went away would leave the reader at the top.) The
+    // message held (`placeHeld`) is put back where it stood in the view, not moved down by
+    // what came: a browser may have kept it in place already (Chromium does when something
+    // is put in above what is on screen, except at the very top; Safari never does), and
+    // moving it once more left the line that "Jump to first unread" had gone to just out of
+    // sight. What came in below moves it not, and so moves the view not either. (Where that
+    // message is gone, the view is put as far from the end as it was.) Never by more than all
+    // that came: the core moves messages now and then as a load brings them again, and the
+    // message held was once among them, gone from the top of the view to the foot of the
+    // conversation, where the view followed it and no more was loaded (3 December 2026).
+    else if (anchor.current && grew > 0) {
+      const { row, foot, fromEnd } = anchor.current;
+      if (!row?.isConnected) el.scrollTop = el.scrollHeight - fromEnd;
+      else {
+        const down = row.getBoundingClientRect().bottom - el.getBoundingClientRect().top - foot;
+        if (down > 0) el.scrollTop += Math.min(down, grew);
+        // (And up, by as much as the browser moved the view too far, where it keeps a place of
+        // its own: Playwright's WebKit did by 28 pixels, the name that the first message of the
+        // load before lost above the view, as a load brought more of the same sender's in above
+        // that: chat.spec's message that comes while older ones load, 3 times in 24 against the
+        // lab asaroton, 4 December 2026. Not while the reader moves the view: then the update
+        // came between a scroll and the word of it, and the scroll is theirs.)
+        else if (down < 0 && !scrolling()) el.scrollTop += Math.max(down, -grew);
+      }
+    }
+    height.current = el.scrollHeight;
+    fits.current = el.clientHeight;
+    // At the end, what is drawn above the window goes (before what has just come rises into
+    // place, below).
+    if (atEnd) trimWindow();
+    // A short room does not fill the screen: fetch history until it does. Not while a
+    // message is looked for, which loads what it needs itself and counts it: asked for
+    // here at every turn, a load would always be on its way when the looking took its next
+    // step, which would then never come to its last. (And the first turn of a part of the
+    // room just opened still shows the part before it, whose loads lead nowhere.)
+    // (More of what is loaded is drawn first, where not all of it is.)
+    if (el.scrollHeight <= el.clientHeight + 40 && !seeking && !drawEarlier()) loadOlder();
+  });
+
+  // What is in the conversation also changes height without this being drawn again: a
+  // picture or a link's card arrives inside a message, the typeface comes in, the window
+  // or the box for writing changes size. A reader who is at the end stays at the end
+  // through that too, not a little above it.
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    const all = list.current;
+    if (!el || !all) return;
+    const watching = new ResizeObserver(() => {
+      if (pinned.current && shortOfEnd(el)) el.scrollTop = el.scrollHeight;
+      height.current = el.scrollHeight;
+      fits.current = el.clientHeight;
+    });
+    watching.observe(all);
+    watching.observe(el);
+    return () => watching.disconnect();
+  }, []);
+  // A player that has come in a message, once the browser knows how long it plays (IntoView):
+  // where the reader follows the end, the end is kept, all that is under the player with it;
+  // elsewhere, all of the player is brought into view. Brought there at the end too, a player
+  // higher than the view (a device held on its side) had its foot put at the foot of the view,
+  // which took the view up by all that is under it in its message, its "Save" line and its time;
+  // that was taken for the reader going up, and nothing that came was followed (3 December 2026).
+  const [intoView] = useState(() => (element: Element) => {
+    const el = scroller.current;
+    if (!el || !pinned.current) element.scrollIntoView({ block: "nearest" });
+    else if (shortOfEnd(el)) el.scrollTop = el.scrollHeight;
+  });
+
+  // Going to a message that was asked for: older messages are loaded until it is among
+  // them, then it is brought to the middle and marked (a place, as a day, only brought
+  // there). A conversation that goes back further than that many loads does not show it.
+  // (From the start: a part of the room opened at the message goes on looking for it,
+  // and says so, without a moment between.)
+  const [seeking, setSeeking] = useState<{ eventId: string; loads: number; place?: boolean } | undefined>(
+    () => sought && { eventId: sought.eventId, loads: 0, place: sought.place },
+  );
+  // The message gone to, marked on the tertiary container until the reader moves away from
+  // it: scrolls until no part of it is in sight, or begins to write (as on Android and
+  // iOS, for every way to a message: a link, a search, what is pinned).
+  const [shown, setShown] = useState<string>();
+  useEffect(
+    () => setSeeking((now) => (now && now.eventId === sought?.eventId ? now : sought && { eventId: sought.eventId, loads: 0, place: sought.place })),
+    [sought],
+  );
+  useLayoutEffect(() => {
+    if (!seeking) return;
+    const message = scroller.current?.querySelector(`[data-event-id="${CSS.escape(seeking.eventId)}"]`);
+    // Loaded, but above what is drawn (WINDOW): drawn from a few rows above it on, and found
+    // in the next turn, the drawing that has it. (Not followed at the end meanwhile, where
+    // what is drawn would be let go of again.)
+    const above = message || first === 0 ? -1 : visible.slice(0, first).findIndex((i) => i.kind === "event" && i.event_id === seeking.eventId);
+    if (above >= 0) {
+      follow(false);
+      drawFrom(startAt(above - 3));
+      setSeeking({ ...seeking });
+    } else if (message) {
+      follow(false);
+      message.scrollIntoView({ block: "center" });
+      // Older messages that are still on their way keep the view where it is now, not
+      // where it was when they were asked for.
+      const el = scroller.current;
+      if (el && anchor.current) anchor.current = placeHeld(el);
+      setShown(seeking.place ? undefined : seeking.eventId);
+      setSeeking(undefined);
+      onSought(true);
+    } else if (atStart || seeking.loads >= (around ? SEEK_LOADS : SEEK_LOADS_AT_HAND)) {
+      // Not at once: the start of a room that this device holds in full is announced a
+      // moment before the messages that lead up to it are there; and what the last load
+      // brought shows a moment after it (and sooner when it does: the items move).
+      const timer = setTimeout(
+        () => {
+          setSeeking(undefined);
+          onSought(false);
+        },
+        atStart || loading.current ? SEEK_GRACE : SEEK_SETTLE,
+      );
+      return () => clearTimeout(timer);
+    } else if (timeline && !loading.current) {
+      loadOlder();
+      setSeeking({ ...seeking, loads: seeking.loads + 1 });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seeking, items, timeline]);
+  // Whether no part of the message `eventId` is in sight: scrolled away from.
+  const outOfSight = (eventId: string) => {
+    const el = scroller.current;
+    const message = el?.querySelector(`[data-event-id="${CSS.escape(eventId)}"], [data-event="${CSS.escape(eventId)}"]`);
+    if (!el || !message) return false;
+    const view = el.getBoundingClientRect();
+    const it = message.getBoundingClientRect();
+    return it.bottom <= view.top || it.top >= view.bottom;
+  };
+  // Writing in the box is moving on from it too: the box says so here.
+  useEffect(() => {
+    if (!unmark) return;
+    unmark.current = () => setShown(undefined);
+    return () => {
+      unmark.current = undefined;
+    };
+  }, [unmark]);
+
+  // Whether the reader has moved up from the end by more than a little: then a button in
+  // the corner says so, and leads back down. (A part of the room around an older message
+  // has its own way back, under it; where the box stands there instead, the button is there
+  // all along, and leads to the latest.)
+  const [away, setAway] = useState(false);
+  // The last message that was there while the reader was at the end: what others have
+  // said after it has come in below the edge, and is counted on that button.
+  const lastEvent = visible.findLast((i) => i.kind === "event")?.id;
+  const lastAtEnd = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (pinned.current) lastAtEnd.current = lastEvent;
+  });
+  // What comes after the latest that was there, while the conversation is open, rises and
+  // fades into its place (motion.ts): someone else's message and one's own alike. Not what
+  // was there when the conversation was opened, nor what is loaded from further back, nor,
+  // in a part of the room around an older message, what is loaded further on. Only its
+  // drawing moves: the conversation is as long as it is at once, and the reader at the end
+  // (kept there above, before this) stays there.
+  const shownItems = useRef<Set<string>>(undefined);
+  const shownSince = useRef(0);
+  useLayoutEffect(() => {
+    const ids = visible.map((i) => i.id);
+    const before = shownItems.current;
+    shownItems.current = new Set(ids);
+    if (!before || before.size === 0) {
+      shownSince.current = performance.now();
+      return;
+    }
+    if (around || performance.now() - shownSince.current < LOADING_SETTLES) return;
+    const last = ids.findLastIndex((id) => before.has(id));
+    const come = ids.slice(last + 1);
+    if (last < 0 || come.length === 0 || come.length > ARRIVING_AT_ONCE) return;
+    for (const id of come) {
+      const row = list.current?.querySelector(`:scope > [data-item="${CSS.escape(id)}"]`);
+      if (row) arrive(row);
+    }
+  });
+  /**
+   * Brings the reader to the latest message, where what comes next is followed again: for
+   * the button in the corner, and for the box when it sends a message.
+   */
+  function toLatest() {
+    // In a part of the room around an older message the latest is not here: the room is
+    // opened at it.
+    if (around) return onLatest?.();
+    const el = scroller.current;
+    if (!el) return;
+    follow(true);
+    // She chose the end: a move upwards just before is over, and the scroll this
+    // makes is not the start of one (else what comes next is not followed).
+    movedUp.current = 0;
+    lastAtEnd.current = lastEvent;
+    el.scrollTop = el.scrollHeight;
+    setAway(false);
+    // What was read further up is let go of at once.
+    trimWindow();
+  }
+  if (latest) latest.current = toLatest;
+  // The message being answered or changed stays in sight as the box under the messages makes
+  // room for its card (or comes, in an older part of the room): where its foot went under,
+  // it is brought up as far as that, and not past its top. Only one that was in sight: one
+  // out of sight further down (arrow up for the latest of one's own) leaves the view where
+  // it is. (At the end the end is kept.)
+  const roomBefore = useRef(0);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!answering || !el || pinned.current) return;
+    const row = list.current?.querySelector(`:scope > [data-item="${CSS.escape(answering)}"]`);
+    if (!row) return;
+    const view = el.getBoundingClientRect();
+    const it = row.getBoundingClientRect();
+    const shrunk = Math.max(0, roomBefore.current - el.clientHeight);
+    const wasInSight = it.top < view.bottom + shrunk && it.bottom > view.top;
+    if (wasInSight && it.bottom > view.bottom) el.scrollTop += Math.max(0, Math.min(it.bottom - view.bottom, it.top - view.top));
+  }, [answering]);
+  useLayoutEffect(() => {
+    roomBefore.current = scroller.current?.clientHeight ?? 0;
+  });
+  const leftAtIndex = away ? visible.findIndex((i) => i.id === lastAtEnd.current) : -1;
+  const newBelow = leftAtIndex < 0 ? 0 : visible.slice(leftAtIndex + 1).filter((i) => i.kind === "event" && !i.is_own).length;
+  // Whether the line above what is new lies further up than what is on screen: then a
+  // button leads to it.
+  const [unreadAbove, setUnreadAbove] = useState(false);
+  // Once the line has been on screen, what is under it has been seen: the button is not
+  // offered again as the conversation moves on and the line goes up out of sight. Until
+  // the reader leaves the conversation without closing it (the page out of sight): the
+  // core moves the line to where they left then, and that one is new.
+  const seenLine = useRef(false);
+  const seenFor = useRef(leftAt);
+  if (seenFor.current !== leftAt) {
+    seenFor.current = leftAt;
+    seenLine.current = false;
+  }
+  const newLine = () => scroller.current?.querySelector<HTMLElement>("li.divider.unread");
+  // The line where it is loaded and drawn (as it is unless it is the last item), but above what
+  // is drawn (WINDOW): then it is above what is on screen, too.
+  const lineAt = visible.findIndex((i) => i.kind === "read_marker");
+  const lineAbove = lineAt >= 0 && lineAt < first && lineAt < visible.length - 1;
+  // Going to the line where it is above what is drawn: it is drawn first, and gone to in the
+  // drawing that has it.
+  const toLine = useRef(false);
+  useLayoutEffect(() => {
+    if (!toLine.current) return;
+    const line = newLine();
+    if (!line) return;
+    toLine.current = false;
+    line.scrollIntoView({ block: "start" });
+  });
+  // The first row that "Show earlier messages" brought, by its item ID, which takes the focus
+  // in the drawing that has it (and only for as long as it has it: a row is no place to
+  // stop at on the way through by the keys); and whether it is being given, which is not
+  // focus coming into the first rows by the keys (`onFocus` of the list).
+  const bring = useRef<string>(undefined);
+  const bringing = useRef(false);
+  const earlierButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (bring.current === undefined) return;
+    const row = list.current?.querySelector<HTMLElement>(`:scope > [data-item="${CSS.escape(bring.current)}"]`);
+    bring.current = undefined;
+    if (!row) return;
+    row.tabIndex = -1;
+    row.addEventListener("blur", () => row.removeAttribute("tabindex"), { once: true });
+    bringing.current = true;
+    row.focus();
+    bringing.current = false;
+  });
+  const lookForNew = () => {
+    const el = scroller.current;
+    const line = newLine();
+    // (Seen only on a page in sight: what comes in under the line while it is not moves the
+    // line up out of view unseen.)
+    if (document.visibilityState === "visible" && el && line && line.getBoundingClientRect().bottom >= el.getBoundingClientRect().top) seenLine.current = true;
+    // With much that is new, the place the reader left at is further back than what is
+    // loaded: no line yet, and all the more reason for the button.
+    const notLoaded = Boolean(leftAt) && !around && items.length > 0 && !items.some((i) => i.kind === "event" && i.event_id === leftAt);
+    // Also where the place is no longer loaded once the line has been seen: at a sync answer
+    // that says "limited" the SDK lets go of all but the latest messages (full_rooms.rs in the
+    // core), and the button then led up to what had been read (2 December 2026).
+    setUnreadAbove(!seenLine.current && (notLoaded || lineAbove || Boolean(el && line && line.getBoundingClientRect().bottom < el.getBoundingClientRect().top)));
+  };
+  useEffect(lookForNew);
+  // The day of what is at the top of the view, shown over the conversation while the reader
+  // moves through it, as WhatsApp does: it goes again after a moment of standing still, and
+  // when that day's own line is there at the top. Today's too, as "Today": with nothing over
+  // what was said today, that looked the same as its not working.
+  const [topDay, setTopDay] = useState<{ at: number; shown: boolean }>();
+  const dayGoes = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(dayGoes.current), []);
+  const lookAtDay = () => {
+    const el = scroller.current;
+    const all = list.current;
+    if (!el || !all) return;
+    const top = el.getBoundingClientRect().top;
+    const rows = all.querySelectorAll<HTMLElement>(":scope > li[data-at]");
+    // The first row that reaches below the top edge, sought by halves.
+    let low = 0;
+    let high = rows.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (rows.item(middle).getBoundingClientRect().bottom <= top) low = middle + 1;
+      else high = middle;
+    }
+    const row = rows[low];
+    const at = row ? Number(row.dataset.at) : NaN;
+    const dayLineThere = [row, rows[low + 1]].some((r) => r?.classList.contains("divider") && r.getBoundingClientRect().top < top + 56);
+    if (Number.isNaN(at) || pinned.current || dayLineThere) {
+      setTopDay((was) => was && { ...was, shown: false });
+      return;
+    }
+    setTopDay({ at, shown: true });
+    clearTimeout(dayGoes.current);
+    dayGoes.current = setTimeout(() => setTopDay((was) => was && { ...was, shown: false }), 1500);
+  };
+  // The latest message that the server has: if it is the user's own, it carries the mark
+  // that says so, as in Element.
+  const latestWithServer = visible.findLast(
+    (i) => i.kind === "event" && i.event_id !== null && i.send_state?.state !== "sending" && i.send_state?.state !== "failed",
+  )?.id;
+  // What every row is given stays the same from one drawing to the next while its message
+  // does not change, and then the row is not drawn again: its item, which is the very object
+  // it was while it does not change (Client.openTimeline), the ways back up, and what it
+  // reads around it. The rooms as the rows read them change only with what they read; the
+  // room list itself, to forward to, is read as it is when it is needed.
+  const asked = useRef({ onReply, onEdit, onPerson });
+  asked.current = { onReply, onEdit, onPerson };
+  const [rowWays] = useState(() => ({
+    reply: (item: EventItem) => asked.current.onReply(item),
+    edit: (item: EventItem) => asked.current.onEdit(item),
+    person: (userId: string) => asked.current.onPerson(userId),
+  }));
+  const known = useContext(KnownRooms);
+  const knownNow = useRef(known);
+  knownNow.current = known;
+  const [roomsNow] = useState(() => () => knownNow.current);
+  const rowRooms = useSteady(known, (was, now) => roomsKey(was) === roomsKey(now));
+  const openThread = useContext(ThreadOpener);
+  const threadNow = useRef(openThread);
+  threadNow.current = openThread;
+  const [threadWay] = useState(() => (eventId: string) => threadNow.current?.(eventId));
+  // (What is pinned is asked again at every message; the same answer is no change.)
+  const rowPinning = useSteady(
+    useContext(Pinning),
+    (was, now) => was.may === now.may && was.reload === now.reload && was.pinned.size === now.pinned.size && [...now.pinned].every((id) => was.pinned.has(id)),
+  );
+  return (
+    <div
+      className={reading ? "messages reading" : "messages"}
+      ref={scroller}
+      onWheel={(e) => {
+        // Upwards: the reader is leaving the end, from this moment, whatever the view
+        // has done about it yet.
+        if (e.deltaY < 0) {
+          movedUp.current = performance.now();
+          follow(false);
+        }
+      }}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        if (scrolling()) scrolled.current = performance.now();
+        const same = el.scrollHeight === lastHeight.current && el.clientHeight === lastRoom.current;
+        const wentUp = el.scrollTop < lastTop.current - 1;
+        // Up while following the end, as the messages became another height (since the last
+        // scroll, or since they were last measured), with nothing done that moves the view
+        // itself: the browser moved it, not the reader. It pulls the view up when something
+        // below shrinks, keeping it within what there is; and that can have grown again by the
+        // time word of the move comes, as a video's row did as it started to play: its still
+        // picture gave way to a line "Loading…", and that to the player (since, the picture
+        // stays until the player comes). Read then, it looked like the reader going up: the end
+        // was let go of, the player stayed cut off below the edge, and nothing that came was
+        // followed (3 December 2026).
+        const pulled = pinned.current && wentUp && !scrolling() && !(same && el.scrollHeight === height.current);
+        // Higher up among the same messages: the reader moved. (With fewer messages than
+        // before, the view was only pushed up by there being less below it.)
+        // (Nor did the reader move when the view itself became taller, as when the line
+        // that says who is typing empties: then it only shows more of what is above.)
+        if (!pulled && el.scrollTop < lastTop.current && same) movedUp.current = performance.now();
+        lastTop.current = el.scrollTop;
+        lastHeight.current = el.scrollHeight;
+        lastRoom.current = el.clientHeight;
+        const end = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (pinned.current && (pulled ? shortOfEnd(el) : !wentUp && end >= 60)) {
+          // The reader was at the end and has not gone up, yet the end is further down
+          // than a moment ago: something grew between this scroll and the word of it (a
+          // link's card that was at hand when the room was opened, say). Still at the end.
+          // (Or the browser took the view up, above.)
+          el.scrollTop = el.scrollHeight;
+        } else {
+          // At the end, and not on the way up from it: a scroll upwards begins near the end
+          // too, and must not be taken for staying there.
+          follow(end < 60 && performance.now() - movedUp.current > 300);
+        }
+        // (Whoever moves while older messages are on their way is kept where they are now.)
+        if (anchor.current) anchor.current = placeHeld(el);
+        // Near the top of what is drawn: more of what is loaded is drawn (WINDOW), or where all
+        // of it is, older messages are loaded.
+        if (el.scrollTop < 300 && !drawEarlier()) loadOlder();
+        if (el.scrollHeight - el.scrollTop - el.clientHeight < 300) loadNewer();
+        lookForNew();
+        lookAtDay();
+        if (shown && outOfSight(shown)) setShown(undefined);
+        if (pinned.current) lastAtEnd.current = lastEvent;
+        setAway(el.scrollHeight - el.scrollTop - el.clientHeight > AWAY_FROM_END);
+      }}
+    >
+      {/* Said once a message gone to is marked (there all along: what comes into it is said). */}
+      <div className="sr-only" role="status">
+        {shown ? t("Linked message") : ""}
+      </div>
+      {seeking ? (
+        // A message that was asked for, from a search say, is looked for: in a long
+        // conversation that takes a few seconds, which should not look like nothing
+        // happening. At the top, as the button below.
+        <div className="looking" role="status">
+          <span>
+            <span className="spinner" aria-hidden="true" />
+            {t("Looking for the message…")}
+          </span>
+        </div>
+      ) : unreadAbove && (
+        // It stays at the top of what is on screen, and takes no room among the messages.
+        <div className="jump-unread">
+          {/* A tonal pill, with an arrow up drawn before its words (as on Android). */}
+          <Button
+            kind="tonal"
+            icon="upgrade"
+            onClick={() => {
+              follow(false);
+              const line = newLine();
+              if (line) line.scrollIntoView({ block: "start" });
+              else if (lineAbove) {
+                toLine.current = true;
+                drawFrom(startAt(lineAt - 3));
+              } else if (leftAt) onJumpTo?.(leftAt);
+            }}
+          >
+            {t("Jump to first unread")}
+          </Button>
+        </div>
+      )}
+      {topDay && (
+        // (The day's own line among the messages says the same to a screen reader.)
+        <div className={["day-chip", unreadAbove ? "below" : "", topDay.shown ? "shown" : ""].join(" ")} aria-hidden="true">
+          <span>{dayLabel(topDay.at)}</span>
+        </div>
+      )}
+      {toDates && onJumpTo && <DayMenus client={client} at={dayMenuAt} onClose={() => setDayMenuAt(undefined)} onJumpTo={onJumpTo} />}
+      <ol
+        aria-label={t("Messages")}
+        ref={list}
+        onFocus={(e) => {
+          // Focus that comes into one of the first rows drawn (the keys going up through what
+          // can be done with the messages) has more drawn above it (WINDOW).
+          if (first === 0 || bringing.current) return;
+          const row = e.target.closest<HTMLElement>("li[data-item]");
+          const at = row?.parentElement === list.current ? visible.findIndex((i) => i.id === row!.dataset.item) : -1;
+          if (at >= 0 && at - first < 3) drawEarlier();
+        }}
+      >
+        {/* (Not above what is drawn of the conversation: the failure is about its top.) */}
+        {olderFailed && !atStart && first === 0 && (
+          // Where older messages would be: that they did not come, and the way to ask again
+          // at once rather than in a while.
+          <li className="narration older-failed">
+            <span role="status">{t("Older messages could not be loaded.")}</span>{" "}
+            <button
+              type="button"
+              onClick={() => {
+                againAfter.current = 0;
+                loadOlder();
+              }}
+            >
+              {t("Try again")}
+            </button>
+          </li>
+        )}
+        {first > 0 && (
+          // Above what is drawn of a long conversation (WINDOW), for whoever reads it without
+          // scrolling it, as a screen reader does: the way to have more of it drawn, and to
+          // the first row that brings, from which to read on. (Scrolling up draws it by itself.)
+          <li className="narration earlier">
+            <button
+              type="button"
+              ref={earlierButton}
+              onClick={() => {
+                const to = startAt(first - WINDOW_STEP);
+                bring.current = to ?? visible[0]?.id;
+                drawFrom(to, true);
+              }}
+            >
+              {t("Show earlier messages")}
+            </button>
+          </li>
+        )}
+        <KnownRooms.Provider value={rowRooms}>
+        <RoomsNow.Provider value={roomsNow}>
+        <ThreadOpener.Provider value={openThread ? threadWay : undefined}>
+        <Pinning.Provider value={rowPinning}>
+        <IntoView.Provider value={intoView}>
+        {visible.slice(first).map((item, drawnAt) => {
+          const index = first + drawnAt;
+          switch (item.kind) {
+            case "date_divider":
+              return (
+                <li key={item.id} className="divider" data-at={item.timestamp} data-item={item.id}>
+                  {toDates && onJumpTo ? (
+                    <button
+                      type="button"
+                      className="day-line"
+                      aria-haspopup="menu"
+                      title={t("Go to a date")}
+                      onClick={(e) => {
+                        const at = e.currentTarget.getBoundingClientRect();
+                        setDayMenuAt({ x: at.left, y: at.bottom, keys: e.detail === 0 });
+                      }}
+                    >
+                      {dayLabel(item.timestamp)}
+                    </button>
+                  ) : (
+                    <span>{dayLabel(item.timestamp)}</span>
+                  )}
+                </li>
+              );
+            case "read_marker":
+              return index < visible.length - 1 ? (
+                <li key={item.id} className="divider unread" data-item={item.id}>
+                  <span>{t("New")}</span>
+                </li>
+              ) : null;
+            case "timeline_start":
+              return (
+                <li key={item.id} className="narration" data-item={item.id}>
+                  {t("This is the beginning of the conversation.")}
+                </li>
+              );
+            case "event":
+              if (reading) {
+                // Lines of narration (who joined, what changed) are not part of the read.
+                if (narration(item.body, "") !== undefined) return null;
+                const said = visible.slice(0, index).findLast((i): i is EventItem => i.kind === "event" && narration(i.body, "") === undefined);
+                return (
+                  <ReaderRow
+                    key={item.id}
+                    client={client}
+                    item={item}
+                    previous={said}
+                    found={item.event_id !== null && item.event_id === shown}
+                    onPerson={onPerson}
+                  />
+                );
+              }
+              return (
+                <EventRow
+                  key={item.id}
+                  client={client}
+                  timeline={timeline}
+                  item={item}
+                  previous={visible[index - 1]}
+                  latest={item.id === latestWithServer}
+                  found={item.event_id !== null && item.event_id === shown}
+                  onReply={rowWays.reply}
+                  onEdit={rowWays.edit}
+                  onPerson={rowWays.person}
+                />
+              );
+          }
+        })}
+        </IntoView.Provider>
+        </Pinning.Provider>
+        </ThreadOpener.Provider>
+        </RoomsNow.Provider>
+        </KnownRooms.Provider>
+      </ol>
+      {((away && !around) || downInstead) && (
+        // It stays in the corner of what is on screen, and takes no room among the messages.
+        <div className="jump-latest">
+          <button
+            type="button"
+            className="icon-button"
+            // (The count stands in its name as a word of its own, not in brackets: a name is
+            // to hold what the button shows, and a checker does not find "1" in "(1".)
+            aria-label={newBelow > 0 ? `${t("Jump to the latest message")}, ${t("{unread} unread", { unread: newBelow })}` : t("Jump to the latest message")}
+            title={t("Jump to the latest message")}
+            onClick={toLatest}
+          >
+            <Icon name="down" />
+            {/* How many have come from others since the reader left the end. */}
+            {newBelow > 0 && (
+              <span className="badge" aria-hidden="true">
+                {newBelow > 99 ? "99+" : newBelow}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A pause after which the reading view says the time again. */
+const READING_PAUSE = 30 * 60_000;
+
+/**
+ * A message as the reading view shows it: its words in the column, with pictures and files
+ * among them. Who said it stands over it where someone else begins to speak, and the time
+ * where the conversation was quiet for a while; nothing else.
+ */
+function ReaderRow({
+  client,
+  item,
+  previous,
+  found,
+  onPerson,
+}: {
+  client: Client;
+  item: EventItem;
+  /** The message before it in the conversation, if there is one. */
+  previous?: EventItem;
+  found: boolean;
+  onPerson: (userId: string) => void;
+}) {
+  const mediaHidden = useMediaHidden(useContext(RoomContext), item.is_own);
+  const [mediaAsked, setMediaAsked] = useState(false);
+  const sender = senderShown(item);
+  const { text, quiet } = messageText(item.body);
+  const paused = previous !== undefined && item.timestamp - previous.timestamp > READING_PAUSE;
+  const speaks = previous === undefined || previous.sender !== item.sender || paused;
+  const body = item.body;
+  return (
+    <li className={found ? "reading-entry found" : "reading-entry"} data-event={item.event_id ?? undefined} data-item={item.id}>
+      {found && <span className="sr-only">{t("Linked message")}</span>}
+      {paused && (
+        <time className="reading-time" dateTime={new Date(item.timestamp).toISOString()} title={fullTime(item.timestamp)}>
+          {clockTime(item.timestamp)}
+        </time>
+      )}
+      {speaks && <h3 className={`reading-who ${hueOf(item.sender)}`}>{sender}</h3>}
+      {body.type === "media" && (body.media === "image" || body.media === "video") && mediaHidden && !mediaAsked ? (
+        <button type="button" className="media-hidden" onClick={() => setMediaAsked(true)}>
+          <Icon name={body.media === "image" ? "photo" : "play"} />
+          <span>{body.media === "image" ? t("Show the picture") : t("Show the video")}</span>
+        </button>
+      ) : (
+        body.type === "media" &&
+        (body.media === "image" ? (
+          <Picture client={client} body={body} from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }} />
+        ) : body.media === "file" ? (
+          <FileChip client={client} body={body} />
+        ) : body.voice ? (
+          <Voice client={client} body={body} />
+        ) : body.media === "audio" ? (
+          <Sound client={client} body={body} />
+        ) : (
+          <Player client={client} body={body} />
+        ))
+      )}
+      {body.type === "poll" && <p className="muted">{t("Poll: {question}", { question: body.question })}</p>}
+      {body.type === "location" && body.place && <PlaceCard body={body} />}
+      {text &&
+        (quiet ? (
+          <p className="muted">{text}</p>
+        ) : (
+          <MessageText
+            text={text}
+            html={"html" in body ? body.html : undefined}
+            lead={body.type === "emote" ? sender : undefined}
+            large={item.emoji_only}
+            onPerson={onPerson}
+          />
+        ))}
+    </li>
+  );
+}
+
+/**
+ * Where a forwarded message was first written, over what it says (MSC2723): from whom and
+ * when, as the forwarder's app says; the message stays the forwarder's. Where the reader is
+ * in that room, a click leads to the original as a link to a message does (Chat.tsx); else
+ * it only says so. As on Android and iOS. The writer's Matrix ID shows where the pointer
+ * rests on it, as on a name over a message.
+ */
+function Forwarded({ from }: { from: ForwardedFrom }) {
+  const follow = useContext(MatrixLinks);
+  const name = from.sender_name ?? from.sender;
+  const when = dayAndTime(from.timestamp);
+  const said = t("Forwarded from {name}, {date}", { name, date: when });
+  const shown = (
+    <>
+      <Icon name="forward" />
+      <span className="forwarded-words" aria-hidden="true">
+        {tx("Forwarded from {name}", { name: <strong>{name}</strong> })}
+        <span className="forwarded-when">{when}</span>
+      </span>
+    </>
+  );
+  const link = from.link;
+  return link && follow ? (
+    <button type="button" className="forwarded" aria-label={said} title={from.sender} onClick={() => follow(link)}>
+      {shown}
+    </button>
+  ) : (
+    <span className="forwarded" title={from.sender}>
+      <span className="sr-only">{said}</span>
+      {shown}
+    </span>
+  );
+}
+
+// (Drawn again only when what it is given changes: an item that did not change is the very
+// object it was, Client.openTimeline.)
+const EventRow = memo(function EventRow({
+  client,
+  timeline,
+  item,
+  previous,
+  latest,
+  found,
+  onReply,
+  onEdit,
+  onPerson,
+}: {
+  client: Client;
+  timeline?: Timeline;
+  item: EventItem;
+  previous?: TimelineItem;
+  /** Whether this is the latest message that the server has. */
+  latest: boolean;
+  /** Whether this is the message a search just led to. */
+  found: boolean;
+  onReply: (item: EventItem) => void;
+  onEdit: (item: EventItem) => void;
+  /** Called with the Matrix ID of someone whose name in a message was clicked. */
+  onPerson: (userId: string) => void;
+}) {
+  const mayDeleteOthers = useContext(Moderating);
+  // Others' pictures and videos as the user wants them shown; one asked for stays shown.
+  const mediaHidden = useMediaHidden(useContext(RoomContext), item.is_own);
+  const [mediaAsked, setMediaAsked] = useState(false);
+  const openThread = useContext(ThreadOpener);
+  const pinning = useContext(Pinning);
+  // Messages being chosen to be forwarded together: whether this one is among them.
+  const choosing = useContext(Choosing);
+  const isChoosing = choosing.chosen !== undefined;
+  const isChosen = choosing.chosen?.has(item.id) ?? false;
+  const [asking, setAsking] = useState<"reaction" | "delete" | "forward" | "report" | "shield" | "versions" | "details" | "source">();
+  // Suspended: what others would see (an answer, a reaction, an edit, a pin, a forward) is
+  // not offered; the rest is (account.tsx).
+  const suspended = useSuspended();
+  const [reason, setReason] = useState("");
+  // What was done with it ("Link copied."), said for a moment at the foot of the conversation.
+  const say = useContext(Toasts);
+  const roomsNow = useContext(RoomsNow);
+  const here = useContext(RoomContext);
+  const [pickingAt, setPickingAt] = useState<DOMRect>();
+  const [touched, setTouched] = useState(false);
+  // Who gave which reaction to this message, listed.
+  const [reacted, setReacted] = useState(false);
+  // What went wrong with something done to it is said in the conversation's toast, as what
+  // was done is, and moves nothing (Q6 of the design's step 7).
+  const setProblem = (problem?: string) => {
+    if (problem) say(problem);
+  };
+  const act = (action: Promise<void> | undefined) => {
+    setAsking(undefined);
+    setProblem(undefined);
+    action?.catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
+  };
+  // The menu a right click on the message brings up, or "More" beside it: where, and on what
+  // in it (a link), which the menu then has something to offer for.
+  const [menu, setMenu] = useState<{ at: MenuPoint; link?: string }>();
+  // The menu of who wrote it, which a right click on their name or picture brings up
+  // instead (PersonMenu.tsx): where.
+  const [personAt, setPersonAt] = useState<MenuPoint>();
+  const copyLink = () => {
+    setAsking(undefined);
+    setProblem(undefined);
+    const link = timeline?.permalink(item.id);
+    // (Handed to the clipboard while the click is still being answered, for Safari.)
+    if (link) {
+      copyWhenReady(link).then(
+        () => say(t("Link copied.")),
+        (e) => setProblem(e instanceof Error ? e.message : t("The link could not be copied.")),
+      );
+    }
+  };
+  // A reaction that comes while the message is shown grows into place (motion.ts); those it
+  // had when it was first shown are simply there. One whose count changes stays as it is.
+  const chips = useRef<HTMLSpanElement>(null);
+  const chipsShown = useRef<Set<string>>(undefined);
+  useLayoutEffect(() => {
+    const keys = item.reactions.map((r) => r.key);
+    const before = chipsShown.current;
+    chipsShown.current = new Set(keys);
+    if (!before) return;
+    chips.current?.querySelectorAll(":scope > .reaction").forEach((chip, at) => {
+      if (keys[at] !== undefined && !before.has(keys[at])) grow(chip);
+    });
+  }, [item.reactions]);
+  const sender = senderShown(item);
+  const line = narration(item.body, sender, item.is_own);
+  if (line !== undefined) {
+    // Whom the line is about: who joined or left, which need not be who did it.
+    const about = item.body.type === "membership" || item.body.type === "profile_change" ? item.body.user_id : item.sender;
+    // A call that goes on, by its latest word: the way into it, as the bar over the
+    // conversation has it, where the page is not in it already.
+    return (
+      <li className="narration" data-at={item.timestamp} data-event-id={item.event_id ?? undefined} data-item={item.id}>
+        <button type="button" title={t("About this person")} onClick={() => onPerson(about)}>
+          <Avatar client={client} id={item.sender} url={item.sender_avatar} name={sender} tiny />
+          {line}
+        </button>
+        {item.body.type === "call" && item.body.standing.kind === "ongoing" && <TimelineCallJoin />}
+      </li>
+    );
+  }
+
+  const continues =
+    previous?.kind === "event" &&
+    previous.sender === item.sender &&
+    narration(previous.body, "") === undefined &&
+    item.timestamp - previous.timestamp < 5 * 60 * 1000;
+  const { text, quiet } = messageText(item.body);
+  // What can be copied: the words, not what stands in for a message that is not there
+  // (deleted, not decrypted, unknown), and each web address in them, as on Android.
+  const copyable = quiet ? "" : text;
+  const links = linksIn(copyable);
+  const copyAddress = (link: string) => {
+    setAsking(undefined);
+    setProblem(undefined);
+    navigator.clipboard.writeText(link).then(
+      () => say(t("Link copied.")),
+      () => setProblem(t("The link could not be copied.")),
+    );
+  };
+  // The block of code in it, where it holds exactly one, to be copied by itself as its own
+  // button in the block does (MessageText.tsx); of several, each has only its button. Looked
+  // for when the menu opens, not for every message drawn.
+  const onlyCode = () => {
+    const blocks = copyable && "html" in item.body ? codeBlocksIn(item.body.html) : [];
+    return blocks.length === 1 ? blocks[0] : undefined;
+  };
+  const copyCode = (code: string) => {
+    setAsking(undefined);
+    setProblem(undefined);
+    navigator.clipboard.writeText(code).then(
+      () => say(t("Code copied.")),
+      () => setProblem(t("The text could not be copied.")),
+    );
+  };
+  // Forwarded only where there is somewhere else to forward to.
+  const elsewhere = roomsNow().filter((r) => r.membership === "joined" && r.id !== here);
+  const failed = item.send_state?.state === "failed";
+  const sending = item.send_state?.state === "sending";
+  // The user's own messages stand on the right, without their picture and name; everyone
+  // else's on the left, with the picture and name over the first of a run, as in Element X.
+  const introduced = !continues && !item.is_own;
+  // A message that ends in words has its time beside their last line, where there is room.
+  const wordsEnd = Boolean(text) && !failed && !(openThread && item.thread);
+  const words = text ? (
+    <MessageText
+      text={text}
+      html={"html" in item.body ? item.body.html : undefined}
+      lead={item.body.type === "emote" ? sender : undefined}
+      large={item.emoji_only}
+      onPerson={onPerson}
+    />
+  ) : null;
+  // Its time in the ground's bottom right corner, as in Element X: beside the last line
+  // where there is room for it, else under it. The day and the second show while the
+  // pointer rests on it.
+  const tail = (
+    <span className="tail">
+      {/* (A space between the words and the time, for what reads the text as one.) */}{" "}
+      {/* A warning about who sent it, as Element X has it beside the time: what it is
+          shows under the pointer, and in full at a touch. */}
+      {item.shield && (
+        <button
+          type="button"
+          className={`shield-mark ${item.shield === "not_proven" ? "doubt" : "warn"}`}
+          aria-label={shieldText(item.shield)}
+          title={shieldText(item.shield)}
+          onClick={() => setAsking("shield")}
+        >
+          <Icon name="unverified" />
+        </button>
+      )}
+      {item.edited && <span className="edited">{t("(edited)")}</span>}
+      <time className="stamp" dateTime={new Date(item.timestamp).toISOString()} title={fullTime(item.timestamp)}>
+        {clockTime(item.timestamp)}
+      </time>
+    </span>
+  );
+  // (A shield takes the room of three characters.)
+  const tailText = `${item.shield ? "   " : ""}${item.edited ? `${t("(edited)")} ` : ""}${clockTime(item.timestamp)}`;
+  // A picture or a video by itself stands without a ground, as wide as a ground may be and
+  // where one would be, with its time on it, as in Element X. With words, as an answer or a forward, or marked, it is on the ground. One
+  // whose sender did not say how large it is stands without one too, as on Android and iOS
+  // (.picture.unsized): until 2026-12-01 it stood on a ground, which showed through its
+  // clear parts.
+  const bare =
+    item.body.type === "media" &&
+    (item.body.media === "image" || item.body.media === "video") &&
+    !text &&
+    !item.reply_to &&
+    !item.forwarded_from &&
+    !failed &&
+    !(openThread && item.thread) &&
+    !item.highlighted &&
+    !found;
+  /**
+   * What the menu offers: all that the buttons beside the message do, and the rest; the same
+   * whether it is asked for with a right click (a long press) or by "More", as Android's one
+   * sheet of it.
+   */
+  const menuItems = (): MenuItem[] => {
+    if (!menu) return [];
+    const items: MenuItem[] = [];
+    const link = menu.link;
+    if (link) {
+      items.push({ label: t("Open link in a new tab"), icon: "open", onSelect: () => void window.open(link, "_blank", "noopener,noreferrer") });
+      items.push({
+        label: t("Copy link address"),
+        icon: "copy",
+        onSelect: () => void navigator.clipboard.writeText(link).catch(() => setProblem(t("The link could not be copied."))),
+      });
+    }
+    if (!suspended) {
+      items.push({ label: t("Reply"), icon: "reply", apart: items.length > 0, onSelect: () => onReply(item) });
+      items.push({ label: t("React"), icon: "react", onSelect: () => setAsking("reaction") });
+      if (item.editable) items.push({ label: t("Edit"), icon: "edit", onSelect: () => onEdit(item) });
+    }
+    if (copyable) {
+      items.push({
+        label: t("Copy text"),
+        icon: "copy",
+        onSelect: () => void navigator.clipboard.writeText(copyable).catch(() => setProblem(t("The text could not be copied."))),
+      });
+    }
+    const code = onlyCode();
+    if (code !== undefined) items.push({ label: t("Copy code"), icon: "code", onSelect: () => copyCode(code) });
+    for (const link of links) items.push({ label: linkLabel(link, links.length), icon: "link", onSelect: () => copyAddress(link) });
+    items.push({ label: t("Copy link to message"), icon: "link", onSelect: copyLink });
+    // What it said before it was corrected, as Element has it.
+    if (item.edited) items.push({ label: t("Earlier versions"), icon: "edit", onSelect: () => setAsking("versions") });
+    const eventId = item.event_id;
+    if (openThread && eventId) items.push({ label: t("Reply in thread"), icon: "thread", onSelect: () => openThread(eventId) });
+    if (pinning.may && !suspended && eventId && item.body.type !== "redacted") {
+      const pinned = pinning.pinned.has(eventId);
+      items.push({ label: pinned ? t("Unpin") : t("Pin"), icon: "pin", onSelect: () => act(pinning.set(eventId, !pinned)) });
+    }
+    if (!suspended && item.body.type !== "redacted" && elsewhere.length > 0) items.push({ label: t("Forward"), icon: "forward", onSelect: () => setAsking("forward") });
+    // Several to forward together: this one first.
+    if (!suspended && forwardable(item) && elsewhere.length > 0) items.push({ label: t("Select"), icon: "save", onSelect: () => choosing.begin(item.id) });
+    // A picture's or a video's details: who sent it and when, its name, kind, size, width and
+    // height, a video's length and how it is coded (MediaDetails.tsx); last of what leaves it
+    // as it is, as on iOS. A video plays in its message, where there is no bar to offer them
+    // on; a picture's are on its viewer's bar as well.
+    if (item.body.type === "media" && (item.body.media === "image" || item.body.media === "video")) {
+      items.push({ label: t("Details"), icon: "info", onSelect: () => setAsking("details") });
+    }
+    // With developer mode on: the event as the server sent it, and decrypted (Sources.tsx). Once
+    // it has reached the server, which is where its source comes from.
+    if (developerMode() && item.event_id) items.push({ label: t("View source"), icon: "code", onSelect: () => setAsking("source") });
+    if (!item.is_own) items.push({ label: t("Report"), icon: "report", danger: true, apart: true, onSelect: () => setAsking("report") });
+    // One's own, and anyone's for those who keep order in the room.
+    if (item.is_own || mayDeleteOthers) items.push({ label: t("Delete"), icon: "delete", danger: true, apart: item.is_own, onSelect: () => setAsking("delete") });
+    return items;
+  };
+  return (
+    <li
+      className={[
+        "message",
+        item.is_own ? "own" : "",
+        continues ? "continues" : "",
+        introduced ? "introduced" : "",
+        item.highlighted ? "highlighted" : "",
+        found ? "found" : "",
+        isChoosing ? "choosing" : "",
+        isChosen ? "chosen" : "",
+      ].join(" ")}
+      // While messages are being chosen, a click anywhere on one chooses it or lets it go,
+      // and does nothing else.
+      onClickCapture={(e) => {
+        if (!isChoosing) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (forwardable(item)) choosing.toggle(item.id);
+      }}
+      data-event-id={item.event_id ?? undefined}
+      data-at={item.timestamp}
+      data-item={item.id}
+      data-send-state={item.send_state?.state}
+      data-touched={touched || asking || menu ? "" : undefined}
+      // A right click brings up what can be done with the message, where the pointer is;
+      // on who wrote it, what can be done about them. (Where nothing can be done with the
+      // message, the browser's own menu.)
+      onContextMenu={(e) => {
+        if (isChoosing) return;
+        const on = e.target as HTMLElement;
+        if (on.closest(".sender")) {
+          const at = menuPoint(e);
+          if (at) setPersonAt(at);
+          return;
+        }
+        if (!item.actionable || !timeline) return;
+        const at = menuPoint(e);
+        if (at) setMenu({ at, link: on.closest<HTMLAnchorElement>("a[href]")?.href });
+      }}
+    >
+      {/* The message a link, a search or what is pinned led to says so first. */}
+      {found && <span className="sr-only">{t("Linked message")}</span>}
+      {menu && <ContextMenu at={menu.at} label={t("Message actions")} items={menuItems()} onClose={() => setMenu(undefined)} />}
+      {personAt && (
+        <PersonMenu client={client} roomId={here} userId={item.sender} name={sender} at={personAt} onClose={() => setPersonAt(undefined)} onProblem={setProblem} />
+      )}
+      {isChoosing && forwardable(item) && (
+        <button type="button" role="checkbox" aria-checked={isChosen} className="choose-mark" aria-label={t("Choose this message")}>
+          {isChosen && <Icon name="save" />}
+        </button>
+      )}
+      {/* The picture beside the first of a run of someone else's messages, over the corner
+          of its ground, and the name over that ground, off it. */}
+      {introduced && (
+        // The picture and the name do the same: both show who this is, and a right click
+        // on them (a long press) brings up what can be done about them (PersonMenu.tsx).
+        // Their Matrix ID shows while the pointer rests on them, as the name alone may not
+        // tell one person from another.
+        <button
+          type="button"
+          className="sender"
+          aria-label={t("About {sender}", { sender })}
+          title={item.sender}
+          onClick={() => onPerson(item.sender)}
+        >
+          <Avatar client={client} id={item.sender} url={item.sender_avatar} name={sender} small />
+          <span className={`sender-name ${hueOf(item.sender)}`}>{sender}</span>
+        </button>
+      )}
+      {/* The message on a ground of its own, as wide as what it says, up to most of the
+          conversation's width, with its reactions under it, from where it starts. */}
+      <div className="speech">
+      {/* On a touch screen there is no hovering: a tap on the message brings up its
+          actions. A tap on something in it that does its own thing does not. */}
+      <div
+        className={["line bubble", quiet ? "quiet" : "", bare ? "bare" : "", wordsEnd ? "words-end" : ""].join(" ")}
+        // (How long its time is, for the room kept for it after the last line: see .tail.)
+        style={{ "--tail": tailText.length } as CSSProperties}
+        onClick={(e) => {
+          // A tap shows what can be done with a message where there is no pointer to
+          // hover with. With a mouse, hovering does that, and a click marks nothing.
+          if (window.matchMedia("(hover: hover)").matches) return;
+          // (Code among words copies itself: MessageText.tsx.)
+          if (!(e.target as HTMLElement).closest("button, a, audio, video, [role=button]")) setTouched((was) => !was);
+        }}
+      >
+        {item.forwarded_from && <Forwarded from={item.forwarded_from} />}
+        {item.reply_to && (
+          <span className="quote">
+            {item.reply_to.sender && <strong>{item.reply_to.sender}</strong>}
+            <span className="quote-text">{item.reply_to.text ?? t("An earlier message")}</span>
+          </span>
+        )}
+        {item.body.type === "media" &&
+          (item.body.media === "image" || item.body.media === "video") &&
+          mediaHidden &&
+          !mediaAsked ? (
+          // Others' pictures as the user wants them shown (pictures.ts): this one when asked.
+          <button type="button" className="media-hidden" onClick={() => setMediaAsked(true)}>
+            <Icon name={item.body.media === "image" ? "photo" : "play"} />
+            <span>{item.body.media === "image" ? t("Show the picture") : t("Show the video")}</span>
+            <span className="muted small">{item.body.text || item.body.filename}</span>
+          </button>
+        ) : item.body.type === "media" &&
+          (item.body.media === "image" ? (
+            <Picture
+              client={client}
+              body={item.body}
+              from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }}
+            />
+          ) : item.body.media === "file" ? (
+            <FileChip client={client} body={item.body} />
+          ) : item.body.voice ? (
+            <Voice client={client} body={item.body} />
+          ) : item.body.media === "audio" ? (
+            <Sound client={client} body={item.body} />
+          ) : (
+            <Player client={client} body={item.body} />
+          ))}
+        {item.body.type === "location" && <PlaceCard body={item.body} />}
+        {item.body.type === "live_location" && <LiveLocationCard body={item.body} client={client} own={item.is_own} />}
+        {item.body.type === "poll" && (
+          <Poll
+            body={item.body}
+            me={client.userId}
+            mayVote={Boolean(timeline) && item.actionable}
+            onVote={(answers) => act(timeline?.vote(item.id, answers))}
+            onEnd={item.is_own ? () => act(timeline?.endPoll(item.id)) : undefined}
+          />
+        )}
+        {text &&
+          (wordsEnd ? (
+            // The time beside the last line of the words, and there it stays: a link's
+            // preview that comes later goes under both, and moves neither.
+            <div className="worded">
+              {words}
+              {tail}
+            </div>
+          ) : (
+            words
+          ))}
+        {text && item.body.type !== "media" && <LinkCard client={client} text={text} html={"html" in item.body ? item.body.html : null} />}
+        {failed && (
+          // It is tried again by itself, after a while; the user need not wait for that,
+          // and need not keep what they no longer want sent.
+          <span className="state failed" role="group" aria-label={t("This message was not sent")}>
+            {t("Not sent")}
+            <button className="link" onClick={() => act(timeline?.retry(item.id))}>
+              {t("Try again")}
+            </button>
+            <Button kind="text" danger onClick={() => act(timeline?.deleteMessage(item.id))}>
+              {t("Delete")}
+            </Button>
+          </span>
+        )}
+        {/* The thread under it: how many answers, and the latest; a click opens it. */}
+        {openThread && item.thread && item.event_id && (
+          <button type="button" className="thread-under" onClick={() => openThread(item.event_id!)}>
+            <strong>{item.thread.replies === 1 ? t("1 reply") : t("{n} replies", { n: item.thread.replies })}</strong>
+            {item.thread.latest_text !== null && (
+              <span className="muted">
+                {item.thread.latest_sender}: {oneLine(item.thread.latest_text)}
+              </span>
+            )}
+          </button>
+        )}
+        {!wordsEnd && tail}
+      </div>
+      {/* What can be done with it, under the pointer: beside its ground, at the top, on the
+          side away from the edge it stands at, where it covers no other message. */}
+        {item.actionable && timeline && !isChoosing && (
+        <span className="message-actions" role="group" aria-label={t("Message actions")}>
+          {!suspended && <IconButton icon="reply" label={t("Reply")} onClick={() => onReply(item)} />}
+          {!suspended && (
+            <IconButton
+              icon="react"
+              label={t("React")}
+              aria-expanded={asking === "reaction"}
+              onClick={() => setAsking(asking === "reaction" ? undefined : "reaction")}
+            />
+          )}
+          {item.editable && !suspended && <IconButton icon="edit" label={t("Edit")} onClick={() => onEdit(item)} />}
+          {copyable && (
+            <IconButton
+              icon="copy"
+              label={t("Copy text")}
+              onClick={() => void navigator.clipboard.writeText(copyable).catch(() => setProblem(t("The text could not be copied.")))}
+            />
+          )}
+          {/* The message's menu, under it at its right; from the keyboard with its first entry marked. */}
+          <IconButton
+            icon="more"
+            label={t("More")}
+            aria-haspopup="menu"
+            aria-expanded={menu !== undefined}
+            onClick={(e) => {
+              const box = e.currentTarget.getBoundingClientRect();
+              setMenu({ at: { x: box.right, y: box.bottom + 4, end: true, keys: e.detail === 0, from: e.currentTarget } });
+            }}
+          />
+          {/* One's own, and anyone's for those who keep order in the room: last, as on Android. */}
+          {(item.is_own || mayDeleteOthers) && <IconButton icon="delete" label={t("Delete")} onClick={() => setAsking("delete")} />}
+        </span>
+      )}
+      {/* The reactions under the message, lying a little over the bottom of its ground, as
+          in WhatsApp. */}
+      {item.reactions.length > 0 && (
+        <span className="reactions given" ref={chips}>
+          {item.reactions.map((r) => (
+            <button
+              key={r.key}
+              className={r.own ? "reaction own" : "reaction"}
+              aria-pressed={r.own}
+              aria-label={`${reactionName(r.key)}, ${r.count}`}
+              // Who gave it, at a glance; all of them by name with a right click (a long
+              // press, where there is no mouse).
+              title={r.by.map((p) => p.display_name ?? localpart(p.user_id)).join(", ")}
+              // (Suspended: who gave it can still be looked at; giving is said not to work.)
+              onClick={() => (suspended ? say(suspendedWords()) : act(timeline?.toggleReaction(item.id, r.key)))}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setReacted(true);
+              }}
+            >
+              <ReactionKey client={client} reactionKey={r.key} /> {r.count}
+            </button>
+          ))}
+        </span>
+      )}
+      </div>
+      {/* Where the message stands, under it on the right, off its ground, as in Element X
+: who has read up to it, else whether one's own is on its way
+          or with the server. */}
+      {/* (In a place that opens and closes at the motion token "medium", rather than at
+          once: as people read on, the row goes from one message to a later one, and the
+          messages between slide rather than jump.) */}
+      <div className={item.read_by.length > 0 || sending || (item.is_own && latest) ? "standing-place open" : "standing-place"}>
+        <div className="standing">
+          {item.read_by.length > 0 ? (
+            <Readers client={client} readers={item.read_by} onPerson={onPerson} />
+          ) : sending ? (
+            <Receipt sent={false} />
+          ) : (
+            item.is_own && latest && <Receipt sent />
+          )}
+        </div>
+      </div>
+      {asking === "reaction" && !suspended && (
+        <QuickReactions
+          client={client}
+          onReact={(key) => {
+            // Picked, as one from all of them is: counted once more.
+            picked(client, key);
+            act(timeline?.toggleReaction(item.id, key));
+          }}
+          onMore={setPickingAt}
+        />
+      )}
+      {pickingAt && (
+        <EmojiPicker
+          anchor={pickingAt}
+          userId={client.userId}
+          onPick={(key) => {
+            setPickingAt(undefined);
+            act(timeline?.toggleReaction(item.id, key));
+          }}
+          custom={
+            here
+              ? {
+                  client,
+                  roomId: here,
+                  onPick: (image) => {
+                    setPickingAt(undefined);
+                    act(timeline?.toggleReaction(item.id, image.url));
+                  },
+                }
+              : undefined
+          }
+          onClose={() => setPickingAt(undefined)}
+        />
+      )}
+      {asking === "forward" && (
+        <Dialog title={t("Forward to")} onClose={() => setAsking(undefined)}>
+          <ul className="forward-to outset" aria-label={t("Rooms to forward to")}>
+            {elsewhere.map((r) => (
+              <li key={r.id}>
+                <ForwardTo
+                  client={client}
+                  room={r}
+                  onClick={() => {
+                    setAsking(undefined);
+                    setProblem(undefined);
+                    if (!timeline) return;
+                    inOrder(r.id, () => timeline.forward(item.id, r.id)).then(
+                      () => say(t("Forwarded to {room}.", { room: r.name || t("the room") })),
+                      (e) => setProblem(e instanceof Error ? e.message : String(e)),
+                    );
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
+      {asking === "versions" && timeline && <EditHistory timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
+      {asking === "source" && timeline && <EventSourceDialog timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
+      {asking === "details" && item.body.type === "media" && (
+        <MediaDetailsDialog
+          client={client}
+          media={detailedOf(item.body)}
+          from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }}
+          onClose={() => setAsking(undefined)}
+        />
+      )}
+      {asking === "shield" && item.shield && (
+        <Dialog title={t("Who sent this")} onClose={() => setAsking(undefined)}>
+          <p>{shieldText(item.shield)}</p>
+          <p className="muted">{shieldMeaning(item.shield)}</p>
+          <span className="dialog-actions">
+            <Button kind="text" onClick={() => setAsking(undefined)}>
+              {t("OK")}
+            </Button>
+          </span>
+        </Dialog>
+      )}
+      {asking === "report" && (
+        <ConfirmDialog
+          title={t("Report this message?")}
+          text={t("It is reported to those who run your server. Nobody in the conversation is told.")}
+          action={t("Report")}
+          onConfirm={async () => {
+            await timeline?.report(item.id, reason.trim() || undefined);
+            setAsking(undefined);
+            setReason("");
+            say(t("Reported."));
+          }}
+          onCancel={() => setAsking(undefined)}
+        >
+          <TextInput label={t("Reason (optional)")} value={reason} onChange={setReason} limit={300} />
+        </ConfirmDialog>
+      )}
+      {asking === "delete" && (
+        <ConfirmDialog
+          title={t("Delete this message?")}
+          text={t("It is deleted for everyone in the conversation.")}
+          action={t("Delete")}
+          onConfirm={async () => {
+            await timeline?.deleteMessage(item.id);
+            setAsking(undefined);
+          }}
+          onCancel={() => setAsking(undefined)}
+        />
+      )}
+      {reacted && (
+        <WhoReacted
+          client={client}
+          reactions={item.reactions}
+          onClose={() => setReacted(false)}
+          onPerson={(userId) => {
+            setReacted(false);
+            onPerson(userId);
+          }}
+        />
+      )}
+      {/* Why it was not sent, in place under it, in the error role. */}
+      {failed && item.send_state?.state === "failed" && (
+        <span className="error-text" role="alert">
+          {item.send_state.message}
+        </span>
+      )}
+    </li>
+  );
+});
+
+/** A picture in the conversation; a click shows it by itself, as large as the window allows. */
+function Picture({ client, body, from }: { client: Client; body: MediaBody; from: From }) {
+  const [large, setLarge] = useState(false);
+  // Back from it by itself leads to this conversation, and says so.
+  const here = useContext(RoomContext);
+  const backTo = useContext(KnownRooms).find((room) => room.id === here)?.name || t("Unnamed room");
+  // A picture that may move (a GIF) is shown as itself, so that it does: its small
+  // version is a still.
+  const moves = body.mime === "image/gif" || body.mime === "image/webp" || body.mime === "image/apng";
+  const shown = useMedia(client, moves ? body.source : (body.thumbnail ?? body.source), body.mime);
+  const label = body.text || body.filename;
+  // As wide as a message may be, up to 400 pixels and 360 high (a tall one is narrower):
+  // a width it asks for, not only one it may take, so that a small GIF is not shown at
+  // its own few pixels (see .picture.sized).
+  const ratio = body.width && body.height ? body.width / body.height : undefined;
+  // Where its sender did not say: its shape once it is there, whose width it takes when it
+  // stands by itself (.bubble.bare .picture.unsized).
+  const [came, setCame] = useState<number>();
+  const shape = ratio ?? came;
+  return (
+    <>
+      <button
+        type="button"
+        className={`picture${ratio ? " sized" : " unsized"}${shown && shown !== "failed" ? " shown" : ""}`}
+        style={shape ? ({ "--ratio": shape } as CSSProperties) : undefined}
+        onClick={() => setLarge(true)}
+        aria-label={t("Show picture: {label}", { label })}
+      >
+        {shown === "failed" ? (
+          <span className="error-text">{t("This picture could not be loaded.")}</span>
+        ) : shown ? (
+          <img
+            src={shown}
+            alt={label}
+            onLoad={(event) => {
+              const { naturalWidth, naturalHeight } = event.currentTarget;
+              if (!ratio && naturalWidth && naturalHeight) setCame(naturalWidth / naturalHeight);
+            }}
+          />
+        ) : (
+          <span className="muted small">{t("Loading…")}</span>
+        )}
+      </button>
+      {large && <Viewer client={client} picture={pictureOf(body)} from={from} backTo={backTo} onClose={() => setLarge(false)} />}
+    </>
+  );
+}
+
+const KIND = { image: t("Picture"), video: t("Video"), audio: t("Sound"), file: t("File") };
+
+/**
+ * A question with its answers. A click on an answer votes for it, or takes the vote back;
+ * where several may be chosen, each click adds or takes one. How many chose what is
+ * shown once the poll allows it, as a number and as a bar behind the answer.
+ */
+function Poll({
+  body,
+  me,
+  mayVote,
+  onVote,
+  onEnd,
+}: {
+  body: Extract<EventBody, { type: "poll" }>;
+  me: string;
+  mayVote: boolean;
+  onVote: (answers: string[]) => void;
+  /** Ends the poll; absent for those who may not. */
+  onEnd?: () => void;
+}) {
+  const mine = body.answers.filter((a) => a.voters.includes(me)).map((a) => a.id);
+  const voters = new Set(body.answers.flatMap((a) => a.voters)).size;
+  const choose = (id: string) => {
+    if (mine.includes(id)) onVote(mine.filter((m) => m !== id));
+    else if (body.max_selections <= 1) onVote([id]);
+    else if (mine.length < body.max_selections) onVote([...mine, id]);
+  };
+  return (
+    <div className="poll" role="group" aria-label={t("Poll: {question}", { question: body.question })}>
+      <strong>{body.question}</strong>
+      {body.answers.map((answer) => {
+        const chosen = mine.includes(answer.id);
+        const share = body.shows_votes && voters > 0 ? (answer.voters.length / voters) * 100 : 0;
+        return (
+          <button
+            key={answer.id}
+            type="button"
+            className={chosen ? "poll-answer own" : "poll-answer"}
+            aria-pressed={chosen}
+            disabled={!mayVote || body.ended}
+            onClick={() => choose(answer.id)}
+          >
+            <span className="poll-bar" style={{ width: `${share}%` }} aria-hidden="true" />
+            <span className="poll-text">{answer.text}</span>
+            {body.shows_votes && <span className="poll-count">{answer.voters.length}</span>}
+          </button>
+        );
+      })}
+      <span className="muted small poll-foot">
+        {body.ended
+          ? `${t("The poll has ended.")} ${votes(voters)}`
+          : body.shows_votes
+            ? votes(voters)
+            : t("Who chose what is shown when the poll ends.")}
+        {!body.ended && body.max_selections > 1 && ` ${t("Choose up to {n}.", { n: body.max_selections })}`}
+        {!body.ended && onEnd && (
+          <button type="button" className="link" onClick={onEnd}>
+            {t("End the poll")}
+          </button>
+        )}
+      </span>
+    </div>
+  );
+}
+
+function votes(n: number): string {
+  return n === 0 ? t("No votes yet.") : n === 1 ? t("1 person voted.") : t("{n} people voted.", { n });
+}
+
+/** One line that stands for a message where there is no room for all of it. */
+function preview(body: EventBody): string {
+  if (body.type === "media") return body.text || body.filename;
+  if (body.type === "poll") return t("Poll: {question}", { question: body.question });
+  if (body.type === "location" && body.place) return `📍 ${placeTitle(body)}`;
+  if (body.type === "live_location") return `📍 ${body.description ?? t("Live location")}`;
+  return messageText(body).text;
+}
+
+/** How many readers of a message are shown by their picture; the rest are counted. */
+const READERS_SHOWN = 3;
+
+/**
+ * The mark on a message of one's own that nobody has read yet: an open circle while it is
+ * on its way to the server, a ticked one once the server has it.
+ */
+function Receipt({ sent }: { sent: boolean }) {
+  const label = sent ? t("Sent") : t("Sending…");
+  return (
+    <span className="receipt" role="img" aria-label={label} title={label}>
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" />
+        {sent && <path d="M5.3 8.3l1.9 1.9 3.6-4" />}
+      </svg>
+    </span>
+  );
+}
+
+/**
+ * The people who have read up to this message and no further, the latest first. A click lists
+ * who they are, all of them, also those there was no room to show, in the app's dialog, as who
+ * reacted is (WhoReacted.tsx), after Element X's "Seen by": each as
+ * people are listed everywhere (their picture, their name and their address), and at the end
+ * when they read it (`readAt`: the time today, else the day too). A click on someone leads to
+ * who it is. As on Android (MessageActions.kt, `ReadersList`) and iOS (ReadersView.swift).
+ */
+function Readers({ client, readers, onPerson }: { client: Client; readers: Reader[]; onPerson: (userId: string) => void }) {
+  const [listed, setListed] = useState(false);
+  if (readers.length === 0) return null;
+  const name = (p: Person) => p.display_name ?? localpart(p.user_id);
+  const label = t("Read by {names}", { names: readers.map((r) => name(r.person)).join(", ") });
+  return (
+    <>
+      <button type="button" className="readers" aria-label={label} title={label} onClick={() => setListed(true)}>
+        {readers.slice(0, READERS_SHOWN).map(({ person: p }) => (
+          <Avatar key={p.user_id} client={client} id={p.user_id} url={p.avatar_url} name={name(p)} tiny />
+        ))}
+        {readers.length > READERS_SHOWN && <span className="muted small">+{readers.length - READERS_SHOWN}</span>}
+      </button>
+      {listed && (
+        <Dialog title={t("Read by")} onClose={() => setListed(false)}>
+          {/* (Reaching out over the dialog's padding, as who reacted's list does.) */}
+          <ul className="readers-list outset" aria-label={t("Read by")}>
+            {readers.map(({ person: p, timestamp }) => (
+              <li key={p.user_id}>
+                <ListRow
+                  title={t("About {name}", { name: name(p) })}
+                  headline={name(p)}
+                  supporting={p.user_id}
+                  leading={{ avatar: { client, id: p.user_id, url: p.avatar_url, name: name(p) } }}
+                  trailing={timestamp == null ? undefined : { meta: readAt(timestamp) }}
+                  onClick={() => {
+                    setListed(false);
+                    onPerson(p.user_id);
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+/** A flat line, for a voice message whose sender measured no loudness. */
+const FLAT = Array.from({ length: 40 }, () => 200);
+
+/** The speeds a voice message can play at, in the order a click goes through them, as Element X has them. */
+const SPEEDS = [1, 1.5, 2, 0.5];
+/** How fast voice messages play, for as long as the page is open: the same for each of them. */
+let voiceSpeed = 1;
+const voiceSpeedChanged = new EventTarget();
+
+/** How fast voice messages play now, and the way to the next speed. */
+function useVoiceSpeed(): [number, () => void] {
+  const [speed, setSpeed] = useState(voiceSpeed);
+  useEffect(() => {
+    const changed = () => setSpeed(voiceSpeed);
+    voiceSpeedChanged.addEventListener("change", changed);
+    return () => voiceSpeedChanged.removeEventListener("change", changed);
+  }, []);
+  const faster = () => {
+    voiceSpeed = SPEEDS[(SPEEDS.indexOf(voiceSpeed) + 1) % SPEEDS.length]!;
+    voiceSpeedChanged.dispatchEvent(new Event("change"));
+  };
+  return [speed, faster];
+}
+
+/** A voice message: its loudness drawn as bars, and a button that plays it in place. */
+function Voice({ client, body }: { client: Client; body: MediaBody }) {
+  const [wanted, setWanted] = useState(false);
+  const [speed, faster] = useVoiceSpeed();
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
+  // Where to go once the sound is there, when the bars were touched before it was.
+  const goTo = useRef<number | undefined>(undefined);
+  const player = useRef<HTMLAudioElement>(null);
+  const url = useMedia(client, wanted ? body.source : undefined, body.mime);
+  const bars = body.waveform.length > 0 ? body.waveform : FLAT;
+  const length = body.duration != null ? playTime(body.duration) : undefined;
+
+  /** Moves to a place in it, `fraction` of the way through; plays it from there if it was not playing. */
+  function seek(fraction: number) {
+    const to = Math.min(1, Math.max(0, fraction));
+    setProgress(to);
+    const audio = player.current;
+    if (!audio || !Number.isFinite(audio.duration)) {
+      goTo.current = to;
+      setWanted(true);
+      return;
+    }
+    audio.currentTime = to * audio.duration;
+    if (audio.paused) void audio.play().catch(() => setPlaying(false));
+  }
+
+  function toggle() {
+    if (!wanted) {
+      setWanted(true);
+      return;
+    }
+    const audio = player.current;
+    if (!audio) return;
+    if (audio.paused) void audio.play().catch(() => setPlaying(false));
+    else audio.pause();
+  }
+
+  return (
+    <span className="voice" role="group" aria-label={`${t("Voice message")}${length ? `, ${length}` : ""}`}>
+      {/* Play and pause drawn, on a filled round button of 40, as on Android and iOS. */}
+      <IconButton
+        icon={playing ? "pause" : "play"}
+        className="voice-play filled"
+        label={playing ? t("Pause voice message") : t("Play voice message")}
+        onClick={toggle}
+      />
+      {/* A touch on the bars moves there; the arrow keys move by a twentieth. */}
+      <span
+        className="bars"
+        role="slider"
+        tabIndex={0}
+        aria-label={t("Place in the voice message")}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(progress * 100)}
+        onClick={(event) => {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          if (bounds.width > 0) seek((event.clientX - bounds.left) / bounds.width);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+            event.preventDefault();
+            seek(progress + (event.key === "ArrowRight" ? 0.05 : -0.05));
+          }
+        }}
+      >
+        {bars.map((value, index) => (
+          <span
+            key={index}
+            className={index / bars.length < progress ? "played" : undefined}
+            style={{ height: `${Math.max(10, (value / 1024) * 100)}%` }}
+          />
+        ))}
+      </span>
+      <span className={url === "failed" ? "error-text" : "muted small"}>{url === "failed" ? t("Could not be loaded") : wanted && !url ? t("Loading…") : length}</span>
+      {/* Faster or slower, as Element X has it: for every voice message from then on. */}
+      <button type="button" className="voice-speed" aria-label={t("Playback speed: {speed}", { speed: `${speed}×` })} onClick={faster}>
+        {`${speed}×`}
+      </button>
+      {url && url !== "failed" && (
+        <audio
+          ref={(element) => {
+            player.current = element;
+            if (element) element.playbackRate = speed;
+          }}
+          src={url}
+          autoPlay
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onLoadedMetadata={(e) => {
+            const audio = e.currentTarget;
+            if (goTo.current != null && Number.isFinite(audio.duration)) audio.currentTime = goTo.current * audio.duration;
+            goTo.current = undefined;
+          }}
+          onEnded={() => setProgress(0)}
+          onTimeUpdate={(e) => {
+            const audio = e.currentTarget;
+            if (Number.isFinite(audio.duration) && audio.duration > 0) setProgress(audio.currentTime / audio.duration);
+          }}
+          onError={() => setPlaying(false)}
+        />
+      )}
+    </span>
+  );
+}
+
+/**
+ * A video or a sound. It is fetched when the user asks to play it, not before: the whole
+ * file has to come down and be decrypted first, and it may be large.
+ */
+function Player({ client, body }: { client: Client; body: MediaBody }) {
+  const [wanted, setWanted] = useState(false);
+  const url = useMedia(client, wanted ? body.source : undefined, body.mime);
+  const coming = wanted && url === undefined;
+  // (Kept while it plays too: the player shows it until its first picture is drawn.)
+  const poster = useMedia(client, body.thumbnail ?? undefined);
+  // (As all that waits, it says so only once it has waited a moment: Loading.tsx.)
+  const slow = useShownAfter(undefined, coming);
+  const what = body.media === "video" ? "video" : "sound";
+  const about = [KIND[body.media], body.duration != null && playTime(body.duration), body.size != null && fileSize(body.size)]
+    .filter(Boolean)
+    .join(", ");
+  const still = poster && poster !== "failed" ? poster : undefined;
+  if (wanted && url !== undefined) return <Playing client={client} body={body} what={what} url={url} still={still} />;
+  if (what === "video") {
+    // As messaging apps show a video: its still picture (dark where the sender sent none),
+    // in its shape, with a round play button over the middle and its length in a corner.
+    // As wide as a picture is (see .picture.sized); 16:9 where its shape is not known.
+    // While its file comes, it stays as it is, as large and with its still picture, the same
+    // button (which keeps the focus), busy: a spinner turns in its play button's place, and
+    // "Loading…" is said. Then the player takes its place, as large, showing the still picture
+    // until it has one of its own. (It gave way to a line "Loading…" until 3 December 2026: for
+    // a reader above the end, what was under it jumped up by all that it was high, and back down
+    // as the player came; at the end, the picture looked gone, a line of words in its place.)
+    const ratio = body.width && body.height ? body.width / body.height : 16 / 9;
+    return (
+      <>
+        <button
+          type="button"
+          className="video-tile"
+          aria-busy={coming || undefined}
+          onClick={() => setWanted(true)}
+          style={{ "--ratio": ratio } as CSSProperties}
+        >
+          {still && <img className="poster" src={still} alt="" />}
+          <span className="sr-only">{t("Play video: {name}", { name: body.filename })}</span>
+          <span className={slow ? "play-mark loading" : "play-mark"} aria-hidden="true">
+            {slow ? <span className="spinner large" /> : <Icon name="play" />}
+          </span>
+          {body.duration != null && (
+            <span className="length" aria-hidden="true">
+              {playTime(body.duration)}
+            </span>
+          )}
+        </button>
+        {coming && (
+          <span className="sr-only" role="status">
+            {slow ? t("Loading…") : ""}
+          </span>
+        )}
+      </>
+    );
+  }
+  if (coming) return <span className="muted small">{t("Loading…")}</span>;
+  return (
+    <button type="button" className="file play" onClick={() => setWanted(true)}>
+      {/* Named by all that is written on it, with what a touch does said first for who cannot see the sign. */}
+      <span className="file-name">
+        <Icon name="play" />
+        <span className="sr-only">{t("Play sound: {name}", { name: body.filename })}</span>
+        <span aria-hidden="true">{body.filename}</span>
+      </span>
+      <span className="muted small">
+        {about}. {t("Click to play.")}
+      </span>
+    </button>
+  );
+}
+
+/**
+ * The player of a video or a sound whose file (`url`) has come, or what kept it from playing;
+ * a video shows its `still` picture until it has drawn one of its own.
+ */
+function Playing({ client, body, what, url, still }: { client: Client; body: MediaBody; what: "video" | "sound"; url: string | "failed"; still?: string }) {
+  const [problem, setProblem] = useState(false);
+  // The player with what is under it is taller than what it replaces (a sound's line; a
+  // video's tile, around which it has a ground): all of it in view, or the end (IntoView).
+  const bring = useContext(IntoView);
+  const intoView = (event: { currentTarget: Element }) => bring(event.currentTarget);
+  const save = (
+    <button type="button" className="link small" onClick={() => download(client, body.source, body.filename, body.mime).catch(() => setProblem(true))}>
+      {t("Save {name}", { name: body.filename })}
+    </button>
+  );
+  if (url === "failed" || problem) {
+    return (
+      <span className="file">
+        <span className="error-text" role="alert">
+          {what === "video"
+            ? url === "failed"
+              ? t("This video could not be loaded.")
+              : t("This video could not be played here.")
+            : url === "failed"
+              ? t("This sound could not be loaded.")
+              : t("This sound could not be played here.")}
+        </span>
+        {url !== "failed" && save}
+      </span>
+    );
+  }
+  return (
+    <span className="file">
+      {what === "video" ? (
+        <video
+          className="player"
+          src={url}
+          poster={still}
+          controls
+          autoPlay
+          playsInline
+          aria-label={body.filename}
+          // As large as its tile was (see .picture.sized).
+          style={{ "--ratio": body.width && body.height ? body.width / body.height : 16 / 9 } as CSSProperties}
+          onLoadedMetadata={intoView}
+          onError={() => setProblem(true)}
+        />
+      ) : (
+        <audio
+          className="player"
+          src={url}
+          controls
+          autoPlay
+          aria-label={body.filename}
+          onLoadedMetadata={intoView}
+          onError={() => setProblem(true)}
+        />
+      )}
+      {save}
+    </span>
+  );
+}
+
+/** A file: in one line, as on Android, "File: notes.txt (20 bytes)"; a click saves it. */
+function FileChip({ client, body }: { client: Client; body: MediaBody }) {
+  const [problem, setProblem] = useState(false);
+  return (
+    <button
+      type="button"
+      className="file-line"
+      onClick={() => download(client, body.source, body.filename, body.mime).catch(() => setProblem(true))}
+    >
+      {`${KIND[body.media]}: ${body.filename}${body.size != null ? ` (${fileSize(body.size)})` : ""}`}
+      {problem && <span className="error-text" role="alert"> {t("Could not be loaded. Click to try again.")}</span>}
+    </button>
+  );
+}
+
+/**
+ * A sound that is not a voice message, as on Android: a button that plays and pauses it,
+ * its name and length (where it is, while it plays), and "Save". It is fetched when it is
+ * first played.
+ */
+function Sound({ client, body }: { client: Client; body: MediaBody }) {
+  const [wanted, setWanted] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [at, setAt] = useState<number>();
+  const [problem, setProblem] = useState<string>();
+  const player = useRef<HTMLAudioElement>(null);
+  const url = useMedia(client, wanted ? body.source : undefined, body.mime);
+
+  function toggle() {
+    if (!wanted) return setWanted(true);
+    const audio = player.current;
+    if (!audio) return;
+    if (audio.paused) void audio.play().catch(() => setPlaying(false));
+    else audio.pause();
+  }
+
+  const time = at ?? body.duration ?? undefined;
+  return (
+    <span className="sound">
+      <IconButton
+        icon={playing ? "pause" : "play"}
+        label={playing ? t("Pause sound: {name}", { name: body.filename }) : t("Play sound: {name}", { name: body.filename })}
+        onClick={toggle}
+      />
+      <span className="muted">{[body.filename, time ? playTime(time) : undefined].filter(Boolean).join(" · ")}</span>
+      <button
+        type="button"
+        className="link"
+        onClick={() => download(client, body.source, body.filename, body.mime).catch(() => setProblem(t("This sound could not be loaded.")))}
+      >
+        {t("Save")}
+      </button>
+      {(problem || url === "failed") && (
+        <span className="error-text" role="alert">
+          {problem ?? t("This sound could not be loaded.")}
+        </span>
+      )}
+      {url && url !== "failed" && (
+        <audio
+          ref={player}
+          src={url}
+          autoPlay
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onTimeUpdate={(e) => setAt(e.currentTarget.currentTime * 1000)}
+          onEnded={() => setAt(undefined)}
+          onError={() => (setPlaying(false), setProblem(t("This sound could not be played here.")))}
+        />
+      )}
+    </span>
+  );
+}
+
+/** The word with an @ in front of the caret that is being typed, if there is one. */
+function mentionQuery(text: string, caret: number): { start: number; query: string } | undefined {
+  const query = /(?:^|\s)@([^\s@]*)$/.exec(text.slice(0, caret))?.[1];
+  if (query === undefined) return undefined;
+  return { start: caret - query.length - 1, query };
+}
+
+/** Where the word begins that ends at the caret, if there is one and it is not a command or begun with "@". */
+function wordStart(text: string, caret: number): number | undefined {
+  const word = /(?:^|\s)([^\s@/][^\s@]*)$/.exec(text.slice(0, caret))?.[1];
+  return word === undefined ? undefined : caret - word.length;
+}
+
+/** The start of a name that Tab was pressed after, for as long as the caret is still in that word. */
+function tabQuery(text: string, caret: number, start: number | undefined): { start: number; query: string } | undefined {
+  if (start === undefined || caret <= start || wordStart(text, caret) !== start) return undefined;
+  return { start, query: text.slice(start, caret) };
+}
+
+/**
+ * The people in the room whose name or ID starts with what was typed, those first, then
+ * the rest that have it in them; with `startOnly`, only the first kind.
+ */
+function candidates(members: Member[], query: string, startOnly = false): Member[] {
+  const wanted = query.toLowerCase();
+  const name = (m: Member) => (m.display_name?.trim() || localpart(m.user_id)).toLowerCase();
+  const others = members.filter((m) => !m.is_own);
+  const starting = others.filter((m) => name(m).startsWith(wanted) || localpart(m.user_id).toLowerCase().startsWith(wanted));
+  const containing = others.filter((m) => !starting.includes(m) && (name(m).includes(wanted) || m.user_id.toLowerCase().includes(wanted)));
+  return (startOnly ? starting : [...starting, ...containing]).slice(0, 8);
+}
+
+/** How someone is written in a message: by name, or by ID when the name is shared or missing. */
+function mentionText(member: Member, members: Member[]): string {
+  const name = member.display_name?.trim();
+  if (!name || members.some((m) => m.user_id !== member.user_id && m.display_name?.trim() === name)) return member.user_id;
+  return `@${name}`;
+}
+
+/**
+ * Where the people named in `text` are written: every place of each one's words, the longer
+ * words first, as the core makes them into links when the message goes (so "@Ann Lee" is not
+ * taken for "@Ann"). In the order they stand in. As on Android (`namedIn`).
+ */
+export function namedIn(text: string, mentions: Mention[]): { start: number; end: number }[] {
+  const taken: { start: number; end: number }[] = [];
+  const longerFirst = mentions.filter((m) => m.text).sort((a, b) => b.text.length - a.text.length);
+  for (const { text: words } of longerFirst) {
+    for (let at = text.indexOf(words); at !== -1; at = text.indexOf(words, at + words.length)) {
+      const end = at + words.length;
+      if (!taken.some((one) => one.start < end && at < one.end)) taken.push({ start: at, end });
+    }
+  }
+  return taken.sort((a, b) => a.start - b.start);
+}
+
+/** What may stand right before a name typed out, and after it (before a space or the end). */
+const OPENING_A_NAME = new Set(["(", "[", "{", '"', "'", "“", "‘", "«", "¿", "<", "*", "_", "~"]);
+const CLOSING_A_NAME = new Set([",", ".", ";", ":", "!", "?", ")", "]", "}", '"', "'", "’", "”", "»", "…", ">", "*", "_", "~"]);
+
+/**
+ * The names typed out with an "@" in `text` that stand for someone in the room, where they
+ * stand, as the core makes them mentions when the message goes (`named_html` in the core's
+ * timeline.rs): the name someone goes by ("@Tess Ray"), the first part of their ID ("@tess"),
+ * both in any case where that still says who, or their whole ID. Only where it stands for
+ * exactly one of the joined members and not for the user; as a word of its own; not in code.
+ * Not one that ends at `typing` (where the caret is): that is still being written, and
+ * becomes a pill with the space or the stop after it. The longer ones first, as the core
+ * has it ("@Ann Lee" is not "@Ann"). As on Android and iOS (`typedNames`).
+ */
+export function typedNames(text: string, members: Member[], typing?: number): (Mention & { start: number; end: number })[] {
+  if (!text.includes("@") || members.length === 0) return [];
+  const exact = new Map<string, Set<string>>();
+  const anyCase = new Map<string, Set<string>>();
+  const add = (ways: Map<string, Set<string>>, way: string, userId: string) => ways.set(way, (ways.get(way) ?? new Set()).add(userId));
+  const own = new Set<string>();
+  for (const m of members) {
+    if (m.membership !== "joined") continue;
+    if (m.is_own) own.add(m.user_id);
+    const ways = [`@${localpart(m.user_id)}`];
+    const name = m.display_name?.trim();
+    if (name) ways.push(`@${name}`);
+    for (const way of ways) add(anyCase, way.toLowerCase(), m.user_id);
+    for (const way of [...ways, m.user_id]) add(exact, way, m.user_id);
+  }
+  // (Only those written somewhere in it: a room can have thousands of people.)
+  const lower = text.toLowerCase();
+  const ways: { way: string; anyCase: boolean; userId: string }[] = [];
+  for (const [whose, folded] of [[exact, false], [anyCase, true]] as const) {
+    for (const [way, meant] of whose) {
+      const userId = meant.size === 1 ? [...meant][0]! : undefined;
+      if (!userId || own.has(userId) || way === "@room") continue;
+      if ((folded ? lower : text).includes(way)) ways.push({ way, anyCase: folded, userId });
+    }
+  }
+  ways.sort((a, b) => b.way.length - a.way.length || Number(a.anyCase) - Number(b.anyCase));
+  // Code is left as written, as the core leaves it: blocks between ``` and words between `.
+  const code = [...text.matchAll(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  const found: (Mention & { start: number; end: number })[] = [];
+  for (const { way, anyCase: folded, userId } of ways) {
+    for (let at = text.indexOf("@"); at !== -1; at = text.indexOf("@", at + 1)) {
+      const written = text.slice(at, at + way.length);
+      if ((folded ? written.toLowerCase() : written) !== way) continue;
+      const end = at + way.length;
+      if (end === typing || !standsAlone(text, at, end)) continue;
+      if (code.some((c) => c.start <= at && end <= c.end) || found.some((f) => f.start < end && at < f.end)) continue;
+      found.push({ user_id: userId, text: written, start: at, end });
+    }
+  }
+  return found.sort((a, b) => a.start - b.start);
+}
+
+/** Whether what stands from `at` to `end` in `text` is a word of its own (`stands_alone` in the core). */
+function standsAlone(text: string, at: number, end: number): boolean {
+  const before = text[at - 1];
+  if (before !== undefined && !/\s/.test(before) && !OPENING_A_NAME.has(before)) return false;
+  let after = end;
+  while (after < text.length && CLOSING_A_NAME.has(text[after]!)) after++;
+  return after === text.length || /\s/.test(text[after]!);
+}
+
+/** What makes the layer of pills lay its words out as the field does, taken from the field. */
+const LAID_OUT_AS_THE_FIELD = [
+  "fontFamily", "fontSize", "fontWeight", "fontStyle", "fontStretch", "fontVariant", "fontFeatureSettings", "fontVariationSettings",
+  "lineHeight", "letterSpacing", "wordSpacing", "textTransform", "textIndent", "tabSize", "direction",
+  "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+  "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "boxSizing",
+] as const;
+
+function Composer({
+  client,
+  roomId,
+  thread,
+  timeline,
+  namer,
+  draft,
+  onDone,
+  onFilled,
+  onTyping,
+  onWrite,
+  toLatest,
+  onCommanded,
+  onEditLast,
+}: {
+  client: Client;
+  roomId: string;
+  /** For a thread: the event ID of the message it hangs under. */
+  thread?: string;
+  timeline?: Timeline;
+  /** Where the box leaves the way to name someone in it, for their menu among the messages. */
+  namer?: { current: ((person: Member, among: Member[]) => void) | undefined };
+  draft: Draft;
+  onDone: () => void;
+  /** Told whether the box holds something not sent: words, files laid ready, a recording. */
+  onFilled?: (filled: boolean) => void;
+  onTyping: (typing: boolean) => void;
+  /** Called at every change the user types into the box, also to a message being changed. */
+  onWrite?: () => void;
+  /** Brings the conversation to its latest message: asked for when a message is sent, as Element does it. */
+  toLatest: () => void;
+  /** Called when what was written was a command such as "/part" or "/join", and is done. */
+  onCommanded: (outcome: Commanded) => void;
+  /** Takes up the latest message of one's own to change it (arrow up in an empty box); whether there was one. */
+  onEditLast?: () => boolean;
+}) {
+  // What was written here earlier and not sent is in the box again: each conversation
+  // keeps its own (see drafts.ts). Not the words of a message that is being changed: those
+  // are that message's, and the draft waits behind them.
+  // A thread keeps what was written in it apart from what was written in its room.
+  const kept = thread ? `${roomId} ${thread}` : roomId;
+  const [text, setText] = useState(() => draftOf(client.userId, kept));
+  useEffect(() => {
+    if (draft.kind !== "edit") keepDraft(client.userId, kept, text);
+  }, [client, kept, text, draft.kind]);
+  const [caret, setCaret] = useState(0);
+  // Those named, kept with the words (drafts.ts): a name chosen is still a pill, and still
+  // a mention when it goes, after the box was away and came back. Not those chosen while a
+  // message is changed: those are that message's.
+  const [mentions, setMentions] = useState<Mention[]>(() => {
+    const words = draftOf(client.userId, kept);
+    return mentionsOf(client.userId, kept).filter((m) => words.includes(m.text));
+  });
+  useEffect(() => {
+    if (draft.kind !== "edit") keepMentions(client.userId, kept, mentions);
+  }, [client, kept, mentions, draft.kind]);
+  const [members, setMembers] = useState<Member[]>();
+  const [chosen, setChosen] = useState(0);
+  // Escape puts the list away until the word is typed on.
+  const [dismissed, setDismissed] = useState<string>();
+  // Where the word begins that Tab was pressed after, to complete it to a name.
+  const [tabbed, setTabbed] = useState<number>();
+  const [problem, setProblem] = useState<string>();
+  // Files being read to send: a large video takes a while to be made smaller.
+  const [preparing, setPreparing] = useState(0);
+  const box = useRef<HTMLTextAreaElement>(null);
+  // The people named in what is written, drawn as pills on a layer behind the field (see below).
+  const pills = useRef<HTMLDivElement>(null);
+  // Those chosen, and the names typed out in full that the core will make mentions of when
+  // the message goes: a pill as soon as the space or the stop after one is typed, the first
+  // time too.
+  const chosenNamed = namedIn(text, mentions);
+  const typed = useMemo(() => (members ? typedNames(text, members, caret) : []), [text, members, caret]);
+  const named = [...chosenNamed, ...typed.filter((one) => !chosenNamed.some((c) => c.start < one.end && one.start < c.end))].sort(
+    (a, b) => a.start - b.start,
+  );
+  const naming = named.length > 0;
+  const picker = useRef<HTMLInputElement>(null);
+  // On a phone or tablet the attach button offers the camera too, as on Android: the
+  // browser opens it for a field that asks for a picture or a video to be taken.
+  const photo = useRef<HTMLInputElement>(null);
+  const video = useRef<HTMLInputElement>(null);
+  // The plus whose panel is open (AttachPanel.tsx), where the focus goes back to.
+  const [attachFrom, setAttachFrom] = useState<HTMLElement>();
+  const [polling, setPolling] = useState(false);
+  // Whether a place is being chosen to be sent.
+  const [locating, setLocating] = useState(false);
+  const placeCaret = useRef<number>(undefined);
+  // Whether the box takes the focus as well, there.
+  const caretFocus = useRef(true);
+  // What is selected after a mark of the formatting bar, put back once the words are.
+  const placeSelection = useRef<[number, number]>(undefined);
+  // The formatting bar over the box, while it is wanted.
+  const [formatting, setFormatting] = useState(false);
+  const [pickerAt, setPickerAt] = useState<DOMRect>();
+  // On a narrow window the picker stands under the box, here (StickerPicker.tsx), as tall as
+  // the keyboard was (pickerSize.ts).
+  const [dock, setDock] = useState<HTMLDivElement | null>(null);
+  const narrow = useNarrow();
+  useKeyboardKept();
+  const listId = useId();
+  // A voice message being recorded, and for how long.
+  const [recording, setRecording] = useState<Recording>();
+  // Files that were picked, pasted or dropped in, shown above the box until "Send": a
+  // picture as itself, anything else by its name. Nothing goes out by being picked.
+  // Like the words, they wait with their conversation and are there again when one comes
+  // back to it, also after the page was loaded anew (drafts.ts). What shows a picture is let
+  // go of when the picture is sent or taken away, not when the conversation is left.
+  const [picked, setPicked] = useState<Picked[]>(() => laidReadyIn<Picked>(client.userId, kept));
+  // After a new load of the page, what was kept comes back from the browser's database in
+  // its own time, before anything laid ready since. What the box holds is kept from then on
+  // only: until then it does not know all that lies ready here.
+  const [takenUp, setTakenUp] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void restoredIn<Picked>(client.userId, kept).then((back) => {
+      if (!current) return;
+      setPicked((were) => {
+        const added = back.filter((one) => !were.some((other) => other.key === one.key));
+        return added.length > 0 ? [...added, ...were] : were;
+      });
+      setTakenUp(true);
+    });
+    return () => {
+      current = false;
+    };
+  }, [client, kept]);
+  useEffect(() => {
+    if (takenUp) keepLaidReady(client.userId, kept, picked);
+  }, [client, kept, picked, takenUp]);
+  const [recordedFor, setRecordedFor] = useState(0);
+  useEffect(() => {
+    if (!recording) return;
+    const started = performance.now();
+    const tick = setInterval(() => setRecordedFor(performance.now() - started), 250);
+    return () => clearInterval(tick);
+  }, [recording]);
+  // A recording left running when the conversation closes is thrown away. (Through a
+  // ref: a cleanup on `recording` itself would also run when it is sent.)
+  const live = useRef<Recording>(undefined);
+  useEffect(() => () => live.current?.cancel(), []);
+  const filled = text.trim() !== "" || picked.length > 0 || recording !== undefined;
+  useEffect(() => onFilled?.(filled), [filled, onFilled]);
+
+  // Typing goes to the message, wherever the last click was, as in Element: a click on a
+  // message or a name takes the box's focus away, and the next key brings it back. The
+  // key that does so is typed into the box, because the focus moves before the browser
+  // acts on it. Left alone: keys meant for something else (a field, a dialog, a button
+  // under the keyboard's focus, a shortcut), and a selection being copied.
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      const field = box.current;
+      if (!field || field.disabled || event.defaultPrevented || document.activeElement === field) return;
+      const pasting = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "v";
+      const typing = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
+      if (!pasting && !typing) return;
+      const at = document.activeElement;
+      const elsewhere =
+        at instanceof HTMLInputElement ||
+        at instanceof HTMLTextAreaElement ||
+        at instanceof HTMLSelectElement ||
+        (at instanceof HTMLElement && at.isContentEditable);
+      // A space on a button presses it.
+      const pressing = event.key === " " && at instanceof HTMLElement && at !== document.body;
+      if (elsewhere || pressing || document.querySelector("dialog[open]")) return;
+      field.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  async function record() {
+    setProblem(undefined);
+    try {
+      const started = await startRecording();
+      live.current = started;
+      setRecording(started);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function sendRecording() {
+    if (!recording || !timeline) return;
+    live.current = undefined;
+    setRecording(undefined);
+    // Ended at once; sent in its place among what is sent here (sendOrder.ts). (A recording
+    // that fails to end is told of below, once its turn has come.)
+    const ended = recording.stop();
+    ended.catch(() => undefined);
+    try {
+      await inOrder(roomId, async () => {
+        const recorded = await ended;
+        if (!recorded) return;
+        const { name, mime, bytes, duration, waveform } = recorded;
+        // Sent, it brings the reader to the latest, as what is written does.
+        toLatest();
+        await timeline.sendFile({ name, mime, bytes, duration, voice: waveform });
+      });
+    } catch (e) {
+      // (As on Android and iOS, a recording with no sound in it is not sent.)
+      setProblem(e instanceof NothingRecorded ? t("Nothing was recorded.") : e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  // The people in the room are fetched once someone starts to be named, and kept.
+  // A name is begun with "@", or, as in Element and on IRC, by Tab after its first letters.
+  // Asked for at the first "@" in the box, wherever it stands, and at once for words with
+  // one that come back with the conversation: a name typed out in full is a pill when it is
+  // done (typedNames), which needs them. (Not when the conversation opens: in a room of
+  // thousands that is a long list, fetched for nothing where no one is named.)
+  const completing = mentionQuery(text, caret) ?? tabQuery(text, caret, tabbed);
+  const wantMembers = members !== undefined || completing !== undefined || text.includes("@");
+  useEffect(() => {
+    if (!wantMembers) return;
+    return client.onRoomDetails(roomId, (details) => setMembers(details.members));
+  }, [client, roomId, wantMembers]);
+  const choices =
+    completing && members && `${completing.start}:${completing.query}` !== dismissed
+      ? candidates(members, completing.query, text[completing.start] !== "@")
+      : [];
+  // Tab pressed before the people were known: once they are, one who alone fits is taken.
+  const awaited = useRef(false);
+  useEffect(() => {
+    if (!awaited.current || !members) return;
+    awaited.current = false;
+    if (tabbed !== undefined && choices.length === 1) pick(choices[0]!);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [members]);
+  // Tab's word is forgotten once the caret has left it.
+  useEffect(() => {
+    if (tabbed !== undefined && !tabQuery(text, caret, tabbed)) setTabbed(undefined);
+  }, [text, caret, tabbed]);
+  const current = Math.min(chosen, Math.max(choices.length - 1, 0));
+  useEffect(() => setChosen(0), [completing?.start, completing?.query]);
+
+  /** Lays files ready above the box, and puts the cursor in it: Enter sends them. */
+  function attach(files: File[]) {
+    if (!timeline || files.length === 0) return;
+    setProblem(undefined);
+    setPicked((were) => [
+      ...were,
+      ...files.map((file) => ({
+        key: `${Date.now()}-${Math.random()}`,
+        file,
+        url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+      })),
+    ]);
+    box.current?.focus();
+  }
+
+  // Files dropped anywhere on the conversation (or on the thread, for its own box) are
+  // laid ready like files that were picked. While they hover, the place says so.
+  const attaching = useRef(attach);
+  attaching.current = attach;
+  useEffect(() => {
+    const place = box.current?.closest<HTMLElement>(".side.thread, .room");
+    if (!place) return;
+    const files = (event: DragEvent) => event.dataTransfer?.types.includes("Files") === true;
+    // Entering a child is leaving its parent: counted, so the mark stays while over any of it.
+    let over = 0;
+    const mark = (on: boolean) => {
+      place.classList.toggle("dropping", on);
+      place.dataset.drop = t("Drop the files here to attach them");
+    };
+    const enter = (event: DragEvent) => {
+      if (!files(event)) return;
+      over += 1;
+      mark(true);
+    };
+    const leave = (event: DragEvent) => {
+      if (!files(event)) return;
+      over = Math.max(0, over - 1);
+      if (over === 0) mark(false);
+    };
+    const hover = (event: DragEvent) => {
+      if (!files(event)) return;
+      // Without this the browser would open the file in place of the app.
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    };
+    const drop = (event: DragEvent) => {
+      if (!files(event)) return;
+      event.preventDefault();
+      // The thread's box takes what is dropped on the thread; the room's the rest.
+      event.stopPropagation();
+      over = 0;
+      mark(false);
+      attaching.current([...(event.dataTransfer?.files ?? [])]);
+    };
+    place.addEventListener("dragenter", enter);
+    place.addEventListener("dragleave", leave);
+    place.addEventListener("dragover", hover);
+    place.addEventListener("drop", drop);
+    return () => {
+      place.removeEventListener("dragenter", enter);
+      place.removeEventListener("dragleave", leave);
+      place.removeEventListener("dragover", hover);
+      place.removeEventListener("drop", drop);
+      mark(false);
+    };
+  }, []);
+
+  function unpick(one: Picked) {
+    if (one.url) URL.revokeObjectURL(one.url);
+    setPicked((were) => were.filter((other) => other.key !== one.key));
+  }
+
+  /**
+   * Sends the files that lie ready, one after the other; `caption` goes with the first. Each
+   * takes its place among what is sent in the room now, before anything is read
+   * (sendOrder.ts).
+   */
+  function sendPicked(open: Timeline, files: Picked[], caption: string | undefined) {
+    for (const [index, one] of files.entries()) void inOrder(roomId, () => sendOne(open, one, index, caption));
+  }
+
+  /** Sends one of the files that lay ready; `caption` goes with the first. */
+  async function sendOne(open: Timeline, one: Picked, index: number, caption: string | undefined) {
+    try {
+      const words = index === 0 ? caption : undefined;
+      if (one.file) {
+        setPreparing((now) => now + 1);
+        const read = await readFile(one.file).finally(() => setPreparing((now) => now - 1));
+        await open.sendFile({ ...read, caption: words });
+      } else if (one.sticker && !words) {
+        await open.sendSticker(one.sticker);
+      } else if (one.sticker) {
+        // A sticker cannot carry words: with words it goes as the picture it is.
+        const bytes = await client.media(JSON.stringify({ url: one.sticker.url }));
+        await open.sendFile({
+          name: one.sticker.body || one.sticker.name,
+          mime: one.sticker.mime ?? "image/png",
+          bytes,
+          width: one.sticker.width ?? undefined,
+          height: one.sticker.height ?? undefined,
+          caption: words,
+        });
+      }
+      if (one.url) URL.revokeObjectURL(one.url);
+    } catch (e) {
+      // Not lost: ready again above the box, and its words back in it unless others
+      // were typed since.
+      setProblem(e instanceof Error ? e.message : String(e));
+      setPicked((were) => [...were, one]);
+      if (index === 0 && caption) setText((now) => now || caption);
+    }
+  }
+
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    // As high as what is written, up to a limit. The box's edge counts towards its height
+    // and is not part of what `scrollHeight` measures: left out, the words are two pixels
+    // too tall for the box, and the browser draws a scroll bar over its right side. A bar
+    // is for a message longer than the limit, and only then.
+    el.style.height = "auto";
+    const needed = el.scrollHeight + (el.offsetHeight - el.clientHeight);
+    el.style.height = `${Math.min(needed, 200)}px`;
+    el.style.overflowY = needed > 200 ? "auto" : "hidden";
+    // The layer of pills, its words where the field's are: laid out alike, as wide (a scroll
+    // bar of the same kind where the field has one) and scrolled as far.
+    const layer = pills.current;
+    if (layer) {
+      const field = getComputedStyle(el);
+      for (const property of LAID_OUT_AS_THE_FIELD) layer.style[property] = field[property];
+      layer.style.overflowY = el.style.overflowY;
+      layer.scrollTop = el.scrollTop;
+    }
+    if (placeSelection.current) {
+      el.setSelectionRange(...placeSelection.current);
+      el.focus();
+      placeSelection.current = undefined;
+    }
+    if (placeCaret.current !== undefined) {
+      el.setSelectionRange(placeCaret.current, placeCaret.current);
+      if (caretFocus.current) el.focus();
+      placeCaret.current = undefined;
+      caretFocus.current = true;
+    }
+  }, [text, naming]);
+
+  // Changing a message starts from its words; answering one starts empty. Either way the
+  // user wants to type next.
+  const subject = draft.kind === "reply" ? draft.to : draft.kind === "edit" ? draft.item : undefined;
+  useEffect(() => {
+    if (draft.kind === "edit") setText(messageText(draft.item.body).text);
+    if (draft.kind !== "new") box.current?.focus();
+    // Only when the message being answered or changed is another one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.kind, subject?.id]);
+
+  function cancel() {
+    // The change is given up; what was being written before it is back, with the people
+    // named in it.
+    if (draft.kind === "edit") {
+      setText(draftOf(client.userId, kept));
+      setMentions(mentionsOf(client.userId, kept));
+    }
+    onDone();
+  }
+  // What is answered or changed is a message of the conversation as it was opened: opened
+  // anew elsewhere (at the latest from an older part of the room, or the other way), it is not
+  // among its messages, and the answer or change is given up. The words stay in the box.
+  const answeredIn = useRef(timeline);
+  useEffect(() => {
+    if (!timeline) return;
+    if (answeredIn.current && answeredIn.current !== timeline && draft.kind !== "new") cancel();
+    answeredIn.current = timeline;
+    // (Only when the conversation is opened anew.)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timeline]);
+
+  /** Puts an emoji from the picker where the caret stands. */
+  function insert(emoji: string, focus = true) {
+    setText(`${text.slice(0, caret)}${emoji}${text.slice(caret)}`);
+    placeCaret.current = caret + emoji.length;
+    caretFocus.current = focus;
+    setCaret(caret + emoji.length);
+    if (draft.kind !== "edit") onTyping(true);
+  }
+
+  /**
+   * Names someone where the caret stands, as if they had been chosen after an "@": asked
+   * for from their menu among the messages (PersonMenu.tsx), with the room's people as that
+   * menu knew them, to tell whether their name is shared.
+   */
+  function nameFromMenu(person: Member, among: Member[]) {
+    const written = mentionText(person, among.length > 0 ? among : (members ?? []));
+    // Where the caret stood last, which a box without the focus still knows.
+    const where = Math.min(box.current?.selectionEnd ?? caret, text.length);
+    const before = text.slice(0, where);
+    const after = text.slice(where);
+    const lead = before === "" || /\s$/.test(before) ? "" : " ";
+    const then = after.startsWith(" ") ? "" : " ";
+    setText(`${before}${lead}${written}${then}${after}`);
+    setMentions((were) => [...were.filter((m) => m.text !== written), { user_id: person.user_id, text: written }]);
+    const end = before.length + lead.length + written.length + then.length;
+    placeCaret.current = end;
+    setCaret(end);
+    if (draft.kind !== "edit") onTyping(true);
+  }
+  useEffect(() => {
+    if (!namer) return;
+    namer.current = nameFromMenu;
+    return () => {
+      namer.current = undefined;
+    };
+  });
+
+  /** Puts the chosen person's name in place of what was typed after the @. */
+  function pick(member: Member, at = completing) {
+    if (!at) return;
+    const written = mentionText(member, members ?? []);
+    // Someone named first is spoken to: a colon follows, as Tab gives on IRC.
+    const then = at.start === 0 && text[0] !== "@" ? ": " : " ";
+    setText(`${text.slice(0, at.start)}${written}${then}${text.slice(caret)}`);
+    setMentions((were) => [...were.filter((m) => m.text !== written), { user_id: member.user_id, text: written }]);
+    setTabbed(undefined);
+    const after = at.start + written.length + then.length;
+    placeCaret.current = after;
+    setCaret(after);
+    onTyping(true);
+  }
+
+  function send() {
+    const message = text.trim();
+    if (!timeline || (!message && picked.length === 0)) return;
+    // What is sent comes in at the end, and its writer is brought there to see it, from
+    // wherever in the conversation they were reading (as in Element). Not for the new
+    // words of a message: those stand where the message does.
+    if (draft.kind !== "edit") toLatest();
+    if (picked.length > 0) {
+      // What is written goes under the first file, as its caption. While a message is
+      // being answered or changed the words are for that, and the files go by themselves.
+      const caption = draft.kind === "new" ? message || undefined : undefined;
+      const files = picked;
+      setPicked([]);
+      setProblem(undefined);
+      sendPicked(timeline, files, caption);
+      if (draft.kind === "new" || !message) {
+        setText("");
+        setMentions([]);
+        onTyping(false);
+        return;
+      }
+    }
+    // Only the people still written in the message are pointed at.
+    const pointedAt = mentions.filter((m) => message.includes(m.text));
+    // After a change, what was being written before it is back, with the people named in it.
+    setText(draft.kind === "edit" ? draftOf(client.userId, kept) : "");
+    setMentions(draft.kind === "edit" ? mentionsOf(client.userId, kept) : []);
+    onTyping(false);
+    setProblem(undefined);
+    // A command such as "/invite" or "/topic" is done and not sent; anything else goes
+    // out as a message. What a message is corrected to is never a command. Messages sent
+    // one right after another go out in that order: the core keeps a room's order
+    // (turns.rs), and here they wait only behind what is made ready before it is sent, a
+    // file that is read (sendOrder.ts).
+    const writing = draft;
+    const sending = inOrder(roomId, () =>
+      writing.kind === "edit"
+        ? timeline.edit(writing.item.id, message)
+        : client.runCommand(roomId, message).then((outcome) => {
+            if (outcome.done) return onCommanded(outcome);
+            return writing.kind === "reply" ? timeline.sendReply(writing.to.id, message, pointedAt) : timeline.sendText(message, pointedAt);
+          }),
+    );
+    onDone();
+    sending.catch((e) => {
+      setProblem(e instanceof Error ? e.message : String(e));
+      setText(message);
+      setMentions(pointedAt);
+    });
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    const field = event.currentTarget;
+    const mod = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+    // Marks for what is selected, as the formatting bar puts them (and Element's keys).
+    const keyed = mod ? ({ b: "bold", i: "italic", e: "code" } as const)[event.key.toLowerCase() as "b" | "i" | "e"] : undefined;
+    if (keyed) {
+      event.preventDefault();
+      const done = marked(text, field.selectionStart, field.selectionEnd, keyed);
+      setText(done.text);
+      placeSelection.current = [done.start, done.end];
+      return;
+    }
+    // The conversation scrolled from the box, a page at a time.
+    if ((event.key === "PageUp" || event.key === "PageDown") && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      const list = field.closest(".room, .side")?.querySelector<HTMLElement>(".messages");
+      if (list) {
+        event.preventDefault();
+        list.scrollBy({ top: (event.key === "PageUp" ? -1 : 1) * list.clientHeight * 0.9 });
+      }
+      return;
+    }
+    // Arrow up in an empty box: the latest message of one's own, to change it.
+    if (event.key === "ArrowUp" && !text && choices.length === 0 && draft.kind === "new" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (onEditLast?.()) event.preventDefault();
+      return;
+    }
+    if (choices.length > 0) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : choices.length - 1;
+        setChosen((current + step) % choices.length);
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        pick(choices[current]!);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDismissed(`${completing?.start}:${completing?.query}`);
+        return;
+      }
+    }
+    if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      // Tab after the first letters of a name completes it: at once if only one person
+      // fits, else from the list. After anything else Tab does what it always does.
+      const start = wordStart(text, caret);
+      if (start === undefined) return;
+      const fitting = members ? candidates(members, text.slice(start, caret), true) : undefined;
+      // Nobody by those letters: the key is not kept here, it moves on through the page.
+      if (fitting?.length === 0) return;
+      event.preventDefault();
+      if (fitting?.length === 1) pick(fitting[0]!, { start, query: text.slice(start, caret) });
+      else {
+        awaited.current = !members;
+        setTabbed(start);
+      }
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      send();
+    } else if (event.key === "Escape" && draft.kind !== "new") {
+      cancel();
+    }
+  }
+
+  // (The poll's dialog stands beside the composer's form, not in it: a form in a form
+  // would send both.)
+  return (
+    <>
+    <form
+      className="composer"
+      onSubmit={(e) => {
+        e.preventDefault();
+        send();
+      }}
+    >
+      {preparing > 0 && <LoadingInline className="preparing" words={t("Getting the file ready…")} />}
+      {problem && <ErrorText text={problem} assertive />}
+      {choices.length > 0 && (
+        <ul className="mention-list" role="listbox" aria-label={t("People to mention")} id={listId}>
+          {choices.map((member, index) => {
+            const name = member.display_name?.trim() || localpart(member.user_id);
+            // Someone with their address: a row of two lines, as everywhere else.
+            return (
+              <ListRow
+                as="li"
+                key={member.user_id}
+                id={`${listId}-${index}`}
+                role="option"
+                aria-selected={index === current}
+                selected={index === current}
+                onMouseDown={(e) => {
+                  // Not a click: the field would lose focus first.
+                  e.preventDefault();
+                  pick(member);
+                }}
+                headline={name}
+                supporting={member.user_id}
+                leading={{ avatar: { client, id: member.user_id, url: member.avatar_url, name } }}
+              />
+            );
+          })}
+        </ul>
+      )}
+      {picked.length > 0 && (
+        <ul className="picked" aria-label={t("Files to send")}>
+          {picked.map((one) => (
+            <li key={one.key}>
+              {one.sticker ? (
+                <span className="picked-sticker">
+                  <Sticker client={client} image={one.sticker} />
+                </span>
+              ) : one.url ? (
+                <img src={one.url} alt={pickedName(one)} />
+              ) : (
+                <span className="file-name">{pickedName(one)}</span>
+              )}
+              {one.file && <span className="muted">{fileSize(one.file.size)}</span>}
+              <IconButton icon="close" label={t("Remove {name}", { name: pickedName(one) })} onClick={() => unpick(one)} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {pickerAt && timeline && (
+        <Picker
+          client={client}
+          roomId={roomId}
+          anchor={pickerAt}
+          dock={dock}
+          // A sticker or a GIF goes with a new message, not with an answer's correction.
+          onlyEmoji={draft.kind !== "new"}
+          // It stays for more than one emoji; what is picked goes where the caret stood. Under
+          // the box on a touch screen, without the box taking the focus: the keyboard would
+          // come up over the picker.
+          onEmoji={(emoji) => insert(emoji, !(narrow && touching()))}
+          // Laid ready above the box like a file: sent with Enter, with words or without,
+          // or taken out again.
+          onSticker={(sticker) => {
+            setProblem(undefined);
+            setPicked((were) => [...were, { key: `${Date.now()}-${Math.random()}`, sticker }]);
+          }}
+          onGif={(gif) => attach([gif])}
+          onClose={() => {
+            setPickerAt(undefined);
+            box.current?.focus();
+          }}
+        />
+      )}
+      <input
+        ref={picker}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          attach([...(e.target.files ?? [])]);
+          e.target.value = "";
+        }}
+      />
+      {/* (Only where the page is used by touch: elsewhere the browser could not take one.) */}
+      {touching() &&
+        (
+          [
+            [photo, "image/*"],
+            [video, "video/*"],
+          ] as const
+        ).map(([ref, kind]) => (
+          <input
+            key={kind}
+            ref={ref}
+            type="file"
+            accept={kind}
+            capture="environment"
+            hidden
+            onChange={(e) => {
+              attach([...(e.target.files ?? [])]);
+              e.target.value = "";
+            }}
+          />
+        ))}
+      {/* As on Android, and as WhatsApp has it: what is added to a message at the start of
+          the box, inside it, emoji at its end, and the button that sends right of it. With
+          nothing to send, that button records a voice message: one place for both
+. A recording takes the whole row until it is sent or not. */}
+      {recording ? (
+        <>
+          <span className="recording" role="status">
+            <span className="dot" aria-hidden="true" />
+            {t("Recording {time}", { time: playTime(recordedFor) })}
+          </span>
+          <IconButton
+            icon="close"
+            label={t("Cancel")}
+            onClick={() => {
+              recording.cancel();
+              live.current = undefined;
+              setRecording(undefined);
+            }}
+          />
+          <IconButton icon="send" label={t("Send recording")} className="filled" onClick={() => void sendRecording()} />
+        </>
+      ) : (
+        <>
+          {attachFrom && (
+            <AttachPanel
+              from={attachFrom}
+              actions={[
+                // The system's picker of photos and videos; files of any kind under File. One
+                // field for both, told each time what it is for (tests and drops find one).
+                {
+                  label: t("Gallery"),
+                  icon: "gallery",
+                  onSelect: () => {
+                    if (!picker.current) return;
+                    picker.current.accept = "image/*,video/*";
+                    picker.current.click();
+                  },
+                },
+                // (Only where the page is used by touch: elsewhere the browser could not take one.)
+                ...(touching()
+                  ? ([
+                      { label: t("Camera"), icon: "photo", onSelect: () => photo.current?.click() },
+                      { label: t("Video"), icon: "call", onSelect: () => video.current?.click() },
+                    ] satisfies AttachAction[])
+                  : []),
+                {
+                  label: t("File"),
+                  icon: "file",
+                  onSelect: () => {
+                    if (!picker.current) return;
+                    picker.current.accept = "";
+                    picker.current.click();
+                  },
+                },
+                // A poll and a place are messages of their own, not an answer or a correction.
+                ...(draft.kind === "new"
+                  ? ([
+                      { label: t("Poll"), icon: "poll", onSelect: () => setPolling(true) },
+                      { label: t("Location"), icon: "place", onSelect: () => setLocating(true) },
+                    ] satisfies AttachAction[])
+                  : []),
+                // Marks for bold, a list and so on, over the box (as in Element X).
+                { label: t("Formatting"), icon: "format", on: formatting, onSelect: () => setFormatting((on) => !on) },
+              ] satisfies AttachAction[]}
+              onClose={() => setAttachFrom(undefined)}
+            />
+          )}
+
+          {formatting && (
+            <div className="format-bar" role="toolbar" aria-label={t("Text formatting")}>
+              {(
+                [
+                  ["bold", t("Bold")],
+                  ["italic", t("Italic")],
+                  ["strike", t("Strikethrough")],
+                  ["code", t("Code")],
+                  ["link", t("Link")],
+                  ["quote", t("Quote")],
+                  ["bullets", t("Bulleted list")],
+                  ["numbers", t("Numbered list")],
+                ] as const
+              ).map(([mark, label]) => (
+                <IconButton
+                  key={mark}
+                  icon={mark}
+                  label={label}
+                  // (The box keeps what is selected while the mark is chosen.)
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    const field = box.current;
+                    if (!field) return;
+                    const done = marked(text, field.selectionStart, field.selectionEnd, mark);
+                    setText(done.text);
+                    placeSelection.current = [done.start, done.end];
+                  }}
+                  disabled={!timeline}
+                />
+              ))}
+              <IconButton icon="close" label={t("Close text formatting")} className="format-close" onClick={() => setFormatting(false)} />
+            </div>
+          )}
+          {/* The box a message is written in, as WhatsApp has it: one
+              filled field from the row's start to the button that sends, which only grows
+              taller as lines are added; the plus and the emoji inside it, at its foot, the
+              words between them; the button that sends beside it. Nothing moves sideways as
+              lines come and go. As on Android (ComposerRow.kt) and iOS. */}
+          <div className="entry">
+          <div className="box">
+            {/* What is being answered or corrected: a card at the top of the box, its sender over
+                up to two lines of it, as Element X has it. */}
+            {subject && (
+              <div
+                className="drafting"
+                role="group"
+                aria-label={
+                  draft.kind === "reply"
+                    ? t("Replying to {who}: {text}", { who: subject.sender_name ?? localpart(subject.sender), text: preview(subject.body) || t("a message") })
+                    : t("Editing your message")
+                }
+              >
+                <span className="drafting-words" aria-hidden="true">
+                  <strong>{draft.kind === "reply" ? (subject.sender_name ?? localpart(subject.sender)) : t("Editing your message")}</strong>
+                  {draft.kind === "reply" && <span>{preview(subject.body) || t("a message")}</span>}
+                </span>
+                <IconButton icon="close" label={t("Cancel")} onClick={cancel} />
+              </div>
+            )}
+            {/* What goes into a message besides words: a panel of round buttons, as Signal and
+                WhatsApp have it (asked for on 2026-12-04; AttachPanel.tsx). A plus, as it leads to
+                more than files. */}
+            <IconButton
+              icon="plus"
+              label={t("Attach")}
+              aria-haspopup="dialog"
+              aria-expanded={attachFrom !== undefined}
+              onClick={(e) => setAttachFrom(e.currentTarget)}
+              disabled={!timeline}
+            />
+            {/* The people named in it as pills, as in the messages (and as Element has them):
+                the same words on a layer behind the field, in the same places, the field's
+                own letters clear over them while there are any. */}
+            <div className={naming ? "field named" : "field"}>
+            {naming && (
+              <div className="field-pills" ref={pills} aria-hidden="true">
+                {named.map((one, index) => (
+                  <Fragment key={one.start}>
+                    {text.slice(named[index - 1]?.end ?? 0, one.start)}
+                    <span className="pill">{text.slice(one.start, one.end)}</span>
+                  </Fragment>
+                ))}
+                {text.slice(named.at(-1)?.end ?? 0)}
+                {/* (A last line that is empty counts too, as in the field.) */}
+                {"\u200b"}
+              </div>
+            )}
+            <textarea
+              ref={box}
+              rows={1}
+              value={text}
+              onScroll={(e) => {
+                if (pills.current) pills.current.scrollTop = e.currentTarget.scrollTop;
+              }}
+              onChange={(e) => {
+                setText(e.target.value);
+                setCaret(e.target.selectionStart);
+                onWrite?.();
+                // Changing a message one has sent is not writing a new one.
+                if (draft.kind !== "edit") onTyping(e.target.value.trim() !== "");
+              }}
+              onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+              // A touch on the box brings the keyboard up in the picker's place under it: one
+              // or the other, as in the apps.
+              onPointerDown={(e) => {
+                if (pickerAt && narrow && e.pointerType === "touch") setPickerAt(undefined);
+              }}
+              onKeyDown={onKeyDown}
+              onPaste={(e) => {
+                const files = [...e.clipboardData.files];
+                if (files.length > 0) {
+                  e.preventDefault();
+                  attach(files);
+                }
+              }}
+              placeholder={picked.length > 0 ? t("Add a few words") : t("Message…")}
+              aria-label={t("Message")}
+              aria-autocomplete="list"
+              aria-controls={choices.length > 0 ? listId : undefined}
+              aria-activedescendant={choices.length > 0 ? `${listId}-${current}` : undefined}
+              disabled={!timeline}
+            />
+            </div>
+            {/* (By the button, a click beside the picker closes it; under the box, the button does.) */}
+            <IconButton
+              icon="react"
+              label={t("Emoji")}
+              aria-expanded={pickerAt !== undefined}
+              onClick={(e) => setPickerAt(pickerAt ? undefined : e.currentTarget.getBoundingClientRect())}
+              disabled={!timeline}
+            />
+          </div>
+          {/* One button, the microphone while there is nothing to send and the way to send it
+              once there is: its drawing changes over (Icon.tsx), and it keeps the focus. */}
+          <IconButton
+            swap
+            className="filled"
+            {...(canRecord() && draft.kind === "new" && !text.trim() && picked.length === 0
+              ? { icon: "microphone", label: t("Record a voice message"), onClick: () => void record(), disabled: !timeline }
+              : {
+                  type: "submit",
+                  icon: draft.kind === "edit" ? "save" : "send",
+                  label: draft.kind === "edit" ? t("Save") : t("Send"),
+                  disabled: !timeline || (!text.trim() && picked.length === 0),
+                })}
+          />
+          </div>
+        </>
+      )}
+    </form>
+    {/* Where the picker stands on a narrow window: under the box, in the keyboard's place. */}
+    <div className="picker-dock" ref={setDock} />
+    {/* A poll or a place sent from its dialog is a message sent: it leads to the latest too. */}
+    {polling && timeline && <PollDialog roomId={roomId} timeline={timeline} onSent={toLatest} onDone={() => setPolling(false)} />}
+    {locating && timeline && (
+      <LocationDialog client={client} roomId={roomId} timeline={timeline} onSent={toLatest} onDone={() => setLocating(false)} />
+    )}
+    </>
+  );
+}
+
+/** The most links of one message that are offered for copying, as on Android. */
+const LINKS_OFFERED = 4;
+
+/**
+ * The web addresses written in `text` (as `URL_IN_TEXT` finds them), each once, without the
+ * full stop or bracket after it; one written from `www.` on with `https://` before it.
+ */
+function linksIn(text: string): string[] {
+  const found = [...text.matchAll(URL_IN_TEXT)].map((m) => withScheme(sentenceOff(m[0])));
+  return [...new Set(found)].slice(0, LINKS_OFFERED);
+}
+
+/**
+ * An address without the full stops, commas and brackets after it, which are the sentence's:
+ * in one pass back from its end. (A pattern for them is tried again from each one on, where
+ * a run of them is not the end: in an engine that only backtracks, as V8 without the fallback
+ * that Chromium gives it, three seconds for 60,000 brackets, at every drawing of the message.)
+ */
+function sentenceOff(address: string): string {
+  let end = address.length;
+  while (end > 0 && ".,;:!?)]'".includes(address[end - 1]!)) end -= 1;
+  return address.slice(0, end);
+}
+
+/** "Copy link", or with several, which one: by its address without the scheme, cut short. */
+function linkLabel(link: string, of: number): string {
+  return of === 1 ? t("Copy link") : t("Copy link: {link}", { link: link.replace(/^[a-z]+:\/\//, "").slice(0, 32) });
+}
+
+
+/** Whether the page is used by touch (a phone, a tablet), where the browser can take a photo for a field. */
+function touching(): boolean {
+  return window.matchMedia("(pointer: coarse)").matches;
+}
+
+/**
+ * A poll asked from the attach panel, as Element has it: the question, two to twenty
+ * answers (one more field whenever the last is filled in), and whether several may be
+ * chosen and whether who chose what is kept until it has ended.
+ */
+function PollDialog({ roomId, timeline, onSent, onDone }: { roomId: string; timeline: Timeline; onSent: () => void; onDone: () => void }) {
+  const [question, setQuestion] = useState("");
+  const [answers, setAnswers] = useState(["", ""]);
+  const [several, setSeveral] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const filled = answers.filter((answer) => answer.trim());
+  const ready = question.trim() !== "" && filled.length >= 2;
+  const sent = () => {
+    onSent();
+    onDone();
+  };
+  return (
+    <Dialog title={t("Poll")} onClose={onDone}>
+      <form
+        className="stack poll-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setBusy(true);
+          setProblem(undefined);
+          inOrder(roomId, () => timeline.sendPoll(question, filled, several, hidden)).then(sent, (e) => {
+            setProblem(e instanceof Error ? e.message : String(e));
+            setBusy(false);
+          });
+        }}
+      >
+        <TextInput kind="multiline" lines={4} label={t("Question")} value={question} onChange={setQuestion} autoFocus />
+        {answers.map((answer, n) => (
+          <span key={n} className="poll-answer-field">
+            <TextInput
+              label={t("Answer {n}", { n: n + 1 })}
+              value={answer}
+              onChange={(value) => {
+                const now = answers.map((was, m) => (m === n ? value : was));
+                // One more field once the last is written in, up to twenty.
+                if (n === answers.length - 1 && value.trim() && answers.length < 20) now.push("");
+                setAnswers(now);
+              }}
+            />
+            {answers.length > 2 && (
+              <IconButton icon="close" label={t("Remove answer {n}", { n: n + 1 })} onClick={() => setAnswers(answers.filter((_, m) => m !== n))} />
+            )}
+          </span>
+        ))}
+        {/* Boxes the whole row ticks, reaching out over the dialog's padding, in line with the fields. */}
+        <ListRow
+          className="outset"
+          density="compact"
+          wrap
+          leading={{ check: { checked: several, onChange: setSeveral } }}
+          headline={t("Several answers may be chosen")}
+        />
+        <ListRow
+          className="outset"
+          density="compact"
+          wrap
+          leading={{ check: { checked: hidden, onChange: setHidden } }}
+          headline={t("Results only when the poll has ended")}
+          supporting={t("Until then everyone sees only their own choice.")}
+        />
+        {problem && <ErrorText text={problem} assertive />}
+        <span className="dialog-actions">
+          <button type="button" className="link" onClick={onDone}>
+            {t("Cancel")}
+          </button>
+          <button type="submit" className="link" disabled={busy || !ready}>
+            {busy ? t("Asking…") : t("Ask")}
+          </button>
+        </span>
+      </form>
+    </Dialog>
+  );
+}

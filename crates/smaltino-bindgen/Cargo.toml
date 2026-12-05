@@ -1,0 +1,17 @@
+[package]
+name = "smaltino-bindgen"
+description = "Generates the Kotlin and Swift side of smaltino-ffi. A crate of its own, so that building it never changes how smaltino-ffi itself is built."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+uniffi = { version = "0.32", features = ["cli"] }
+
+[lints]
+workspace = true

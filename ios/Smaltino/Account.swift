@@ -1,0 +1,661 @@
+import Foundation
+import Observation
+import UIKit
+
+/// Where the app is: finding out, waiting for a sign-in, or signed in.
+enum Stage {
+    case starting
+    /// The sign-in form, with something to tell the user on it.
+    case signedOut(notice: String?)
+    case signedIn(Session)
+}
+
+/// The accounts this app is signed in to, kept across restarts in the keychain (`Kept`),
+/// each beside a folder of its own in which the core keeps that device's keys and cache.
+/// All of them stay signed in, and the homeserver of each wakes this device for it
+/// (Push.swift); one is on screen at a time. As on Android (Account.kt), but for what iOS
+/// asks: an account that is not on screen lets go of its stores, as the one on screen does
+/// when the app leaves the screen (Background.swift), since iOS ends an app that sleeps
+/// with a database open in the folder it shares with its extension. It is brought back as
+/// it was when it is shown again. What both the app and the extension need to know of the
+/// accounts (their order, the one on screen, their rooms) is in `AccountsHere`.
+@Observable @MainActor
+final class Account {
+    private(set) var stage: Stage = .starting
+    /// The accounts signed in here, by Matrix ID, in the order they signed in.
+    private(set) var accounts: [String] = []
+    /// The account that was on screen when the sign-in form was opened to add another: the
+    /// way back to it. It goes on as it was meanwhile.
+    private(set) var adding: String?
+    /// The account being brought on screen, while it is.
+    private(set) var switching: String?
+    /// What went wrong bringing an account on screen, for the account's screen to say.
+    var switchProblem: String?
+    /// The names of the accounts as their servers last gave them, for the list of them.
+    private(set) var names: [String: String] = [:]
+
+    /// The server that was signed in to last, to fill in on the form.
+    var lastServer: String { UserDefaults.standard.string(forKey: "lastServer") ?? "" }
+
+    /// The account on screen, if one is.
+    var shown: String? {
+        if case let .signedIn(session) = stage { return session.userId }
+        return nil
+    }
+
+    /// Whether the accounts are still being brought back, at the start of the app.
+    private var starting: Bool {
+        if case .starting = stage { return true }
+        return false
+    }
+
+    /// A sign-in at a server's own page that has begun, with the key of its store.
+    @ObservationIgnored private var inBrowser: (begun: OAuthSignIn, storeKey: Data)?
+    /// Each account brought back so far, by Matrix ID: one client for an account for as long
+    /// as the app runs (two on one store would each take it for their own).
+    @ObservationIgnored private var clients: [String: Client] = [:]
+    /// Accounts being brought back, for whoever asks for one meanwhile.
+    @ObservationIgnored private var opening: [String: Task<Client?, Never>] = [:]
+    /// Each account that has been on screen: its rooms and the rest go on from where they
+    /// were when it is shown again.
+    @ObservationIgnored private var sessions: [String: Session] = [:]
+    /// The accounts whose session has begun.
+    @ObservationIgnored private var started: Set<String> = []
+    /// The account whose stores are open and whose session runs: the one on screen, or the
+    /// one the sign-in form was opened from to add another.
+    @ObservationIgnored private var awake: String?
+    /// What is being done with an account that is not on screen (`aside`), one thing after
+    /// another: the last of it, to wait for.
+    @ObservationIgnored private var asideWork: [String: Task<Void, Never>] = [:]
+
+    init() {
+        // Every request of the core names the app (UserAgent): told before its first client.
+        _ = UserAgent.value
+        // What an earlier run fetched to be looked at and left (Session.file).
+        Session.clearFetched()
+        #if DEBUG
+        // The tests start from nothing: no account, no store, no settings.
+        if ProcessInfo.processInfo.arguments.contains("--forget-everything") {
+            Keychain.forgetAll()
+            AccountsHere.forgetAll()
+            try? FileManager.default.removeItem(at: Self.stores)
+            try? FileManager.default.removeItem(at: Self.ownStores)
+            // (Asked of iOS itself: `AppGroup.folder` is nothing for a test that plays an
+            // earlier build, and what a run before it left there is to go all the same.)
+            if let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.group) {
+                try? FileManager.default.removeItem(at: shared.appending(path: "stores", directoryHint: .isDirectory))
+            }
+            try? FileManager.default.removeItem(at: Self.movedFiles)
+            LaidReady.forget()
+            Drafts.forget()
+            UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
+            Language.forget()
+            NotificationShows.forget()
+        }
+        // And an update is played before anything is looked for: see `stores`, which moves them.
+        if ProcessInfo.processInfo.arguments.contains("--files-moved") { _ = Self.stores }
+        // For the tests, what a build from before there could be several accounts kept,
+        // played at this start: the same sign-in, store and settings, and nothing of what
+        // only this build notes of its accounts (their order, the one on screen, their rooms,
+        // their names; the token told to the homeserver under the one name it had then).
+        if ProcessInfo.processInfo.arguments.contains("--kept-by-one-account-build") {
+            AccountsHere.forgetAll()
+            UserDefaults.standard.removeObject(forKey: Self.namesKey)
+            Push.keptAsOneAccountDid()
+        }
+        #endif
+        // What an earlier build kept in the app's own places goes to the shared ones, before
+        // anything is looked for: the stores (see `stores`), and what brings the account back.
+        _ = Self.stores
+        Keychain.moveToShared()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--kept-token-ran-out") { KeptSessions.letTheTokensRunOut() }
+        #endif
+        names = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:]
+        // (A notification touched to start the app is opened once the accounts are back;
+        // what is chosen on one is done as its account, once they are.)
+        Push.shared.met(self)
+        Background.shared.met(self)
+        Siri.met(self)
+        CarPlay.met(self)
+        Task { await resume() }
+    }
+
+    /// The folder below which the core keeps each device's keys and cache, left out of
+    /// backups (a store is no use on another device). It is in the folder the app shares
+    /// with its extension for notifications (`AppGroup`), which is to read a message there
+    /// with the keys of this device; where a build has no such folder, among the app's own
+    /// files, as it was for every build before 2026-11-22.
+    ///
+    /// What such an earlier build left among the app's own files is moved to the shared
+    /// folder here, the first time this is asked: before any store is opened (see `moved`).
+    /// If that fails the stores stay where they were and are used there: a sign-in is not
+    /// lost over it.
+    ///
+    /// Where either folder is changes: iOS gives the app another folder at every update, and
+    /// moves its files there. So nothing that is kept may say where a store is, only what it
+    /// is called: `resume` has the core look for it below this folder as it is now.
+    static let stores: URL = {
+        var url = ownStores
+        if let there = AppGroup.stores, moved(from: ownStores, to: there) { url = there }
+        #if DEBUG
+        // For the tests, what an update does: the files are in another folder, and where
+        // they were, nothing is to be found or made any more (a file is in the way).
+        if ProcessInfo.processInfo.arguments.contains("--files-moved") {
+            let moved = movedFiles.appending(path: "stores", directoryHint: .isDirectory)
+            var isFolder: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), isFolder.boolValue {
+                try? FileManager.default.createDirectory(at: movedFiles, withIntermediateDirectories: true)
+                try? FileManager.default.moveItem(at: url, to: moved)
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+            }
+            url = moved
+        }
+        #endif
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        return url
+    }()
+
+    /// Where the stores were before there was a shared folder, and are where there is none.
+    private static let ownStores = URL.applicationSupportDirectory.appending(path: "stores", directoryHint: .isDirectory)
+
+    /// Moves the stores in `own` to `there`, and says whether none is left behind. The whole
+    /// folder in one step where `there` is not yet (both are on the same disk, so it is
+    /// there whole or not at all); store by store where it is, each a step of its own,
+    /// and never over one of the same name. A store is looked for where this says, and one
+    /// that is not found there would be made anew, empty, with the device's keys gone: so
+    /// with anything left behind the answer is no, and the stores are used where they were.
+    private static func moved(from own: URL, to there: URL) -> Bool {
+        let files = FileManager.default
+        guard files.fileExists(atPath: own.path) else { return true }
+        if !files.fileExists(atPath: there.path) {
+            do {
+                try files.moveItem(at: own, to: there)
+                return true
+            } catch {
+                NSLog("smaltino: the stores were not moved in one step: \(error.localizedDescription)")
+                try? files.createDirectory(at: there, withIntermediateDirectories: true)
+            }
+        }
+        var left = false
+        for name in (try? files.contentsOfDirectory(atPath: own.path)) ?? [] {
+            let to = there.appending(path: name)
+            do {
+                if files.fileExists(atPath: to.path) { throw CocoaError(.fileWriteFileExists) }
+                try files.moveItem(at: own.appending(path: name), to: to)
+            } catch {
+                left = true
+                NSLog("smaltino: a store stays among the app's own files: \(error.localizedDescription)")
+            }
+        }
+        if !left { try? files.removeItem(at: own) }
+        return !left
+    }
+
+    #if DEBUG
+    /// Where the tests have the app's files moved to (`--files-moved`).
+    private static let movedFiles = URL.applicationSupportDirectory.appending(path: "moved", directoryHint: .isDirectory)
+    #endif
+
+    /// What the server is told this device is called, in its list of the user's devices.
+    static var deviceName: String { "smaltino on \(UIDevice.current.model)" }
+
+    /// Brings back the account that was on screen last, at the start of the app; the others
+    /// are brought back when they are needed. What a build from before there could be
+    /// several accounts kept is the first of them (`AccountsHere.all`). One that cannot be
+    /// brought back is not forgotten for that: the next start tries again.
+    private func resume() async {
+        accounts = AccountsHere.all().map(\.userId)
+        guard let first = accounts.first else {
+            stage = .signedOut(notice: nil)
+            return
+        }
+        // (The token the homeserver was told of before there could be several accounts was
+        // the one account's.)
+        Push.carryOver(to: first)
+        let shown = AccountsHere.shown.flatMap { accounts.contains($0) ? $0 : nil } ?? first
+        for userId in [shown] + accounts.filter({ $0 != shown }) {
+            if let session = await session(for: userId) {
+                present(session)
+                return
+            }
+        }
+        stage = .signedOut(notice: t("A sign-in kept on this device could not be read. Sign in again."))
+    }
+
+    /// Signs in with a password, as a new device. Throws what the server or the core said.
+    func signIn(server: String, username: String, password: String) async throws {
+        let storeKey = Self.newStoreKey()
+        let client = try await Client.login(
+            storeDir: Self.stores.path, storeKey: storeKey, homeserver: server,
+            username: username, password: password, deviceName: Self.deviceName)
+        UserDefaults.standard.set(server, forKey: "lastServer")
+        try await took(client, storeKey: storeKey)
+    }
+
+    /// Begins signing in at the server's own page and gives its address, for the browser,
+    /// which comes back to an address only this app opens (`cameBack`).
+    func signInInBrowser(server: String, sso: Bool) async throws -> URL {
+        let storeKey = Self.newStoreKey()
+        let begun = if sso {
+            try await beginSso(storeDir: Self.stores.path, storeKey: storeKey, homeserver: server,
+                               comesBackTo: Self.comesBackTo, deviceName: Self.deviceName)
+        } else {
+            try await beginOauth(storeDir: Self.stores.path, storeKey: storeKey, homeserver: server,
+                                 comesBackTo: Self.comesBackTo, home: Build.home)
+        }
+        begun.shareRenewals(keeper: KeptSessions())
+        inBrowser = (begun, storeKey)
+        UserDefaults.standard.set(server, forKey: "lastServer")
+        guard let url = URL(string: try begun.url()) else { throw ClientError.Failed(message: t("Something went wrong")) }
+        return url
+    }
+
+    /// The scheme of the address the browser comes back to.
+    static let scheme = "net.oele.smaltino"
+    static let comesBackTo = "\(scheme):/oauth"
+
+    /// The browser has come back from the server's page: finishes the sign-in with what it
+    /// brought, where that is its answer (`OAuthSignIn.answers`). Any page the browser was
+    /// sent on to can send it to this app's address, with an answer of another sign-in (one
+    /// that signs the user in to someone else's account): that is passed over, the sign-in
+    /// left waiting, and the user told (the security sweep of December 2026).
+    func cameBack(with url: URL) async throws {
+        guard let (begun, storeKey) = inBrowser else { return }
+        guard begun.answers(cameBackWith: url.absoluteString) else {
+            NSLog("smaltino: the browser came back with an address that does not answer this sign-in")
+            throw ClientError.Failed(message: t("The page came back with an answer that was not for this sign-in. Try again."))
+        }
+        inBrowser = nil
+        let client = try await begun.finish(cameBackWith: url.absoluteString)
+        try await took(client, storeKey: storeKey)
+    }
+
+    /// Signs in by a QR code, as a new device (QrSignIn.swift): with `code`, scanned from a
+    /// device that is signed in, at the server the code names; without, by a code shown
+    /// here for such a device to scan, at `server`. `listener` hears each step of it.
+    func signInByQr(_ login: QrLogin, code: Data?, server: String?, listener: QrStepListener) async throws {
+        let storeKey = Self.newStoreKey()
+        login.shareRenewals(keeper: KeptSessions())
+        let client = if let code {
+            try await login.signInScanned(storeDir: Self.stores.path, storeKey: storeKey, code: code,
+                                          home: Build.home, listener: listener)
+        } else {
+            try await login.signInShowing(storeDir: Self.stores.path, storeKey: storeKey, homeserver: server ?? "",
+                                          home: Build.home, listener: listener)
+        }
+        if let server { UserDefaults.standard.set(server, forKey: "lastServer") }
+        try await took(client, storeKey: storeKey)
+    }
+
+    /// Keeps a client that has just signed in, with the key of its store, among the
+    /// accounts, and puts it on screen. Signed in again to an account that is here already,
+    /// the new device takes the place of the one it had here, which is signed out.
+    private func took(_ client: Client, storeKey: Data?) async throws {
+        let userId = client.userId()
+        if accounts.contains(userId) || clients[userId] != nil {
+            await leave(userId, atServer: true, notice: nil, then: false)
+        }
+        do {
+            try Keychain.keep(Kept(session: client.session(), storeKey: storeKey), for: userId)
+        } catch {
+            // Not kept, it would be lost at the next start: no device is left behind for it.
+            try? await client.logout()
+            try? FileManager.default.removeItem(atPath: client.storeDir())
+            throw ClientError.Failed(message: t("This device could not keep the sign-in. Try again."))
+        }
+        adopt(client)
+        AccountsHere.added(userId)
+        accounts = AccountsHere.all().map(\.userId)
+        if let session = await session(for: userId) { present(session) }
+    }
+
+    /// Shows the sign-in form for a further account, with a way back to the one on screen,
+    /// which goes on as it was meanwhile.
+    func add() {
+        guard let shown else { return }
+        switchProblem = nil
+        adding = shown
+        stage = .signedOut(notice: nil)
+    }
+
+    /// Back from the sign-in form to the account it was opened from, without adding one.
+    func back() {
+        guard let adding, let session = sessions[adding] else { return }
+        present(session)
+    }
+
+    /// Puts another of the accounts that are signed in on screen; the one that was lets go
+    /// of its stores. Brought back first, if it was not yet since the app started.
+    func show(_ userId: String) async {
+        guard accounts.contains(userId), shown != userId, switching == nil else { return }
+        // Not during a call: the account shown would be put aside, its core paused, and
+        // the call ended with it (Calls.swift). A touched notification of another account
+        // opens nothing meanwhile; the switch on the account's screen is off.
+        guard !Calls.shared.going else { return }
+        switching = userId
+        switchProblem = nil
+        defer { switching = nil }
+        guard let session = await session(for: userId) else {
+            switchProblem = t("A sign-in kept on this device could not be read. Sign in again.")
+            return
+        }
+        present(session)
+    }
+
+    /// Opens the room of a notification that was touched, in the account it was for: that
+    /// account comes on screen first, if another is. Where the notification does not say
+    /// (its words were not the extension's), in the account whose rooms hold it.
+    func open(_ roomId: String, for userId: String?) async {
+        // (After a start of the app for it, once the accounts are back; and after a switch
+        // that is under way.)
+        while switching != nil || starting { try? await Task.sleep(for: .milliseconds(100)) }
+        if let whose = userId.flatMap({ accounts.contains($0) ? $0 : nil }) ?? owner(of: roomId), whose != shown {
+            await show(whose)
+            // (Not shown after all, as during a call: the room is not opened as another.)
+            guard shown == whose else { return }
+        }
+        Push.shared.opened = roomId
+    }
+
+    /// The account to do what was chosen on a notification of `roomId` as ("Reply", "Mark as
+    /// read": NotificationActions.swift): the one the extension read it as (`userId`); where
+    /// the notification does not say (its words were not the extension's, or it came before
+    /// there could be several accounts), the one whose rooms hold the room, as `open` has
+    /// it, else the one awake. Nil where it names an account that is no longer signed in
+    /// here (an answer is not to go out as anyone else), or where the accounts are not back
+    /// by `until`: after a start of the app for it they are waited for, and a switch that is
+    /// under way too. Without a room (Siri, reading out what is new: Siri.swift), the one awake.
+    func whose(_ roomId: String?, said userId: String?, until: Date) async -> String? {
+        while switching != nil || starting, Date() < until { try? await Task.sleep(for: .milliseconds(100)) }
+        guard !starting else { return nil }
+        if let userId { return accounts.contains(userId) ? userId : nil }
+        return roomId.flatMap(owner(of:)) ?? awake
+    }
+
+    /// The account a room is likely to be of: the one on screen if it holds it, else the
+    /// first whose rooms do, as the app last had them.
+    private func owner(of roomId: String) -> String? {
+        let order = (shown.map { [$0] } ?? []) + accounts.filter { $0 != shown }
+        return order.first { userId in
+            sessions[userId]?.rooms.contains { $0.id == roomId } == true
+                || AccountsHere.rooms(of: userId).contains(roomId)
+        }
+    }
+
+    /// Signs the account of `session` out on the server and forgets this device's keys and
+    /// cache; another account, if one is left, comes on screen.
+    func signOut(_ session: Session) async {
+        await leave(session.userId, atServer: true, notice: nil)
+    }
+
+    /// Signs every account here out: the way out of a forgotten code of the app's lock.
+    func signOutEveryone() async {
+        // (The one on screen last: it stays there until no other is left to show.)
+        for userId in accounts.filter({ $0 != shown }) + accounts.filter({ $0 == shown }) {
+            await leave(userId, atServer: true, notice: nil)
+        }
+    }
+
+    /// Has `work` done with the client of an account, whichever is on screen: one that is not
+    /// is brought back if it was not yet, has its stores opened for the while, and lets go of
+    /// them again after. For what is done for every account at once: the homeserver of each
+    /// told how to wake this device, or no longer (Push.swift); and what is chosen on a
+    /// notification of an account that is not on screen (`actAside`). Gives what `work`
+    /// gave; nothing is done for an account that cannot be brought back, and that gives nil.
+    /// Nor are the stores of an account in a call let go of after: the call goes on through
+    /// its core, which is never paused while it lasts (Background.swift).
+    @discardableResult
+    func aside<T: Sendable>(_ userId: String, _ work: @escaping @MainActor (Client) async -> T) async -> T? {
+        if awake == userId, let client = clients[userId] {
+            return await work(client)
+        }
+        let before = asideWork[userId]
+        let task = Task { @MainActor () -> T? in
+            await before?.value
+            guard let client = await self.client(for: userId) else { return nil }
+            let time = TimeAsked("aside")
+            if self.awake != userId { try? await client.resume() }
+            let done = await work(client)
+            let inCall = Calls.shared.going && Calls.shared.state?.account == userId
+            if self.awake != userId, !inCall { try? await client.pause() }
+            time.done()
+            return done
+        }
+        asideWork[userId] = Task { _ = await task.value }
+        return await task.value
+    }
+
+    /// Has `work` done as an account that is not on screen, for what is chosen on one of its
+    /// notifications (NotificationActions.swift), as `aside` does it: its stores opened for
+    /// the while, and let go of again after; the account on screen stays as it is. With the
+    /// account's session, which syncs meanwhile, so that what came while it slept comes in
+    /// and the work can wait for it: begun here where it had not been since the app started,
+    /// as if the account had been on screen once (shown later, it goes on from there, as one
+    /// that was on screen and put aside does). Nil for an account that cannot be brought back.
+    func actAside<T: Sendable>(_ userId: String, _ work: @escaping @MainActor (Session) async -> T) async -> T? {
+        let done: T?? = await aside(userId) { _ in
+            guard let session = await self.session(for: userId) else { return nil }
+            if self.started.insert(userId).inserted { session.start() }
+            return await work(session)
+        }
+        return done ?? nil
+    }
+
+    /// The session of an account, made the first time it is asked for: with its client
+    /// brought back, if it was not yet. Nothing if it cannot be.
+    private func session(for userId: String) async -> Session? {
+        if let session = sessions[userId] { return session }
+        guard let client = await client(for: userId) else { return nil }
+        if let session = sessions[userId] { return session }
+        let session = Session(client: client)
+        session.whenSignedOut = { [weak self, weak session] in
+            guard let self, let session, self.sessions[session.userId] === session else { return }
+            Task { await self.leave(session.userId, atServer: false, notice: t("This device was signed out. Sign in again to go on.")) }
+        }
+        sessions[userId] = session
+        return session
+    }
+
+    /// The client of an account, brought back from what was kept of it if it was not yet:
+    /// its store looked for below the folder as it is now (see `stores`). Its tokens are
+    /// renewed as the extension renews them too, each renewal kept by the core itself in
+    /// that account's `Kept` (`KeptSessions`), whichever account is on screen. Nothing if it
+    /// cannot be brought back.
+    private func client(for userId: String) async -> Client? {
+        if let client = clients[userId] { return client }
+        if let underway = opening[userId] { return await underway.value }
+        let task = Task<Client?, Never> { @MainActor in
+            // (Read right before: the core may have kept a renewal since.)
+            guard let kept = AccountsHere.all().first(where: { $0.userId == userId })?.kept else { return nil }
+            do {
+                let client = try await Client.restoreShared(session: kept.session, storeKey: kept.storeKey,
+                                                            storeDir: Self.stores.path, keeper: KeptSessions())
+                self.adopt(client)
+                return client
+            } catch {
+                NSLog("smaltino: an account could not be brought back: \(said(error))")
+                return nil
+            }
+        }
+        opening[userId] = task
+        let client = await task.value
+        opening[userId] = nil
+        return client
+    }
+
+    /// Takes a client among the accounts' own. (What it renews of its tokens the core keeps
+    /// through `KeptSessions`, given at the sign-in or the restore: nothing to follow here.)
+    private func adopt(_ client: Client) {
+        clients[client.userId()] = client
+    }
+
+    /// Puts `session` on screen, the account that was awake before letting go of its stores.
+    private func present(_ session: Session) {
+        let userId = session.userId
+        if let before = awake, before != userId, let client = clients[before] { putAside(client) }
+        awake = userId
+        adding = nil
+        switchProblem = nil
+        AccountsHere.shown = userId
+        stage = .signedIn(session)
+        // Its stores were let go of if another was shown since, or something was done with
+        // it aside: taken up again, and it syncs from where it stood. (Nothing is done where
+        // they are open.) Its session begins the first time it is shown.
+        let begins = started.insert(userId).inserted
+        let client = session.client
+        Task {
+            try? await client.resume()
+            if begins { session.start() }
+        }
+        Push.shared.begin(session)
+        Background.shared.begin(session)
+        // Being called, while the app is on screen (Ringing.swift): as the account shown.
+        Ringing.shared.watch(session)
+        learnName(of: session.client)
+    }
+
+    /// An account that goes off the screen lets go of its stores, as it does when the app
+    /// leaves the screen, in time asked of iOS for it.
+    private func putAside(_ client: Client) {
+        let time = TimeAsked("aside")
+        Task {
+            do {
+                try await client.pause()
+            } catch {
+                NSLog("smaltino: an account put aside could not pause: \(said(error))")
+            }
+            time.done()
+        }
+    }
+
+    /// Lets go of an account: signed out at the server first where `atServer` (else the server
+    /// did it), and what was kept of it here forgotten. Where it was on screen, and `then`,
+    /// another account, if one is left, comes on screen in its place, else the sign-in form,
+    /// with `notice`.
+    private func leave(_ userId: String, atServer: Bool, notice: String?, then: Bool = true) async {
+        let wasShown = shown == userId
+        if adding == userId { adding = nil }
+        sessions[userId]?.stop()
+        // A call it is in is left (Calls.swift); the account shown is the one that is rung,
+        // and the next one shown is watched instead (`present`).
+        Calls.shared.forget(userId)
+        if wasShown { Ringing.shared.stop() }
+        if awake == userId { awake = nil }
+        let client = atServer ? await client(for: userId) : clients[userId]
+        if atServer, let client {
+            // (One put aside has its stores closed, and the core then refuses most calls.)
+            try? await client.resume()
+            await Push.shared.end(client, of: userId)
+            do {
+                try await client.logout()
+            } catch {
+                // Gone here all the same: the server forgets the device when its token lapses.
+            }
+        }
+        forget(userId, store: client?.storeDir())
+        guard wasShown, then else { return }
+        for next in accounts {
+            if let session = await session(for: next) {
+                present(session)
+                return
+            }
+        }
+        stage = .signedOut(notice: notice)
+    }
+
+    /// Forgets what was kept of an account here: what brings it back, its store (at `store`,
+    /// or where what was kept says), and what the app noted of it.
+    private func forget(_ userId: String, store: String?) {
+        let kept = AccountsHere.all().first { $0.userId == userId }?.kept
+        Keychain.forget(userId)
+        if let folder = store.map({ URL(fileURLWithPath: $0) }) ?? kept.flatMap(Self.store(of:)) {
+            try? FileManager.default.removeItem(at: folder)
+        }
+        OpenRoom.forget(userId)
+        Emojis.forget(userId)
+        AccountsHere.removed(userId)
+        names[userId] = nil
+        UserDefaults.standard.set(names, forKey: Self.namesKey)
+        clients[userId] = nil
+        sessions[userId] = nil
+        started.remove(userId)
+        accounts = AccountsHere.all().map(\.userId)
+        // What is kept by room, not by account: only once no account is left.
+        if accounts.isEmpty {
+            Reading.forget()
+            Drafts.forget()
+            LaidReady.forget()
+            Session.clearFetched()
+        }
+    }
+
+    /// Where the store of what was kept is now, by the name the core gave it: for an account
+    /// that could not be brought back to say so itself.
+    private static func store(of kept: Kept) -> URL? {
+        guard let data = kept.session.data(using: .utf8),
+              let session = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let made = session["store"] as? String else { return nil }
+        let name = URL(fileURLWithPath: made).lastPathComponent
+        guard !name.isEmpty, name != ".", name != "..", name != "/" else { return nil }
+        return stores.appending(path: name, directoryHint: .isDirectory)
+    }
+
+    private static let namesKey = "account-names"
+
+    /// Asks the server for the name of the account on screen, for the list of accounts.
+    private func learnName(of client: Client) {
+        let userId = client.userId()
+        Task {
+            guard let me = try? await client.profile() else { return }
+            if names[userId] != me.displayName, accounts.contains(userId) {
+                names[userId] = me.displayName
+                UserDefaults.standard.set(names, forKey: Self.namesKey)
+            }
+        }
+    }
+
+    private static func newStoreKey() -> Data {
+        var key = Data(count: 32)
+        let status = key.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+        precondition(status == errSecSuccess, "no random bytes")
+        return key
+    }
+}
+
+/// Time asked of iOS to finish something should the app leave the screen meanwhile (iOS
+/// suspends it moments later otherwise), given back with `done`.
+@MainActor
+final class TimeAsked {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(_ name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            // (When iOS says the time is up: what was under way goes on when the app runs again.)
+            MainActor.assumeIsolated { self?.done() }
+        }
+    }
+
+    func done() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
+extension ClientError {
+    /// What went wrong, in words for the user.
+    var said: String {
+        switch self {
+        case .Failed(let message): message
+        }
+    }
+}
+
+/// What went wrong, in words for the user, whatever threw it.
+func said(_ error: Error) -> String {
+    (error as? ClientError)?.said ?? error.localizedDescription
+}

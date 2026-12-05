@@ -1,0 +1,129 @@
+//! Hiding pictures from strangers, as Element X lets one (MSC4278, kept with the account so
+//! that every device and Element hold to it): whether pictures and videos in conversations
+//! show by themselves (always, in private rooms only, or never: then each shows when asked),
+//! and whether invitations show the pictures of the room and of who invited.
+
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use matrix_sdk::{
+    ruma::events::media_preview_config::{
+        InviteAvatars, MediaPreviewConfigEventContent, MediaPreviews,
+    },
+    sleep::sleep,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{App, Callback, Result, Subscription};
+
+/// When pictures and videos in conversations show by themselves.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowMedia {
+    Always,
+    /// Only in rooms not anyone may join.
+    PrivateRooms,
+    /// Never: each shows when asked.
+    Never,
+}
+
+/// How the user wants pictures, as the account keeps it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PictureRules {
+    pub media: ShowMedia,
+    /// Whether invitations show the pictures of the room and of who invited.
+    pub invite_pictures: bool,
+}
+
+/// How long, and how often, a change is looked for in what the device holds.
+const KNOWN_CHECKS: u32 = 50;
+const KNOWN_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+
+fn rules_of(content: Option<&MediaPreviewConfigEventContent>) -> PictureRules {
+    // Nothing kept: everything shown, as the proposal has it.
+    PictureRules {
+        media: match content.and_then(|c| c.media_previews.as_ref()) {
+            Some(MediaPreviews::Off) => ShowMedia::Never,
+            Some(MediaPreviews::Private) => ShowMedia::PrivateRooms,
+            _ => ShowMedia::Always,
+        },
+        invite_pictures: !matches!(
+            content.and_then(|c| c.invite_avatars.as_ref()),
+            Some(InviteAvatars::Off)
+        ),
+    }
+}
+
+impl App {
+    /// How the user wants pictures, as this device holds it.
+    pub async fn picture_rules(&self) -> Result<PictureRules> {
+        let content = self
+            .client
+            .account()
+            .get_media_preview_config_event_content()
+            .await?;
+        Ok(rules_of(content.as_ref()))
+    }
+
+    /// When pictures and videos in conversations show by themselves, for every device.
+    pub async fn set_media_shown(&self, media: ShowMedia) -> Result<PictureRules> {
+        let policy = match media {
+            ShowMedia::Always => MediaPreviews::On,
+            ShowMedia::PrivateRooms => MediaPreviews::Private,
+            ShowMedia::Never => MediaPreviews::Off,
+        };
+        self.client
+            .account()
+            .set_media_previews_display_policy(policy)
+            .await?;
+        self.settled(|rules| rules.media == media).await
+    }
+
+    /// Whether invitations show the pictures of the room and of who invited, for every
+    /// device.
+    pub async fn set_invite_pictures(&self, shown: bool) -> Result<PictureRules> {
+        let policy = if shown {
+            InviteAvatars::On
+        } else {
+            InviteAvatars::Off
+        };
+        self.client
+            .account()
+            .set_invite_avatars_display_policy(policy)
+            .await?;
+        self.settled(|rules| rules.invite_pictures == shown).await
+    }
+
+    /// The rules once `done` holds of them: what was set shows in what the device holds
+    /// once sync brings it back, a moment later. Not waited for long.
+    async fn settled(&self, done: impl Fn(&PictureRules) -> bool) -> Result<PictureRules> {
+        for _ in 0..KNOWN_CHECKS {
+            let now = self.picture_rules().await?;
+            if done(&now) {
+                return Ok(now);
+            }
+            sleep(KNOWN_CHECK_INTERVAL).await;
+        }
+        self.picture_rules().await
+    }
+
+    /// Calls `on_update` with how the user wants pictures, now and whenever that changes
+    /// (from any device).
+    pub async fn subscribe_picture_rules(
+        &self,
+        on_update: Callback<PictureRules>,
+    ) -> Result<Subscription> {
+        let (now, changes) = self.client.account().observe_media_preview_config().await?;
+        on_update(rules_of(now.as_ref()));
+        Ok(Subscription::spawn(async move {
+            let mut changes = std::pin::pin!(changes);
+            while let Some(content) = changes.next().await {
+                on_update(rules_of(Some(&content)));
+            }
+        }))
+    }
+}

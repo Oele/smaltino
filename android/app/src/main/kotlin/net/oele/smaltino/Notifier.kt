@@ -1,0 +1,686 @@
+package net.oele.smaltino
+
+import android.Manifest
+import android.app.Activity
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import android.content.BroadcastReceiver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import android.os.SystemClock
+import net.oele.smaltino.core.Announcement
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.RoomList
+import net.oele.smaltino.core.Ring
+import net.oele.smaltino.ui.localpart
+import net.oele.smaltino.ui.oneLine
+import net.oele.smaltino.ui.wording
+
+/**
+ * How much a notification shows, as Signal and WhatsApp let one choose: who wrote, where and
+ * what ([ALL], as it comes); who and where, without the words ([NAMES]); or only that
+ * something came, "New message" or "Incoming call" ([NOTHING]). Chosen for this device, which
+ * is where the notifications are seen (as on the web for its browser, and on iOS); every
+ * notification of a message, an invitation, a ring and a missed call follows it. `kept` is
+ * how it is kept, as the web keeps it.
+ */
+enum class NotificationShows(val kept: String) {
+    ALL("all"),
+    NAMES("names"),
+    NOTHING("nothing"),
+}
+
+/**
+ * Tells the user of new messages and invitations: while the app is not in front of them, and
+ * while it is, of every room but the conversation on screen, as Element X does.
+ *
+ * What deserves a notification is the core's decision (the user's own notification
+ * settings on the server, applied to what arrives). The app decides whether it would be
+ * noise: what comes in the conversation on screen, while the app is in front, the user
+ * sees as it comes. It hears of things for as long as Android lets it run in the
+ * background, which is minutes rather than hours, and when push wakes it (Push.kt).
+ */
+class Notifier(private val context: Context, private val settings: SharedPreferences) :
+    Application.ActivityLifecycleCallbacks {
+    private val manager = NotificationManagerCompat.from(context)
+    private var inFront = 0
+
+    /**
+     * The conversation on screen, by its account and room ([showing]): while the app is in
+     * front, what comes there is not announced.
+     */
+    private var onScreen: Pair<String, String>? = null
+    private val listening = HashMap<Client, Subscription>()
+    private val missing = HashMap<Client, Subscription>()
+
+    /** Each account's room list, followed for what gets read, and its rooms that had something unread. */
+    private val reading = HashMap<Client, RoomListSubscription>()
+    private val unread = HashMap<Client, HashSet<String>>()
+
+    /** Each account's conversations with something new, for the number on the app's icon: see [recount]. */
+    private val news = HashMap<Client, Set<String>>()
+
+    /** The room a touched notification asks for, until a screen has taken it up. */
+    val wanted = MutableStateFlow<String?>(null)
+
+    /** Counts up whenever [enabled] may have changed, for screens that show it. */
+    val changes = MutableStateFlow(0)
+
+    /**
+     * What was announced lately, shown or not: the event of a message, the room of an
+     * invitation. For whoever keeps the app awake until something has arrived (Push.kt).
+     */
+    val announced = MutableSharedFlow<String>(replay = 32, extraBufferCapacity = 32)
+
+    init {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val system = context.getSystemService(NotificationManager::class.java)
+            system.createNotificationChannel(
+                NotificationChannel(MESSAGES, t("Messages"), NotificationManager.IMPORTANCE_HIGH),
+            )
+            system.createNotificationChannel(
+                NotificationChannel(INVITATIONS, t("Invitations"), NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+    }
+
+    /** Whether Android lets the app show notifications at all. From Android 13 on it has to be asked. */
+    fun allowed(): Boolean =
+        (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            ) && manager.areNotificationsEnabled()
+
+    /** Whether notifications are shown: Android allows them and the user has not turned them off here. */
+    fun enabled(): Boolean = allowed() && wanted()
+
+    /** Whether the user wants notifications, whatever Android lets the app show. */
+    fun wanted(): Boolean = settings.getBoolean(WANTED, true)
+
+    /** Whether the user has been asked, or has said on their own, what they want. */
+    fun decided(): Boolean = settings.contains(WANTED)
+
+    fun want(notifications: Boolean) {
+        settings.edit().putBoolean(WANTED, notifications).apply()
+        if (!notifications) takeAll()
+        changes.value += 1
+    }
+
+    /** How much a notification shows on this device, as chosen in the settings ([NotificationShows]). */
+    fun shows(): NotificationShows = NotificationShows.entries.firstOrNull { it.kept == settings.getString(SHOWS, null) } ?: NotificationShows.ALL
+
+    /** Chooses how much a notification shows on this device; what comes from now on follows it. */
+    fun show(shows: NotificationShows) {
+        settings.edit().putString(SHOWS, shows.kept).apply()
+        changes.value += 1
+    }
+
+    /** Announces what arrives for this account too. */
+    fun watch(client: Client) {
+        listening.remove(client)?.cancel()
+        listening[client] = client.subscribeAnnouncements(
+            object : AnnouncementListener {
+                override fun onAnnouncement(announcement: Announcement) = onMain {
+                    announce(announcement, client.userId())
+                    announced.tryEmit(announcement.eventId ?: announcement.roomId)
+                }
+            },
+        )
+        // A call that rang unanswered is said so, as Element X does.
+        missing.remove(client)?.cancel()
+        missing[client] = client.subscribeMissedCalls(
+            object : MissedCallListener {
+                override fun onMissed(ring: Ring) = onMain {
+                    missed(ring, client.userId())
+                    // (A ring missed before it rang: what a push woke the app for, said.)
+                    announced.tryEmit(ring.eventId)
+                }
+            },
+        )
+        // A room that has been read, here or on another device, is no longer announced:
+        // whether the app is on screen or not, and without a touch on the notification.
+        reading.remove(client)?.cancel()
+        val had = HashSet<String>().also { unread[client] = it }
+        val account = client.userId()
+        reading[client] = client.subscribeRooms(
+            object : RoomListListener {
+                override fun onUpdate(list: RoomList) = onMain {
+                    for (room in list.rooms) {
+                        val waiting = room.unreadMessages > 0u || room.unreadNotifications > 0u || room.unreadMentions > 0u
+                        if (waiting) had.add(room.id) else if (had.remove(room.id)) seen(room.id, account)
+                    }
+                    // What is new, as iOS counts it for its icon: an invitation, something that
+                    // notifies unread, or a room the user marked unread.
+                    news[client] = list.rooms
+                        .filter { it.membership == Membership.INVITED || it.unreadNotifications > 0u || it.markedUnread }
+                        .mapTo(HashSet()) { it.id }
+                    recount()
+                }
+            },
+        )
+    }
+
+    /** No longer for this account. What was said for it is taken away with the last one. */
+    fun stop(client: Client) {
+        listening.remove(client)?.cancel()
+        missing.remove(client)?.cancel()
+        reading.remove(client)?.cancel()
+        unread.remove(client)
+        news.remove(client)
+        if (listening.isEmpty()) takeAll() else recount()
+    }
+
+    /**
+     * The conversation `roomId` of this account is on screen, or none of its own (null): while
+     * the app is in front, what comes there the user sees as it comes, and it is not
+     * announced. Another room's is, and any room's of another account.
+     */
+    fun showing(account: String, roomId: String?) {
+        onScreen = if (roomId != null) account to roomId else onScreen?.takeIf { it.first != account }
+    }
+
+    /** The room of this account is on screen: what was said about it is seen, the calls missed there too. */
+    fun seen(roomId: String, account: String) {
+        take(roomId.hashCode())
+        take(missedId(account, roomId))
+        recount()
+    }
+
+    /**
+     * A call in the room of this account was answered or joined here: the calls missed there
+     * are answered for too, and their notification goes.
+     */
+    fun callAnswered(roomId: String, account: String) {
+        take(missedId(account, roomId))
+        recount()
+    }
+
+    /**
+     * The notifications of rooms that are up, by their ID: each as it was put up, and when.
+     * Android takes in what is put up and taken away a moment later, and lists it
+     * ([NotificationManager.getActiveNotifications]) only then: so this is what [recount] goes
+     * by, and it never puts up again what was just taken away. What an earlier run of the app
+     * put up, and is still there, is taken in when it is seen (see [recount]).
+     */
+    private val posted = LinkedHashMap<Int, Pair<android.app.Notification, Long>>()
+
+    /** What was taken away lately, by ID, and when; for all of it, when that last was. */
+    private val taken = HashMap<Int, Long>()
+    private var allTaken = 0L
+
+    /** Puts up a notification of a room. */
+    private fun put(id: Int, notification: android.app.Notification) {
+        try {
+            manager.notify(id, notification)
+        } catch (_: SecurityException) {
+            // Taken back between the check and now.
+            return
+        }
+        posted[id] = notification to SystemClock.elapsedRealtime()
+        taken.remove(id)
+    }
+
+    /** Takes a notification of a room away. */
+    private fun take(id: Int) {
+        manager.cancel(id)
+        posted.remove(id)
+        taken[id] = SystemClock.elapsedRealtime()
+    }
+
+    private fun takeAll() {
+        manager.cancelAll()
+        posted.clear()
+        allTaken = SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * The number on the app's icon, where the launcher shows one (Samsung's and several
+     * others; Google's Pixel launcher draws a dot). Android has no number for the icon itself:
+     * a launcher adds up the numbers of the app's notifications, each counting at least one,
+     * and leaves out the summary of a group (as Android's own launcher does, Launcher3) and
+     * what goes on a channel without a badge (staying connected, a call, a shared place). So
+     * the numbers are set to make the sum what iOS shows on its icon: the conversations with
+     * something new ([news]), also those that have no notification (what came in the
+     * conversation on screen, or was read nowhere yet). Each notification of a room counts one, and one
+     * of them (the one that did before, or else the newest) carries the rest. Only while a
+     * notification shows: without one there is nothing for a launcher to count, and the icon
+     * says nothing. Where there are more notifications than such conversations (a missed call
+     * beside the messages of its room), the sum is how many there are.
+     */
+    private fun recount() {
+        val system = context.getSystemService(NotificationManager::class.java)
+        val shown = try {
+            system.activeNotifications.toList()
+        } catch (_: RuntimeException) {
+            return
+        }
+        // What the user swiped away or touched is gone from Android's list; what was put up a
+        // moment ago may not be in it yet, and what was taken away a moment ago still is.
+        val now = SystemClock.elapsedRealtime()
+        val there = shown.mapTo(HashSet()) { it.id }
+        posted.entries.removeAll { (id, was) -> id !in there && now - was.second > JUST_PUT }
+        taken.entries.removeAll { now - it.value > JUST_PUT }
+        if (now - allTaken > JUST_PUT) {
+            for (one in shown) {
+                if (one.id in posted || one.id in taken || one.notification.extras.getString(ROOM) == null) continue
+                // Put up by an earlier run of the app, and still there: when, in this clock.
+                posted[one.id] = one.notification to now - (System.currentTimeMillis() - one.postTime)
+            }
+        }
+        val ours = posted.filterValues { counts(system, it.first) }
+        if (ours.isEmpty()) return
+        // Everything else of the app that a launcher counts: a ring, the test of push.
+        val others = shown
+            .filter { it.notification.extras.getString(ROOM) == null && counts(system, it.notification) }
+            .sumOf { maxOf(1, it.notification.number) }
+        val rest = maxOf(0, news.values.sumOf { it.size } - others - ours.size)
+        val carrier = ours.entries.filter { it.value.first.number > 1 }.maxByOrNull { it.value.second }
+            ?: ours.entries.maxBy { it.value.second }
+        for ((id, was) in ours) {
+            val number = if (id == carrier.key) 1 + rest else 1
+            val notification = was.first
+            if (notification.number == number) continue
+            // Put up again with the new number, without a sound: nothing new has come.
+            notification.number = number
+            notification.flags = notification.flags or android.app.Notification.FLAG_ONLY_ALERT_ONCE
+            try {
+                manager.notify(id, notification)
+            } catch (_: SecurityException) {
+                // Taken back between the check and now.
+            }
+        }
+    }
+
+    /** Whether a launcher counts this notification for the icon (see [recount]). */
+    private fun counts(system: NotificationManager, notification: android.app.Notification): Boolean {
+        if (notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY != 0) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            system.getNotificationChannel(notification.channelId)?.canShowBadge() == false
+        ) {
+            return false
+        }
+        val said = notification.extras
+        return !said.getCharSequence(android.app.Notification.EXTRA_TITLE).isNullOrEmpty() ||
+            !said.getCharSequence(android.app.Notification.EXTRA_TEXT).isNullOrEmpty()
+    }
+
+    /** What marks a notification as about a room, and counted for it on the icon: its ID. */
+    private fun about(room: String) = Bundle().apply { putString(ROOM, room) }
+
+    /** A notification of its own for the calls missed in a room, for each account, beside that of its messages. */
+    private fun missedId(account: String, roomId: String) = "missed $account $roomId".hashCode()
+
+    /**
+     * The notification with this ID that stands now, as Android lists it; or one put up a
+     * moment ago, which it may not list yet. Not one taken away a moment ago, which it may
+     * still list (see [posted]).
+     */
+    private fun standing(id: Int): android.app.Notification? {
+        val now = SystemClock.elapsedRealtime()
+        if (taken[id]?.let { now - it <= JUST_PUT } == true) return null
+        val listed = try {
+            context.getSystemService(NotificationManager::class.java).activeNotifications.firstOrNull { it.id == id }?.notification
+        } catch (_: RuntimeException) {
+            null
+        }
+        return listed ?: posted[id]?.takeIf { now - it.second <= JUST_PUT }?.first
+    }
+
+    /**
+     * Says that a call the user was rung for was missed: whether the app is in front or not
+     * (it rang there, unanswered). A touch leads to the room. One notification for a room, as
+     * Android's own Phone app has one for all missed calls: another call missed there while
+     * it stands takes its place, saying how many were missed since it came, who called last
+     * and when; without a sound again, as the Phone app's (only alert once). It goes when the
+     * user answers for them ([seen], [callAnswered]); swiped away, the count starts again
+     * from nothing, as it does once it went: the count is kept with the notification. Without
+     * a sound at all for a ring that never rang here ([Ringing.wasOn]): its caller had left
+     * before the app heard it.
+     */
+    private fun missed(ring: Ring, account: String) {
+        if (!enabled()) return
+        val id = missedId(account, ring.roomId)
+        val calls = 1 + (standing(id)?.extras?.getInt(MISSED) ?: 0)
+        val name = ring.caller.displayName ?: localpart(ring.caller.userId)
+        // Who called, and where; nothing of that where a notification is to say nothing of who.
+        val text = when {
+            shows() == NotificationShows.NOTHING -> null
+            ring.roomName.isEmpty() || ring.roomName == name -> name
+            else -> t("{name} in {room}", "name" to name, "room" to ring.roomName)
+        }
+        val open = PendingIntent.getActivity(
+            context,
+            id,
+            opening(context)
+                .putExtra(ROOM, ring.roomId)
+                .putExtra(ACCOUNT, account)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFC98A12.toInt())
+            .setContentTitle(if (calls > 1) t("{n} missed calls", "n" to calls) else t("Missed call"))
+            .setContentText(text)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(!Ringing.wasOn(ring.eventId))
+            .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .apply { if (listening.size > 1) setSubText(account) }
+            // One on the icon, where the launcher counts (see [recount]).
+            .setNumber(1)
+            .addExtras(about(ring.roomId).apply { putInt(MISSED, calls) })
+            .build()
+        put(id, notification)
+        recount()
+    }
+
+    private fun announce(announcement: Announcement, account: String) {
+        // (In front, the conversation on screen shows what comes there: nothing over it.)
+        if (!enabled() || inFront > 0 && onScreen == account to announcement.roomId) return
+        val shows = shows()
+        val (title, body) = wording(announcement, shows)
+        val open = PendingIntent.getActivity(
+            context,
+            announcement.roomId.hashCode(),
+            opening(context)
+                .putExtra(ROOM, announcement.roomId)
+                .putExtra(ACCOUNT, account)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, if (announcement.isInvitation) INVITATIONS else MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFC98A12.toInt())
+            .setContentTitle(title)
+            .setContentText(body.ifEmpty { null })
+            .setStyle(
+                when {
+                    // Only that something came: nothing of who, where or what in a style either.
+                    shows == NotificationShows.NOTHING -> null
+                    announcement.isInvitation -> NotificationCompat.BigTextStyle().bigText(body)
+                    else -> conversation(announcement, account, shows)
+                },
+            )
+            .setWhen(announcement.timestamp.toLong())
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            // With several accounts, whose this is.
+            .apply { if (listening.size > 1) setSubText(account) }
+            // A message is answered, or marked as read, from here, as in Element X; not one
+            // that does not say who wrote it, where an answer would go to someone unseen.
+            .apply {
+                if (!announcement.isInvitation && shows != NotificationShows.NOTHING) {
+                    actionsFor(announcement.roomId, account).forEach(::addAction)
+                }
+            }
+            // The room counts one on the icon, however many messages are in it (see [recount]).
+            .setNumber(1)
+            .addExtras(about(announcement.roomId))
+            .build()
+        // One for each room: a newer one takes the place of the older.
+        put(announcement.roomId.hashCode(), notification)
+        recount()
+    }
+
+    /**
+     * A message as part of its conversation (Android's MessagingStyle): who said what, after
+     * what the room's notification still shows. Android shows it so on the phone and a watch,
+     * and Android Auto reads it out in the car and takes an answer by voice ("Reply"). With
+     * names only ([NotificationShows.NAMES]), each message says "New message" in its words'
+     * place, also those still shown from before that was chosen.
+     */
+    private fun conversation(announcement: Announcement, account: String, shows: NotificationShows): NotificationCompat.MessagingStyle {
+        val sender = announcement.sender
+        val them = Person.Builder()
+            .setName(sender.displayName ?: localpart(sender.userId))
+            .setKey(sender.userId)
+            .build()
+        val style = NotificationCompat.MessagingStyle(Person.Builder().setName(t("You")).setKey(account).build())
+        val wordless = shows != NotificationShows.ALL
+        // What is still shown of the room goes before it: all of it is new to the user.
+        shownOf(announcement.roomId)
+            ?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
+            ?.messages
+            ?.takeLast(KEPT - 1)
+            ?.forEach { style.addMessage(if (wordless) NotificationCompat.MessagingStyle.Message(t("New message"), it.timestamp, it.person) else it) }
+        val said = if (wordless) t("New message") else oneLine(announcement.text)
+        style.addMessage(NotificationCompat.MessagingStyle.Message(said, announcement.timestamp.toLong(), them))
+        // A conversation of two is named after the other, as each message already says.
+        if (!announcement.isDirect && announcement.roomName.isNotEmpty()) style.setConversationTitle(announcement.roomName)
+        style.setGroupConversation(!announcement.isDirect)
+        return style
+    }
+
+    /** The notification Android shows for `room` now, if any. */
+    private fun shownOf(room: String): android.app.Notification? = try {
+        context.getSystemService(NotificationManager::class.java).activeNotifications.firstOrNull { it.id == room.hashCode() }?.notification
+    } catch (_: RuntimeException) {
+        null
+    }
+
+    /** "Reply", with a field in the notification, and "Mark as read": for a message in `room`. */
+    private fun actionsFor(room: String, account: String): List<NotificationCompat.Action> {
+        fun intent(to: Class<*>) = Intent(context, to).putExtra(ROOM, room).putExtra(ACCOUNT, account)
+        // (Each room and account its own: the extras are not part of what tells them apart.)
+        val code = "$account $room".hashCode()
+        val answer = PendingIntent.getBroadcast(
+            context,
+            code,
+            intent(Answered::class.java),
+            // The field's words are put into it: so it may not be immutable.
+            PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0),
+        )
+        val read = PendingIntent.getBroadcast(
+            context,
+            code,
+            intent(Read::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return listOf(
+            NotificationCompat.Action.Builder(R.drawable.ic_notification, t("Reply"), answer)
+                .addRemoteInput(RemoteInput.Builder(WORDS).setLabel(t("Message…")).build())
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                .setShowsUserInterface(false)
+                .setAllowGeneratedReplies(true)
+                .build(),
+            NotificationCompat.Action.Builder(R.drawable.ic_notification, t("Mark as read"), read)
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+                .setShowsUserInterface(false)
+                .build(),
+        )
+    }
+
+    /**
+     * What came of an answer from a notification: the notification goes, as the room was
+     * read; one that did not go out says so, with the way into the room.
+     */
+    private fun answered(room: String, account: String, problem: String?) {
+        take(room.hashCode())
+        if (problem == null || !allowed()) {
+            recount()
+            return
+        }
+        val open = PendingIntent.getActivity(
+            context,
+            room.hashCode(),
+            opening(context)
+                .putExtra(ROOM, room)
+                .putExtra(ACCOUNT, account)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFC98A12.toInt())
+            .setContentTitle(t("Your answer was not sent"))
+            .setContentText(problem)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(problem))
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .setNumber(1)
+            .addExtras(about(room))
+            .build()
+        put(room.hashCode(), notification)
+        recount()
+    }
+
+    /** "Reply" on a notification of a message: the words go to the room, which is then read. */
+    class Answered : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val room = intent.getStringExtra(ROOM) ?: return
+            val account = intent.getStringExtra(ACCOUNT) ?: return
+            val words = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(WORDS)?.toString()?.trim().orEmpty()
+            if (words.isEmpty()) return
+            act(context) { app ->
+                val client = app.account.clientOf(account)
+                val problem = if (client == null) {
+                    t("This account is not signed in here.")
+                } else {
+                    try {
+                        client.answer(room, words)
+                        null
+                    } catch (e: ClientException) {
+                        e.message ?: t("That did not work.")
+                    }
+                }
+                onMain { app.notifier.answered(room, account, problem) }
+            }
+        }
+    }
+
+    /** "Mark as read" on a notification of a message. */
+    class Read : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val room = intent.getStringExtra(ROOM) ?: return
+            val account = intent.getStringExtra(ACCOUNT) ?: return
+            act(context) { app ->
+                try {
+                    app.account.clientOf(account)?.markRoomUnread(room, false)
+                } catch (_: ClientException) {
+                    // Then it stays unread, as it was.
+                }
+                onMain { app.notifier.seen(room, account) }
+            }
+        }
+    }
+
+    /** The notification a test of push brings, when it arrives: shown even while smaltino is in front. */
+    fun showTest() {
+        if (!allowed()) return
+        val notification = NotificationCompat.Builder(context, MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFC98A12.toInt())
+            .setContentTitle(t("Test notification"))
+            .setContentText(t("Push works: this came through Google's push service."))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+        try {
+            manager.notify(TEST_ID, notification)
+        } catch (_: SecurityException) {
+            // Taken back between the check and now.
+        }
+    }
+
+    override fun onActivityStarted(activity: Activity) {
+        inFront += 1
+        Ringing.shown(true)
+    }
+
+    override fun onActivityStopped(activity: Activity) {
+        inFront -= 1
+        Ringing.shown(inFront > 0)
+    }
+
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+    // Back from Android's settings, where notifications may have been allowed or not.
+    override fun onActivityResumed(activity: Activity) {
+        changes.value += 1
+    }
+
+    override fun onActivityPaused(activity: Activity) = Unit
+
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+    override fun onActivityDestroyed(activity: Activity) = Unit
+
+    companion object {
+        /** The extra of an intent that says which room to show. */
+        const val ROOM = "net.oele.smaltino.room"
+
+        /** The extra that says for which account, by Matrix ID. */
+        const val ACCOUNT = "net.oele.smaltino.account"
+
+        /**
+         * The way into [MainActivity] that only the app itself can take (an `activity-alias`
+         * that is not exported): what the extras above say, and [Ringing.ANSWER] and
+         * [Calls.SCREEN], is taken only from it.
+         */
+        const val NOTIFIED = "net.oele.smaltino.Notified"
+
+        /** An intent that opens the app as its own notifications do ([NOTIFIED]). */
+        fun opening(context: Context): Intent = Intent().setClassName(context, NOTIFIED)
+
+        /** The extra of a notification of missed calls that says how many calls it counts. */
+        private const val MISSED = "net.oele.smaltino.missed"
+
+        /** The key of the words typed into a notification's field. */
+        private const val WORDS = "words"
+
+        /** How many messages of a room its notification holds at most (Android keeps 25). */
+        private const val KEPT = 25
+
+        /**
+         * Does what a touch on a notification's action asks, in the background: Android
+         * gives a receiver some seconds for that, which [BroadcastReceiver.goAsync] keeps.
+         */
+        private fun BroadcastReceiver.act(context: Context, work: suspend (SmaltinoApplication) -> Unit) {
+            val app = context.applicationContext as SmaltinoApplication
+            val pending = goAsync()
+            CoroutineScope(Dispatchers.Default).launch {
+                try {
+                    work(app)
+                } finally {
+                    pending.finish()
+                }
+            }
+        }
+
+        private const val MESSAGES = "messages"
+        private const val INVITATIONS = "invitations"
+        private const val WANTED = "notify"
+        private const val SHOWS = "notification-shows"
+        private const val TEST_ID = 0x7e57
+
+        /**
+         * How long a notification just put up may be missing from what Android lists (it
+         * takes it in a moment later) and still count as there: see [posted].
+         */
+        private const val JUST_PUT = 5_000L
+    }
+}

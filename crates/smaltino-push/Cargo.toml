@@ -1,0 +1,31 @@
+[package]
+name = "smaltino-push"
+description = "The push gateway of smaltino: takes a homeserver's notifications and hands them to Firebase Cloud Messaging (Android), to Apple's push service (iOS) or to a browser's push service (Web Push)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+base64 = "0.22"
+# (HTTP/2 for Apple, which speaks nothing else.)
+reqwest = { version = "0.13", default-features = false, features = ["form", "http2", "json", "rustls"] }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "signal", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+# The stand-in for Google reads a form, which the gateway itself never does.
+axum = { version = "0.8", default-features = false, features = ["form"] }
+# The browser of the Web Push tests: reads what the gateway sent with other code than the
+# gateway's own, which it checks against the example of RFC 8291 first.
+aes-gcm = "0.10"
+hkdf = "0.13"
+p256 = { version = "0.13", features = ["ecdh"] }
+sha2 = "0.11"

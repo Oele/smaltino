@@ -1,0 +1,181 @@
+package net.oele.smaltino.ui
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
+import net.oele.smaltino.core.SignInWays
+import net.oele.smaltino.backOnMain
+import net.oele.smaltino.signInWays
+import net.oele.smaltino.t
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import net.oele.smaltino.Account
+import net.oele.smaltino.ClientException
+
+/** The sign-in form: a server, a name and a password. `notice` is said above the button. */
+@Composable
+fun SignInScreen(account: Account, notice: String?, back: String? = null) {
+    var server by rememberSaveable { mutableStateOf(account.lastServer) }
+    var username by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember(notice) { mutableStateOf(notice) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    // How the server that is typed signs people in, once it has said: asked when the
+    // typing has stopped for a moment. Until then, and for a server that cannot be asked,
+    // the form is the one for a password.
+    var ways by remember { mutableStateOf<Pair<String, SignInWays>?>(null) }
+    LaunchedEffect(server) {
+        val asked = server.trim()
+        if (asked.isEmpty() || ways?.first == asked) return@LaunchedEffect
+        delay(700)
+        try {
+            val found = signInWays(asked)
+            backOnMain { ways = asked to found }
+        } catch (_: ClientException) {
+            // Asked again when the name changes; the sign-in itself will say what is wrong.
+        }
+    }
+    val known = ways?.takeIf { it.first == server.trim() }?.second
+    // At the server's own page, where the server offers nothing else.
+    val throughBrowser = known != null && (known.browser || known.sso)
+    val inBrowser = throughBrowser && known?.password == false
+    val complete = server.isNotBlank() && (inBrowser || (username.isNotBlank() && password.isNotEmpty()))
+
+    /** Opens the server's own sign-in page in the browser, which comes back to this app. */
+    fun signInInBrowser() {
+        if (busy) return
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                val page = account.signInInBrowser(server.trim(), sso = known?.browser != true)
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: ClientException) {
+                problem = e.message
+            } catch (e: ActivityNotFoundException) {
+                problem = t("There is no browser on this device to open the server's sign-in page with.")
+            }
+            // The form is there to be used again if the browser is left without signing in.
+            busy = false
+        }
+    }
+
+    fun submit() {
+        if (inBrowser) return signInInBrowser()
+        if (busy || !complete) return
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                account.signIn(server.trim(), username.trim(), password)
+            } catch (e: ClientException) {
+                problem = e.message
+                busy = false
+            }
+        }
+    }
+
+    // Names and addresses are written as they are: no capitals, no corrections.
+    val plain = KeyboardOptions(
+        capitalization = KeyboardCapitalization.None,
+        autoCorrectEnabled = false,
+        imeAction = ImeAction.Next,
+    )
+    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(max = 360.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(Space.xl),
+            verticalArrangement = Arrangement.spacedBy(Space.l),
+        ) {
+            Text("smaltino", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+            // A server that has its own sign-in page says so under its field.
+            TextInput(
+                server,
+                { server = it },
+                Modifier.fillMaxWidth().testTag("server"),
+                label = t("Server"),
+                placeholder = "example.org",
+                supporting = if (inBrowser) {
+                    t("This server has its own sign-in page. It opens in the browser; your password is typed there, not here.")
+                } else {
+                    null
+                },
+                keyboard = plain.copy(keyboardType = KeyboardType.Uri),
+            )
+            if (!inBrowser) {
+                TextInput(username, { username = it }, Modifier.fillMaxWidth().testTag("username"), label = t("Username"), keyboard = plain)
+                TextInput(
+                    password,
+                    { password = it },
+                    Modifier.fillMaxWidth().testTag("password"),
+                    label = t("Password"),
+                    kind = FieldKind.Password,
+                    keyboard = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { submit() }),
+                )
+            }
+            problem?.let { ErrorText(it, urgent = true) }
+            Button(onClick = ::submit, enabled = complete && !busy, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    when {
+                        busy -> t("Signing in…")
+                        inBrowser -> t("Sign in at {server}", "server" to server.trim())
+                        else -> t("Sign in")
+                    },
+                )
+            }
+            if (throughBrowser && known?.password == true) {
+                TextButton(onClick = ::signInInBrowser, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text(t("Sign in at the server's own page instead"))
+                }
+            }
+            // With a QR code shown by a device signed in already (or, where the server signs in
+            // through OAuth 2.0, one shown here).
+            var byQr by remember { mutableStateOf(false) }
+            TextButton(onClick = { byQr = true }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("sign-in-qr")) {
+                Text(t("Sign in with a QR code"))
+            }
+            if (byQr) QrSignInDialog(server.trim().takeIf { known?.browser == true }) { byQr = false }
+            // Come here to add an account: the way back to the one that was on screen.
+            if (back != null) {
+                TextButton(onClick = { account.show(back) }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("back-to-account")) {
+                    Text(t("Back to {name}", "name" to back))
+                }
+            }
+        }
+    }
+}

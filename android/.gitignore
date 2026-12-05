@@ -1,0 +1,7 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+# The Rust core for each Android target and its Kotlin bindings. scripts/build-android.sh
+# makes them.
+app/generated/

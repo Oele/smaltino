@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the tests bring along besides themselves, in the test package. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Another app, with a window of its own, that shares to smaltino (OtherApp.kt). -->
+        <activity
+            android:name="net.oele.smaltino.OtherApp"
+            android:exported="true"
+            android:taskAffinity="net.oele.smaltino.other" />
+        <!-- Its files, which smaltino may read only when they are shared to it (OtherFiles.java). -->
+        <provider
+            android:name="net.oele.smaltino.OtherFiles"
+            android:authorities="net.oele.smaltino.test.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

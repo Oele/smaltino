@@ -1,0 +1,346 @@
+// What was written in a conversation and not sent: kept in this browser, for each
+// conversation by itself, so that it is there again when the conversation is opened again,
+// also after the page was loaded anew. Signing out removes all of it.
+
+import type { Mention, PackImage } from "./core";
+
+const PREFIX = "smaltino.draft.";
+
+const key = (userId: string, roomId: string) => `${PREFIX}${userId} ${roomId}`;
+
+export function draftOf(userId: string, roomId: string): string {
+  try {
+    return localStorage.getItem(key(userId, roomId)) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function keepDraft(userId: string, roomId: string, words: string) {
+  try {
+    if (words.trim() === "") localStorage.removeItem(key(userId, roomId));
+    else localStorage.setItem(key(userId, roomId), words);
+  } catch {
+    // A browser that keeps nothing: the draft lasts as long as the conversation is open.
+  }
+}
+
+// The people named in what was written, as they were chosen from those offered: kept with
+// the words, so that a name in the box is still a mention when the conversation is opened
+// again. As on Android (Drafts.mentions).
+const named = (userId: string, roomId: string) => `${key(userId, roomId)} named`;
+
+export function mentionsOf(userId: string, roomId: string): Mention[] {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(named(userId, roomId)) ?? "[]");
+    return Array.isArray(kept)
+      ? kept.filter((m): m is Mention => typeof m?.user_id === "string" && typeof m?.text === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function keepMentions(userId: string, roomId: string, mentions: Mention[]) {
+  try {
+    if (mentions.length === 0) localStorage.removeItem(named(userId, roomId));
+    else localStorage.setItem(named(userId, roomId), JSON.stringify(mentions.map(({ user_id, text }) => ({ user_id, text }))));
+  } catch {
+    // A browser that keeps nothing: they last as long as the conversation is open.
+  }
+}
+
+// Files and stickers laid ready in a conversation and not sent wait with it too: there
+// again, in the same order and with the pictures that show them, when one comes back to the
+// conversation, and also after the page was loaded anew. They are
+// kept in a database of the browser's (IndexedDB), which takes files as they are: written as
+// they change, read again when a conversation is first opened on a page.
+//
+// One store, `laid-ready`, in the database `smaltino-drafts`: under each conversation's key
+// (as the words', above) the list of what lies ready there, in order (a sticker as itself, a
+// file by its own key); under that key, a line break and the file's own key, the file. A file
+// is written once, when it is laid ready, however often the list around it changes.
+//
+// At most CAP of files are kept, the newest first: what does not fit lies ready for as long
+// as the page is open, as everything did before, and the page does not load itself anew
+// while such a thing lies ready (update.ts). Taken out, sent, or in a conversation that was
+// left for good, a thing is no longer kept; signing out removes the database.
+
+/** Something laid ready to send: a file, or a sticker from a pack; `url` shows a picture. */
+export type LaidReady = { key: string; file?: File; sticker?: PackImage; url?: string };
+
+/**
+ * How much of the files laid ready the browser keeps, in all. A homeserver takes a file of
+ * up to 50 or 100 MB (Synapse's default is 50 MB): this holds several of the largest a
+ * server takes, across all conversations, and is a small part of what a browser grants a
+ * site (Chrome and Firefox a share of the disk of many gigabytes; Safari, before version 17,
+ * asked the user past 1 GB).
+ */
+export const CAP = 500 * 1024 * 1024;
+
+/** What a sticker counts for: only its address and its words are kept. */
+const STICKER_SIZE = 1024;
+const DATABASE = "smaltino-drafts";
+const STORE = "laid-ready";
+/** Set while what was kept is to be removed, until it is: a reload in between finishes it. */
+const FORGOTTEN = "smaltino.drafts-forgotten";
+
+type KeptItem = { key: string; laid: number; sticker?: PackImage };
+type KeptList = { items: KeptItem[] };
+
+/** What lies ready, by conversation: what the page shows. */
+const laidReady = new Map<string, LaidReady[]>();
+/** When each thing was laid ready, by its key: the newest are kept within the cap. */
+const laidAt = new Map<string, number>();
+/** What the database holds, by conversation: the keys of the things, in order. */
+const stored = new Map<string, string[]>();
+/** The size of what is kept for accounts not on this page, which counts towards the cap too. */
+let keptElsewhere = 0;
+/** Each account's things, read from the database once a page; by user ID. */
+const restoring = new Map<string, Promise<void>>();
+/** Raised by signing out: what was being read or written for the account before is let go. */
+let era = 0;
+/** The writes, one after the other; whether one is waiting to be made, and whether one is. */
+let writes: Promise<void> = Promise.resolve();
+let owed = false;
+let writing = false;
+
+let opened: Promise<IDBDatabase> | undefined;
+
+function database(): Promise<IDBDatabase> {
+  return (opened ??= new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DATABASE, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+    request.onsuccess = () => {
+      // (A later version of this database is not kept waiting for this page.)
+      request.result.onversionchange = () => {
+        request.result.close();
+        opened = undefined;
+      };
+      resolve(request.result);
+    };
+    request.onerror = () => reject(request.error ?? new Error("the database of drafts did not open"));
+  }).catch((e: unknown) => {
+    opened = undefined;
+    throw e;
+  }));
+}
+
+/** Does `work` in one transaction of the store; resolves once it is done. */
+async function transaction(mode: IDBTransactionMode, work: (store: IDBObjectStore) => void): Promise<void> {
+  const db = await database();
+  await new Promise<void>((done, failed) => {
+    const doing = db.transaction(STORE, mode);
+    work(doing.objectStore(STORE));
+    doing.oncomplete = () => done();
+    doing.onerror = doing.onabort = () => failed(doing.error ?? new Error("not written"));
+  });
+}
+
+const fileKey = (conversation: string, item: string) => `${conversation}\n${item}`;
+const sizeOf = (one: LaidReady) => one.file?.size ?? STICKER_SIZE;
+
+/**
+ * Removes all that was kept, if that was asked for and is not done yet (`forgetDrafts`): the
+ * whole database, as nothing of an account is left in the browser once it is signed out.
+ */
+async function finishForgetting(): Promise<void> {
+  try {
+    if (!localStorage.getItem(FORGOTTEN)) return;
+  } catch {
+    return;
+  }
+  (await opened?.catch(() => undefined))?.close();
+  opened = undefined;
+  await new Promise<void>((done) => {
+    const request = indexedDB.deleteDatabase(DATABASE);
+    // (Blocked by another tab, it is deleted once that has let go: see `database`.)
+    request.onsuccess = request.onerror = request.onblocked = () => done();
+  });
+  localStorage.removeItem(FORGOTTEN);
+}
+// (Done as the page loads: after signing out, the next page may be the sign-in form.)
+writes = writes.then(finishForgetting).catch(() => undefined);
+
+/**
+ * Reads what was kept for `userId` into what lies ready, once a page: whatever was laid ready
+ * here in the meantime comes after it. Notes the size of what is kept for others as well.
+ */
+function restore(userId: string): Promise<void> {
+  const known = restoring.get(userId);
+  if (known) return known;
+  const began = era;
+  const reading = (async () => {
+    const lists = new Map<string, KeptList>();
+    const files = new Map<string, File>();
+    let elsewhere = 0;
+    try {
+      await finishForgetting();
+      await transaction("readonly", (store) => {
+        const cursor = store.openCursor();
+        cursor.onsuccess = () => {
+          const at = cursor.result;
+          if (!at) return;
+          const name = String(at.key);
+          const mine = name.startsWith(key(userId, ""));
+          if (at.value instanceof Blob) {
+            if (mine) files.set(name, at.value as File);
+            else elsewhere += at.value.size;
+          } else if (mine && Array.isArray((at.value as Partial<KeptList> | undefined)?.items)) {
+            lists.set(name, at.value as KeptList);
+          }
+          at.continue();
+        };
+      });
+    } catch (e) {
+      // Nothing can be kept in this browser: what lies ready lasts as long as the page.
+      console.warn("files laid ready could not be read back:", e);
+      return;
+    }
+    if (began !== era) return;
+    keptElsewhere += elsewhere;
+    for (const [conversation, list] of lists) {
+      const back: LaidReady[] = [];
+      for (const item of list.items) {
+        if (typeof item?.key !== "string") continue;
+        const file = files.get(fileKey(conversation, item.key));
+        if (item.sticker) back.push({ key: item.key, sticker: item.sticker });
+        // (A file gone from under its list is left out, and out of the list at the next write.)
+        else if (file) back.push({ key: item.key, file, url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined });
+        else continue;
+        laidAt.set(item.key, typeof item.laid === "number" ? item.laid : 0);
+      }
+      stored.set(
+        conversation,
+        list.items.map((item) => item.key),
+      );
+      const now = laidReady.get(conversation) ?? [];
+      const all = [...back.filter((one) => !now.some((other) => other.key === one.key)), ...now];
+      if (all.length > 0) laidReady.set(conversation, all);
+    }
+  })();
+  restoring.set(userId, reading);
+  return reading;
+}
+
+/** Brings the database in line with what lies ready, soon: once, for whatever changed until then. */
+function write() {
+  if (owed) return;
+  owed = true;
+  const began = era;
+  writes = writes
+    .then(() => new Promise((rest) => setTimeout(rest, 50)))
+    .then(() => Promise.all(restoring.values()))
+    .then(async () => {
+      owed = false;
+      if (began !== era) return;
+      writing = true;
+      try {
+        await bringInLine();
+      } finally {
+        writing = false;
+      }
+    })
+    .catch((e: unknown) => console.warn("files laid ready could not be kept:", e));
+}
+
+/** Writes what is to be kept, and takes out what is not, in each conversation where that changed. */
+async function bringInLine() {
+  // The newest first, as long as they fit; one too large for what room is left is passed
+  // over for older, smaller ones.
+  const all = [...laidReady.values()].flat().sort((a, b) => (laidAt.get(b.key) ?? 0) - (laidAt.get(a.key) ?? 0));
+  const lying = new Set(all.map((one) => one.key));
+  for (const name of laidAt.keys()) if (!lying.has(name)) laidAt.delete(name);
+  let room = CAP - keptElsewhere;
+  const kept = new Set<string>();
+  for (const one of all) {
+    if (sizeOf(one) > room) continue;
+    room -= sizeOf(one);
+    kept.add(one.key);
+  }
+  for (const conversation of new Set([...laidReady.keys(), ...stored.keys()])) {
+    const wanted = (laidReady.get(conversation) ?? []).filter((one) => kept.has(one.key));
+    const were = stored.get(conversation) ?? [];
+    const now = wanted.map((one) => one.key);
+    if (now.length === were.length && now.every((name, at) => name === were[at])) continue;
+    await transaction("readwrite", (store) => {
+      for (const one of wanted) if (one.file && !were.includes(one.key)) store.put(one.file, fileKey(conversation, one.key));
+      if (wanted.length === 0) store.delete(conversation);
+      else {
+        const list: KeptList = { items: wanted.map(({ key: name, sticker }) => ({ key: name, laid: laidAt.get(name) ?? 0, ...(sticker ? { sticker } : {}) })) };
+        store.put(list, conversation);
+      }
+      for (const name of were) if (!now.includes(name)) store.delete(fileKey(conversation, name));
+    });
+    if (now.length === 0) stored.delete(conversation);
+    else stored.set(conversation, now);
+  }
+}
+
+/** What lies ready in a conversation, as far as this page knows it yet (see `restoredIn`). */
+export function laidReadyIn<T extends LaidReady>(userId: string, roomId: string): T[] {
+  return (laidReady.get(key(userId, roomId)) as T[] | undefined) ?? [];
+}
+
+/**
+ * What lies ready in a conversation once what was kept from before this page has been read
+ * (at once, after the first time): what the box does not hold yet goes before what it does.
+ */
+export async function restoredIn<T extends LaidReady>(userId: string, roomId: string): Promise<T[]> {
+  await restore(userId);
+  return laidReadyIn<T>(userId, roomId);
+}
+
+export function keepLaidReady(userId: string, roomId: string, things: LaidReady[]) {
+  for (const one of things) if (!laidAt.has(one.key)) laidAt.set(one.key, Date.now());
+  if (things.length === 0) laidReady.delete(key(userId, roomId));
+  else laidReady.set(key(userId, roomId), things);
+  void restore(userId);
+  write();
+}
+
+/** Forgets what lies ready in a conversation and in its threads: it was left for good. */
+export function forgetLaidReady(userId: string, roomId: string) {
+  const conversation = key(userId, roomId);
+  for (const [name, things] of laidReady) {
+    if (name !== conversation && !name.startsWith(`${conversation} `)) continue;
+    for (const one of things) if (one.url) URL.revokeObjectURL(one.url);
+    laidReady.delete(name);
+  }
+  void restore(userId);
+  write();
+}
+
+/**
+ * Whether anything lies ready, in whichever conversation, that is not kept (yet), and would
+ * be lost to a new load of the page: what does not fit in the cap, what is still being
+ * written, and everything in a browser that keeps nothing.
+ */
+export function anythingUnkept(): boolean {
+  if (owed || writing) return true;
+  for (const [conversation, things] of laidReady) {
+    const kept = stored.get(conversation) ?? [];
+    if (things.some((one) => !kept.includes(one.key))) return true;
+  }
+  return false;
+}
+
+/** Forgets every draft: nobody is signed in any more. */
+export function forgetDrafts() {
+  era += 1;
+  for (const things of laidReady.values()) for (const one of things) if (one.url) URL.revokeObjectURL(one.url);
+  laidReady.clear();
+  laidAt.clear();
+  stored.clear();
+  restoring.clear();
+  keptElsewhere = 0;
+  try {
+    for (const name of Object.keys(localStorage)) if (name.startsWith(PREFIX)) localStorage.removeItem(name);
+    // What lies ready goes from the database after what is being written now; if the page
+    // goes before that is done, the next one does it (`finishForgetting`).
+    localStorage.setItem(FORGOTTEN, "1");
+  } catch {
+    // Nothing was kept.
+  }
+  writes = writes.then(finishForgetting).catch((e: unknown) => console.warn("files laid ready could not be removed:", e));
+}

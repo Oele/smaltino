@@ -1,0 +1,656 @@
+import { t } from "./i18n";
+import { useSuspended } from "./account";
+import { RoomSettingsSection } from "./RoomSettings";
+import { type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
+import { ConfirmDialog, Dialog } from "./Dialog";
+import { ExportDialog } from "./Export";
+import { OwnPicture } from "./OwnPicture";
+import type { Banned, Client, EventBody, Member, Notifying, RoomDetails, RoomFile, RoomSummary, RoomThread } from "./core";
+import { dayLabel, localpart } from "./format";
+import { copyWhenReady } from "./clipboard";
+import { Icon, IconButton } from "./Icon";
+import { ListRow } from "./ListRow";
+import { download, fileSize, readFile, useMedia } from "./media";
+import { SectionHeader } from "./SectionHeader";
+import { pictureOf, Viewer } from "./Viewer";
+import { useListMotion } from "./motion";
+import { EmptyState } from "./EmptyState";
+import { ErrorText } from "./ErrorText";
+import { LoadingInline, LoadingRows } from "./Loading";
+import { HEARING, hear, onHeard } from "./RoomMenu";
+import { SearchField, TextInput } from "./TextInput";
+import { DeveloperPage } from "./Sources";
+import { useDeveloperMode } from "./developer";
+
+/** How many placeholder rows stand for a list while it comes (the people: by the room's count). */
+const LIST_WAITING = 3;
+const PEOPLE_WAITING = 8;
+
+const ROLES = { creator: t("Creator"), admin: t("Admin"), moderator: t("Moderator"), member: undefined };
+
+/** Someone in the room's list of people: whom a touch opens, and the word at the row's right. */
+interface Row {
+  user_id: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  /** What they are here besides a member, or why they were banned. */
+  note?: string;
+}
+
+/** What someone is in a room besides a member, in a few words, as on Android: "You · Admin · Verified". */
+function marksOf(member: Member): string | undefined {
+  const marks = [
+    member.is_own ? t("You") : undefined,
+    ROLES[member.role],
+    member.membership === "invited" ? t("Invited") : undefined,
+    member.verified ? t("Verified") : undefined,
+  ].filter(Boolean);
+  return marks.length > 0 ? marks.join(" · ") : undefined;
+}
+
+/**
+ * The people of a room in groups, as Element lists them and Android here: those who run
+ * it, those who keep order, everyone else, those invited, and those banned. Only who
+ * matches `sought`, in their name or their Matrix ID; a group nobody is in is left out.
+ */
+function groupsOf(members: Member[], banned: Banned[], sought: string): [string, Row[]][] {
+  const words = sought.trim().toLowerCase();
+  const matches = (name: string | null, id: string) => !words || (name ?? "").toLowerCase().includes(words) || id.toLowerCase().includes(words);
+  const present = members.filter((m) => matches(m.display_name, m.user_id));
+  const joined = present.filter((m) => m.membership === "joined");
+  const rows = (inIt: Member[]): Row[] => inIt.map((m) => ({ ...m, note: marksOf(m) }));
+  const groups: [string, Row[]][] = [
+    [t("Admins"), rows(joined.filter((m) => m.role === "creator" || m.role === "admin"))],
+    [t("Moderators"), rows(joined.filter((m) => m.role === "moderator"))],
+    [t("Members"), rows(joined.filter((m) => m.role === "member"))],
+    [t("Invited"), rows(present.filter((m) => m.membership !== "joined"))],
+    [t("Banned"), banned.filter((b) => matches(b.display_name, b.user_id)).map((b) => ({ ...b, note: b.reason ?? undefined }))],
+  ];
+  return groups.filter(([, inIt]) => inIt.length > 0);
+}
+
+type Page = "info" | "people" | "files" | "settings" | "threads" | "developer";
+/** A page the info can open on, rather than on the info itself: where the lock's panel leads (RoomLock.tsx). */
+export type InfoStart = "people" | "settings";
+
+/**
+ * A room looked at closely, in a panel beside the conversation, as Element has it:
+ * its picture, name and topic, inviting someone, a link to give
+ * others, how much to hear of it, and leaving it; and behind those, pages of their own for
+ * its people, the files sent into it, and how it is run.
+ */
+export function RoomInfoPanel({
+  client,
+  room,
+  onClose,
+  onInvite,
+  onLeave,
+  onJump,
+  onPerson,
+  onThread,
+  onOpenRoom,
+  onSaid,
+  start,
+}: {
+  client: Client;
+  room: RoomSummary;
+  /** The page to open on, each time a new one is given; the info where none is. */
+  start?: { page: InfoStart };
+  /** Says what was done from here ("Link copied.", "Reported.") in the room's toast. */
+  onSaid: (text: string) => void;
+  onClose: () => void;
+  onInvite: () => void;
+  onLeave: () => void;
+  /** Called to look at someone of the room closely, where what can be done about them is. */
+  onPerson: (userId: string) => void;
+  /** Called to go to the message a file came with, in the conversation. */
+  onJump: (eventId: string) => void;
+  /** Called to open a thread of the room, by the message it hangs under. */
+  onThread?: (eventId: string) => void;
+  /** Opens another room: the one an upgrade made. */
+  onOpenRoom?: (roomId: string) => void;
+}) {
+  // Suspended: what changes the room for others (its name, an invitation) is not offered.
+  const suspended = useSuspended();
+  const [details, setDetails] = useState<RoomDetails>();
+  useEffect(() => client.onRoomDetails(room.id, setDetails), [client, room.id]);
+  const [page, setPageNow] = useState<Page>(start?.page ?? "info");
+  // Whether a page was gone to since it opened: only then does one slide in.
+  const [moved, setMoved] = useState(false);
+  const setPage = (next: Page) => {
+    setMoved(true);
+    setPageNow(next);
+  };
+  useEffect(() => {
+    setMoved(false);
+    setPageNow(start?.page ?? "info");
+  }, [room.id, start]);
+  const [editing, setEditing] = useState(false);
+  const [reporting, setReporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [why, setWhy] = useState("");
+  const [problem, setProblem] = useState<string>();
+  const hearing = useHearing(client, room.id);
+  const hearingHead = useId();
+  const developer = useDeveloperMode();
+  const name = room.name || t("Unnamed room");
+  const topic = details ? details.topic : room.topic;
+  const titles: Record<Page, string> = { info: t("Room info"), people: t("People"), files: t("Files"), settings: t("Room settings"), threads: t("Threads"), developer: t("Developer tools") };
+  // As on Android: everyone in it and invited, once all are known.
+  const people = !details ? t("People") : !details.members_complete ? t("People (loading…)") : t("People ({size})", { size: details.members.length });
+
+  function copyLink() {
+    setProblem(undefined);
+    // (Handed to the clipboard while the click is still being answered, for Safari.)
+    copyWhenReady(client.roomLink(room.id)).then(
+        () => onSaid(t("Link copied.")),
+        (e) => setProblem(e instanceof Error ? e.message : t("The link could not be copied.")),
+      );
+  }
+
+  return (
+    <aside className={`side room-info ${page}`} aria-label={titles[page]}>
+      <div className="side-head">
+        {page !== "info" && <IconButton icon="back" label={t("Back to the room info")} onClick={() => setPage("info")} />}
+        <h3>{titles[page]}</h3>
+      </div>
+      <IconButton icon="close" label={t("Close")} className="side-close" onClick={onClose} />
+      {/* Each page slides in from the side when it is gone to, as on Android; back slides
+          the info in again. Not where less motion is asked for (styles.css). */}
+      <div key={page} className={["room-info-page", moved ? (page === "info" ? "back" : "deeper") : ""].join(" ")}>
+      {page === "info" && (
+        <>
+          {/* As on Android: the picture with the way to change it, the name and topic, and
+              under them Edit, Invite and Copy link. */}
+          <div className="room-info-head">
+            <OwnPicture client={client} id={room.id} url={room.avatar_url} name={name} />
+            {details?.can_set_picture && <ChangePicture client={client} roomId={room.id} />}
+            <h4>{name}</h4>
+            {topic && <p className="muted room-info-topic">{topic}</p>}
+            {room.is_encrypted && (
+              <span className="mark good">
+                <Icon name="lock" /> {t("End-to-end encrypted")}
+              </span>
+            )}
+          </div>
+          <div className="room-info-actions">
+            {(details?.can_rename || details?.can_change_topic) && !suspended && (
+              <button type="button" className="outlined" onClick={() => setEditing(true)}>
+                {t("Edit")}
+              </button>
+            )}
+            {details?.can_invite && !suspended && (
+              <button type="button" className="outlined" onClick={onInvite}>
+                {t("Invite")}
+              </button>
+            )}
+            <button type="button" className="outlined" onClick={copyLink}>
+              {t("Copy link")}
+            </button>
+          </div>
+          {problem && <ErrorText text={problem} assertive />}
+          {/* The pages behind it, each a row with its drawing that ends in a chevron (the
+              people's after how many are banned), as on Android; under them what is done
+              from here, leaving and reporting in the error colour. */}
+          <nav className="room-info-rows" aria-label={t("Room info")}>
+            <ListRow
+              title={t("Show the people")}
+              headline={people}
+              leading={{ icon: "people" }}
+              trailing={details && details.banned.length > 0 ? { chevron: t("{n} banned", { n: details.banned.length }) } : "chevron"}
+              onClick={() => setPage("people")}
+            />
+            <ListRow title={t("Show the files")} headline={t("Files")} leading={{ icon: "file" }} trailing="chevron" onClick={() => setPage("files")} />
+            {onThread && (
+              <ListRow title={t("Show the threads")} headline={t("Threads")} leading={{ icon: "thread" }} trailing="chevron" onClick={() => setPage("threads")} />
+            )}
+            {/* A conversation between two goes by the other person's name, and is not run. */}
+            {!room.is_direct && (
+              <ListRow title={t("Show the settings")} headline={t("Settings")} leading={{ icon: "settings" }} trailing="chevron" onClick={() => setPage("settings")} />
+            )}
+            {/* With developer mode on: what the room is made of, read-only (Sources.tsx). */}
+            {developer && <ListRow title={t("Show the developer tools")} headline={t("Developer tools")} leading={{ icon: "code" }} trailing="chevron" onClick={() => setPage("developer")} />}
+          </nav>
+          {/* How much is heard of the room: one of three, each a row with its choice drawn
+              where the drawings of the rows above stand, under a header, as the room's menu in
+              the list has them and iOS's room info: three rows show at a glance what holds
+              and take one click, where a row that opened the three would hide them behind a
+              second. (Drawn, as in the menu: each row is a button that chooses at once.) */}
+          <div className="room-info-rows">
+            <SectionHeader id={hearingHead} title={t("Notifications")} level={4} />
+            <div role="radiogroup" aria-labelledby={hearingHead} className="room-info-choices">
+              {HEARING.map(([how, says]) => (
+                <ListRow
+                  key={how}
+                  role="radio"
+                  aria-checked={hearing.now === how}
+                  headline={says}
+                  leading={{ radio: { checked: hearing.now === how } }}
+                  onClick={() => hearing.choose(how)}
+                />
+              ))}
+            </div>
+            {hearing.problem && <ErrorText className="inset" text={hearing.problem.text} assertive={!hearing.problem.retry} onRetry={hearing.problem.retry} />}
+          </div>
+          <div className="room-info-rows">
+            <ListRow headline={t("Export conversation")} leading={{ icon: "download" }} onClick={() => setExporting(true)} />
+            {/* To those who run the server, as Element X has it; nobody in it is told. */}
+            <ListRow headline={t("Report room")} leading={{ icon: "report" }} danger onClick={() => setReporting(true)} />
+            <ListRow headline={t("Leave room")} leading={{ icon: "leave" }} danger onClick={onLeave} />
+          </div>
+          {exporting && <ExportDialog client={client} roomId={room.id} roomName={room.name || t("Unnamed room")} onClose={() => setExporting(false)} />}
+          {reporting && (
+            <ConfirmDialog
+              title={t("Report this room?")}
+              text={t("It is reported to those who run your server. Nobody in it is told.")}
+              action={t("Report")}
+              onConfirm={async () => {
+                await client.reportRoom(room.id, why);
+                setReporting(false);
+                setWhy("");
+                onSaid(t("Reported."));
+              }}
+              onCancel={() => setReporting(false)}
+            >
+              <TextInput label={t("Reason (optional)")} value={why} onChange={setWhy} limit={300} />
+            </ConfirmDialog>
+          )}
+          {editing && details && <EditRoom client={client} roomId={room.id} details={details} onDone={() => setEditing(false)} />}
+        </>
+      )}
+      {/* The people before the room's details: as many rows as the room counts. (Threads and
+          the settings wait in their own way.) */}
+      {page === "people" && !details && (
+        <LoadingRows className="outset" count={Math.min(Math.max(room.member_count, 1), PEOPLE_WAITING)} words={t("Loading people…")} />
+      )}
+      {page === "people" && details && <PeoplePage client={client} details={details} onPerson={onPerson} />}
+      {page === "files" && <FilesPage client={client} room={room} onJump={onJump} />}
+      {page === "threads" && onThread && <ThreadsPage client={client} roomId={room.id} onThread={onThread} />}
+      {/* How the room is run: the name, topic and picture are changed on its info, as on Android. */}
+      {page === "settings" && <RoomSettingsSection client={client} roomId={room.id} onOpenRoom={onOpenRoom} />}
+      {page === "developer" && <DeveloperPage client={client} roomId={room.id} />}
+      </div>
+    </aside>
+  );
+}
+
+/**
+ * How much is heard of a room, once the core has said (`now`), and the way to choose it: the
+ * choice shown at once and kept by the server, what holds asked for again once it is,
+ * whenever it is chosen in the room's menu in the list, and whenever sync brings the
+ * account's rules (a choice made on another device; one made here that the core learnt of
+ * only later). What could not be had is said, with "Try again" where the asking failed.
+ */
+function useHearing(client: Client, roomId: string) {
+  const [now, setNow] = useState<Notifying>();
+  const [problem, setProblem] = useState<{ text: string; retry?: () => void }>();
+  // Asked again by "Try again".
+  const [retried, setRetried] = useState(0);
+  // (An answer about a room that is no longer the one shown is dropped.)
+  const about = useRef(roomId);
+  about.current = roomId;
+  // Which question was asked last: only its answer is taken, and a choice made since makes
+  // every answer still on its way an old one.
+  const asked = useRef(0);
+  // How many choices made here are on their way to the server. Meanwhile what sync brings is
+  // not asked about: a choice can take the rules through a step between the two (mute, say,
+  // is taken away before mentions are put in), which would show for a moment.
+  const choosing = useRef(0);
+  useEffect(() => {
+    let current = true;
+    const ask = () => {
+      const question = ++asked.current;
+      return client.tending(roomId).then(
+        (tending) => {
+          if (!current || question !== asked.current) return;
+          // (Not known yet, none is chosen: asked again when the rules come.)
+          setNow(tending.notifying ?? undefined);
+          setProblem(undefined);
+        },
+        (e) =>
+          current &&
+          question === asked.current &&
+          setProblem({ text: e instanceof Error ? e.message : String(e), retry: () => setRetried((n) => n + 1) }),
+      );
+    };
+    setNow(undefined);
+    setProblem(undefined);
+    void ask();
+    const off = onHeard(roomId, () => void ask());
+    const offRules = client.onHearing(() => choosing.current === 0 && void ask());
+    return () => {
+      current = false;
+      off();
+      offRules();
+    };
+  }, [client, roomId, retried]);
+  const choose = (how: Notifying) => {
+    if (how === now) return;
+    const before = now;
+    asked.current++;
+    choosing.current++;
+    setNow(how);
+    setProblem(undefined);
+    hear(client, roomId, how)
+      .catch((e) => {
+        if (about.current !== roomId) return;
+        setNow(before);
+        setProblem({ text: e instanceof Error ? e.message : String(e) });
+      })
+      .finally(() => choosing.current--);
+  };
+  return { now, problem, choose };
+}
+
+/**
+ * The room's threads, those with the latest answers first, as Element has them: each by the
+ * message it hangs under, with how many answers it holds and the latest of them where that
+ * can be read; a row of three lines with the picture of who began it, as on Android. A click
+ * opens it beside the conversation.
+ */
+function ThreadsPage({ client, roomId, onThread }: { client: Client; roomId: string; onThread: (eventId: string) => void }) {
+  const [threads, setThreads] = useState<RoomThread[]>();
+  const [problem, setProblem] = useState<string>();
+  // Asked again by "Try again" after a failure.
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setThreads(undefined);
+    setProblem(undefined);
+    client.roomThreads(roomId).then(
+      (all) => current && setThreads(all),
+      (e) => {
+        if (!current) return;
+        setProblem(e instanceof Error ? e.message : String(e));
+        setThreads([]);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, roomId, asked]);
+  if (!threads) return <LoadingRows className="outset" shape="three-line" count={LIST_WAITING} words={t("Loading threads…")} />;
+  return (
+    <>
+      {problem && <ErrorText text={problem} onRetry={() => setAsked((n) => n + 1)} />}
+      {threads.length === 0 && !problem && <EmptyState size="page" icon="thread" text={t("No threads in this room yet.")} />}
+      {/* (Reaching over the panel's padding, as the people's list does.) */}
+      <ul className="room-threads outset" aria-label={t("Threads")}>
+        {threads.map((thread) => {
+          const sender = thread.sender.display_name ?? localpart(thread.sender.user_id);
+          const by = thread.latest_sender ? (thread.latest_sender.display_name ?? localpart(thread.latest_sender.user_id)) : undefined;
+          const latest = thread.latest_text ? (by ? `${by}: ${thread.latest_text}` : thread.latest_text) : undefined;
+          return (
+            <li key={thread.root_event_id}>
+              <ListRow
+                title={t("Open the thread")}
+                headline={sender}
+                supporting={thread.text}
+                thirdLine={[thread.replies === 1 ? t("1 reply") : t("{n} replies", { n: thread.replies }), latest].filter(Boolean).join(" · ")}
+                leading={{ avatar: { client, id: thread.sender.user_id, url: thread.sender.avatar_url, name: sender } }}
+                onClick={() => onThread(thread.root_event_id)}
+              />
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
+/**
+ * The people of a room, found by name, in groups by what they may do here and with those
+ * banned, as on Android: a click on someone shows them, with what can be done about them.
+ */
+function PeoplePage({ client, details, onPerson }: { client: Client; details: RoomDetails; onPerson: (userId: string) => void }) {
+  const [sought, setSought] = useState("");
+  const groups = groupsOf(details.members, details.banned, sought);
+  // Someone who comes, goes or is found by name: the rest go to their new places (motion.ts).
+  const listed = useRef<HTMLUListElement>(null);
+  useListMotion(listed);
+  return (
+    <section className="members">
+      <SearchField value={sought} onChange={setSought} placeholder={t("Find someone in this room")} />
+      {/* Reaching over the panel's padding, so that the pictures and the headers' words
+          stand in line with the search field's edge. */}
+      <ul className="outset" aria-label={t("People")} ref={listed}>
+        {groups.map(([group, rows]) => (
+          <Fragment key={group}>
+            <li data-flip={`group ${group}`}>
+              <SectionHeader title={group} count={rows.length} level={4} />
+            </li>
+            {rows.map((row) => {
+              const name = row.display_name ?? localpart(row.user_id);
+              return (
+                <li key={`${group} ${row.user_id}`} data-flip={row.user_id}>
+                  <ListRow
+                    title={t("About {name}", { name })}
+                    headline={name}
+                    supporting={row.user_id}
+                    leading={{ avatar: { client, id: row.user_id, url: row.avatar_url, name } }}
+                    trailing={row.note ? { meta: row.note } : undefined}
+                    onClick={() => onPerson(row.user_id)}
+                  />
+                </li>
+              );
+            })}
+          </Fragment>
+        ))}
+      </ul>
+      {/* A list that is not whole yet ends in a loader, as more rows will come there. */}
+      {!details.members_complete && <LoadingInline className="outset" words={t("Fetching the full list…")} />}
+      {sought.trim() && groups.length === 0 && <EmptyState className="outset" text={t("Nobody here by that name.")} />}
+    </section>
+  );
+}
+
+type MediaBody = Extract<EventBody, { type: "media" }>;
+const KIND = { image: t("Picture"), video: t("Video"), audio: t("Sound"), file: t("File") };
+
+/**
+ * Every picture, video, sound and file sent into the room, latest first, as the core finds
+ * them: a page of history at a time, and further back when asked.
+ */
+function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary; onJump: (eventId: string) => void }) {
+  const [files, setFiles] = useState<RoomFile[]>();
+  const [more, setMore] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  // An answer about a room that is no longer the one shown is dropped.
+  const asking = useRef(room.id);
+  asking.current = room.id;
+  const load = useCallback(
+    (from?: string) => {
+      const about = room.id;
+      setBusy(true);
+      setProblem(undefined);
+      client
+        .roomFiles(about, from)
+        .then(
+          (found) => {
+            if (asking.current !== about) return;
+            setFiles((now) => (from ? [...(now ?? []), ...found.files] : found.files));
+            setMore(found.more);
+          },
+          (e) => asking.current === about && setProblem(e instanceof Error ? e.message : String(e)),
+        )
+        .finally(() => asking.current === about && setBusy(false));
+    },
+    [client, room.id],
+  );
+  useEffect(() => {
+    setFiles(undefined);
+    setMore(null);
+    load();
+  }, [load]);
+  const name = room.name || t("Unnamed room");
+  // What is found further back comes in under what was there (motion.ts).
+  const listed = useRef<HTMLUListElement>(null);
+  useListMotion(listed);
+  return (
+    <>
+      {/* (What could not be had at first is asked for again; further back, from where it was.) */}
+      {problem && <ErrorText text={problem} assertive onRetry={!busy && (!files || more) ? () => load(files ? (more ?? undefined) : undefined) : undefined} />}
+      {!files && !problem && <LoadingRows className="outset" shape="thumbnail" count={LIST_WAITING} words={t("Looking for files…")} />}
+      {files && files.length === 0 && (
+        <EmptyState
+          size="page"
+          icon="file"
+          text={more ? t("No files among the latest messages.") : t("Nothing has been shared here yet.")}
+          action={more ? { label: busy ? t("Looking…") : t("Look further back"), disabled: busy, onClick: () => load(more) } : undefined}
+        />
+      )}
+      {files && files.length > 0 && (
+        // (Reaching over the panel's padding, as the people's list does.)
+        <ul className="room-files outset" aria-label={t("Files")} ref={listed}>
+          {files.map((file) => (
+            <li key={file.event_id} data-flip={file.event_id}>
+              <FileEntry client={client} file={file} roomName={name} onJump={onJump} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {files && files.length > 0 && more && (
+        <button type="button" className="link" disabled={busy} onClick={() => load(more)}>
+          {busy ? t("Looking…") : t("Look further back")}
+        </button>
+      )}
+    </>
+  );
+}
+
+/**
+ * One file, as on Android: a row of two lines with its thumbnail (or a drawing of what it is),
+ * its name, and what it is, who sent it and when; a click shows a picture by itself and saves
+ * anything else. Under its words, the way to its message.
+ */
+function FileEntry({ client, file, roomName, onJump }: { client: Client; file: RoomFile; roomName: string; onJump: (eventId: string) => void }) {
+  const body = file.body as MediaBody;
+  const [large, setLarge] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const picture = body.media === "image";
+  const small = useMedia(client, body.thumbnail ?? (picture ? body.source : undefined), body.thumbnail ? undefined : body.mime);
+  const sender = file.sender.display_name ?? localpart(file.sender.user_id);
+  const open = () => {
+    setFailed(false);
+    if (picture) setLarge(true);
+    else download(client, body.source, body.filename, body.mime).catch(() => setFailed(true));
+  };
+  const label = picture ? t("Show picture: {label}", { label: body.filename }) : t("Save: {name}", { name: body.filename });
+  return (
+    <>
+      <ListRow
+        title={label}
+        headline={body.filename}
+        supporting={
+          failed
+            ? t("Could not be loaded. Click to try again.")
+            : `${KIND[body.media]}${body.size != null ? `, ${fileSize(body.size)}` : ""} · ${sender} · ${dayLabel(file.timestamp)}`
+        }
+        leading={{
+          thumbnail: (
+            <span className="room-file-thumb">
+              {small && small !== "failed" ? <img src={small} alt="" /> : <Icon name={body.media === "audio" ? "speaker" : "file"} />}
+            </span>
+          ),
+        }}
+        onClick={open}
+      />
+      <div className="list-row-under thumbnail">
+        <button type="button" className="link" onClick={() => onJump(file.event_id)}>
+          {t("Show in conversation")}
+        </button>
+      </div>
+      {large && (
+        <Viewer
+          client={client}
+          picture={pictureOf(body)}
+          from={{ id: file.sender.user_id, name: sender, avatar: file.sender.avatar_url, timestamp: file.timestamp }}
+          backTo={roomName}
+          onClose={() => setLarge(false)}
+        />
+      )}
+    </>
+  );
+}
+
+/** The room's picture, and a way to change it for those who may. */
+/** The way to give the room another picture, under its picture, for those who may. */
+function ChangePicture({ client, roomId }: { client: Client; roomId: string }) {
+  const picker = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+
+  async function change(file: File | undefined) {
+    if (!file) return;
+    setBusy(true);
+    setProblem(undefined);
+    try {
+      const { mime, bytes } = await readFile(file);
+      await client.setRoomPicture(roomId, mime, bytes);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="link" onClick={() => picker.current?.click()} disabled={busy}>
+        {busy ? t("Uploading…") : t("Change picture")}
+      </button>
+      <input
+        ref={picker}
+        type="file"
+        accept="image/*"
+        hidden
+        onChange={(e) => {
+          void change(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      {problem && <ErrorText text={problem} assertive />}
+    </>
+  );
+}
+
+/** The room's name and topic, to change, in a dialog of their own as on Android. What has not changed is not sent. */
+function EditRoom({ client, roomId, details, onDone }: { client: Client; roomId: string; details: RoomDetails; onDone: () => void }) {
+  const [name, setName] = useState(details.name ?? "");
+  const [topic, setTopic] = useState(details.topic ?? "");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setProblem(undefined);
+    try {
+      if (details.can_rename && name.trim() !== (details.name ?? "")) await client.setRoomName(roomId, name.trim());
+      if (details.can_change_topic && topic.trim() !== (details.topic ?? "")) await client.setRoomTopic(roomId, topic.trim());
+      onDone();
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title={t("Name and topic")} onClose={onDone}>
+      <form className="stack" onSubmit={(e) => void save(e)}>
+        <TextInput label={t("Room name")} value={name} onChange={setName} disabled={!details.can_rename} autoFocus />
+        <TextInput kind="multiline" lines={4} label={t("Topic")} value={topic} onChange={setTopic} disabled={!details.can_change_topic} />
+        {problem && <ErrorText text={problem} assertive />}
+        <span className="dialog-actions">
+          <button type="button" className="link" onClick={onDone}>
+            {t("Cancel")}
+          </button>
+          <button type="submit" className="link" disabled={busy}>
+            {busy ? t("Saving…") : t("Save")}
+          </button>
+        </span>
+      </form>
+    </Dialog>
+  );
+}

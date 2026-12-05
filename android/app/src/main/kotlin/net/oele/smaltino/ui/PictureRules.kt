@@ -1,0 +1,63 @@
+package net.oele.smaltino.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import net.oele.smaltino.Client
+import net.oele.smaltino.PictureRulesListener
+import net.oele.smaltino.Subscription
+import net.oele.smaltino.core.PictureRules
+import net.oele.smaltino.core.ShowMedia
+import net.oele.smaltino.onMain
+
+// Hiding pictures from strangers, as the account keeps it (MSC4278, as Element X lets one):
+// whether pictures and videos in conversations show by themselves, and whether invitations
+// show pictures. Known to every screen of the account (Chat, in MainActivity). As on the web
+// (pictures.ts).
+
+/** Whether the room being shown is one anyone may join (as one is taken to be until known otherwise). */
+val LocalRoomPublic = compositionLocalOf { true }
+
+/** Nothing kept: everything shown. */
+val SHOW_EVERYTHING = PictureRules(ShowMedia.ALWAYS, invitePictures = true)
+
+val LocalPictureRules = compositionLocalOf { SHOW_EVERYTHING }
+
+/** How `client`'s account wants pictures, kept up to date. */
+@Composable
+fun pictureRulesOf(client: Client): PictureRules {
+    var kept by remember(client) { mutableStateOf(SHOW_EVERYTHING) }
+    DisposableEffect(client) {
+        var subscription: Subscription? = null
+        var gone = false
+        CoroutineScope(Dispatchers.IO).launch {
+            val now = runCatching {
+                client.subscribePictureRules(
+                    object : PictureRulesListener {
+                        override fun onUpdate(rules: PictureRules) = onMain { if (!gone) kept = rules }
+                    },
+                )
+            }.getOrNull()
+            onMain { if (gone) now?.cancel() else subscription = now }
+        }
+        onDispose {
+            gone = true
+            subscription?.cancel()
+        }
+    }
+    return kept
+}
+
+/**
+ * Whether a picture or video in a room waits to be asked for: not one's own, which is always
+ * shown; others' as the rules say ("private rooms" are those not anyone may join).
+ */
+fun mediaHidden(rules: PictureRules, roomIsPublic: Boolean, own: Boolean): Boolean =
+    !own && (rules.media == ShowMedia.NEVER || (rules.media == ShowMedia.PRIVATE_ROOMS && roomIsPublic))

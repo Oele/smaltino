@@ -1,0 +1,97 @@
+import SwiftUI
+
+// The messages a room keeps pinned: a bar over the conversation says how many there are,
+// for everyone; a touch lists them, and a touch on one goes to it, wherever it is. Those
+// who may pin and unpin: from what can be done with a message, and unpin from the list.
+// As on Android (ui/Room.kt), where the bar is a button over the conversation.
+
+/// Over a conversation whose room keeps messages pinned: how many, and the way to them.
+struct PinnedBar: View {
+    let count: Int
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            // (The pin and the chevron: drawings, not words, kept outside the type roles.)
+            HStack(spacing: Space.s) {
+                Image(systemName: "pin.fill").font(.footnote).foregroundStyle(Theme.primary)
+                Text(count == 1 ? t("1 pinned message") : t("{n} pinned messages", ["n": count]))
+                    .font(.bodySmall)
+                    .foregroundStyle(Theme.onSurface)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Theme.onSurfaceVariant)
+            }
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.s)
+            .touchArea()
+        }
+        .buttonStyle(.lit())
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityIdentifier("pinned-open")
+    }
+}
+
+/// What the room keeps pinned, the one pinned last first: a touch leads to the message,
+/// and who may takes one off the pinned ones.
+struct PinnedPage: View {
+    let work: MessageWork
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let pins = work.pins, !pins.messages.isEmpty {
+                    ForEach(pins.messages, id: \.eventId) { pinned in
+                        HStack(spacing: Space.m) {
+                            Button {
+                                work.showingPinned = false
+                                work.go(to: pinned.eventId)
+                            } label: {
+                                VStack(alignment: .leading, spacing: Space.xxs) {
+                                    // As it reads now, marked beside its sender when it was corrected,
+                                    // as in the conversation (where a long one is cut short, the mark stays).
+                                    HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                                        Text(pinned.sender ?? t("Someone")).font(.labelLarge)
+                                        if pinned.edited {
+                                            Text(t("(edited)"))
+                                                .font(.labelSmall)
+                                                .foregroundStyle(Theme.onSurfaceVariant)
+                                        }
+                                    }
+                                    Text(pinned.text.map(oneLine) ?? t("A message that cannot be fetched"))
+                                        .lineLimit(3)
+                                        .foregroundStyle(pinned.text == nil ? Theme.onSurfaceVariant : Theme.onSurface)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityHint(t("Go to the message"))
+                            .accessibilityIdentifier("pinned-message")
+                            if pins.mayChange {
+                                Button(t("Unpin")) { work.pin(pinned.eventId, false) }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("pinned-unpin")
+                            }
+                        }
+                        .pressedRow()
+                    }
+                    .raised()
+                } else if work.pins == nil {
+                    // (While they are fetched, as on Android.)
+                    LoadingInline().frame(minHeight: Touch.least).raised()
+                } else {
+                    EmptyState(text: t("Nothing is pinned here any more."), id: "pinned-none").stateRow().raised()
+                }
+            }
+            .surfaces()
+            .navigationTitle(t("Pinned messages"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("Close")) { work.showingPinned = false }.accessibilityIdentifier("pinned-close")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}

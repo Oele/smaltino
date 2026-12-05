@@ -1,0 +1,321 @@
+//! What became of a ring, for a process that was woken for it and may look for a while:
+//! iOS's extension for notifications, which has some thirty seconds for each push; and the
+//! web app's service worker (`web/public/sw.js`), which a browser gives about as long for a
+//! push, while no page of the site is open.
+//!
+//! The one who called giving up sends nothing that a homeserver pushes: their leave is a
+//! membership of the call (in the room's state, or a sticky event), for which no push rule
+//! of the spec's, of Synapse's or of asaroton's has a notification. So a device out of
+//! sight hears no more of a ring than the ring itself, and its notification stood until the
+//! ring's own time was up, half a minute or more after the one who called had hung up (an
+//! iPhone out of sight and locked, 3 December 2026). The app hears it (`rings.rs`), but out
+//! of sight the app does not run.
+//!
+//! The extension does, for its thirty seconds. [`ring_end`] asks the homeserver, every
+//! [`LOOK_EVERY`], what the room says of the call since the ring, until something ends it or
+//! the time it was given is up. It asks what any member may read, with the device's access
+//! token, and nothing else:
+//!
+//! - the room's state, for who is in the call by a membership there (as smaltino's own calls
+//!   and the reference client's are kept, MSC3401), read by vermiculatum as the app reads it;
+//! - the room's latest events, for the memberships that are sticky events (MSC4354) and can
+//!   be read (a leave is sent in the clear), and for a decline of the ring (MSC4310) by the
+//!   user, encrypted or not: its relation to the ring is in the clear either way.
+//!
+//! It does not sync. A sync of the device's own would take what the app is to be sent (the
+//! keys of encrypted messages come once, to whichever sync of the device asks first), and
+//! one of the app's stores would keep the app out of them for as long as it lasts. So it
+//! opens no store, holds no lock, and keeps nothing.
+//!
+//! The ring ends as the app's ends ([`crate::rings`]): given up once the one who called is
+//! seen in the call no longer and sent a membership since the ring that this device reads
+//! (their leave); answered once the user is in the call, from any device; declined once the
+//! user declined it elsewhere. A membership that cannot be read (encrypted, before its key)
+//! says nothing either way.
+
+use std::time::Duration;
+
+use matrix_sdk::{ruma::time::Instant, sleep::sleep, timeout::timeout};
+use serde::Serialize;
+use serde_json::Value;
+use vermiculatum::{
+    Slot,
+    room_state::{self, MemberEvent},
+    sticky::{self, StickyEvent},
+};
+
+use crate::{Session, rings::now_ms};
+
+/// How often the homeserver is asked.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// How many of the room's latest events are looked through for sticky memberships and a
+/// decline: more than a conversation of two sends in the half minute a ring is looked at.
+const LATEST: &str = "30";
+
+/// The longest one question to the homeserver may take: one that takes longer is asked
+/// again at the next look, within the time there is.
+const ONE_QUESTION: Duration = Duration::from_secs(8);
+
+/// The types of a decline of a ring (MSC4310), while unstable and once stable.
+const DECLINE_TYPES: [&str; 2] = ["org.matrix.msc4310.rtc.decline", "m.rtc.decline"];
+
+/// What became of a ring, as far as a woken process could see within its time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum RingEnd {
+    /// The one who called left the call before the user was in it: a missed call, now.
+    GivenUp,
+    /// The user is in the call, from this device or another: answered.
+    Answered,
+    /// The user declined it on a device of theirs.
+    Declined,
+    /// Still on when the time given was up; or what became of it could not be read.
+    Unknown,
+}
+
+type Failed = Box<dyn std::error::Error + Send + Sync>;
+
+/// What became of the ring `event_id` in `room_id`, for the user of `session`, by the
+/// homeserver's word: asked every [`LOOK_EVERY`] until one of [`RingEnd::GivenUp`],
+/// [`RingEnd::Answered`] or [`RingEnd::Declined`] holds, or `deadline` is up, which is
+/// [`RingEnd::Unknown`]. So is anything that fails (a token that ran out, a ring that cannot
+/// be found). Whoever asks stops looking by dropping the future.
+pub async fn ring_end(
+    session: &Session,
+    room_id: &str,
+    event_id: &str,
+    deadline: Duration,
+) -> RingEnd {
+    let until = Instant::now() + deadline;
+    let looked = Box::pin(look_until_over(session, room_id, event_id, until));
+    match timeout(looked, deadline).await {
+        Ok(Ok(end)) => {
+            tracing::debug!(room_id, event_id, ?end, "what became of a ring");
+            end
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(
+                room_id,
+                event_id,
+                "what became of a ring could not be read: {e}"
+            );
+            RingEnd::Unknown
+        }
+        Err(_) => RingEnd::Unknown,
+    }
+}
+
+async fn look_until_over(
+    session: &Session,
+    room_id: &str,
+    event_id: &str,
+    until: Instant,
+) -> Result<RingEnd, Failed> {
+    let server = Server::new(session)?;
+    let own = session.matrix.meta.user_id.as_str();
+    // Who rang, and when by the homeserver's clock: what is said since then counts. (Both
+    // are outside what an encrypted ring hides.)
+    let ring = server
+        .get(&["rooms", room_id, "event", event_id], &[])
+        .await?;
+    let caller = ring["sender"]
+        .as_str()
+        .ok_or("the ring names nobody")?
+        .to_owned();
+    let sent = ring["origin_server_ts"]
+        .as_u64()
+        .ok_or("the ring has no time")?;
+    loop {
+        match look(&server, room_id, event_id, own, &caller, sent).await {
+            Ok(Some(end)) => return Ok(end),
+            Ok(None) => {}
+            // (Asked again at the next look: one question can fail on a moment's trouble.)
+            Err(e) => tracing::debug!(room_id, event_id, "a look at a ring failed: {e}"),
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(RingEnd::Unknown);
+        }
+        sleep(LOOK_EVERY.min(left)).await;
+    }
+}
+
+/// One look at the room: what ended the ring `event_id` that `caller` sent at `sent`, for
+/// the user `own`; `None` while it is on.
+async fn look(
+    server: &Server,
+    room_id: &str,
+    event_id: &str,
+    own: &str,
+    caller: &str,
+    sent: u64,
+) -> Result<Option<RingEnd>, Failed> {
+    let (state_path, latest_path) = (["rooms", room_id, "state"], ["rooms", room_id, "messages"]);
+    let backwards = [("dir", "b"), ("limit", LATEST)];
+    let (state, latest) = tokio::join!(
+        server.get(&state_path, &[]),
+        server.get(&latest_path, &backwards),
+    );
+    let (state, latest) = (state?, latest?);
+    let now = now_ms();
+
+    // Who is in the call by the room's state.
+    let members: Vec<MemberEvent> = state
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["type"] == room_state::EVENT_TYPE)
+        .filter_map(member_event)
+        .collect();
+    let joined = room_state::memberships(&members, &Slot::room_call(), now);
+    if joined.iter().any(|m| m.user_id == own) {
+        return Ok(Some(RingEnd::Answered));
+    }
+    let caller_in_state = joined.iter().any(|m| m.user_id == caller);
+    let caller_said_in_state = members
+        .iter()
+        .any(|event| event.sender == caller && event.origin_server_ts >= sent);
+
+    // What was said since the ring, the latest first.
+    let since: Vec<&Value> = latest["chunk"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| {
+            event["origin_server_ts"]
+                .as_u64()
+                .is_some_and(|ts| ts >= sent)
+        })
+        .collect();
+    let declined = since.iter().any(|event| {
+        event["sender"] == own
+            && event["content"]["m.relates_to"]["event_id"] == event_id
+            && event["type"]
+                .as_str()
+                .is_some_and(|kind| DECLINE_TYPES.contains(&kind) || kind == "m.room.encrypted")
+    });
+    if declined {
+        return Ok(Some(RingEnd::Declined));
+    }
+    // The latest sticky membership of each that can be read: whether it puts them in the call.
+    let latest_sticky = |who: &str| {
+        since
+            .iter()
+            .filter(|event| event["sender"] == who)
+            .find_map(|event| sticky_event(event))
+            .map(|event| {
+                matches!(
+                    sticky::Membership::from_event(&event),
+                    sticky::Membership::Joined(_)
+                )
+            })
+    };
+    if latest_sticky(own) == Some(true) {
+        return Ok(Some(RingEnd::Answered));
+    }
+    let caller_sticky = latest_sticky(caller);
+    let gone = !caller_in_state
+        && caller_sticky != Some(true)
+        && (caller_said_in_state || caller_sticky == Some(false));
+    Ok(gone.then_some(RingEnd::GivenUp))
+}
+
+/// A call membership in the room's state, as vermiculatum reads them.
+fn member_event(event: &Value) -> Option<MemberEvent> {
+    Some(MemberEvent {
+        event_id: event["event_id"].as_str()?.to_owned(),
+        sender: event["sender"].as_str()?.to_owned(),
+        origin_server_ts: event["origin_server_ts"].as_u64()?,
+        content: event["content"].clone(),
+    })
+}
+
+/// A call membership that is a sticky event and can be read (not encrypted), as vermiculatum
+/// reads them. How long it stays sticky does not matter here: only what it says, of someone
+/// who sent it since the ring.
+fn sticky_event(event: &Value) -> Option<StickyEvent> {
+    let kind = event["type"].as_str()?;
+    if kind != sticky::EVENT_TYPE && kind != sticky::STABLE_EVENT_TYPE {
+        return None;
+    }
+    Some(StickyEvent {
+        event_id: event["event_id"].as_str()?.to_owned(),
+        sender: event["sender"].as_str()?.to_owned(),
+        origin_server_ts: event["origin_server_ts"].as_u64()?,
+        sticky_duration_ms: sticky::MAX_STICKY_MS,
+        sticky_until: u64::MAX,
+        content: event["content"].clone(),
+    })
+}
+
+/// The homeserver, asked with the device's access token.
+struct Server {
+    http: matrix_sdk::reqwest::Client,
+    base: url::Url,
+    token: String,
+}
+
+impl Server {
+    fn new(session: &Session) -> Result<Self, Failed> {
+        // (In a browser the browser's own `fetch`, which keeps its connections itself.)
+        #[cfg(target_family = "wasm")]
+        let http = matrix_sdk::reqwest::Client::new();
+        #[cfg(not(target_family = "wasm"))]
+        let http = crate::http::client()?;
+        Ok(Self {
+            http,
+            base: url::Url::parse(&session.homeserver)?,
+            token: session.matrix.tokens.access_token.clone(),
+        })
+    }
+
+    /// What the client API answers at `path` (below `/_matrix/client/v3`, each part encoded
+    /// as one segment) with `query`.
+    async fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value, Failed> {
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .map_err(|()| "the homeserver's address cannot take a path")?
+            .pop_if_empty()
+            .extend(["_matrix", "client", "v3"])
+            .extend(path);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        let asked = self.http.get(url).bearer_auth(&self.token).send();
+        let answer = timeout(asked, ONE_QUESTION)
+            .await
+            .map_err(|_| "the homeserver did not answer in time")??;
+        let status = answer.status();
+        let body = answer.bytes().await?;
+        if !status.is_success() {
+            return Err(format!("{status}: {}", String::from_utf8_lossy(&body)).into());
+        }
+        Ok(serde_json::from_slice(&body)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_sticky_leave_is_read_and_an_encrypted_one_is_not() {
+        let leave = json!({
+            "type": sticky::EVENT_TYPE, "event_id": "$a", "sender": "@cal:x",
+            "origin_server_ts": 5, "content": { "member": { "id": "m", "membership": "leave" } },
+        });
+        let read = sticky_event(&leave).expect("a sticky membership");
+        assert_eq!(
+            sticky::Membership::from_event(&read),
+            sticky::Membership::Left
+        );
+        let hidden = json!({
+            "type": "m.room.encrypted", "event_id": "$b", "sender": "@cal:x",
+            "origin_server_ts": 6, "content": { "ciphertext": "…" },
+        });
+        assert!(sticky_event(&hidden).is_none());
+    }
+}

@@ -1,0 +1,458 @@
+package net.oele.smaltino
+
+import org.junit.Assert.assertTrue
+import com.google.android.apps.common.testing.accessibility.framework.Parameters
+import org.junit.rules.TestName
+import com.google.android.apps.common.testing.accessibility.framework.integrations.espresso.AccessibilityValidator
+import com.google.android.apps.common.testing.accessibility.framework.AccessibilityCheckResult.AccessibilityCheckResultType
+import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
+import androidx.compose.ui.test.hasTestTag
+import android.os.ParcelFileDescriptor
+import com.google.android.apps.common.testing.accessibility.framework.uielement.ViewHierarchyElement
+import android.util.Log
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.printToString
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.net.Socket
+import java.net.URL
+import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.Appearance
+import net.oele.smaltino.ui.Brightness
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+
+/**
+ * What the app's tests share. Each runs the app on a device or emulator against a lab
+ * homeserver, with a second party that is the core itself, called from the test.
+ * `scripts/test-android.sh` runs them and says where the server is (`smaltinoLab`); from an
+ * emulator, the machine it runs on is reached through a port that adb passes on.
+ */
+abstract class AppTest {
+    @get:Rule
+    val app = createAndroidComposeRule<MainActivity>()
+
+    protected val instrumentation = InstrumentationRegistry.getInstrumentation()
+    protected open val lab = InstrumentationRegistry.getArguments().getString("smaltinoLab") ?: "http://localhost:38008"
+    protected val account get() = (instrumentation.targetContext.applicationContext as SmaltinoApplication).account
+
+    /** Different for every test that runs: names made with it are new to the server. */
+    protected val run: String = java.lang.Long.toString(System.nanoTime() % 2_000_000_000_000, 36)
+
+    /** With `-e smaltinoShots 1`, pictures of the screen are kept along the way: see [shot]. */
+    private val shots = InstrumentationRegistry.getArguments().getString("smaltinoShots") != null
+    private val peers = mutableListOf<Client>()
+    private var again: ActivityScenario<MainActivity>? = null
+
+    /**
+     * Every screen a test acts on is looked over by Google's accessibility checks, and what
+     * they call an error fails the test at its end (`-e smaltinoA11y off` leaves them out).
+     * Touch targets are asked to be 40dp, not the 48dp of Android's guidelines, which the
+     * rows of emoji and of reactions do not have room for. Left out of account:
+     * - how large the things in a conversation are to touch (a message, a line of what
+     *   happened, a name, who read it, a file): they are as tall as their line of text, as
+     *   in every chat, and Compose takes a touch around them as one on them;
+     * - the contrast of emoji, which have their own colours, and of what is switched off;
+     * - a picture that moves, which is a view inside a named item: named once, by the item.
+     * - the handle on top of a bottom sheet, which is Material's own and 32dp wide.
+     * What they only warn about is written to the device's log, as the errors are: tag `smaltino-a11y`.
+     */
+    private val looking = InstrumentationRegistry.getArguments().getString("smaltinoA11y") != "off"
+    private val found = LinkedHashSet<String>()
+    private val warned = LinkedHashSet<String>()
+
+    @Before
+    fun lookedOver() {
+        if (!looking) return
+        app.enableAccessibilityChecks(
+            AccessibilityValidator()
+                .setRunChecksFromRootView(true)
+                .setThrowExceptionForErrors(false)
+                .setParameters(Parameters().apply { putCustomTouchTargetSize(TOUCH_DP) })
+                .addCheckListener { _, results ->
+                    for (result in results) {
+                        val error = result.type == AccessibilityCheckResultType.ERROR
+                        if (!error && result.type != AccessibilityCheckResultType.WARNING) continue
+                        val item = result.element
+                        val check = result.sourceCheckClass.simpleName
+                        if (item != null && passedOver(check, item)) continue
+                        // Which item: by what it says, or is called, or is tagged in the tests.
+                        val what = listOfNotNull(
+                            item?.testTag?.toString()?.takeIf { it.isNotEmpty() }?.let { "tag $it" },
+                            item?.contentDescription?.toString()?.takeIf { it.isNotEmpty() }?.let { "called “$it”" },
+                            item?.text?.toString()?.takeIf { it.isNotEmpty() }?.let { "saying “${it.take(40)}”" },
+                        ).joinToString(", ").ifEmpty {
+                            "${item?.className} holding “${item?.let(::words).orEmpty().take(60)}” at ${item?.boundsInScreen?.toShortString()}"
+                        }
+                        // (Where a touch target stands says much of why it is too small.)
+                        val where = if (check == "TouchTargetSizeCheck") " at ${item?.boundsInScreen?.toShortString()}" else ""
+                        (if (error) found else warned) += "$check [$what]$where: ${result.message.toString().replace('\n', ' ')}"
+                    }
+                },
+        )
+    }
+
+    /** Whether a finding is one of those left out of account: see [looking]. */
+    private fun passedOver(check: String, item: ViewHierarchyElement): Boolean = when (check) {
+        "TouchTargetSizeCheck" -> generateSequence(item) { it.parentView }.any { it.testTag?.toString() == "messages" } ||
+            // The account's tabs are Material's, 48dp high and never scrolled; content scrolled
+            // under them keeps its full bounds to the checks, which then count a tab as covered
+            // where it lies over that content (seen 19 November: a chip under "Security").
+            item.testTag?.toString().orEmpty().startsWith("tab-") ||
+            // The handle of a sheet is Material's own, 32dp wide; the whole sheet takes the swipe.
+            item.contentDescription?.toString() == "Drag handle" || words(item) == "Drag handle"
+        "TextContrastCheck" -> !item.isEnabled || item.text?.toString().orEmpty().none { it.isLetterOrDigit() }
+        "SpeakableTextPresentCheck" -> item.className?.toString().orEmpty().let { "ViewFactoryHolder" in it || "ImageView" in it }
+        else -> false
+    }
+
+    /** What stands written inside an item that says nothing of itself. */
+    private fun words(item: ViewHierarchyElement): String =
+        (0 until item.childViewCount).joinToString(" ") { n ->
+            val child = item.getChildView(n)
+            (child.text?.toString() ?: child.contentDescription?.toString()).orEmpty().ifEmpty { words(child) }
+        }.trim()
+
+    /** What the checks found during this test: in the device's log, and an error fails the test. */
+    @After
+    fun looked() {
+        if (!looking) return
+        val name = "${javaClass.simpleName}.${testName.methodName}"
+        for (one in warned) Log.w("smaltino-a11y", "$name\twarning\t$one")
+        for (one in found) Log.e("smaltino-a11y", "$name\terror\t$one")
+        assertTrue("accessibility, ${found.size} found:\n" + found.joinToString("\n"), found.isEmpty())
+    }
+
+    @get:Rule
+    val testName = TestName()
+
+    @Before
+    fun signedOut() {
+        // An earlier run may have ended signed in, and then with any screen open: the app
+        // comes back to the conversation it last showed.
+        waitUntil("the app to have started") { account.stage.value !is Stage.Starting }
+        // Every account of it: signing out of one puts the next on screen.
+        while (account.stage.value is Stage.SignedIn) runBlocking { account.signOut() }
+        // Left at the form for a further account, with nobody left to go back to.
+        waitUntil("everyone signed out") { account.accounts.value.isEmpty() }
+        waitFor("the sign-in form", signedOutBy)
+    }
+
+    /**
+     * The emoji picker opens on the tab that was used last, which the app keeps on the device,
+     * not for the account, and which signing out leaves: put back before each test, so that
+     * none finds the tab another left. (FilesTest left the stickers, and SettingsLookTest, run
+     * after it with no class between that went back to the emoji, found no emoji's "add".)
+     * The same for the height it was dragged to (PickerSize.kt).
+     */
+    @Before
+    fun pickerOnItsFirstTab() {
+        instrumentation.targetContext.getSharedPreferences("picker", android.content.Context.MODE_PRIVATE).edit().remove("tab").remove("size").commit()
+    }
+
+    /**
+     * The attach panel asks Android for the device's photos the first time it opens
+     * (AttachPanel.kt): Android's question over the app, which only AttachPanelTest answers.
+     * Said to be asked already, the panel offers the tile that asks instead, and the tests
+     * that go through it to its buttons meet no question.
+     */
+    @Before
+    fun photosAskedBefore() {
+        instrumentation.targetContext.getSharedPreferences("photos", android.content.Context.MODE_PRIVATE).edit().putBoolean("asked", true).commit()
+    }
+
+    /** How the sign-in form is known to be there; by its English, unless a test says otherwise. */
+    protected open val signedOutBy: SemanticsMatcher = hasText("Sign in")
+
+    @After
+    fun peersGone() {
+        for (peer in peers) runBlocking { runCatching { peer.logout() } }
+    }
+
+    @After
+    fun windowGone() {
+        again?.close()
+    }
+
+    /**
+     * Closes the app's window and opens a new one, to which nothing of the old one is
+     * handed on: what the user sees of a new start of the app. The process stays, and
+     * with it the account; what the app shows it has to know from what it kept on disk.
+     */
+    protected fun startAgain() {
+        (again ?: app.activityRule.scenario).close()
+        again = ActivityScenario.launch(MainActivity::class.java)
+    }
+
+    /** A device of `name`, signed in and syncing, that is the core alone: no screen. */
+    protected fun peer(name: String, password: String): Client = runBlocking {
+        val store = File(instrumentation.targetContext.cacheDir, "peer-$run-${peers.size}").path
+        Client.login(store, null, lab, name, password, "test peer").also {
+            it.startSync()
+            peers += it
+        }
+    }
+
+    /** Signs in through the form, as a person would. */
+    protected fun signIn(name: String, password: String) {
+        app.onNodeWithTag("server").performTextReplacement(lab)
+        app.onNodeWithTag("username").performTextReplacement(name)
+        app.onNodeWithTag("password").performTextReplacement(password)
+        app.onNodeWithText("Sign in").performClick()
+    }
+
+    /**
+     * Android's own "back". Not Espresso's `pressBack`: that waits for the window that has
+     * the focus to come to rest, and gives up after ten seconds where a dialog's window is
+     * taking the focus in that very moment (RootViewWithoutFocusException: twice in four
+     * runs on the quicker emulator, and again on the other). The key itself has no such
+     * wait: it goes to whichever window has the focus when it arrives.
+     */
+    protected fun back() {
+        app.waitForIdle()
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        app.waitForIdle()
+    }
+
+    /**
+     * That what [matcher] finds (a list) reaches from one side of the screen to the other, as
+     * the list in a sheet from below does (ListSheet in Sheets.kt): a dialog stands in from
+     * the sides.
+     */
+    protected fun inASheet(what: String, matcher: SemanticsMatcher) {
+        app.waitForIdle()
+        val bounds = app.onAllNodes(matcher).onFirst().fetchSemanticsNode().boundsInWindow
+        val wide = instrumentation.targetContext.resources.displayMetrics.widthPixels
+        assertTrue("$what from ${bounds.left} to ${bounds.right} of $wide: not in a sheet", bounds.left < 2f && bounds.right > wide - 2f)
+    }
+
+    /** Waits for something that is not on the screen, such as what the second party sees. */
+    protected fun waitUntil(what: String, condition: () -> Boolean) {
+        try {
+            app.waitUntil(TIMEOUT) { shownNow(condition) }
+        } catch (e: ComposeTimeoutException) {
+            throw AssertionError("timed out waiting for $what", e)
+        }
+    }
+
+    /**
+     * Keeps a picture of the screen as `/sdcard/Download/smaltino-shots/NAME.png` on the
+     * device, when asked for (scripts/test-android.sh with SMALTINO_ANDROID_SHOTS=1). They
+     * outlast the app, which is removed after the tests: `adb pull` fetches them.
+     */
+    /**
+     * Waits until the keyboard has done coming up or going away: while it moves, what is
+     * on the screen moves with it, and a touch meant for a button can land beside it.
+     */
+    protected fun keyboardSettled() {
+        var last = -1
+        var same = 0
+        repeat(50) {
+            val now = ViewCompat.getRootWindowInsets(app.activity.window.decorView)
+                ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+            same = if (now == last) same + 1 else 0
+            last = now
+            if (same >= 5) return
+            Thread.sleep(100)
+        }
+    }
+
+    /**
+     * Touches "Sign out" on the account's profile, which is open. Where signing out would cost
+     * encrypted messages that is asked first, and answered with signing out all the same.
+     */
+    protected fun signOutHere() {
+        app.onNodeWithTag("sign-out").performScrollTo().performClick()
+        val answer = hasTestTag("sign-out-anyway") or hasTestTag("sign-out-confirm")
+        // The question comes, or signing out goes ahead without it (the button says so, or
+        // the account's screen is gone already).
+        waitUntil("the question, or signing out") {
+            app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty() ||
+                app.onAllNodes(hasTestTag("sign-out") and hasText("Signing out…"))
+                    .fetchSemanticsNodes().isNotEmpty() ||
+                app.onAllNodes(hasTestTag("sign-out")).fetchSemanticsNodes().isEmpty()
+        }
+        if (app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty()) app.onNode(answer).performClick()
+    }
+
+    /** Goes to one of the tabs of the account's screen: profile, settings, security or devices. */
+    protected fun accountTab(name: String) {
+        waitFor("the tab $name of the account", hasTestTag("tab-$name"))
+        app.onNodeWithTag("tab-$name").performClick()
+    }
+
+    /**
+     * Touches what `target` finds, and again if `shown` does not come of it within a few
+     * seconds: on a loaded machine a touch now and then gets lost in the emulator. Only for
+     * a touch that does no harm when the first one worked after all, because `target` is
+     * then covered or gone.
+     */
+    protected fun touchUntil(what: String, target: SemanticsMatcher, shown: SemanticsMatcher) {
+        repeat(3) {
+            app.onAllNodes(target).onFirst().performClick()
+            try {
+                app.waitUntil(8_000) { app.onAllNodes(shown).fetchSemanticsNodes().isNotEmpty() }
+                return
+            } catch (_: ComposeTimeoutException) {
+                // Once more.
+            }
+        }
+        waitFor(what, shown)
+    }
+
+    /**
+     * Touches "Send", and again if that did nothing. Sending empties the box at once, and
+     * the button is then the one that records; while "Send" still stands there a moment
+     * later, the touch was lost. On a loaded machine that happens now and then: the
+     * button also shows its name after a long press, and a touch that the emulator draws
+     * out counts as one.
+     */
+    protected fun send() {
+        repeat(3) {
+            app.onNodeWithContentDescription("Send").performClick()
+            app.waitForIdle()
+            Thread.sleep(1500)
+            if (app.onAllNodes(hasContentDescription("Send")).fetchSemanticsNodes().isEmpty()) return
+        }
+    }
+
+    protected fun shot(name: String) {
+        if (!shots) return
+        app.waitForIdle()
+        shotNow(name)
+    }
+
+    /** As [shot], in light, dark and black (NAME-light and so on); then as the device has it again. */
+    protected fun themedShots(name: String) {
+        if (!shots) return
+        try {
+            for (brightness in listOf(Brightness.LIGHT, Brightness.DARK, Brightness.BLACK)) {
+                app.runOnUiThread { Appearance.choose(app.activity, brightness) }
+                shot("$name-${brightness.id}")
+            }
+        } finally {
+            app.runOnUiThread { Appearance.choose(app.activity, Brightness.SYSTEM) }
+        }
+    }
+
+    /** The screen as it is this moment, whether it is still or not. */
+    protected fun shotNow(name: String) {
+        if (!shots) return
+        val folder = "/sdcard/Download/smaltino-shots"
+        // As the shell, which may write there; the answer is read to its end, which is
+        // when the command is done.
+        for (command in listOf("mkdir -p $folder", "screencap -p $folder/$name.png")) {
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+                .use { it.readBytes() }
+        }
+    }
+
+    /**
+     * Pictures of the screen in light, dark and black (`NAME-light`, `NAME-dark`,
+     * `NAME-black`), and then as the phone has it again: for what has a colour of its own in
+     * each, such as the bands over the lists and conversations. Nothing when no pictures are
+     * asked for. `again` brings back, in each, what a change of look may have put away (the
+     * picker under the box), and once more at the end.
+     */
+    protected fun shotInEach(name: String, again: () -> Unit = {}) {
+        if (!shots) return
+        val context = instrumentation.targetContext
+        for ((brightness, look) in listOf(Brightness.LIGHT to "light", Brightness.DARK to "dark", Brightness.BLACK to "black")) {
+            instrumentation.runOnMainSync { Appearance.choose(context, brightness) }
+            app.waitForIdle()
+            Thread.sleep(600)
+            again()
+            shotNow("$name-$look")
+        }
+        instrumentation.runOnMainSync { Appearance.choose(context, Brightness.SYSTEM) }
+        app.waitForIdle()
+        again()
+    }
+
+    /**
+     * Whether `condition` holds now. A moment with no screen at all, as when the app's activity
+     * comes up again for "Share" in another app, is a no and not a failure: the next look
+     * finds it (seen once on 2026-11-14, right after that step).
+     */
+    private fun shownNow(condition: () -> Boolean): Boolean = try {
+        condition()
+    } catch (e: IllegalStateException) {
+        if (e.message?.startsWith("No compose hierarchies") == true) false else throw e
+    }
+
+    protected fun waitFor(what: String, matcher: SemanticsMatcher, more: () -> String = { "" }) {
+        try {
+            app.waitUntil(TIMEOUT) { shownNow { app.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() } }
+        } catch (e: ComposeTimeoutException) {
+            // With what is on screen instead.
+            val shown = app.onAllNodes(isRoot()).printToString(Int.MAX_VALUE)
+            throw AssertionError("timed out waiting for $what; ${more()}\nshowing:\n$shown", e)
+        }
+    }
+
+    /**
+     * Makes an account on the lab server and returns its full Matrix ID.
+     *
+     * Asked over a plain socket: Android's own HTTP refuses addresses without TLS, as the
+     * app's network settings say it should, and the lab server has none. (The core's
+     * requests do not go through Android's HTTP, which is how the app itself reaches it.)
+     */
+    protected fun register(name: String, password: String): String {
+        val body = JSONObject()
+            .put("username", name)
+            .put("password", password)
+            .put("inhibit_login", true)
+            .put("auth", JSONObject().put("type", "m.login.dummy"))
+        return JSONObject(post("/_matrix/client/v3/register", body)).getString("user_id")
+    }
+
+    /** Sends `body` to `path` on the lab server, over a plain socket, and returns the answer's body. */
+    protected fun post(path: String, body: Any): String = send("POST", path, body, null)
+
+    /** As [post], with the way of asking said, and as whoever `token` belongs to; to another server with `to`. */
+    protected fun send(method: String, path: String, body: Any, token: String?, to: String = lab): String {
+        val body = body.toString().toByteArray()
+        val server = URL(to)
+        val answer = Socket(server.host, server.port).use { socket ->
+            // HTTP 1.0: the answer comes in one piece and ends with the connection.
+            val head = "$method $path HTTP/1.0\r\n" +
+                "Host: ${server.host}:${server.port}\r\n" +
+                (token?.let { "Authorization: Bearer $it\r\n" } ?: "") +
+                "Content-Type: application/json\r\n" +
+                "Content-Length: ${body.size}\r\n\r\n"
+            socket.getOutputStream().apply {
+                write(head.toByteArray())
+                write(body)
+                flush()
+            }
+            socket.getInputStream().readBytes().decodeToString()
+        }
+        check(answer.substringBefore("\r\n").contains(" 200")) { "$path: ${answer.substringBefore("\r\n")}" }
+        return answer.substringAfter("\r\n\r\n")
+    }
+
+    protected companion object {
+        /** A sign-in and a first sync on an emulator take their time. */
+        const val TIMEOUT = 60_000L
+    }
+}
+
+/** How large something that is touched has to be, each way, in dp. */
+private const val TOUCH_DP = 40

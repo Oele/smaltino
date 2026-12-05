@@ -1,0 +1,393 @@
+#!/usr/bin/env bash
+# Runs the Android app's tests on a device or emulator, or on two at the same time, against
+# the lab homeservers on this machine.
+#
+#   scripts/test-android.sh              against asaroton, and Synapse unless SMALTINO_SKIP_SYNAPSE=1
+#   scripts/test-android.sh asaroton     against one of them
+#
+# Build first: scripts/build-android.sh (for an emulator, `--dev --only x86_64` is enough
+# and quick). The device must be there already; this script starts none. The two emulators
+# the tests run on here, with no window: scripts/android-emulators.sh start.
+#
+# On which device:
+#   - the one named in ANDROID_SERIAL;
+#   - without that, the one device adb shows (not counting `auto`, emulator-5558, which is
+#     for Android Auto alone: docs/ANDROID-AUTO-LAB.md);
+#   - where adb shows more, the test emulators among them (emulator-5554 and emulator-5556,
+#     those of scripts/android-emulators.sh). No other device is taken without being named:
+#     other projects' emulators run on this machine too.
+# With both test emulators up, the two servers' tests run at the same time, asaroton's on
+# the first and Synapse's on the second, in about half the time; the tests of one server
+# go to the first of the two that no other run is using.
+#
+# SMALTINO_ANDROID_TLS=1 adds the check that the device's certificate store is asked: it
+# needs the internet, and two sites outside our hands (see TlsTest.kt).
+# The check of a link's preview (LinkTest.kt) reaches its server through the lab proxy,
+# which this script starts beside each server and stops again.
+#
+# What a run found is kept in android/app/build/outputs/androidTest-results, until the next
+# run against the same server writes over it: SERVER.xml (the tests, each failure with its
+# stack trace), SERVER.txt (what the device said, as it said it) and SERVER.logcat.txt (the
+# device's log during the run); the same for SERVER-nl and SERVER-restarts, the two runs
+# that follow the first server's and asaroton's.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
+if [ -z "${JAVA_HOME:-}" ] && [ -x "$ANDROID_HOME/jdk/bin/java" ]; then
+    export JAVA_HOME="$ANDROID_HOME/jdk"
+fi
+adb=$ANDROID_HOME/platform-tools/adb
+
+if [ $# -gt 0 ]; then
+    servers=("$@")
+else
+    servers=(asaroton)
+    [ -n "${SMALTINO_SKIP_SYNAPSE:-}" ] || servers+=(synapse)
+fi
+
+# One run at a time on a device: a second run for the same device waits for the first,
+# and runs on different devices do not wait for each other. flock itself holds the lock
+# (-o), not what this script starts: a lab server started here lives on after it.
+# (emulator-5554 keeps the name the lock had while there was one device and one lock, so
+# that a checkout from before this cannot run on it at the same time.)
+lock_of() {
+    if [ "$1" = emulator-5554 ]; then
+        echo .lab/test-android.lock
+    else
+        echo ".lab/test-android-${1//[^A-Za-z0-9._-]/_}.lock"
+    fi
+}
+
+if [ -z "${SMALTINO_ANDROID_LOCKED:-}" ]; then
+    mkdir -p .lab
+    if [ -n "${ANDROID_SERIAL:-}" ]; then
+        devices=("$ANDROID_SERIAL")
+    else
+        # (Never the emulator `auto`, emulator-5558, unless it is named: it is there for
+        # Android Auto's head unit, with a Google account on it; docs/ANDROID-AUTO-LAB.md.)
+        mapfile -t devices < <("$adb" devices | awk 'NR > 1 && $2 == "device" && $1 != "emulator-5558" { print $1 }' | sort)
+        if [ "${#devices[@]}" -ne 1 ]; then
+            shown=${#devices[@]}
+            mapfile -t devices < <(printf '%s\n' "${devices[@]}" | grep -x -e emulator-5554 -e emulator-5556 || true)
+            [ "${#devices[@]}" -gt 0 ] || {
+                echo "expected one device, adb shows $shown: start an emulator (scripts/android-emulators.sh start), or set ANDROID_SERIAL" >&2
+                exit 1
+            }
+        fi
+    fi
+
+    # Two devices and two servers: each server's tests on a device of its own, at the same
+    # time. Each is this script again, for one device and what runs there, with that
+    # device's lock and results of its own; this one waits for them. The first also runs
+    # what follows the first server's tests (SMALTINO_ANDROID_PART says which one a run is).
+    if [ "${#devices[@]}" -gt 1 ] && [ "${#servers[@]}" -gt 1 ]; then
+        # How long it took goes into .lab/rounds.log, counted from when the first of them
+        # had its device (each says when, in a file here).
+        . scripts/timing.sh
+        began=$(mktemp -d)
+        trap 'status=$?; first=$(cat "$began"/* 2> /dev/null | sort -n | head -1); timing_began=${first:-$timing_began}; rm -rf "$began"; timing_note "$status"' EXIT
+        parts=()
+        for d in "${!devices[@]}"; do
+            there=()
+            for s in "${!servers[@]}"; do
+                [ $((s % ${#devices[@]})) -ne "$d" ] || there+=("${servers[$s]}")
+            done
+            [ "${#there[@]}" -gt 0 ] || continue
+            ANDROID_SERIAL=${devices[$d]} SMALTINO_ANDROID_PART=$d SMALTINO_ANDROID_BEGAN=$began/$d \
+                scripts/test-android.sh "${there[@]}" &
+            parts+=($!)
+        done
+        status=0
+        for part in "${parts[@]}"; do wait "$part" || status=1; done
+        exit "$status"
+    fi
+
+    # One device, or one server: everything on one device, one thing after the other. Of
+    # two devices, the first that is free; when neither is, the first.
+    export SMALTINO_ANDROID_LOCKED=1
+    for device in "${devices[@]}"; do
+        status=0
+        ANDROID_SERIAL=$device flock -n -E 75 -o "$(lock_of "$device")" scripts/test-android.sh "$@" || status=$?
+        [ "$status" -eq 75 ] || exit "$status"
+    done
+    echo "another test-android.sh is running on ${devices[0]}; waiting for it" >&2
+    ANDROID_SERIAL=${devices[0]} exec flock -o "$(lock_of "${devices[0]}")" scripts/test-android.sh "$@"
+fi
+
+# From here on: one device, named in ANDROID_SERIAL (which adb goes by), and its lock held.
+# How long this run took goes into .lab/rounds.log; for one of two side by side, the one
+# that waits for both notes it, and is told here when this one began.
+. scripts/timing.sh
+[ -z "${SMALTINO_ANDROID_PART:-}" ] || date +%s > "$SMALTINO_ANDROID_BEGAN"
+status=0
+installed=
+logcat=
+finish() {
+    local ended=$?
+    # (Stopped in the middle of a run, its reader of the device's log would live on.)
+    [ -z "$logcat" ] || kill "$logcat" 2> /dev/null || true
+    # Gradle took the app off the device after every run, with all it had kept. So here.
+    if [ -n "$installed" ]; then
+        "$adb" uninstall net.oele.smaltino.test > /dev/null 2>&1 || true
+        "$adb" uninstall net.oele.smaltino > /dev/null 2>&1 || true
+    fi
+    [ -n "${SMALTINO_ANDROID_PART:-}" ] || timing_note "$ended"
+}
+trap finish EXIT
+
+# The emulators here die now and then in the middle of a run: gfxstream, which draws for them
+# on the graphics card, loses a thread's GL context and crashes (.lab/emustab/). Each death
+# used to cost the whole run. Now an emulator of ours (ex or ex2, never another device) that
+# is gone is started again, once in a run (`revive`), and what the run had not finished runs
+# once more, said as such (`instrument`).
+revived=
+# The ports reversed to this machine, to be reversed again on an emulator started anew.
+reversed=()
+reverse() {
+    "$adb" reverse "tcp:$1" "tcp:$1" > /dev/null
+    [[ " ${reversed[*]} " == *" $1 "* ]] || reversed+=("$1")
+}
+unreverse() {
+    local kept_ports=() p
+    "$adb" reverse --remove "tcp:$1" > /dev/null 2>&1 || true
+    for p in "${reversed[@]}"; do [ "$p" = "$1" ] || kept_ports+=("$p"); done
+    reversed=("${kept_ports[@]}")
+}
+alive() {
+    [ "$("$adb" get-state 2> /dev/null)" = device ] \
+        && [ "$("$adb" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]
+}
+# The device gone or no longer booted: if it is one of our emulators, and none was started
+# again yet in this run, it is started again (scripts/android-emulators.sh restart, which
+# wakes it, and keeps the dead one's log in .lab/emulator-deaths/ once it has its EXIT
+# line), and the app is put back on it with the ports reversed as before: it comes back
+# from its snapshot, without them.
+revive() {
+    local name
+    case "$ANDROID_SERIAL" in
+        emulator-5554) name=ex ;;
+        emulator-5556) name=ex2 ;;
+        *) return 1 ;;
+    esac
+    [ -z "$revived" ] || { echo "android: $ANDROID_SERIAL ($name) died a second time in this run: not started again" >&2; return 1; }
+    revived=1
+    echo "android: $ANDROID_SERIAL ($name) is gone; starting it again (its log goes to .lab/emulator-deaths/)" >&2
+    scripts/android-emulators.sh restart "$name" >&2 || return 1
+    if [ -n "$installed" ]; then
+        # (Under the build folder's lock: another run may be building the APKs just now.)
+        exec 9> android/app/build/test-android.lock
+        flock 9
+        "$adb" install -r -t android/app/build/outputs/apk/debug/app-debug.apk > /dev/null \
+            && "$adb" install -r -t android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > /dev/null \
+            || { exec 9>&-; return 1; }
+        exec 9>&-
+    fi
+    local p
+    for p in "${reversed[@]}"; do "$adb" reverse "tcp:$p" "tcp:$p" > /dev/null || return 1; done
+}
+alive || revive || { echo "$ANDROID_SERIAL is not there, or has not booted" >&2; exit 1; }
+
+# What the device was built for, so that Gradle packs the core for that processor alone.
+abi=$("$adb" shell getprop ro.product.cpu.abi | tr -d '\r')
+# An emulator as the tests need it, whoever started it (scripts/android-emulators.sh says
+# more): awake, as one that has just booted can be asleep, and then every test fails with
+# "No compose hierarchies found"; without a keyboard on the screen; and with no system dialog
+# over it: a launcher that once stopped answering leaves "not responding" standing, which
+# holds the window's focus, so the app reads no clipboard, the back key closes no sheet and
+# every wait for focus runs out (a whole round, 2026-11-26).
+case "$ANDROID_SERIAL" in
+    emulator-*)
+        "$adb" shell 'input keyevent KEYCODE_WAKEUP; svc power stayon true; wm dismiss-keyguard
+            settings put secure show_ime_with_hard_keyboard 0
+            am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS' > /dev/null 2>&1 || true
+        ;;
+esac
+
+kept=android/app/build/outputs/androidTest-results
+mkdir -p "$kept"
+
+# The app and its tests, built and put on the device. Gradle does no more than this: it
+# cannot run its own `connectedDebugAndroidTest` twice at the same time in one folder, and
+# so the tests are started on the device directly (see `instrument`). One run at a time
+# builds and installs, as runs on other devices share the build folder; where nothing
+# changed, Gradle is done in seconds.
+put_on_device() {
+    (cd android && ./gradlew --console=plain -q "-Psmaltino.abis=$abi" assembleDebug assembleDebugAndroidTest)
+    installed=1
+    "$adb" install -r -t android/app/build/outputs/apk/debug/app-debug.apk > /dev/null
+    "$adb" install -r -t android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > /dev/null
+}
+# (The lock is this script's, not for what it starts: Gradle's daemon lives on after it.)
+exec 9> android/app/build/test-android.lock
+flock 9
+put_on_device 9>&-
+exec 9>&-
+
+# instrument NAME [-e ARGUMENT VALUE]…: one run of tests on the device, as Gradle would
+# start it. What it found is said here as it goes and written to $kept/NAME.xml by
+# scripts/android-results.py, which fails when a test did: this script then ends in
+# failure. The app is as new before each run, as it was when Gradle installed it for each.
+#
+# When the emulator died in the middle of it, it is started again (`revive`) and the rest
+# runs once more, as NAME-rerun: the test the run was cut off in and every test it had not
+# begun (scripts/android-rest.py). That is said in NAME.died and in the line at the end, and
+# NAME.xml stays as the cut run left it. The run then fails only for what failed in the
+# second, or for a test that failed before the cut.
+quoted() {
+    local command="am instrument -w -r" word
+    # (Each word quoted for the device's shell: a test's name has a # in it.)
+    for word in "$@" net.oele.smaltino.test/net.oele.smaltino.Runner; do
+        command+=" '${word//\'/\'\\\'\'}'"
+    done
+    echo "$command"
+}
+last_ok=
+instrument() {
+    local name=$1 ok=1 before=0 rest=() others=()
+    shift
+    # (One that died since the last run, between runs, is started again first.)
+    alive || revive || true
+    "$adb" shell 'pm clear net.oele.smaltino; pm clear net.oele.smaltino.test' > /dev/null || true
+    # The device's log from here on: what the app said, and how it died if it did.
+    "$adb" logcat -T 1 > "$kept/$name.logcat.txt" 2> /dev/null &
+    logcat=$!
+    "$adb" shell -n "$(quoted "$@")" 2>&1 | tee "$kept/$name.txt" \
+        | python3 scripts/android-results.py "android-$name" "$ANDROID_SERIAL" "$kept/$name.xml" || ok=
+    kill "$logcat" 2> /dev/null || true
+    wait "$logcat" 2> /dev/null || true
+    logcat=
+    if [ -z "$ok" ] && [ -z "${SMALTINO_ANDROID_RERUN:-}" ] && ! alive && revive; then
+        # Every test the run would have run, none of them run (-e log true), to know which
+        # had not begun; then the same arguments without the run's own -e class, as the
+        # second run names its classes itself.
+        "$adb" shell -n "$(quoted -e log true "$@")" > "$kept/$name.listing.txt" 2>&1 || true
+        while [ $# -gt 0 ]; do
+            if [ "$1" = -e ] && [ "${2:-}" = class ]; then shift 3; continue; fi
+            others+=("$1")
+            shift
+        done
+        python3 scripts/android-rest.py "$kept/$name.txt" "$kept/$name.listing.txt" "$kept/$name.xml" \
+            > "$kept/$name.rest" || before=1
+        mapfile -t rest < "$kept/$name.rest"
+        {
+            echo "the emulator ($ANDROID_SERIAL) died in the middle of this run, cut off in ${rest[1]:-?} (${rest[2]:-?} tests had begun)"
+            if [ -n "${rest[0]:-}" ]; then
+                echo "it was started again; run once more as $name-rerun: the test cut off and those that had not begun, $(( $(tr -cd , <<< "${rest[0]}" | wc -c) + 1 )) in all"
+            else
+                echo "it was started again; no test was left to run once more"
+            fi
+            [ "$before" -eq 0 ] || echo "a test had failed before the cut: that failure stands"
+        } | tee "$kept/$name.died" | sed "s/^/android-$name: /"
+        # (Which ones, in the file alone.)
+        [ -z "${rest[0]:-}" ] || tr , '\n' <<< "${rest[0]}" >> "$kept/$name.died"
+        if [ -n "${rest[0]:-}" ]; then
+            SMALTINO_ANDROID_RERUN=1 instrument "$name-rerun" "${others[@]}" -e class "${rest[0]}"
+            ok=$last_ok
+        else
+            ok=1
+        fi
+        [ "$before" -eq 0 ] || ok=
+        echo "android-$name: THE EMULATOR DIED IN THIS RUN; the rest ran once more and $([ -n "$ok" ] && echo passed || echo FAILED) (see $kept/$name.died)"
+    fi
+    [ -n "$ok" ] || status=1
+    last_ok=$ok
+}
+
+# The test that takes a homeserver, and the SFU inside it, down and up again in the middle
+# of a call. Against the lab's server for that (scripts/lab.sh, "restarts"), with a proxy
+# of its own that restarts that one: the lab asaroton, which other runs may be using at the
+# same time, is left alone.
+restart_test() {
+    local restarts rport rproxy reached p
+    LAB_SERVER=restarts scripts/lab.sh start > /dev/null
+    restarts=$(LAB_SERVER=restarts scripts/lab.sh url)
+    rport=${restarts##*:}
+    coproc PROXY { exec python3 scripts/lab-proxy.py "$restarts" 0 --follow-stdin --lab=restarts; }
+    read -r rproxy <&"${PROXY[0]}"
+    reached=("$rport" "$((rport + 880))" "$((rport + 881))" "${rproxy##*:}")
+    for p in "${reached[@]}"; do reverse "$p"; done
+    instrument "$1-restarts" -e smaltinoLab "$restarts" -e smaltinoSfu "$((rport + 880))" \
+        -e smaltinoProxy "http://localhost:${rproxy##*:}" -e smaltinoRestarts 1 \
+        -e class "net.oele.smaltino.CallsTest#aCallComesBackAfterTheServerOrTheSfuRestarts"
+    for p in "${reached[@]}"; do unreverse "$p"; done
+    kill "$PROXY_PID" 2> /dev/null || true
+    wait "$PROXY_PID" 2> /dev/null || true
+}
+
+for server in "${servers[@]}"; do
+    LAB_SERVER=$server scripts/lab.sh start > /dev/null
+    url=$(LAB_SERVER=$server scripts/lab.sh url)
+    port=${url##*:}
+    # The server listens on this machine. On the device the same address then leads here.
+    reverse "$port"
+    echo "android-$server on $ANDROID_SERIAL ($abi)"
+    arguments=(-e smaltinoLab "$url")
+    [ -z "${SMALTINO_ANDROID_TLS:-}" ] || arguments+=(-e smaltinoTls 1)
+    # Pictures of the screens the tests pass through, kept on the device in
+    # /sdcard/Download/smaltino-shots: adb pull fetches them.
+    [ -z "${SMALTINO_ANDROID_SHOTS:-}" ] || arguments+=(-e smaltinoShots 1)
+    # Every screen the tests act on is looked over for accessibility (see AppTest.kt); what
+    # is found is in the device's log, `adb logcat -d -s smaltino-a11y`. SMALTINO_ANDROID_A11Y=off
+    # leaves that out.
+    [ "${SMALTINO_ANDROID_A11Y:-}" != off ] || arguments+=(-e smaltinoA11y off)
+    # The test that restarts the lab's SFU and homeserver in the middle of a call runs only
+    # when asked for: by itself, at the end (below), or with this when one class is asked for.
+    [ -z "${SMALTINO_ANDROID_RESTARTS:-}" ] || arguments+=(-e smaltinoRestarts 1)
+    # One class of tests only, by its full name, for looking into one of them.
+    [ -z "${SMALTINO_ANDROID_CLASS:-}" ] || arguments+=(-e class "$SMALTINO_ANDROID_CLASS")
+    # The lab server that leaves sign-ins to an authentication service, if it is running
+    # (scripts/lab-mas.sh start): for the test of what the sign-in form makes of it.
+    if [ "$(scripts/lab-mas.sh status)" != stopped ]; then
+        mas=$(scripts/lab-mas.sh url)
+        auth=$(scripts/lab-mas.sh auth-url)
+        reverse "${mas##*:}"
+        reverse "${auth##*:}"
+        arguments+=(-e smaltinoMas "$mas")
+    fi
+    # The lab asaroton with OAuth 2.0 (scripts/lab-oauth.sh start), if it is running: for the
+    # tests of signing in with a QR code.
+    if [ "$(scripts/lab-oauth.sh status)" != stopped ]; then
+        oauth=$(scripts/lab-oauth.sh url)
+        reverse "${oauth##*:}"
+        arguments+=(-e smaltinoOauthLab "$oauth")
+    fi
+    # Calls: the lab asaroton has an SFU inside it (lab.sh says on which ports), which the
+    # device reaches the same way: its signalling through the server's own port, its media
+    # over TCP. The test of a call is left out where there is none.
+    sfu=()
+    if [ "$server" = asaroton ]; then
+        sfu=("$((port + 880))" "$((port + 881))")
+        for p in "${sfu[@]}"; do reverse "$p"; done
+        arguments+=(-e smaltinoSfu "${sfu[0]}")
+    fi
+    # The lab proxy, on a port of its own choosing, for the test that needs a server
+    # answered for.
+    # (It also restarts the lab server for a test, which cannot do that from the device.)
+    coproc PROXY { exec python3 scripts/lab-proxy.py "$url" 0 --follow-stdin "--lab=$server"; }
+    read -r proxy <&"${PROXY[0]}"
+    proxy_port=${proxy##*:}
+    reverse "$proxy_port"
+    arguments+=(-e smaltinoProxy "http://localhost:$proxy_port")
+    instrument "$server" "${arguments[@]}"
+    # And once more, the app started in another language, for the one test that walks
+    # through everything that switches (LanguageWalkTest): unless one class was asked for.
+    # (Where two devices share the servers, on the first of them.)
+    if [ -z "${SMALTINO_ANDROID_CLASS:-}" ] && [ "$server" = "${servers[0]}" ] && [ "${SMALTINO_ANDROID_PART:-0}" = 0 ]; then
+        instrument "$server-nl" -e smaltinoLab "$url" -e smaltinoLanguage nl \
+            -e class net.oele.smaltino.LanguageWalkTest
+    fi
+    unreverse "$port"
+    unreverse "$proxy_port"
+    for p in "${sfu[@]}"; do unreverse "$p"; done
+    kill "$PROXY_PID" 2> /dev/null || true
+    wait "$PROXY_PID" 2> /dev/null || true
+    # Last: the test that restarts a server (see `restart_test`). One at a time on the
+    # whole machine, whatever the device: there is one such server.
+    if [ -z "${SMALTINO_ANDROID_CLASS:-}" ] && [ "$server" = asaroton ]; then
+        exec 9> .lab/test-android-restarts.lock
+        flock 9
+        restart_test "$server" 9>&-
+        exec 9>&-
+    fi
+done
+exit "$status"

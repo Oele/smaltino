@@ -1,0 +1,606 @@
+import XCTest
+
+/// The room list: its sections, which fold away; what a long press on a room offers
+/// (favourite, low priority, unread or read, how much to hear of it, leaving), and how much is
+/// heard of a room as chosen on another device, there and in its info; the rooms that were
+/// left; an invitation that says who sent it by Matrix ID, declined with its sender ignored.
+/// Spaces, the open conversation and what was written in it are in `RoomListMoreTests`.
+final class RoomListTests: RoomListTest {
+    /// Invitations, people and rooms stand apart, what waits to be read is counted, a
+    /// section folds away under its heading (kept over a new start), and all of it can be
+    /// one list instead.
+    func testSectionsHoldInvitationsPeopleAndRoomsAndFoldAway() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ada\(run)"
+        try await lab.register(me, "ada-secret-1")
+        let bo = try await lab.register("bo\(run)", "bo-secret-1", signedIn: true)
+        let myId = "@\(me):\(bo.userId.split(separator: ":", maxSplits: 1)[1])"
+        let (wheel, kiln) = ("Wheel \(run)", "Kiln \(run)")
+        let wheelId = try await bo.createRoom(named: wheel, invite: [myId])
+        try await bo.send("the wheel is free", to: wheelId)
+        _ = try await bo.createRoom(named: kiln, invite: [myId])
+        let talkId = try await bo.createDirect(with: myId)
+        try await bo.send("just between us", to: talkId)
+
+        signIn(lab, me, "ada-secret-1")
+
+        // Three invitations, under a heading of their own. Two are accepted: a
+        // conversation of two, and a room.
+        XCTAssertTrue(app.buttons["accept \(wheel)"].waitForExistence(timeout: 60), "the invitation to \(wheel)")
+        XCTAssertTrue(element("section-Invites").waitForExistence(timeout: 30), "the invitations' heading")
+        shot("invites")
+        tap(app.buttons["accept \(wheel)"], until: message("the wheel is free"), "the room, joined")
+        back()
+        let talk = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'accept ' AND NOT identifier CONTAINS %@", kiln)).firstMatch
+        tap(talk, until: message("just between us"), "the conversation of two, joined")
+        back()
+
+        // Invitations first, then people, then rooms: each under its heading.
+        let room = app.buttons["room \(wheel)"]
+        let person = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'room ' AND identifier CONTAINS %@", "bo\(run)")).firstMatch
+        XCTAssertTrue(room.waitForExistence(timeout: 30), "the room in the list")
+        XCTAssertTrue(person.waitForExistence(timeout: 30), "the conversation of two in the list")
+        try await eventually("the room under Rooms") { self.heading(over: room) == "Rooms" }
+        try await eventually("the conversation of two under People") { self.heading(over: person) == "People" }
+        XCTAssertEqual(heading(over: app.buttons["accept \(kiln)"]), "Invites", "the invitation left, under Invites")
+        XCTAssertLessThan(element("section-Invites").frame.minY, element("section-People").frame.minY, "invitations before people")
+        XCTAssertLessThan(element("section-People").frame.minY, element("section-Rooms").frame.minY, "people before rooms")
+
+        // What waits to be read is counted on the room's row. (One message after the
+        // other has come: of several that come at once, the list is handed the last only.)
+        try await bo.send("glaze tomorrow", to: wheelId)
+        wait(room, says: "1 unread", "one unread, said on the row")
+        try await bo.send("bring an apron", to: wheelId)
+        wait(room, says: "2 unread", "two unread, said on the row")
+        shot("sections")
+
+        // Folded away, the heading says how many rooms it holds and what waits in them.
+        let rooms = element("section-Rooms")
+        rooms.tap()
+        XCTAssertTrue(room.waitForNonExistence(timeout: 30), "the room, folded away")
+        XCTAssertEqual(rooms.value as? String, "1, 2 unread")
+        XCTAssertTrue(person.exists, "the people stay")
+        shot("folded")
+
+        // Kept over a new start of the app; and unfolded again.
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        XCTAssertTrue(person.waitForExistence(timeout: 60), "the list, after a restart")
+        XCTAssertTrue(rooms.waitForExistence(timeout: 30), "the rooms' heading")
+        XCTAssertFalse(room.exists, "still folded away")
+        rooms.tap()
+        XCTAssertTrue(room.waitForExistence(timeout: 30), "the room, unfolded")
+
+        // One list instead: everything under one heading, the invitation still apart.
+        app.buttons["One list"].tap()
+        XCTAssertTrue(element("section-Conversations").waitForExistence(timeout: 30), "one list")
+        XCTAssertFalse(element("section-People").exists, "no people apart")
+        XCTAssertEqual(heading(over: room), "Conversations")
+        XCTAssertEqual(heading(over: person), "Conversations")
+        XCTAssertEqual(heading(over: app.buttons["accept \(kiln)"]), "Invites")
+        shot("one-list")
+        app.buttons["Grouped"].tap()
+        XCTAssertTrue(element("section-People").waitForExistence(timeout: 30), "apart again")
+    }
+
+    /// A long press on a room: kept among the favourites, put aside as of low priority
+    /// (never both), marked as unread and as read. The account's other devices hear of it.
+    func testALongPressKeepsARoomAmongTheFavouritesPutsItAsideAndMarksIt() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "cas\(run)"
+        let mine = try await lab.register(me, "cas-secret-1", signedIn: true)
+        let dee = try await lab.register("dee\(run)", "dee-secret-1", signedIn: true)
+        let name = "Shelf \(run)"
+        let roomId = try await dee.createRoom(named: name, invite: [mine.userId])
+        try await mine.join(roomId)
+        try await dee.send("the top shelf is yours", to: roomId)
+
+        signIn(lab, me, "cas-secret-1")
+        let row = app.buttons["room \(name)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room in the list")
+        // Read once, so that nothing waits in it.
+        tap(row, until: message("the top shelf is yours"), "the conversation")
+        back()
+        wait(row, says: "unread", not: true, "nothing unread")
+        try await eventually("the room under Rooms") { self.heading(over: row) == "Rooms" }
+
+        // A favourite stands in a section of its own, first.
+        tend(name, "room-favourite", says: "Add to favourites", picture: "room-menu")
+        try await eventually("the room under Favourites") { self.heading(over: row) == "Favourites" }
+        XCTAssertFalse(element("section-Rooms").exists, "no rooms left under Rooms")
+        try await eventually("a favourite, as the server has it") { try await mine.tags(of: roomId) == ["m.favourite"] }
+        shot("favourite")
+
+        // Put aside as of low priority: last, and a favourite no more; and back again.
+        tend(name, "room-low-priority", says: "Mark as low priority")
+        try await eventually("the room under Low priority") { self.heading(over: row) == "Low priority" }
+        XCTAssertFalse(element("section-Favourites").exists, "no favourite any more")
+        try await eventually("of low priority only, as the server has it") { try await mine.tags(of: roomId) == ["m.lowpriority"] }
+        shot("low-priority")
+        tend(name, "room-low-priority", says: "Remove from low priority")
+        try await eventually("the room under Rooms again") { self.heading(over: row) == "Rooms" }
+        try await eventually("no tag left") { try await mine.tags(of: roomId).isEmpty }
+        tend(name, "room-favourite", says: "Add to favourites")
+        try await eventually("a favourite again") { self.heading(over: row) == "Favourites" }
+        tend(name, "room-favourite", says: "Remove from favourites")
+        try await eventually("and not") { self.heading(over: row) == "Rooms" }
+
+        // Marked as unread, the row says so until it is marked as read.
+        tend(name, "room-unread", says: "Mark as unread")
+        wait(row, says: "1 unread", "unread, said on the row")
+        try await eventually("marked unread, as the server has it") { try await mine.markedUnread(roomId) }
+        shot("marked-unread")
+        tend(name, "room-unread", says: "Mark as read")
+        wait(row, says: "unread", not: true, "read again")
+        try await eventually("marked read, as the server has it") { try await !mine.markedUnread(roomId) }
+    }
+
+    /// How much to hear of a room, from a long press on it: the three choices of its info, in
+    /// a menu of their own, the one that holds ticked. What is chosen there the room's info
+    /// shows, and what is chosen in the info is ticked there; the server has each.
+    func testALongPressChoosesHowMuchToHearOfARoomAsItsInfoDoes() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ona\(run)"
+        let mine = try await lab.register(me, "ona-secret-1", signedIn: true)
+        let pim = try await lab.register("pim\(run)", "pim-secret-1", signedIn: true)
+        let name = "Bell \(run)"
+        let roomId = try await pim.createRoom(named: name, invite: [mine.userId])
+        try await mine.join(roomId)
+        try await pim.send("the bell rings at noon", to: roomId)
+
+        signIn(lab, me, "ona-secret-1")
+        let row = app.buttons["room \(name)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room in the list")
+
+        // All messages, to begin with, ticked; muted from the list.
+        hear(name, "mute", says: "Mute", ticked: "all", picture: "room-menu-hearing")
+        try await eventually("the room muted, at the server") { await mine.pushRule("override", roomId) != nil }
+
+        // The room's info has it muted; all messages chosen there.
+        tap(row, until: message("the bell rings at noon"), "the conversation")
+        let info = app.buttons["room-title"]
+        XCTAssertTrue(info.waitForExistence(timeout: 30), "the way to the room's info")
+        tap(info, until: element("people-row"), "the room's info")
+        reach(element("hear-mute"), "how much is heard of the room, in its info")
+        chosen(element("hear-mute"), "muted, as chosen in the list")
+        element("hear-all").tap()
+        chosen(element("hear-all"), "all messages, chosen in the info")
+        try await eventually("not muted any more, at the server") { await mine.pushRule("override", roomId) == nil }
+
+        // Back in the list, its menu ticks all messages; mentions only chosen there.
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation again")
+        back()
+        hear(name, "mentions", says: "Mentions only", ticked: "all")
+        try await eventually("mentions only, at the server") {
+            let rule = await mine.pushRule("room", roomId)
+            return rule != nil && (rule?["actions"] as? [Any])?.contains { $0 as? String == "notify" } != true
+        }
+        // And ticked there the next time.
+        hear(name, "mentions", says: "Mentions only", ticked: "mentions", picture: "room-menu-mentions")
+    }
+
+    /// A room's menu in the list shows how much is heard of the room as it was chosen on
+    /// another device, when it next opens: its row asks again whenever sync brings the
+    /// account's rules (it asked once, as it came into sight). iOS does not change a menu that
+    /// is open: it shows what held as it opened. (The web's and Android's change while open.)
+    func testARoomsMenuShowsHowMuchIsHeardOfItAsChosenOnAnotherDevice() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "uma\(run)"
+        let elsewhere = try await lab.register(me, "uma-secret-1", signedIn: true)
+        let name = "Slab \(run)"
+        let roomId = try await elsewhere.createRoom(named: name, invite: [])
+        try await elsewhere.send("the slab is wedged", to: roomId)
+
+        signIn(lab, me, "uma-secret-1")
+        XCTAssertTrue(app.buttons["room \(name)"].waitForExistence(timeout: 60), "the room in the list")
+        var item = openHearing(name)
+        waitTicked(item, "all", "all messages, as the room was made")
+        putAway(item("all"))
+
+        // Muted on another device, with the menu closed: ticked when it is opened again. (Again
+        // until it is, for half a minute: sync brings the rules in its own time, and a menu
+        // opened just before shows what held then.)
+        try await elsewhere.mute(roomId)
+        try await eventually("the room muted, at the server") { await elsewhere.pushRule("override", roomId) != nil }
+        var shown: [String] = []
+        let until = Date().addingTimeInterval(30)
+        repeat {
+            item = openHearing(name)
+            shown = ticked(item)
+            if shown == ["mute"] { break }
+            putAway(item("all"))
+            Thread.sleep(forTimeInterval: 2)
+        } while Date() < until
+        XCTAssertEqual(shown, ["mute"], "muted on another device, ticked in the menu opened again; \(onScreen)")
+        putAway(item("mute"))
+    }
+
+    /// A room's info follows how much is heard of the room while it is open: muted, heard of
+    /// again on another device meanwhile, it shows that without being opened again. As on the
+    /// web.
+    func testARoomsInfoFollowsHowMuchIsHeardOfItWhileOpen() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "vic\(run)"
+        let elsewhere = try await lab.register(me, "vic-secret-1", signedIn: true)
+        let name = "Wedge \(run)"
+        let roomId = try await elsewhere.createRoom(named: name, invite: [])
+        try await elsewhere.send("the clay is wedged", to: roomId)
+        try await elsewhere.mute(roomId)
+
+        signIn(lab, me, "vic-secret-1")
+        let row = app.buttons["room \(name)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room in the list")
+        tap(row, until: message("the clay is wedged"), "the conversation")
+        let info = app.buttons["room-title"]
+        XCTAssertTrue(info.waitForExistence(timeout: 30), "the way to the room's info")
+        tap(info, until: element("people-row"), "the room's info")
+        reach(element("hear-mute"), "how much is heard of the room, in its info")
+        chosen(element("hear-mute"), "muted, in the info")
+        try await elsewhere.unmute(roomId)
+        chosen(element("hear-all"), "all messages again, from the other device, in the info that stayed open")
+        XCTAssertFalse(element("hear-mute").isSelected, "muted no more")
+    }
+
+    /// Leaving from the long press asks first. A room that was left is kept at the list's
+    /// end: joined again where the room lets one, or forgotten.
+    func testARoomIsLeftFromTheListJoinedAgainAndForgotten() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "eli\(run)"
+        let mine = try await lab.register(me, "eli-secret-1", signedIn: true)
+        let fen = try await lab.register("fen\(run)", "fen-secret-1", signedIn: true)
+        let (name, crate) = ("Slip \(run)", "Crate \(run)")
+        let roomId = try await fen.createPublicRoom(named: name, alias: "slip\(run)")
+        try await mine.join(roomId)
+        try await fen.send("slip is mixed", to: roomId)
+        let crateId = try await fen.createRoom(named: crate, invite: [mine.userId])
+        try await mine.join(crateId)
+
+        signIn(lab, me, "eli-secret-1")
+        let row = app.buttons["room \(name)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room in the list")
+        XCTAssertFalse(app.buttons["rooms-left"].exists, "no rooms left yet")
+
+        // Asked first: "Cancel" leaves everything as it was.
+        let asked = app.alerts["Leave \(name)?"]
+        tend(name, "room-leave", says: "Leave room")
+        XCTAssertTrue(asked.waitForExistence(timeout: 30), "the question before leaving")
+        XCTAssertTrue(asked.staticTexts["You will stop receiving its messages."].exists, "what leaving means")
+        shot("leave-asked")
+        asked.buttons["Cancel"].tap()
+        XCTAssertTrue(asked.waitForNonExistence(timeout: 30), "the question, gone")
+        XCTAssertTrue(row.exists, "the room, still there")
+
+        // "Leave" takes the room from the list; Fen is alone in it.
+        tend(name, "room-leave", says: "Leave room")
+        XCTAssertTrue(asked.waitForExistence(timeout: 30), "the question again")
+        asked.buttons["Leave"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 30), "the room, gone from the list")
+        try await eventually("only Fen is in the room") { try await fen.joined(in: roomId) == [fen.userId] }
+
+        // Among the rooms left, at the list's end: joined again from there.
+        let left = app.buttons["rooms-left"]
+        XCTAssertTrue(left.waitForExistence(timeout: 30), "the way to the rooms left")
+        XCTAssertEqual(left.label, "Rooms you left (1)")
+        shot("rooms-left")
+        tap(left, until: app.buttons["join-again \(name)"], "the rooms left")
+        XCTAssertTrue(showing("Forgetting a room lets your server let go of it").exists, "what forgetting does")
+        shot("left-rooms")
+        tap(app.buttons["join-again \(name)"], until: message("slip is mixed"), "the room, joined again")
+        try await eventually("back in the room, as the server has it") { try await fen.joined(in: roomId).count == 2 }
+        back()
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the room in the list again")
+        XCTAssertTrue(left.waitForNonExistence(timeout: 30), "no rooms left any more")
+
+        // Left once more, and forgotten: gone from there too.
+        tend(name, "room-leave", says: "Leave room")
+        XCTAssertTrue(asked.waitForExistence(timeout: 30), "the question once more")
+        asked.buttons["Leave"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 30), "the room, gone again")
+        try await eventually("left, and kept as such by the server") { try await mine.left().contains(roomId) }
+        tap(left, until: app.buttons["forget \(name)"], "the rooms left, again")
+        app.buttons["forget \(name)"].tap()
+        XCTAssertTrue(showing("No rooms left.").waitForExistence(timeout: 30), "nothing left to forget")
+        app.buttons["close"].tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the list again")
+        XCTAssertFalse(left.exists, "no way to rooms left: there are none")
+        try await eventually("forgotten, as the server has it") { try await !mine.left().contains(roomId) }
+
+        // A room one was banned from is among the rooms left as well: said so, and not to
+        // be joined again.
+        try await fen.ban(mine.userId, from: crateId)
+        XCTAssertTrue(app.buttons["room \(crate)"].waitForNonExistence(timeout: 30), "the room one was banned from, gone from the list")
+        XCTAssertTrue(left.waitForExistence(timeout: 30), "the way to the rooms left, again")
+        tap(left, until: app.buttons["forget \(crate)"], "the rooms left, with the one banned from")
+        XCTAssertTrue(showing("You were banned").exists, "said as banned")
+        XCTAssertFalse(app.buttons["join-again \(crate)"].exists, "not to be joined again")
+        shot("banned")
+        app.buttons["close"].tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the list again")
+    }
+
+    /// An invitation declined with who sent it ignored from then on: asked once more.
+    func testAnInvitationIsDeclinedAndItsSenderIgnored() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "gus\(run)"
+        let mine = try await lab.register(me, "gus-secret-1", signedIn: true)
+        let hal = try await lab.register("hal\(run)", "hal-secret-1", signedIn: true)
+        let name = "Noise \(run)"
+        let roomId = try await hal.createRoom(named: name, invite: [mine.userId])
+
+        signIn(lab, me, "gus-secret-1")
+        let decline = app.buttons["decline-ignore \(name)"]
+        XCTAssertTrue(decline.waitForExistence(timeout: 60), "the way to decline and ignore")
+        XCTAssertEqual(decline.label, "Decline and ignore")
+        // Who sent it, by name and, under that, by Matrix ID, which no look-alike name can take.
+        let invitation = element("invitation \(name)")
+        XCTAssertTrue(invitation.label.contains("Invitation from hal\(run)"), "who invited, by name: \(invitation.label)")
+        XCTAssertTrue(invitation.label.contains(hal.userId), "who invited, by Matrix ID: \(invitation.label)")
+
+        // Asked once more, with what it means; "Cancel" leaves the invitation.
+        let asked = app.alerts["Decline and ignore hal\(run)?"]
+        tap(decline, until: asked, "the question")
+        XCTAssertTrue(asked.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "they cannot invite you again")).firstMatch.exists,
+                      "what ignoring means")
+        shot("decline-ignore")
+        asked.buttons["Cancel"].tap()
+        XCTAssertTrue(asked.waitForNonExistence(timeout: 30), "the question, gone")
+        XCTAssertTrue(decline.exists, "the invitation, still there")
+        let before = try await mine.ignored()
+        XCTAssertEqual(before, [], "nobody ignored yet")
+
+        // Said yes: the invitation is gone, and Hal is ignored.
+        tap(decline, until: asked, "the question again")
+        asked.buttons["Decline and ignore"].tap()
+        XCTAssertTrue(decline.waitForNonExistence(timeout: 30), "the invitation, gone")
+        try await eventually("Hal is ignored, as the server has it") { try await mine.ignored() == [hal.userId] }
+        try await eventually("nobody is invited to the room any more") { try await hal.invited(in: roomId).isEmpty }
+    }
+}
+
+/// What the tests of the room list share.
+@MainActor
+class RoomListTest: AppTest {
+    private let headings = ["Invites", "Favourites", "People", "Rooms", "Low priority", "Conversations"]
+
+    /// The heading something in the list stands under: the nearest one above it.
+    func heading(over row: XCUIElement) -> String? {
+        guard row.exists else { return nil }
+        let top = row.frame.minY
+        return headings
+            .compactMap { title -> (String, CGFloat)? in
+                let heading = element("section-\(title)")
+                return heading.exists && heading.frame.minY < top ? (title, heading.frame.minY) : nil
+            }
+            .max { $0.1 < $1.1 }?.0
+    }
+
+    /// Presses long on the room's row, and chooses from what is offered about it the thing
+    /// the tests know as `what`, which says `says`.
+    func tend(_ room: String, _ what: String, says: String, picture: String? = nil) {
+        let row = app.buttons["room \(room)"]
+        let choice = app.buttons[what]
+        // A long press offered nothing once (against Synapse, in one run of four; why is
+        // not known: two dozen presses right after the row had moved to another heading
+        // did not show it again). So the row is pressed once it stands still, and again if
+        // nothing was offered; should a press have ended as a touch, which opens the room,
+        // that is come back from; and giving up, this says what is on screen.
+        for _ in 0..<4 where !choice.exists {
+            if !row.exists && element("composer").exists { back() }
+            XCTAssertTrue(row.waitForExistence(timeout: 30), "the room \(room) in the list; \(onScreen)")
+            still(row)
+            notNowToSavingThePassword(seconds: 0)
+            row.press(forDuration: 1)
+            _ = choice.waitForExistence(timeout: 8)
+        }
+        XCTAssertTrue(choice.exists, "what can be done about \(room); \(onScreen)")
+        XCTAssertEqual(choice.label, says)
+        if let picture { shot(picture) }
+        // (iOS's offer to keep the password can come this late, and takes the touch.)
+        for _ in 0..<3 where choice.exists {
+            notNowToSavingThePassword(seconds: 0)
+            choice.tap()
+            if choice.waitForNonExistence(timeout: 8) { return }
+        }
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 30), "what was offered about \(room), gone again")
+    }
+
+    /// Presses long on the room's row, opens the choice of how much to hear of it among what
+    /// is offered, sees that `ticked` ("all", "mentions" or "mute") is the one ticked there,
+    /// and chooses `how`, which says `says`.
+    func hear(_ room: String, _ how: String, says: String, ticked: String, picture: String? = nil) {
+        let item = openHearing(room)
+        let choice = item(how)
+        XCTAssertEqual(choice.label, says)
+        still(choice)
+        if let picture { shot(picture) }
+        // The one that holds has its tick, the checkmark drawn beside its words (an image in
+        // the item, "selected" to VoiceOver); the others their words only.
+        for which in ["all", "mentions", "mute"] {
+            let tick = item(which).images["checkmark"]
+            XCTAssertEqual(tick.exists, which == ticked,
+                           "\(which), \(which == ticked ? "ticked" : "not ticked"): \(item(which).debugDescription)")
+        }
+        for _ in 0..<3 where choice.exists {
+            notNowToSavingThePassword(seconds: 0)
+            choice.tap()
+            if choice.waitForNonExistence(timeout: 8) { return }
+        }
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 30), "what was offered about \(room), gone again")
+    }
+
+    /// Presses long on the room's row and opens the choice of how much to hear of it among
+    /// what is offered (as in `tend`, for its reasons). Gives each of its choices, by "all",
+    /// "mentions" or "mute".
+    func openHearing(_ room: String) -> (String) -> XCUIElement {
+        let row = app.buttons["room \(room)"]
+        // (By its words too: a menu within a menu may not carry its name for the tests.)
+        let notifications = app.buttons
+            .matching(NSPredicate(format: "identifier == 'room-notifications' OR label == 'Notifications'")).firstMatch
+        // (Its choices by their words as well: in the submenu iOS gives them no identifier,
+        // as seen on iOS 27.2.)
+        let words = ["all": "All messages", "mentions": "Mentions only", "mute": "Mute"]
+        let item = { (which: String) in
+            self.app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                  "room-hear-\(which)", words[which] ?? which)).firstMatch
+        }
+        let choice = item("all")
+        for _ in 0..<4 where !notifications.exists {
+            if !row.exists && element("composer").exists { back() }
+            XCTAssertTrue(row.waitForExistence(timeout: 30), "the room \(room) in the list; \(onScreen)")
+            still(row)
+            notNowToSavingThePassword(seconds: 0)
+            row.press(forDuration: 1)
+            _ = notifications.waitForExistence(timeout: 8)
+        }
+        XCTAssertTrue(notifications.exists, "how much to hear of \(room), offered; \(onScreen)")
+        XCTAssertTrue(notifications.label.hasPrefix("Notifications"), "it says \(notifications.label)")
+        for _ in 0..<3 where !choice.exists {
+            notifications.tap()
+            _ = choice.waitForExistence(timeout: 8)
+        }
+        XCTAssertTrue(choice.exists, "the choices of how much to hear of \(room); \(onScreen)")
+        return item
+    }
+
+    /// Which of the choices `item` gives (`openHearing`) are ticked, once they stand still.
+    func ticked(_ item: (String) -> XCUIElement) -> [String] {
+        still(item("all"))
+        return ["all", "mentions", "mute"].filter { item($0).images["checkmark"].exists }
+    }
+
+    /// Waits until `which` alone is ticked among the choices `item` gives (`openHearing`).
+    func waitTicked(_ item: (String) -> XCUIElement, _ which: String, _ what: String, seconds: Double = 30) {
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until {
+            if ticked(item) == [which] { return }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTFail("\(what): ticked \(ticked(item)); \(onScreen)")
+    }
+
+    /// Puts a menu away with a touch above it, until `shown` (something in it) is gone.
+    func putAway(_ shown: XCUIElement) {
+        for _ in 0..<3 where shown.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+            _ = shown.waitForNonExistence(timeout: 5)
+        }
+        XCTAssertFalse(shown.exists, "put away")
+    }
+
+    /// Waits until `element` is the one chosen among its kind.
+    func chosen(_ element: XCUIElement, _ what: String, timeout: TimeInterval = 30) {
+        let selected = expectation(for: NSPredicate(format: "isSelected == true"), evaluatedWith: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [selected], timeout: timeout), .completed, what)
+    }
+
+    /// What is on screen, in a few words: said when something is not as it should be.
+    var onScreen: String {
+        let shown = headings.filter { element("section-\($0)").exists }
+            .map { "\($0) \(element("section-\($0)").value as? String ?? "")".trimmingCharacters(in: .whitespaces) }
+        return "on screen: the headings \(shown), \(element("composer").exists ? "a conversation" : "no conversation"), \(app.alerts.count) alerts"
+    }
+
+    /// Waits until what `element` says holds `text` (or, with `not`, no longer does).
+    func wait(_ element: XCUIElement, says text: String, not: Bool = false, _ what: String, seconds: Double = 30) {
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until {
+            if element.exists && element.label.contains(text) != not { return }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTFail("not within \(Int(seconds)) s: \(what); it says \"\(element.exists ? element.label : "nothing: it is not there")\"")
+    }
+
+    /// A picture of the screen, without iOS's offer to keep the password over it (which
+    /// can come late).
+    @discardableResult
+    override func shot(_ name: String) -> Bool {
+        notNowToSavingThePassword(seconds: 0)
+        return super.shot(name)
+    }
+
+    /// Back from a conversation to the rooms.
+    func back() {
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the room list again")
+    }
+}
+
+extension Someone {
+    /// Makes a conversation of two with `userId`, who is invited to it.
+    func createDirect(with userId: String) async throws -> String {
+        let answer = try await lab.call("POST", "/_matrix/client/v3/createRoom", [
+            "preset": "trusted_private_chat", "is_direct": true, "invite": [userId],
+        ], token: token)
+        return answer["room_id"] as! String
+    }
+
+    /// Makes a space that holds `children`: one anyone may join, at the address
+    /// `#alias:server`, or without an address one for those invited only, `invite` among them.
+    func createSpace(named name: String, alias: String? = nil, invite: [String] = [], children: [String]) async throws -> String {
+        var asked: [String: Any] = ["name": name, "preset": alias == nil ? "private_chat" : "public_chat",
+                                    "invite": invite, "creation_content": ["type": "m.space"]]
+        if let alias { asked["room_alias_name"] = alias }
+        let answer = try await lab.call("POST", "/_matrix/client/v3/createRoom", asked, token: token)
+        let space = answer["room_id"] as! String
+        let server = String(userId.split(separator: ":", maxSplits: 1)[1])
+        for child in children {
+            _ = try await lab.call("PUT", "/_matrix/client/v3/rooms/\(part(space))/state/m.space.child/\(part(child))",
+                                   ["via": [server]], token: token)
+        }
+        return space
+    }
+
+    /// Bans someone from a room this account runs.
+    func ban(_ userId: String, from roomId: String) async throws {
+        _ = try await lab.call("POST", "/_matrix/client/v3/rooms/\(part(roomId))/ban", ["user_id": userId], token: token)
+    }
+
+    /// What the room's state says under `type` and `key`; nothing where it says nothing.
+    func state(of roomId: String, _ type: String, _ key: String = "") async -> [String: Any]? {
+        try? await lab.call("GET", "/_matrix/client/v3/rooms/\(part(roomId))/state/\(type)/\(part(key))", token: token)
+    }
+
+    /// The names of the tags this account keeps the room under, in order.
+    func tags(of roomId: String) async throws -> [String] {
+        let answer = try await lab.call("GET", "/_matrix/client/v3/user/\(part(userId))/rooms/\(part(roomId))/tags", token: token)
+        return Array((answer["tags"] as? [String: Any] ?? [:]).keys).sorted()
+    }
+
+    /// Whether this account has the room marked as unread.
+    func markedUnread(_ roomId: String) async throws -> Bool {
+        for type in ["m.marked_unread", "com.famedly.marked_unread"] {
+            if let kept = try? await lab.call("GET", "/_matrix/client/v3/user/\(part(userId))/rooms/\(part(roomId))/account_data/\(type)",
+                                              token: token), let unread = kept["unread"] as? Bool {
+                return unread
+            }
+        }
+        return false
+    }
+
+    /// The rooms this account has left and the server still keeps for it: not those it forgot.
+    func left() async throws -> [String] {
+        let nowhere = "!\(UUID().uuidString):nowhere.invalid"
+        let filter = #"{"room":{"include_leave":true,"not_rooms":["\#(nowhere)"],"timeline":{"limit":1}},"presence":{"types":[]},"account_data":{"types":[]}}"#
+        let answer = try await lab.call("GET", "/_matrix/client/v3/sync?timeout=0&filter=\(part(filter))", token: token)
+        return Array((((answer["rooms"] as? [String: Any])?["leave"] as? [String: Any]) ?? [:]).keys)
+    }
+
+    /// The rooms this account is in.
+    func joinedRooms() async throws -> [String] {
+        let answer = try await lab.call("GET", "/_matrix/client/v3/joined_rooms", token: token)
+        return answer["joined_rooms"] as? [String] ?? []
+    }
+
+    private func part(_ text: String) -> String {
+        text.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
+    }
+}

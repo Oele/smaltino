@@ -1,0 +1,212 @@
+//! How the user keeps a room for themselves: among the favourites, marked as unread, and
+//! how much of it they want to hear. None of it is seen by anyone else in the room.
+
+use std::time::Duration;
+
+use matrix_sdk::{
+    Room, notification_settings::RoomNotificationMode,
+    ruma::events::push_rules::PushRulesEventContent, timeout::timeout,
+};
+use matrix_sdk_ui::timeline::RoomExt;
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::{App, Error, Result};
+
+/// How long the notification settings are waited for when a room's are asked.
+const MODE_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a choice of how much to hear is waited for to come back with sync, once the
+/// server has it. It comes within a second as a rule, and within a few on a server under load.
+const CHOICE_WAIT: Duration = Duration::from_secs(15);
+
+/// How much of a room the user is told about.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Notifying {
+    /// Every message.
+    All,
+    /// Only what names the user, or holds one of their keywords.
+    Mentions,
+    /// Nothing.
+    Mute,
+}
+
+/// How the user keeps one room, as it stands now.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+// (Each stands for something the user chooses for the room, apart from the others.)
+#[allow(clippy::struct_excessive_bools)]
+pub struct Tending {
+    pub favourite: bool,
+    /// Whether the room is put aside as of low priority.
+    pub low_priority: bool,
+    /// Whether the user has marked the room as unread, to come back to it.
+    pub marked_unread: bool,
+    /// What the user chose for this room, or what their general settings give it. `None` while
+    /// this device does not know: before sync has brought the account's rules for what is
+    /// heard of (until then the SDK reads those a server gives every new account, which hear
+    /// of every message: a room muted elsewhere would be said to be heard of in full), or when
+    /// the SDK did not answer in time. The rules' coming is told by `subscribe_hearing`: ask
+    /// again then.
+    pub notifying: Option<Notifying>,
+    /// Whether the user may delete what others wrote here, as those who keep order may.
+    pub may_delete_others: bool,
+}
+
+impl App {
+    /// How the user keeps a room: asked when the choices are shown.
+    pub async fn tending(&self, room_id: &str) -> Result<Tending> {
+        let room = self.room(room_id)?;
+        let notifying = self.notifying(&room).await;
+        let power_levels = room.power_levels_or_default().await;
+        Ok(Tending {
+            favourite: room.is_favourite(),
+            low_priority: room.is_low_priority(),
+            marked_unread: room.is_marked_unread(),
+            notifying,
+            may_delete_others: power_levels.user_can_redact_event_of_other(room.own_user_id()),
+        })
+    }
+
+    /// How much is heard of `room`, as the account's rules on this device have it: what the
+    /// user chose for the room, or without a choice what their general settings give a room
+    /// of its kind. `None` while this device does not know (`Tending::notifying`).
+    async fn notifying(&self, room: &Room) -> Option<Notifying> {
+        let known = async {
+            // Only rules that sync brought say anything: until it has, the SDK goes by those
+            // a server gives every new account, and so does one that cannot read them.
+            let brought = self
+                .client
+                .account()
+                .account_data::<PushRulesEventContent>()
+                .await;
+            if !matches!(&brought, Ok(Some(rules)) if rules.deserialize().is_ok()) {
+                return None;
+            }
+            let mode = if let Some(mode) = room.user_defined_notification_mode().await {
+                mode
+            } else {
+                let encrypted = room.encryption_state().is_encrypted();
+                let one_to_one = room.active_members_count() <= 2;
+                self.client
+                    .notification_settings()
+                    .await
+                    .get_default_room_notification_mode(encrypted.into(), one_to_one.into())
+                    .await
+            };
+            Some(match mode {
+                RoomNotificationMode::AllMessages => Notifying::All,
+                RoomNotificationMode::MentionsAndKeywordsOnly => Notifying::Mentions,
+                RoomNotificationMode::Mute => Notifying::Mute,
+            })
+        };
+        // Not waited for long: the settings are asked of the SDK, which on a slow day keeps
+        // them to itself, and the rest of the answer is at hand.
+        timeout(known, MODE_WAIT).await.unwrap_or_else(|_| {
+            tracing::warn!(
+                room = %room.room_id(),
+                "the notification settings did not answer in time"
+            );
+            None
+        })
+    }
+
+    /// Whether the user may delete what others wrote in a room. Cheap to ask, and asked
+    /// again as the conversation moves: the room's rules come with sync, in their own
+    /// time, and until they have nobody is taken for someone who keeps order.
+    pub async fn may_delete_others(&self, room_id: &str) -> Result<bool> {
+        let room = self.room(room_id)?;
+        Ok(room
+            .power_levels_or_default()
+            .await
+            .user_can_redact_event_of_other(room.own_user_id()))
+    }
+
+    /// Puts a room among the favourites, which stand first in the list, or takes it out.
+    /// A favourite is no longer of low priority.
+    pub async fn set_favourite(&self, room_id: &str, favourite: bool) -> Result<()> {
+        self.room(room_id)?
+            .set_is_favourite(favourite, None)
+            .await?;
+        Ok(())
+    }
+
+    /// Puts a room aside as of low priority, last in the list, or takes it back. A room of
+    /// low priority is no longer a favourite.
+    pub async fn set_low_priority(&self, room_id: &str, low: bool) -> Result<()> {
+        self.room(room_id)?.set_is_low_priority(low, None).await?;
+        Ok(())
+    }
+
+    /// Marks a room as unread, to come back to; or as read, which also tells the server
+    /// that everything in it has been read.
+    pub async fn mark_room_unread(&self, room_id: &str, unread: bool) -> Result<()> {
+        let room = self.room(room_id)?;
+        room.set_unread_flag(unread).await?;
+        if !unread {
+            let receipt = crate::privacy::read_receipt(&self.client).await;
+            room.timeline().await?.mark_as_read(receipt).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends words to a room without its conversation open (an answer typed into a
+    /// notification), written as in the box, and waits until the server has them; then the
+    /// room is read up to there.
+    pub async fn answer(&self, room_id: &str, text: &str) -> Result<()> {
+        let room = self.room(room_id)?;
+        self.parental.check_room(&room)?;
+        let emoticons = crate::timeline::emoticons_for(text, &room).await;
+        let people = crate::timeline::nameable_for(text, &room).await;
+        let content = crate::timeline::compose(text.trim(), &[], &emoticons, &people)?;
+        room.send(matrix_sdk::ruma::events::room::message::RoomMessageEventContent::from(content))
+            .await?;
+        self.mark_room_unread(room_id, false).await
+    }
+
+    /// Chooses how much of a room the user is told about. Done once this device has the
+    /// choice back from the server: until then the SDK still goes by the old one, and so do
+    /// `tending` and the notifications this device lets through. If it has not come back in
+    /// time, that is the answer (`Error::ChoiceNotBack`), though the server has it; it shows
+    /// once sync brings it, as `subscribe_hearing` tells.
+    pub async fn set_notifying(&self, room_id: &str, how: Notifying) -> Result<()> {
+        let room = self.room(room_id)?;
+        let mode = match how {
+            Notifying::All => RoomNotificationMode::AllMessages,
+            Notifying::Mentions => RoomNotificationMode::MentionsAndKeywordsOnly,
+            Notifying::Mute => RoomNotificationMode::Mute,
+        };
+        // (Listened to before the change is asked for, so that the rules that bring it back
+        // cannot come by unheard.)
+        let mut brought = self.notification_settings().await.subscribe_to_changes();
+        self.client
+            .notification_settings()
+            .await
+            .set_room_notification_mode(room.room_id(), mode)
+            .await?;
+        // The SDK reads the choice back from the account's rules as sync brings them, a moment
+        // later: each time they come, they are looked at again. (Rules that sync had on their
+        // way before the change can come first, without it.)
+        let back = timeout(
+            async {
+                while room.user_defined_notification_mode().await != Some(mode) {
+                    if let Err(RecvError::Closed) = brought.recv().await {
+                        return false;
+                    }
+                }
+                true
+            },
+            CHOICE_WAIT,
+        )
+        .await;
+        if matches!(back, Ok(true)) {
+            Ok(())
+        } else {
+            Err(Error::ChoiceNotBack)
+        }
+    }
+}

@@ -1,0 +1,4281 @@
+package net.oele.smaltino.ui
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import android.graphics.BitmapFactory
+import net.oele.smaltino.Ringing
+import net.oele.smaltino.Calls
+import net.oele.smaltino.t
+import net.oele.smaltino.Sharing
+import net.oele.smaltino.core.RoomList
+import net.oele.smaltino.RoomListListener
+import android.graphics.drawable.Drawable
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Badge
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import android.content.ActivityNotFoundException
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.semantics.heading
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import java.io.IOException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.launch
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.Surface
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import android.os.SystemClock
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import androidx.lifecycle.compose.LifecycleEventEffect
+import net.oele.smaltino.Client
+import net.oele.smaltino.ClientException
+import net.oele.smaltino.RoomDetailsListener
+import net.oele.smaltino.Timeline
+import net.oele.smaltino.core.Attachment
+import net.oele.smaltino.core.PackImage
+import net.oele.smaltino.core.CallStanding
+import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.ForwardedFrom
+import net.oele.smaltino.core.MediaKind
+import net.oele.smaltino.core.Member
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.Mention
+import net.oele.smaltino.core.Person
+import net.oele.smaltino.core.Reaction
+import net.oele.smaltino.core.Reader
+import net.oele.smaltino.core.Pins
+import net.oele.smaltino.core.CommandHelp
+import net.oele.smaltino.core.Commanded
+import net.oele.smaltino.core.RoomDetails
+import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.core.SendState
+import net.oele.smaltino.core.SyncState
+import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.onMain
+
+/** How many older messages are asked for at a time. */
+private const val OLDER = 30
+
+/**
+ * How long after a load of older messages failed it is tried again by itself; after each
+ * failure in a row twice as long, up to the most (as on the web).
+ */
+private const val OLDER_AGAIN_AFTER = 1000L
+private const val OLDER_AGAIN_AT_MOST = 15_000L
+
+/** How long what a page of older messages brought is given to show before the next is asked for. */
+private const val OLDER_SHOWS_WITHIN = 300L
+
+/** Messages by one person this close together are shown as one group. */
+private const val GROUP_WITHIN = 5 * 60 * 1000L
+
+/** One room: its header, and below it the conversation, or the invitation to it. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RoomScreen(
+    client: Client,
+    room: RoomSummary,
+    sync: SyncState,
+    /** Whether the app is catching up with the server, as `Account.catchingUp` says it. */
+    catchingUp: Boolean,
+    /** The message a search, a link or a file led here for, by its event ID. */
+    sought: String?,
+    /** How many times a message was asked for from outside: the same one again is gone to again. */
+    seeks: Int = 0,
+    onBack: () -> Unit,
+    /** Opens the room's info: its name, picture and the line under them lead there. */
+    onDetails: () -> Unit,
+    /** Opens a page of the room's info ("people", "settings"): the lock's sheet leads there (RoomLock.kt). */
+    onDetailsPage: (String) -> Unit = { onDetails() },
+    onSearch: () -> Unit,
+    /** Called to go to another room, such as the conversation with someone looked at here. */
+    onOpenRoom: (String) -> Unit,
+    /** Called when someone was asked to verify, which the account's screen then follows. */
+    onVerifying: () -> Unit,
+    /** A thread asked for from elsewhere (the room's info), by the message it hangs under. */
+    threadAsked: String? = null,
+    /** Called once that thread is open. */
+    onThreadOpened: () -> Unit = {},
+    /**
+     * Whether its bar has the way back to the rooms: not beside the list on a wide window,
+     * where the list is in sight (as on the web). [onBack] is still where the room is left.
+     */
+    backToRooms: Boolean = true,
+) {
+    // The call this app is in, if any, and the way into this room's.
+    val anyCall by Calls.state.collectAsStateWithLifecycle()
+    val call = anyCall?.takeIf { it.account == client.userId() }
+    val joinCall = rememberCallJoining(client)
+    // A ring that was answered: this is its conversation, and its call is joined.
+    val answered by Ringing.answered.collectAsStateWithLifecycle()
+    LaunchedEffect(answered, room.id) {
+        if (answered == room.id) {
+            Ringing.answered.value = null
+            joinCall(room)
+        }
+    }
+    // Someone looked at closely, after a touch on their name.
+    var person by remember(room.id) { mutableStateOf<String?>(null) }
+    // What is asked about them at once, from their menu in the conversation (PersonMenu.kt).
+    var personAsk by remember(room.id) { mutableStateOf<String?>(null) }
+    val personScope = rememberCoroutineScope()
+    // Every command there is, while it is shown after "/help".
+    var help by remember(room.id) { mutableStateOf<List<CommandHelp>?>(null) }
+    // The thread that is open in place of the conversation, by the event ID of the
+    // message it hangs under. Back leads from it to the conversation again.
+    var thread by rememberSaveable(room.id) { mutableStateOf<String?>(null) }
+    // What was done, said for a moment over the foot of the conversation, which does not move
+    // for it (Toast.kt): kept here, as the closer look at someone says things there too.
+    val told = remember(client, room.id, thread) { mutableStateOf<Told?>(null) }
+    // What went wrong with someone or with a pinned message, said there too (design step 7: a
+    // failed action in the conversation is said by the toast, which moves nothing).
+    fun failed(words: String?) {
+        told.value = Told(words ?: t("That did not work."), failed = true)
+    }
+    BackHandler(enabled = thread != null) { thread = null }
+    LaunchedEffect(threadAsked) {
+        if (threadAsked != null) {
+            thread = threadAsked
+            onThreadOpened()
+        }
+    }
+    // A message that is asked for and was said in a thread is read there: the thread is
+    // opened with it pointed out, and the conversation goes to the message the thread
+    // hangs under. Which of the two it is, is asked first.
+    // What the room keeps pinned, asked again when something happens in the room; the
+    // list of it, while that is shown; and the pinned message that was chosen there to
+    // go to, which goes before what a search or a link asked for until another is asked for.
+    var pins by remember(room.id) { mutableStateOf<Pins?>(null) }
+    var showPinned by remember(room.id) { mutableStateOf(false) }
+    // Who has read a message, listed: asked for by a touch on their pictures under it.
+    var readers by remember(room.id) { mutableStateOf<List<Reader>?>(null) }
+    // And who gave which reaction to one: asked for by a long press on a reaction.
+    var reactions by remember(room.id) { mutableStateOf<List<Reaction>?>(null) }
+    var pinnedSought by remember(room.id) { mutableStateOf<String?>(null) }
+    var pinSeeks by remember(room.id) { mutableStateOf(0) }
+    // How many messages had been asked for from outside when it was chosen: one asked for
+    // since (a link, a file's) goes before it, as the latest asked for.
+    var pinnedAt by remember(room.id) { mutableStateOf(0) }
+    val pinning = rememberCoroutineScope()
+    var pinChanges by remember(room.id) { mutableStateOf(0) }
+    LaunchedEffect(room.id, room.latest?.timestamp, showPinned, room.membership, pinChanges) {
+        if (room.membership != Membership.JOINED) return@LaunchedEffect
+        pins = try {
+            client.pins(room.id)
+        } catch (_: ClientException) {
+            pins
+        }
+    }
+    val wanted = pinnedSought?.takeIf { pinnedAt == seeks } ?: sought
+    // (Each time it is asked for, also the same one again.)
+    val asks = seeks + pinSeeks
+    var soughtHere by remember(room.id, wanted, asks) { mutableStateOf<String?>(null) }
+    var soughtInThread by remember(room.id, wanted, asks) { mutableStateOf<String?>(null) }
+    LaunchedEffect(room.id, wanted, asks) {
+        if (wanted == null) return@LaunchedEffect
+        val under = try {
+            client.threadOf(room.id, wanted)
+        } catch (_: ClientException) {
+            null
+        }
+        if (under != null && under != wanted) {
+            soughtInThread = wanted
+            soughtHere = under
+            thread = under
+        } else {
+            soughtHere = wanted
+        }
+    }
+    val name = room.name.ifEmpty { t("Unnamed room") }
+    val joined = room.membership == Membership.JOINED
+    // The reading view of this room's conversation, as chosen
+    // on this device; not in a thread.
+    val context = LocalContext.current
+    var readingChosen by remember(room.id) { mutableStateOf(Reading.isOn(context, room.id)) }
+    val reading = readingChosen && thread == null
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    if (thread != null) {
+                        DrawnButton(Drawing.Back, t("Back to the conversation"), onClick = { thread = null })
+                    } else if (backToRooms) {
+                        DrawnButton(Drawing.Back, t("Back to rooms"), onClick = onBack)
+                    }
+                },
+                title = {
+                    if (thread != null) {
+                        Column {
+                            Text(t("Thread"), style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else Row(
+                        // The name, the picture and the line under them are one button to the
+                        // room's info, for those in it, as in Element X, WhatsApp and Signal;
+                        // its people are a row there.
+                        Modifier
+                            .clip(RoundedCornerShape(Radius.s))
+                            .then(
+                                if (joined) {
+                                    Modifier.clickable(onClickLabel = t("Show the room info"), role = Role.Button, onClick = onDetails).testTag("room-title")
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.m),
+                    ) {
+                        // An invitation's picture is someone else's choice (PictureRules.kt).
+                        val picture = if (room.membership == Membership.INVITED && !LocalPictureRules.current.invitePictures) null else room.avatarUrl
+                        Avatar(client, room.id, picture, name, 32.dp)
+                        Column(Modifier.widthIn(min = TITLE_WORDS_LEAST)) {
+                            // Whether it is encrypted: a lock before the name, as a browser's
+                            // before an address, that shows what that means (RoomLock.kt). (The
+                            // gap after it is the name's, so that a touch there is the title's.)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (joined) RoomLock(client, room, onPeople = { onDetailsPage("people") }, onSettings = { onDetailsPage("settings") })
+                                Text(
+                                    name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false).then(
+                                        if (joined) Modifier.besideTheLock().padding(start = Space.xs) else Modifier,
+                                    ),
+                                )
+                            }
+                            // "Not encrypted" first, where that is worth a word, as "Not secure"
+                            // in an address bar.
+                            val warning = t("Not encrypted").takeIf { warnsUnencrypted(room) }
+                            // In a conversation with one other person: whether they are online.
+                            if (joined && room.isDirect) {
+                                // Their status first, then whether they are online.
+                                val status = statusLine(statusOf(client, room.directWith))
+                                val presence = presenceLine(LocalContext.current, presenceOf(client, room.directWith))
+                                listOfNotNull(warning, status, presence).joinToString(" · ").ifEmpty { null }?.let {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        modifier = Modifier.besideTheLock().semantics { liveRegion = LiveRegionMode.Polite },
+                                    )
+                                }
+                            }
+                            if (joined && !room.isDirect) {
+                                val people = if (room.memberCount == 1uL) t("Only you") else t("{n} people", "n" to room.memberCount)
+                                Text(
+                                    listOfNotNull(warning, people, room.topic?.takeIf(String::isNotBlank)).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.besideTheLock(),
+                                )
+                            }
+                        }
+                    }
+                },
+                actions = {
+                    val kept = pins?.messages?.size ?: 0
+                    if (joined && thread == null && kept > 0) {
+                        DrawnButton(
+                            Drawing.Pin,
+                            if (kept == 1) t("1 pinned message") else t("{n} pinned messages", "n" to kept),
+                            onClick = { showPinned = true },
+                        )
+                    }
+                    // A call: begun here if there is none, joined if there is. Not offered while in it.
+                    if (joined && thread == null && call?.roomId != room.id) {
+                        DrawnButton(
+                            Drawing.Call,
+                            if (room.inCall.isNotEmpty()) t("Join the call") else t("Start a call"),
+                            onClick = { joinCall(room) },
+                            modifier = Modifier.testTag("call-start"),
+                        )
+                    }
+                    if (joined && thread == null) {
+                        DrawnButton(
+                            Drawing.Book,
+                            t("Reading view"),
+                            onClick = {
+                                readingChosen = !readingChosen
+                                Reading.set(context, room.id, readingChosen)
+                            },
+                            selected = reading,
+                            modifier = Modifier.testTag("reading-view"),
+                        )
+                    }
+                    if (joined && thread == null && !LocalParentalLock.current) DrawnButton(Drawing.Search, t("Search"), onClick = onSearch)
+                },
+            )
+        },
+    ) { inner ->
+        Column(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {
+            ConnectionNotice(sync, catchingUp)
+            // The call this app is in: here, with what is shown in it; or elsewhere, and
+            // then a touch leads to where it is.
+            // (Each a band: it opens out as it comes, and folds away as it goes.)
+            val inCall = call
+            val callScreen by Calls.screen.collectAsStateWithLifecycle()
+            val here = inCall?.takeIf { it.roomId == room.id }
+            // (Nothing while the call has the whole screen, over this one.)
+            BandOf(here?.takeIf { !callScreen }) { going -> CallBar(client, going, room.inCall) }
+            if (here != null && !callScreen) CallStage(here, room.inCall)
+            BandOf(inCall?.takeIf { it.roomId != room.id }) { going ->
+                CallBar(client, going, emptyList(), elsewhere = true, onOpen = { onOpenRoom(going.roomId) })
+            }
+            // Who is in a call here, if anyone is, and the way into it.
+            BandOf(inCallLine(room.inCall, client.userId())?.takeIf { here == null }) { line ->
+                Banner(
+                    Tone.Info,
+                    line,
+                    Modifier.testTag("call-bar"),
+                    icon = Drawing.Call,
+                    actions = if (joined) listOf(BannerAction(t("Join the call"), { joinCall(room) }, main = true, tag = "call-join")) else emptyList(),
+                )
+            }
+            if (room.membership == Membership.KNOCKED) {
+                AskedToJoin(client, room, onWithdrawn = onBack)
+            } else if (room.membership == Membership.INVITED) {
+                Invitation(client, room, onDeclined = onBack)
+            } else {
+                // Those asking to join, for those who may let them in; the way back to the
+                // room this one replaced.
+                if (thread == null) {
+                    JoinRequestsBar(client, room.id)
+                    SharingHereBar(client, room.id)
+                    BandOf(room.replaces) { older -> ContinuesBar { onOpenRoom(older) } }
+                }
+                val people = roomPeople(client, room.id)
+                CompositionLocalProvider(
+                    LocalRoomId provides room.id,
+                    // The way into the room's call from the word of one that goes on, as the
+                    // bar over the conversation has it: not while this app is in it.
+                    LocalCallJoin provides if (joined && thread == null && call?.roomId != room.id) {
+                        { joinCall(room) }
+                    } else {
+                        null
+                    },
+                    LocalRoomSealed provides room.isEncrypted,
+                    LocalRoomPublic provides room.isPublic,
+                    LocalReadersList provides { readers = it },
+                    LocalReactionsList provides { reactions = it },
+                    LocalPeople provides people,
+                    LocalRoomName provides name,
+                    LocalReading provides reading,
+                    LocalPersonWays provides PersonWays(
+                        show = { who, ask ->
+                            personAsk = ask
+                            person = who
+                        },
+                        run = { call ->
+                            personScope.launch {
+                                try {
+                                    call()
+                                } catch (e: ClientException) {
+                                    failed(e.message)
+                                }
+                            }
+                        },
+                        openRoom = onOpenRoom,
+                        onVerifying = onVerifying,
+                        roomIsDirect = room.isDirect,
+                    ),
+                ) {
+                    val under = thread
+                    // A thread: the message it hangs under and the answers given there,
+                    // with a box of its own to answer in.
+                    if (under != null) {
+                        key(under) {
+                            Conversation(
+                                client,
+                                room.id,
+                                sought = soughtInThread,
+                                asks = asks,
+                                told = told,
+                                thread = under,
+                                onPerson = { person = it },
+                                onCommanded = {},
+                            )
+                        }
+                    } else Conversation(
+                        client,
+                        room.id,
+                        soughtHere,
+                        asks = asks,
+                        told = told,
+                        onPerson = { person = it },
+                        onThread = { thread = it },
+                        onPinned = { pinChanges += 1 },
+                        replacedBy = room.replacedBy,
+                        onOpenRoom = onOpenRoom,
+                        onCommanded = { outcome ->
+                            // "/help" lists the commands; "/part" leaves this room;
+                            // "/join" and "/msg" lead to another.
+                            val next = outcome.room
+                            when {
+                                outcome.help.isNotEmpty() -> help = outcome.help
+                                next != null -> onOpenRoom(next)
+                                outcome.left -> onBack()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+    readers?.let { ReadersList(client, it, onPerson = { who -> person = who }, onDismiss = { readers = null }) }
+    reactions?.let { ReactionsList(client, room.id, it, onPerson = { who -> person = who }, onDismiss = { reactions = null }) }
+    if (showPinned) {
+        // What the room keeps pinned: a touch leads to the message, wherever it is. A list to
+        // look at, in a sheet as the other lists are ([ListSheet]).
+        ListSheet(t("Pinned messages"), onDismiss = { showPinned = false }) {
+            val kept = pins
+            if (kept == null) {
+                LoadingInline(Modifier.padding(bottom = Space.l))
+            } else if (kept.messages.isEmpty()) {
+                EmptyState(t("Nothing is pinned here any more."))
+            } else {
+                // One unpinned goes, and the others close up, in sight.
+                val settled = filled(true)
+                LazyColumn(Modifier.fillMaxWidth().testTag("pinned-list"), contentPadding = PaddingValues(top = Space.xs, bottom = Space.l)) {
+                    items(kept.messages, key = { it.eventId }) { pinned ->
+                        // Its words in line with the title, 16 in; "Unpin" at its end.
+                        Row(moving(settled).fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xs), verticalAlignment = Alignment.CenterVertically) {
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(Radius.s))
+                                    .clickable(onClickLabel = t("Go to the message")) {
+                                        // Counted each time, so that the same message can be gone to again.
+                                        pinnedSought = pinned.eventId
+                                        pinnedAt = seeks
+                                        pinSeeks++
+                                        showPinned = false
+                                    }
+                                    .padding(horizontal = Space.s, vertical = Space.s)
+                                    .testTag("pinned-message"),
+                            ) {
+                                // As it reads now, marked beside its sender when it was corrected,
+                                // as in the conversation (where a long one is cut short, the mark stays).
+                                Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                                    Text(pinned.sender ?: t("Someone"), style = MaterialTheme.typography.labelLarge, modifier = Modifier.alignByBaseline())
+                                    if (pinned.edited) {
+                                        Text(
+                                            t("(edited)"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.alignByBaseline(),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    pinned.text ?: t("A message that cannot be fetched"),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (kept.mayChange) {
+                                TextButton(onClick = {
+                                    pinning.launch {
+                                        try {
+                                            client.setPinned(room.id, pinned.eventId, false)
+                                            pins = client.pins(room.id)
+                                        } catch (e: ClientException) {
+                                            failed(e.message)
+                                        }
+                                    }
+                                }) { Text(t("Unpin")) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    help?.let { commands ->
+        // Every command, as "/help" lists them: a list to look at, in a sheet ([ListSheet]).
+        ListSheet(t("Commands"), onDismiss = { help = null }) {
+            LazyColumn(Modifier.fillMaxWidth().testTag("commands"), contentPadding = PaddingValues(top = Space.xs, bottom = Space.l)) {
+                items(commands, key = { it.usage }) { command ->
+                    Column(Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.xs)) {
+                        Text(command.usage, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            command.does,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    person?.let { who ->
+        PersonOverlay(
+            client,
+            room,
+            who,
+            ask = personAsk,
+            onDismiss = {
+                person = null
+                personAsk = null
+            },
+            onOpenRoom = onOpenRoom,
+            onVerifying = onVerifying,
+            onProblem = { failed(it) },
+            onReported = { told.value = Told(t("Reported.")) },
+        )
+    }
+}
+
+@Composable
+private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit) {
+    var busy by remember { mutableStateOf<String?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val inviter = room.inviter
+    val who = inviter?.let { it.displayName ?: localpart(it.userId) }
+
+    fun answer(how: String, call: suspend () -> Unit, then: () -> Unit = {}) {
+        busy = how
+        problem = null
+        scope.launch {
+            try {
+                call()
+                then()
+            } catch (e: ClientException) {
+                problem = e.message
+                busy = null
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(Space.xl),
+        verticalArrangement = Arrangement.spacedBy(Space.m, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            when {
+                room.isDirect && who != null -> t("{inviter} invited you to talk.", "inviter" to who)
+                room.isDirect -> t("You are invited to talk.")
+                who != null -> t("{inviter} invited you to {room}.", "inviter" to who, "room" to room.name.ifEmpty { t("this room") })
+                else -> t("You are invited to {room}.", "room" to room.name.ifEmpty { t("this room") })
+            },
+            textAlign = TextAlign.Center,
+        )
+        if (inviter != null) {
+            Text(
+                inviter.userId,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // Suspended: accepting is joining, which is refused; declining still works. (Said in
+        // place of the refusal itself, which says the same.)
+        val suspended = LocalSuspended.current
+        if (suspended) {
+            ErrorText(suspendedWords(), Modifier.testTag("invitation-suspended"), textAlign = TextAlign.Center)
+        } else {
+            problem?.let { ErrorText(it, textAlign = TextAlign.Center) }
+        }
+        // An invitation is a question, answered "Accept" or "Decline" (as on the web and iOS):
+        // the way out first and the main answer last, as a dialog's answers are.
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                enabled = busy == null,
+                onClick = { answer("decline", { client.leaveRoom(room.id) }, onDeclined) },
+                modifier = Modifier.testTag("decline"),
+            ) {
+                Text(if (busy == "decline") t("Declining…") else t("Decline"))
+            }
+            // Joined, the room list says so, and this screen shows the conversation instead.
+            Button(enabled = busy == null && !suspended, onClick = { answer("join", { client.joinRoom(room.id) }) }, modifier = Modifier.testTag("accept")) {
+                Text(if (busy == "join") t("Joining…") else t("Accept"))
+            }
+        }
+        // As Element's "decline and block", and as on the web: declined, and who sent it
+        // ignored from then on; asked once more.
+        if (who != null) {
+            var ignoring by remember { mutableStateOf(false) }
+            DangerTextButton(enabled = busy == null, onClick = { ignoring = true }, modifier = Modifier.testTag("decline-ignore")) {
+                Text(t("Decline and ignore"))
+            }
+            if (ignoring) {
+                AlertDialog(
+                    onDismissRequest = { ignoring = false },
+                    title = { Text(t("Decline and ignore {name}?", "name" to who)) },
+                    text = { Text(t("Nothing they write is shown to you any more, in any room, and they cannot invite you again. They are not told.")) },
+                    confirmButton = {
+                        DangerTextButton(
+                            onClick = {
+                                ignoring = false
+                                answer("ignore", { client.declineAndIgnore(room.id) }, onDeclined)
+                            },
+                            modifier = Modifier.testTag("decline-ignore-confirm"),
+                        ) { Text(t("Decline and ignore")) }
+                    },
+                    dismissButton = { TextButton(onClick = { ignoring = false }) { Text(t("Cancel")) } },
+                )
+            }
+        }
+    }
+}
+
+private val TimelineItem.id: String
+    get() = when (this) {
+        is TimelineItem.Event -> id
+        is TimelineItem.DateDivider -> id
+        is TimelineItem.ReadMarker -> id
+        is TimelineItem.TimelineStart -> id
+    }
+
+/** How many times older messages are loaded at most to reach a message that a search found. */
+private const val SEEK_LOADS = 40
+
+/** How many loads of older messages are tried before a room is opened at the message instead. */
+private const val SEEK_LOADS_AT_HAND = 2
+
+/** How new a message must be to play its effect as it arrives: not one of a backlog. */
+private const val EFFECT_FRESH = 60_000L
+
+/**
+ * A conversation: a room as it goes on, or one thread of it. A message that is asked for
+ * and is not among those at hand has the room opened at it instead, with what was said
+ * around it, until the reader is back at the latest.
+ */
+@Composable
+private fun Conversation(
+    client: Client,
+    roomId: String,
+    sought: String?,
+    /** How many times a message was asked for: the same one again is gone to again. */
+    asks: Int = 0,
+    /** What was done, said for a moment over the foot of the conversation. */
+    told: MutableState<Told?>,
+    onPerson: (String) -> Unit,
+    /** Called when a command written here, such as "/help" or "/part", is done. */
+    onCommanded: (Commanded) -> Unit,
+    /** For a thread: the event ID of the message it hangs under. Without it, the room. */
+    thread: String? = null,
+    /** Called with the event ID of a message to open the thread under it. None in a thread. */
+    onThread: ((String) -> Unit)? = null,
+    /** Called when a message was pinned or unpinned from here. */
+    onPinned: () -> Unit = {},
+    /** The room that replaced this one, if one did: then no box, but the way there. */
+    replacedBy: String? = null,
+    /** Opens another room: the one that replaced this, for one. */
+    onOpenRoom: (String) -> Unit = {},
+) {
+    // The message the room is opened at, by its event ID; and the one that was gone to
+    // that way, which is not gone to once more when the reader is back at the latest.
+    // The going to where the reader left the room, which the button above the messages
+    // asks for: it goes before what was asked for from outside, until that changes. That,
+    // as a day gone to, is a place, which is not marked as a message asked for is.
+    var jump by remember(client, roomId, thread, sought, asks) { mutableStateOf<String?>(null) }
+    val wanted = jump ?: sought
+    var at by remember(client, roomId, thread, wanted, asks) { mutableStateOf<String?>(null) }
+    var gone by remember(client, roomId, thread, asks) { mutableStateOf<String?>(null) }
+    key(at) {
+        ConversationAt(
+            client,
+            roomId,
+            wanted.takeIf { it != gone },
+            jump == null,
+            asks,
+            told,
+            onPerson,
+            onCommanded,
+            thread,
+            onThread,
+            onPinned,
+            at = at,
+            onAt = { event ->
+                if (event == null) gone = wanted
+                at = event
+            },
+            onJumpTo = { jump = it },
+            replacedBy = replacedBy,
+            onOpenRoom = onOpenRoom,
+        )
+    }
+}
+
+/** What stands in the box's place while nothing is written from there. */
+private enum class Foot { Older, Replaced, Choosing, Suspended }
+
+@Composable
+private fun ConversationAt(
+    client: Client,
+    roomId: String,
+    sought: String?,
+    /** Whether that is a message asked for, which is marked once it is gone to; else a place (a day). */
+    marking: Boolean,
+    /** How many times a message was asked for: the same one again is gone to again. */
+    asks: Int,
+    told: MutableState<Told?>,
+    onPerson: (String) -> Unit,
+    onCommanded: (Commanded) -> Unit,
+    thread: String?,
+    onThread: ((String) -> Unit)?,
+    onPinned: () -> Unit,
+    /** The message the room is opened at, by its event ID; none for the room as it goes on. */
+    at: String?,
+    /** Called with a message to open the room at, or with none to go back to the latest. */
+    onAt: (String?) -> Unit,
+    /** Called to go to a message that is not among those loaded. */
+    onJumpTo: (String) -> Unit,
+    replacedBy: String? = null,
+    onOpenRoom: (String) -> Unit = {},
+) {
+    // What the core says changed in the room, made to the items here (Changes.kt).
+    val changes = remember(client, roomId, thread) { Changes() }
+    val items by changes.items
+    var timeline by remember(client, roomId, thread) { mutableStateOf<Timeline?>(null) }
+    // Messages chosen to be forwarded together, while some are being chosen.
+    var chosen by remember(client, roomId, thread) { mutableStateOf<Set<String>?>(null) }
+    BackHandler(enabled = chosen != null) { chosen = null }
+    val choosing = Choosing(
+        chosen,
+        toggle = { id -> chosen = chosen?.let { if (id in it) it - id else it + id } },
+        begin = { id -> chosen = setOf(id) },
+    )
+    // Those who keep order in a room may delete what others wrote there.
+    // Asked a few times over: the room's rules come with sync, in their own time, and
+    // until they have nobody is taken for someone who keeps order.
+    val mayDeleteOthers by produceState(false, client, roomId) {
+        for (wait in listOf(0L, 1_000L, 3_000L, 10_000L)) {
+            delay(wait)
+            value = try {
+                client.mayDeleteOthers(roomId)
+            } catch (_: ClientException) {
+                value
+            }
+            if (value) break
+        }
+    }
+    var problem by remember(client, roomId, thread) { mutableStateOf<String?>(null) }
+    // How many times it was asked to open, after it could not be ("Try again").
+    var attempts by remember(client, roomId, thread) { mutableStateOf(0) }
+    val leaving = rememberCoroutineScope()
+    // The last message that came in while this was on screen, by its event ID: where the
+    // reading stops when the conversation is left.
+    val lastSeen = remember(client, roomId, thread) { mutableStateOf<String?>(null) }
+    (items.lastOrNull { it is TimelineItem.Event && it.eventId != null } as? TimelineItem.Event)?.eventId?.let { lastSeen.value = it }
+
+    // The room stays open, and its items up to date, for as long as this is on screen.
+    LaunchedEffect(client, roomId, thread, attempts) {
+        val opened = try {
+            val listener = changes.listener()
+            when {
+                thread != null -> client.openThreadChanges(roomId, thread, listener)
+                at != null -> client.openTimelineAtChanges(roomId, at, listener)
+                else -> client.openTimelineChanges(roomId, listener)
+            }
+        } catch (e: ClientException) {
+            problem = e.message
+            return@LaunchedEffect
+        }
+        changes.opened(opened)
+        timeline = opened
+        try {
+            awaitCancellation()
+        } finally {
+            timeline = null
+            changes.closing(opened)
+            // Where the reading stopped is noted as a room is left; a thread has no such
+            // place of its own, and a look at an older part of the room moves nothing.
+            if (thread == null && at == null) {
+                withContext(NonCancellable) {
+                    try {
+                        lastSeen.value?.let { opened.markLeftAt(it) }
+                    } catch (_: ClientException) {
+                        // Then the line stays where it was.
+                    }
+                }
+            }
+            opened.close()
+        }
+    }
+
+    // Tell the server what has been read: when something new is there while the app is in
+    // front, and when it comes back to the front.
+    val newest = items.lastOrNull { it is TimelineItem.Event && it.eventId != null }?.id
+    val lifecycle = LocalLifecycleOwner.current
+    // Putting the app away is leaving the conversation too, as far as reading goes.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        val open = timeline ?: return@LifecycleEventEffect
+        if (thread == null && at == null) {
+            leaving.launch {
+                try {
+                    lastSeen.value?.let { open.markLeftAt(it) }
+                } catch (_: ClientException) {
+                    // Then the line stays where it was.
+                }
+            }
+        }
+    }
+    LaunchedEffect(timeline, newest) {
+        val open = timeline ?: return@LaunchedEffect
+        if (newest == null || at != null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                open.markAsRead()
+            } catch (_: ClientException) {
+                // The next message, or the next look, tries again.
+            }
+        }
+    }
+
+    problem?.let {
+        ErrorView(t("Could not open the conversation"), it, onRetry = {
+            problem = null
+            attempts += 1
+        })
+        return
+    }
+    // While it opens (a part of it around a message, a thread): a spinner where it will be, at
+    // once when it was asked again.
+    if (timeline == null && items.isEmpty()) {
+        LoadingView(words = t("Opening…"), after = if (attempts > 0) 0 else Motion.medium)
+        return
+    }
+    // The message whose actions are on offer, what the composer is writing, and what went
+    // wrong with the last thing asked of a message.
+    var acting by remember(client, roomId, thread) { mutableStateOf<TimelineItem.Event?>(null) }
+    var draft by remember(client, roomId, thread) { mutableStateOf<Draft>(Draft.New) }
+    // Whether the box holds something not sent yet (words, files or stickers laid ready, a
+    // recording), as the box tells it: in an older part of the room it stays for that, rather
+    // than hide it.
+    val context = LocalContext.current
+    var filled by remember(client, roomId, thread) {
+        val drafts = Drafts(context, client.userId())
+        val kept = thread?.let { "$roomId $it" } ?: roomId
+        val laid = drafts.laidReady(kept)
+        mutableStateOf(drafts[kept].isNotBlank() || laid.files.isNotEmpty() || laid.stickers.isNotEmpty())
+    }
+    // Something was sent from an older part of the room: the room is opened at its latest once
+    // it has reached the core, and the box stays until then.
+    var toTheLatest by remember(client, roomId, thread) { mutableStateOf(false) }
+    // How many times the box has asked for the latest message, by sending one: the messages
+    // go there for each.
+    var latestAsked by remember(client, roomId, thread) { mutableStateOf(0) }
+    // The message gone to, marked until the reader moves away from it: kept here, as writing
+    // in the box takes the mark off too.
+    val marked = remember(client, roomId, thread) { mutableStateOf<String?>(null) }
+    // What could not be done with a message, said in the toast (design step 7).
+    fun refuse(words: String?) {
+        told.value = Told(words ?: t("That did not work."), failed = true)
+    }
+    val scope = rememberCoroutineScope()
+    fun ask(done: String? = null, call: suspend (Timeline) -> Unit) {
+        val open = timeline ?: return
+        scope.launch {
+            try {
+                call(open)
+                if (done != null) told.value = Told(done)
+            } catch (e: ClientException) {
+                refuse(e.message)
+            }
+        }
+    }
+    // A reaction given, from under the message or from its actions, is felt; one taken back
+    // is not (Tokens.kt, Haptics).
+    val feel = LocalHapticFeedback.current
+    val suspendedNow = LocalSuspended.current
+    fun react(item: TimelineItem.Event, key: String) {
+        // (Suspended: who gave which can still be looked at; giving is said not to work.)
+        if (suspendedNow) return refuse(suspendedWords())
+        if (item.reactions.none { it.key == key && it.own }) feel.performHapticFeedback(Haptics.done)
+        ask { it.toggleReaction(item.id, key) }
+    }
+    val typing = typists(client, roomId)
+    // The picture or video that is looked at by itself, and keeping a message's file.
+    var viewing by remember(client, roomId, thread) { mutableStateOf<Viewed?>(null) }
+    val save = rememberSaver(client) { refuse(it) }
+    val share = rememberSharer(client) { refuse(it) }
+    // A sound that is playing stops when the conversation is left.
+    DisposableEffect(client, roomId) { onDispose { Sounds.stop() } }
+
+    // The other rooms the user is in, for sending a message on: listed while one is acted on, or several are
+    // chosen to be.
+    val known = remember(client) { MutableStateFlow<List<RoomSummary>>(emptyList()) }
+    val elsewhere by known.collectAsStateWithLifecycle()
+    DisposableEffect(client, acting != null || chosen != null) {
+        val listed = if (acting == null && chosen == null) {
+            null
+        } else {
+            client.subscribeRooms(
+                object : RoomListListener {
+                    override fun onUpdate(list: RoomList) = onMain {
+                        known.value = list.rooms.filter { it.membership == Membership.JOINED && it.id != roomId }
+                    }
+                },
+            )
+        }
+        onDispose { listed?.cancel() }
+    }
+    // The conversation and the box it is written in, black on white (InChatColours).
+    InChatColours {
+        // What the picker under the box measures its height against (PickerSize.kt).
+        val pickerRoom = remember { PickerRoom() }
+        Column(
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).navigationBarsPadding().imePadding()
+                .onGloballyPositioned {
+                    val bounds = it.boundsInRoot()
+                    pickerRoom.top = bounds.top
+                    pickerRoom.foot = bounds.bottom
+                },
+        ) {
+            // In an older part of the room the banner stands in the box's place, with the way back
+            // to the latest; unless something is written there: an answer or a correction chosen
+            // in it, or what was in the box already. Then the box is there, as in Element X,
+            // without the view moving; the way back is the button over the messages, and what is
+            // sent leads there.
+            val writable = !(replacedBy != null && thread == null) && !LocalReading.current
+            val older = at != null && !(writable && (draft !is Draft.New || filled || toTheLatest))
+            // Where there is a box under the messages, someone is named in it from their menu
+            // among the messages (PersonMenu.kt), through the box's own hold on its words.
+            val boxed = !older && writable && chosen == null
+            val toName = remember(client, roomId, thread) { MutableStateFlow<Mention?>(null) }
+            val mention: ((String, String) -> Unit)? = if (boxed) {
+                { userId, name -> toName.value = Mention(userId, "@$name") }
+            } else {
+                null
+            }
+            // Who is typing is said at the foot of the conversation (not in a thread, as on the
+            // web: who is typing may be writing in the room), in a place the list keeps under
+            // its latest message: one line high, the line's own.
+            val typingPlace = if (thread == null) typingLineHigh() else 0.dp
+            // (What a button in a message says it did, on the toast: a block of code copied.)
+            CompositionLocalProvider(LocalChoosing provides choosing, LocalMention provides mention, LocalSaid provides { told.value = Told(it) }) {
+            Box(Modifier.weight(1f).onGloballyPositioned { pickerRoom.listFoot = it.boundsInRoot().bottom }) {
+            Messages(
+                client,
+                items,
+                timeline,
+                Modifier.fillMaxSize(),
+                foot = typingPlace,
+                sought = sought,
+                asks = asks,
+                marking = marking,
+                mark = marked,
+                around = at != null,
+                onLatest = { onAt(null) },
+                downInstead = at != null && !older,
+                answering = (draft as? Draft.Reply)?.to?.id ?: (draft as? Draft.Edit)?.item?.id,
+                // Where the reader left the room the last time; it need not be loaded.
+                leftAt = if (thread == null) timeline?.leftAt() else null,
+                onJumpTo = onJumpTo,
+                toDates = thread == null,
+                onMissing = {
+                    // Not among what is at hand: the room is opened at it. Not there either:
+                    // it cannot be shown.
+                    if (sought != null && at == null && thread == null) onAt(sought)
+                    else refuse(t("That message cannot be shown."))
+                },
+                onFile = { file, item ->
+                    if (file.media == MediaKind.IMAGE || file.media == MediaKind.VIDEO) {
+                        viewing = Viewed(file, item.senderName ?: localpart(item.sender), item.timestamp.toLong())
+                    } else {
+                        save(file)
+                    }
+                },
+                onProblem = { refuse(it) },
+                onPerson = onPerson,
+                onActions = { acting = it },
+                onThread = onThread,
+                // A message that was not sent: tried again now, or given up.
+                onUnsent = { item, again -> ask { if (again) it.retry(item.id) else it.deleteMessage(item.id) } },
+                onReact = { item, key -> react(item, key) },
+                // With answers a vote, without any the end of the poll.
+                onPoll = { item, answers -> ask { if (answers == null) it.endPoll(item.id) else it.vote(item.id, answers) } },
+                latestAsked = latestAsked,
+            )
+            if (thread == null) TypingLine(typing, Modifier.align(Alignment.BottomStart))
+            // (Over the typing line's place, so that the two can be read at once.)
+            Toast(told, Modifier.align(Alignment.BottomCenter).padding(bottom = typingPlace))
+            }
+            }
+            IdentityNotice(client, roomId)
+            // In the box's place, a banner while nothing is written from here: an older part of
+            // the room is shown (the way back is here), the room was replaced, or messages are
+            // being chosen. A band: it opens out as it comes and folds away as it goes.
+            val suspended = LocalSuspended.current
+            val foot = when {
+                older -> Foot.Older
+                replacedBy != null && thread == null -> Foot.Replaced
+                chosen != null -> Foot.Choosing
+                // Suspended by the server's admin: the composer's place says so (Restricted.kt).
+                suspended -> Foot.Suspended
+                else -> null
+            }
+            BandOf(foot) { now ->
+                when (now) {
+                    Foot.Older -> Banner(
+                        Tone.Info,
+                        t("You are looking at older messages."),
+                        actions = listOf(BannerAction(t("Back to the latest"), { onAt(null) }, main = true, tag = "to-latest")),
+                        placement = Placement.Foot,
+                    )
+                    Foot.Replaced -> Replaced(client, roomId, onOpenRoom)
+                    Foot.Suspended -> SuspendedBanner(Placement.Foot)
+                    Foot.Choosing -> ChoosingBar(
+                        client,
+                        count = chosen?.size ?: 0,
+                        rooms = elsewhere,
+                        onForward = { to ->
+                            // In the order they were said, whatever the order they were chosen in.
+                            val all = chosen.orEmpty()
+                            val ids = items.filterIsInstance<TimelineItem.Event>().filter { it.id in all }.sortedBy { it.timestamp }.map { it.id }
+                            chosen = null
+                            val name = to.name.ifEmpty { t("Unnamed room") }
+                            ask(t("{n} forwarded to {room}.", "n" to ids.size, "room" to name)) { open -> for (id in ids) open.forward(id, to.id) }
+                        },
+                        onCancel = { chosen = null },
+                    )
+                }
+            }
+            if (foot == null && !LocalReading.current) {
+                Composer(
+                    client,
+                    roomId,
+                    thread,
+                    timeline,
+                    draft,
+                    onDone = { draft = Draft.New },
+                    onCommanded = onCommanded,
+                    toLatest = {
+                        if (at == null) {
+                            latestAsked++
+                        } else {
+                            // The room is opened at its latest, where what was sent comes in, once
+                            // that has reached the core (SendOrder.kt): it goes out through this
+                            // part of the room, which closes as the latest opens.
+                            toTheLatest = true
+                            SendOrder.launch(scope, roomId) { onAt(null) }
+                        }
+                    },
+                    toName = toName,
+                    onWrite = { marked.value = null },
+                    onFilled = { filled = it },
+                    pickerRoom = pickerRoom,
+                )
+            }
+        }
+    }
+    // Back from a picture or video by itself leads to this conversation, and says so.
+    val backTo = LocalRoomName.current
+    viewing?.let { shown ->
+        val file = shown.media
+        if (file.media == MediaKind.VIDEO) {
+            VideoViewer(client, shown, backTo, onShare = { share(file) }, onSave = { save(file) }, onClose = { viewing = null })
+        } else {
+            PictureViewer(client, shown, backTo, onShare = { share(file) }, onSave = { save(file) }, onClose = { viewing = null })
+        }
+    }
+    val pinsNow by produceState<Pins?>(null, acting?.id) {
+        value = if (acting == null) {
+            null
+        } else {
+            try {
+                client.pins(roomId)
+            } catch (_: ClientException) {
+                null
+            }
+        }
+    }
+    acting?.let { item ->
+        MessageActions(
+            client,
+            item,
+            mayDeleteOthers,
+            onDismiss = { acting = null },
+            onReact = { key -> react(item, key) },
+            onReply = { draft = Draft.Reply(item) },
+            onEdit = { draft = Draft.Edit(item) },
+            onDelete = { ask { it.deleteMessage(item.id) } },
+            permalink = timeline?.let { open -> suspend { open.permalink(item.id) } },
+            versions = timeline?.let { open -> suspend { open.editHistory(item.id) } },
+            source = timeline?.takeIf { Developer.on }?.let { open -> suspend { open.eventSource(item.id) } },
+            onChoose = if (forwardable(item) && elsewhere.isNotEmpty()) ({ chosen = setOf(item.id) }) else null,
+            rooms = elsewhere,
+            onForward = { to -> ask(t("Forwarded to {room}.", "room" to to.name.ifEmpty { t("Unnamed room") })) { it.forward(item.id, to.id) } },
+            onReport = { why -> ask(t("Reported.")) { it.report(item.id, why) } },
+            onThread = item.eventId?.let { under -> onThread?.let { open -> { open(under) } } },
+            // Whether it is pinned, for those who may change that; and the changing.
+            pinned = pinsNow?.takeIf { it.mayChange }?.let { kept -> item.eventId?.let { event -> kept.messages.any { it.eventId == event } } },
+            onPin = { now ->
+                item.eventId?.let { event ->
+                    leaving.launch {
+                        try {
+                            client.setPinned(roomId, event, now)
+                            onPinned()
+                        } catch (e: ClientException) {
+                            refuse(e.message)
+                        }
+                    }
+                }
+            },
+            roomId = roomId,
+        )
+    }
+}
+
+/** How high the line of who is typing is: one line of its words, as the text size has it. */
+@Composable
+private fun typingLineHigh(): Dp = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
+
+/**
+ * Who is typing, at the foot of the conversation, over the place the list keeps for it under
+ * its latest message ([typingLineHigh], `foot` of [Messages]): the conversation does not
+ * move as the line comes and goes, and no band of its own stands between the messages and
+ * the box while nobody types. Scrolled up, the messages run on under it, down to the box; its words stand on the
+ * conversation's ground. It fades in and out, and from one set of names to the next.
+ */
+@Composable
+private fun TypingLine(typing: List<Person>, modifier: Modifier = Modifier) {
+    val style = MaterialTheme.typography.bodySmall
+    // (Clear of the button down to the latest, at the other side.)
+    Box(modifier.fillMaxWidth().padding(start = TYPING_ACROSS - Space.xs, end = TYPING_CLEAR)) {
+        Crossfade(
+            typing.takeIf { it.isNotEmpty() }?.let(::typingLine),
+            animationSpec = tween(Motion.medium, easing = Motion.standard),
+            label = "typing",
+        ) { line ->
+            if (line != null) {
+                Text(
+                    line,
+                    style = style,
+                    // Quieter than what is said, as in Element X: it is word of something, not
+                    // something said. In the quiet role itself, as on the web and iOS.
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    // (The ground reaches a little past the words at either side.)
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = Space.xs)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                        .testTag("typing"),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Dragging the conversation down takes the keyboard down with it, as iOS's does
+ * (`.scrollDismissesKeyboard(.interactively)`): a drag of the user's own with the finger going
+ * down, towards what was said before, puts the keyboard away and takes the focus from the box,
+ * whose words stay in it. Not the list following what comes, nor going to a message, nor a
+ * fling's run after a drag; and nothing while no keyboard is on the screen (one of keys types
+ * on). The list moves with the drag as it would without this: nothing of it is taken.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun rememberKeyboardDownOnDrag(): NestedScrollConnection {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val typing by rememberUpdatedState(WindowInsets.isImeVisible)
+    return remember(keyboard, focus) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (typing && source == NestedScrollSource.UserInput && available.y > 0f) {
+                    keyboard?.hide()
+                    focus.clearFocus()
+                }
+                return Offset.Zero
+            }
+        }
+    }
+}
+
+@Composable
+private fun Messages(
+    client: Client,
+    items: List<TimelineItem>,
+    timeline: Timeline?,
+    modifier: Modifier,
+    sought: String?,
+    /** How many times a message was asked for: the same one again is gone to again. */
+    asks: Int,
+    /** Whether that is a message asked for, marked once it is gone to; else a place (a day), only brought into view. */
+    marking: Boolean,
+    /** The message gone to, by its event ID, marked on the tertiary container until the reader moves away from it. */
+    mark: MutableState<String?>,
+    /** Whether this is a part of the room around an older message, not its latest. */
+    around: Boolean,
+    /** Called when the reader has moved down to the latest from such a part. */
+    onLatest: () -> Unit,
+    /** Whether the box stands under such a part, in the place of the banner that leads back: then the button in the corner does. */
+    downInstead: Boolean = false,
+    /** The message being answered or changed in the box, by its item ID: it stays in sight as the box and the keyboard come up. */
+    answering: String? = null,
+    /** Where the reader left the room the last time, by event ID; it need not be loaded. */
+    leftAt: String?,
+    /** Called to go to a message that is not among those loaded. */
+    onJumpTo: (String) -> Unit,
+    onMissing: () -> Unit,
+    onFile: (EventBody.Media, TimelineItem.Event) -> Unit,
+    onProblem: (String) -> Unit,
+    onPerson: (String) -> Unit,
+    onActions: (TimelineItem.Event) -> Unit,
+    onThread: ((String) -> Unit)?,
+    onUnsent: (TimelineItem.Event, Boolean) -> Unit,
+    onReact: (TimelineItem.Event, String) -> Unit,
+    onPoll: (TimelineItem.Event, List<String>?) -> Unit,
+    /** Whether a day's line leads to other days (in the room's own conversation, not a thread). */
+    toDates: Boolean = false,
+    /** How many times the box has asked for the latest message, by sending one: each time, the reader is brought to it. */
+    latestAsked: Int = 0,
+    /**
+     * The place kept under the latest message for what is said over the list's foot (who is
+     * typing); without it, the list's own room under its latest message.
+     */
+    foot: Dp = 0.dp,
+) {
+    val reading = LocalReading.current
+    // Going to another day, from a day's line: which choice is being made, if one is.
+    var dates by remember { mutableStateOf(false) }
+    var choosingDay by remember { mutableStateOf(false) }
+    val roomId = LocalRoomId.current
+    val goingScope = rememberCoroutineScope()
+    fun goTo(from: Long) {
+        goingScope.launch {
+            try {
+                val found = client.eventAt(roomId, from.toULong())
+                if (found != null) onJumpTo(found) else onProblem(t("Nothing was said from then on."))
+            } catch (e: ClientException) {
+                onProblem(e.message.orEmpty())
+            }
+        }
+    }
+    if (dates) {
+        GoToDateDialog(
+            onDismiss = { dates = false },
+            onFrom = { from ->
+                dates = false
+                goTo(from)
+            },
+            onChoose = {
+                dates = false
+                choosingDay = true
+            },
+        )
+    }
+    if (choosingDay) {
+        ChooseDayDialog(
+            onDismiss = { choosingDay = false },
+            onDay = { from ->
+                choosingDay = false
+                goTo(from)
+            },
+        )
+    }
+    // Newest first: the list is laid out from the bottom, so it opens at the latest message
+    // and stays there as new ones arrive, unless the user has scrolled away.
+    // (And without the line of a day of which nothing is shown.)
+    val shown = remember(items) { withoutEmptyDays(items.filter { it !is TimelineItem.Event || isVisible(it.body) }).asReversed() }
+    // What comes in at the newest end while the conversation is open (a message received or
+    // sent, the line of a new day) fades in and rises into its place; not what it opened
+    // with, nor what going back brings in above, nor a part of the room around an older
+    // message. (Told before the list lays out what came, which happens after this.)
+    val arrivals = remember(timeline) { Arrivals() }
+    SideEffect { if (!around) arrivals.saw(shown) }
+    val atStart = items.any { it is TimelineItem.TimelineStart }
+    // The latest message that the server has: if it is the user's own, it carries the mark
+    // that says so, as in Element.
+    val latestWithServer = shown.firstOrNull {
+        it is TimelineItem.Event && it.eventId != null && it.sendState !is SendState.Sending && it.sendState !is SendState.Failed
+    }?.id
+    val state = rememberLazyListState()
+
+    // Older messages are fetched for as long as the oldest ones loaded are near. A load that
+    // failed is said at the top, and tried again by itself a while later, later after every
+    // failure in a row, or at once from that line. It was asked again only when the list moved;
+    // a conversation that a gap in the sync had cut back to its newest message, whose load of
+    // older ones failed, stood still so, a conversation of one message with nothing above it.
+    // And a page that brought nothing to
+    // show is followed by the next, as on the web: the list did not move, and nothing asked.
+    var olderFailed by remember(timeline) { mutableStateOf(false) }
+    val askedAgain = remember { MutableStateFlow(0) }
+    LaunchedEffect(state, timeline, atStart) {
+        val open = timeline ?: return@LaunchedEffect
+        if (atStart) return@LaunchedEffect
+        var againAfter = 0L
+        while (true) {
+            snapshotFlow {
+                val last = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                last >= state.layoutInfo.totalItemsCount - 5
+            }.first { it }
+            olderFailed = try {
+                open.paginateBackwards(OLDER.toUShort())
+                false
+            } catch (_: ClientException) {
+                true
+            }
+            if (olderFailed) {
+                againAfter = (againAfter * 2).coerceIn(OLDER_AGAIN_AFTER, OLDER_AGAIN_AT_MOST)
+                val asked = askedAgain.value
+                withTimeoutOrNull(againAfter) { askedAgain.first { it != asked } }
+            } else {
+                againAfter = 0L
+                delay(OLDER_SHOWS_WITHIN)
+            }
+        }
+    }
+
+    // The conversation stays at its end as messages come, unless the user has moved away
+    // from it. The list does not see to that by itself: it keeps the message that was
+    // last in its place, and a newer one comes in below the edge.
+    var following by remember { mutableStateOf(!around) }
+    LaunchedEffect(state) {
+        snapshotFlow { state.isScrollInProgress }.collect { moving ->
+            if (!moving) following = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0
+        }
+    }
+    val newest = shown.firstOrNull()?.id
+    LaunchedEffect(newest) {
+        // Asked of the list's next measuring, not scrolled at once: this can run while the
+        // room's screen is measuring, as its Scaffold composes what it holds then (as the
+        // window changes size, in WideTest, with a message just come), and Compose's tests run
+        // an effect at once. Scrolled at once, the list was measured while it was being
+        // measured, which Compose refuses ("performMeasureAndLayout called during measure
+        // layout"). Not while the reader moves it, which a scroll gave way to as well: they
+        // are not pulled down from under their finger. (A list not laid out yet is at its end
+        // already.)
+        if (following && newest != null && state.layoutInfo.totalItemsCount > 0 && !state.isScrollInProgress) {
+            state.requestScrollToItem(0)
+        }
+    }
+    // Brings the reader to the latest message, where what comes next is followed again:
+    // for the button in the corner, and for the box when it sends a message.
+    suspend fun toLatest() {
+        // In a part of the room around an older message the latest is not here: the room is
+        // opened at it.
+        if (around) return onLatest()
+        following = true
+        state.scrollToItem(0)
+    }
+    LaunchedEffect(latestAsked) {
+        // (After the frame this is composed in: it, too, may be composed while the screen is
+        // measuring, see above, and a scroll then is refused.)
+        if (latestAsked > 0) {
+            withFrameNanos {}
+            toLatest()
+        }
+    }
+
+    // In a part of the room around an older message, newer ones are fetched as the reader
+    // moves down, once the message that was asked for is on screen; at the latest, the
+    // room as it goes on takes over.
+    var settled by remember { mutableStateOf(sought == null) }
+    LaunchedEffect(state, timeline, around, settled) {
+        val open = timeline ?: return@LaunchedEffect
+        if (!around || !settled) return@LaunchedEffect
+        snapshotFlow { (state.firstVisibleItemIndex <= 3) to state.layoutInfo.totalItemsCount }.collect { (near, _) ->
+            if (near) {
+                try {
+                    if (open.paginateForwards(OLDER.toUShort())) onLatest()
+                } catch (_: ClientException) {
+                    // Moving there again asks again.
+                }
+            }
+        }
+    }
+
+    // Going to a message that a search found or a link names: older messages are loaded
+    // until it is among them, then it is brought into view and marked. Until then that is
+    // said at the top: in a long conversation it takes a few seconds, which should not look
+    // like nothing happening.
+    val latest by rememberUpdatedState(shown)
+    // The message being answered or changed stays in sight as the box (with its card) and the
+    // keyboard come up under the messages, which grow shorter from below: once they stop
+    // changing, it is brought a third of the way up from the box where it is not wholly in sight.
+    LaunchedEffect(state, answering) {
+        val id = answering ?: return@LaunchedEffect
+        snapshotFlow { state.layoutInfo.viewportSize.height }.collectLatest {
+            delay(Motion.medium.toLong())
+            val layout = state.layoutInfo
+            val index = latest.indexOfFirst { it.id == id }
+            val seen = layout.visibleItemsInfo.firstOrNull { it.index == index }
+            val whole = seen != null && seen.offset >= layout.viewportStartOffset && seen.offset + seen.size <= layout.viewportEndOffset
+            if (index >= 0 && !whole) {
+                following = false
+                state.animateScrollToItem(index, -layout.viewportSize.height / 3)
+            }
+        }
+    }
+    var marked by mark
+    var looking by remember(sought, asks) { mutableStateOf(sought != null) }
+    LaunchedEffect(sought, asks, timeline) {
+        val wanted = sought ?: return@LaunchedEffect
+        val open = timeline ?: return@LaunchedEffect
+        fun where() = latest.indexOfFirst { it is TimelineItem.Event && it.eventId == wanted }
+        var loads = 0
+        var atStart = false
+        while (where() < 0 && !atStart && loads < (if (around) SEEK_LOADS else SEEK_LOADS_AT_HAND)) {
+            atStart = try {
+                open.paginateBackwards(OLDER.toUShort())
+            } catch (_: ClientException) {
+                true
+            }
+            loads += 1
+            // What was loaded shows a moment later.
+            delay(100)
+        }
+        // The start of a room can be told a moment before the messages up to it are there;
+        // what the last load brought is there sooner. (It was waited for as long as for
+        // the start, which made every result from further back a second and a half slower.)
+        var waited = 0
+        while (where() < 0 && waited < (if (atStart) 15 else 3)) {
+            delay(100)
+            waited += 1
+        }
+        val index = where()
+        if (index < 0) {
+            looking = false
+            onMissing()
+            return@LaunchedEffect
+        }
+        looking = false
+        // A third of the way up from the box, with what follows it below.
+        following = false
+        state.scrollToItem(index, -state.layoutInfo.viewportSize.height / 3)
+        marked = wanted.takeIf { marking }
+        settled = true
+    }
+    // The mark stays until the reader moves away from the message: scrolls until no part of
+    // it is in sight (once it has been), or writes in the box (ConversationAt). The same for
+    // every way to a message, on the web and iOS too: a link, a search, what is pinned.
+    val markedNow = marked
+    LaunchedEffect(state, markedNow) {
+        val event = markedNow ?: return@LaunchedEffect
+        fun inSight(): Boolean {
+            val key = latest.firstOrNull { it is TimelineItem.Event && it.eventId == event }?.id ?: return false
+            return state.layoutInfo.visibleItemsInfo.any { it.key == key }
+        }
+        snapshotFlow { inSight() }.first { it }
+        snapshotFlow { inSight() }.first { !it }
+        // (Only its own mark: going on to another message at hand scrolls this one out of
+        // sight a moment after that one is marked.)
+        if (marked == event) marked = null
+    }
+
+    // Whether the line above what is new lies further up than what is on screen: then a
+    // button leads to it.
+    val newLine = shown.indexOfFirst { it is TimelineItem.ReadMarker }
+    // With much that is new, the place the reader left at is further back than what is
+    // loaded: no line yet, and all the more reason for the button.
+    // Looked for among all the items, also those that are not drawn.
+    val notLoaded = leftAt != null && !around && items.isNotEmpty() &&
+        items.none { it is TimelineItem.Event && it.eventId == leftAt }
+    // Once the line has been on screen, what is under it has been seen: the button is not
+    // offered again as the conversation moves on and the line goes up out of sight. Until
+    // the reader leaves the conversation without closing it (the app put away with it
+    // open): the core moves the line to where they left then, and that one is new.
+    var seenLine by remember(leftAt) { mutableStateOf(false) }
+    // Not while the list is on its way to the end it follows. Where much came at once (the
+    // app back after a night, its sync having gone on for a while out of sight), the list
+    // holds on to the row it stood at for one frame, the line half drawn at its foot, before
+    // it follows the end: the line counted as seen then, and no button led up to it
+    // (UnreadAwayTest, 4 December 2026). Told by what is drawn, not by the first item's
+    // index, which the scroll to the end sets before that frame is drawn anew.
+    LaunchedEffect(state, newLine, leftAt) {
+        if (newLine < 0) return@LaunchedEffect
+        snapshotFlow {
+            val drawn = state.layoutInfo.visibleItemsInfo
+            (!following || drawn.firstOrNull()?.index == 0) && (drawn.lastOrNull()?.index ?: -1) >= newLine
+        }.collect { onScreen ->
+            if (onScreen) seenLine = true
+        }
+    }
+    // Also where the place is no longer loaded once the line has been seen: at a sync answer
+    // that says "limited" the SDK lets go of all but the latest messages (full_rooms.rs in the
+    // core; in the open room only where more came than it fills back in a few pages), and the
+    // button then led up to what had been read (2 December 2026).
+    val unreadAbove by remember(newLine, notLoaded, seenLine) {
+        derivedStateOf {
+            !seenLine &&
+                (notLoaded || (newLine > 0 && (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: Int.MAX_VALUE) < newLine))
+        }
+    }
+    // Moved up from the end by more than a little: a button in the corner says so, and
+    // leads back down. (A part of the room around an older message has its own way back;
+    // where the box stands there instead, the button is there all along, and leads to the latest.)
+    val away by remember { derivedStateOf { state.firstVisibleItemIndex >= AWAY_FROM_END } }
+    // The day of what is at the top of the view, over the conversation while the reader
+    // moves through it, as WhatsApp does: it goes again a moment after they stop, and is not
+    // there when that day's own line is at the top. Today's too, as "Today": with nothing over
+    // what was said today, that looked the same as its not working.
+    var topDay by remember { mutableStateOf<Long?>(null) }
+    var dayShown by remember { mutableStateOf(false) }
+    LaunchedEffect(state) {
+        fun dayAtTop(): Long? {
+            val items = latest
+            if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) return null
+            // The newest is at the bottom: what is at the top is the furthest one in.
+            val top = state.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: return null
+            if (items.getOrNull(top) is TimelineItem.DateDivider) return null
+            // (A line that is not a message belongs to the day of what comes under it.)
+            return (top.coerceAtMost(items.lastIndex) downTo 0).firstNotNullOfOrNull { index ->
+                when (val item = items[index]) {
+                    is TimelineItem.Event -> item.timestamp.toLong()
+                    is TimelineItem.DateDivider -> item.timestamp.toLong()
+                    else -> null
+                }
+            }
+        }
+        // Where the view stands, by the message at the bottom of it: a message that comes in
+        // below while the reader is further up moves nothing on the screen, nor does history
+        // that comes in above.
+        snapshotFlow { state.layoutInfo.visibleItemsInfo.firstOrNull()?.key to state.firstVisibleItemScrollOffset }
+            .drop(1)
+            .collectLatest {
+                val day = dayAtTop()
+                if (day != null) topDay = day
+                dayShown = day != null
+                if (day != null) {
+                    delay(1500)
+                    dayShown = false
+                }
+            }
+    }
+    // A message that arrives while the conversation is open, or is sent from here, and asks
+    // for an effect plays it over the messages: once, and only if it is new, not one that
+    // was there when the conversation was opened or that is loaded from further back.
+    val context = LocalContext.current
+    var playing by remember { mutableStateOf<Playing?>(null) }
+    var newestSeen by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(items) {
+        // (Among the items as they are, without a list of their messages made each time.)
+        val before = newestSeen
+        newestSeen = items.lastOrNull { it is TimelineItem.Event }?.id
+        if (before == null || around) return@LaunchedEffect
+        val at = items.indexOfFirst { it is TimelineItem.Event && it.id == before }
+        if (at < 0) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        val asked = (items.lastIndex downTo at + 1).firstNotNullOfOrNull { index ->
+            (items[index] as? TimelineItem.Event)?.takeIf { it.effect != null && now - it.timestamp.toLong() < EFFECT_FRESH }
+        }?.effect
+        if (asked != null && Effects.wanted(context)) playing = Playing(asked)
+    }
+    val scope = rememberCoroutineScope()
+    Box(modifier.fillMaxWidth()) {
+    // The last message that was there while the reader was at the end: what others have
+    // said after it has come in below the edge, and is counted on that button.
+    var lastAtEnd by remember { mutableStateOf<String?>(null) }
+    val newestEvent = shown.firstOrNull { it is TimelineItem.Event }?.id
+    if (following || state.firstVisibleItemIndex == 0) lastAtEnd = newestEvent
+    val newBelow = if (!away || shown.none { it.id == lastAtEnd }) 0 else shown.takeWhile { it.id != lastAtEnd }.count { it is TimelineItem.Event && !it.isOwn }
+    if ((away && !around) || downInstead) {
+        // (Around the button a touch is the button's, not the conversation's under it.)
+        Box(Modifier.align(Alignment.BottomEnd).padding(end = Space.m, bottom = Space.m).zIndex(1f).keepsTouches()) {
+            SmallFloatingActionButton(
+                onClick = { scope.launch { toLatest() } },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.padding(top = Space.s, end = Space.xs).testTag("jump-latest"),
+            ) { Icon(Drawing.Down.image, contentDescription = t("Jump to the latest message"), modifier = Modifier.size(22.dp)) }
+            if (newBelow > 0) {
+                Badge(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                ) { Text(if (newBelow > 99) "99+" else newBelow.toString(), style = LocalTextStyle.current.tabular(), modifier = Modifier.testTag("jump-latest-count")) }
+            }
+        }
+    }
+    if (looking) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shadowElevation = Elevation.raised,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = Space.s).zIndex(1f).testTag("looking")
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+                modifier = Modifier.padding(horizontal = Space.l, vertical = Space.s),
+            ) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                Text(t("Looking for the message…"), style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    } else if (unreadAbove) {
+        FilledTonalButton(
+            onClick = {
+                following = false
+                if (newLine > 0) {
+                    scope.launch { state.animateScrollToItem(newLine, -state.layoutInfo.viewportSize.height * 2 / 3) }
+                } else if (leftAt != null) {
+                    onJumpTo(leftAt)
+                }
+            },
+            // (Around the button a touch is the button's, not the conversation's under it.)
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = Space.s).zIndex(1f).keepsTouches().testTag("jump-unread"),
+            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+        ) {
+            // Up, as a drawing before the words (an arrow among them before).
+            Icon(Drawing.Upgrade.image, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize).testTag("jump-unread-drawing"))
+            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+            Text(t("Jump to first unread"))
+        }
+    }
+    AnimatedVisibility(
+        dayShown,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        // Under the button to what is new, when that is there.
+        modifier = Modifier.align(Alignment.TopCenter).padding(top = if (unreadAbove) UNDER_UNREAD_BUTTON else Space.s).zIndex(1f),
+    ) {
+        topDay?.let { day ->
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shadowElevation = Elevation.raised,
+            ) {
+                Text(
+                    dayLabel(LocalContext.current, day),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = Space.l).heightIn(min = DAY_CHIP).wrapContentHeight().testTag("day-chip"),
+                )
+            }
+        }
+    }
+    val keyboardDown = rememberKeyboardDownOnDrag()
+    LazyColumn(
+        Modifier.fillMaxSize().nestedScroll(keyboardDown).testTag("messages"),
+        state = state,
+        reverseLayout = true,
+        contentPadding = PaddingValues(start = Space.m, end = Space.l, top = Space.m, bottom = maxOf(Space.s, foot)),
+    ) {
+        itemsIndexed(shown, key = { _, item -> item.id }) { index, item ->
+            // (Decided as the row is first drawn, and kept for as long as it is.)
+            val coming = remember { arrivals.justCame(item.id) }
+            // What is said, in the typeface chosen for conversations.
+            Arriving(coming) {
+            InChatType {
+                when (item) {
+                    // Lines of narration (who joined, what changed) are not part of the read.
+                    is TimelineItem.Event -> if (reading) {
+                        if (narration(item.body, "") == null) {
+                            // (Looked for from this row on, not in a copy of all before it.)
+                            val said = (index + 1 until shown.size).firstNotNullOfOrNull { at ->
+                                (shown[at] as? TimelineItem.Event)?.takeIf { narration(it.body, "") == null }
+                            }
+                            ReaderRow(
+                                client,
+                                item,
+                                previous = said,
+                                found = item.eventId != null && item.eventId == marked,
+                                onFile = onFile,
+                                onProblem = onProblem,
+                                onPerson = onPerson,
+                            )
+                        }
+                    } else Choosable(item) {
+                        EventRow(
+                            client,
+                            item,
+                            older = shown.getOrNull(index + 1),
+                            latest = item.id == latestWithServer,
+                            found = item.eventId != null && item.eventId == marked,
+                            onFile = onFile,
+                            onProblem = onProblem,
+                            onPerson = onPerson,
+                            onActions = { onActions(item) },
+                            onThread = onThread,
+                            onUnsent = { again -> onUnsent(item, again) },
+                            onReact = { key -> onReact(item, key) },
+                            onPoll = { answers -> onPoll(item, answers) },
+                        )
+                    }
+                    is TimelineItem.DateDivider -> if (toDates) {
+                        DayLine(dayLabel(LocalContext.current, item.timestamp.toLong())) { dates = true }
+                    } else {
+                        Divider(dayLabel(LocalContext.current, item.timestamp.toLong()))
+                    }
+                    // (Not when nothing comes after it, as on the web: the newest come first here.)
+                    is TimelineItem.ReadMarker -> if (index > 0) Divider(t("New"))
+                    // The conversation's very first message has been reached.
+                    is TimelineItem.TimelineStart -> Text(
+                        t("This is the beginning of the conversation."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = Space.m),
+                    )
+                }
+            }
+            }
+        }
+        // Where older messages would be (the top: the list is laid out from the bottom): that
+        // they did not come, and the way to ask again at once rather than in a while.
+        if (olderFailed && !atStart) {
+            item(key = "older-failed") {
+                Box(Modifier.fillMaxWidth().padding(vertical = Space.xs).testTag("older-failed"), contentAlignment = Alignment.Center) {
+                    ErrorText(t("Older messages could not be loaded."), Modifier.padding(start = Space.l, end = Space.s), onRetry = { askedAgain.value += 1 })
+                }
+            }
+        }
+    }
+    // (Over the messages, as the last thing in the box.)
+    EffectLayer(playing, onDone = { playing = null }, Modifier.matchParentSize())
+    }
+}
+
+/**
+ * Which rows of a conversation have just come in at its newest end, for them to be seen
+ * coming in ([Arriving]). The first rows it is told of are what the conversation opened
+ * with. After that, rows new to it that stand before all it knew (newer than all of it)
+ * have come in; not rows that come in above (older ones loaded), nor in between (a message
+ * that can now be read). A list with nothing in common with the one before (the timeline
+ * began again after a gap), or with more new at its end than a few, came all at once, and
+ * is simply shown.
+ */
+private class Arrivals {
+    private var last: List<TimelineItem>? = null
+    private val came = HashMap<String, Long>()
+
+    /** Told of every list shown, newest first. */
+    fun saw(shown: List<TimelineItem>) {
+        if (shown === last) return
+        val before = last
+        last = shown
+        if (before.isNullOrEmpty()) return
+        // The first of the newest rows that it knew; past the first few, all came at once. (Looked
+        // for among those it knew from their newest on, where it mostly is: not every row of the
+        // conversation put in a set each time something changes in it.)
+        val firstKnown = (0..minOf(ARRIVALS_AT_ONCE, shown.lastIndex)).firstOrNull { at ->
+            val id = shown[at].id
+            before.any { it.id == id }
+        } ?: return
+        if (firstKnown == 0) return
+        val now = SystemClock.uptimeMillis()
+        came.entries.removeAll { now - it.value > ARRIVAL_FRESH }
+        for (row in shown.subList(0, firstKnown)) came[row.id] = now
+    }
+
+    /** Whether the row came in a moment ago, so that it is drawn coming in. */
+    fun justCame(id: String): Boolean = came[id]?.let { SystemClock.uptimeMillis() - it < ARRIVAL_FRESH } == true
+}
+
+/** At most how many rows come in at the newest end at once and are still seen coming in. */
+private const val ARRIVALS_AT_ONCE = 5
+
+/**
+ * How soon after it came in a row has to be drawn to be seen coming in: at once, where the
+ * reader is at the end; one that came while they were further up is simply there when they
+ * come down to it.
+ */
+private const val ARRIVAL_FRESH = 1000L
+
+/** How far a row that comes in rises into its place, from the side of the box. */
+private val ARRIVAL_RISE = 8.dp
+
+/**
+ * A row of the conversation, which fades in and rises into its place at `medium` if it is
+ * [coming] in just now, and is simply there if not. Its place is where it ends up all along:
+ * nothing else moves for it, and the list's end is where it was.
+ */
+@Composable
+private fun Arriving(coming: Boolean, content: @Composable () -> Unit) {
+    if (!coming) {
+        content()
+        return
+    }
+    val there = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { there.animateTo(1f, tween(Motion.medium, easing = Motion.enter)) }
+    Box(
+        Modifier.graphicsLayer {
+            alpha = there.value
+            translationY = (1f - there.value) * ARRIVAL_RISE.toPx()
+        },
+    ) { content() }
+}
+
+/** The line of a day among the messages, which leads to other days (as on the web, and in Element). */
+@Composable
+private fun DayLine(label: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+    ) {
+        HorizontalDivider(Modifier.weight(1f))
+        TextButton(onClick = onClick, modifier = Modifier.testTag("day-line").semantics { onClick(t("Go to a date")) { onClick(); true } }) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        HorizontalDivider(Modifier.weight(1f))
+    }
+}
+
+/** The start of the day `daysBack` days before today, or `monthsBack` months, here. */
+private fun dayStart(daysBack: Int, monthsBack: Int = 0): Long = java.util.Calendar.getInstance().run {
+    set(java.util.Calendar.HOUR_OF_DAY, 0)
+    set(java.util.Calendar.MINUTE, 0)
+    set(java.util.Calendar.SECOND, 0)
+    set(java.util.Calendar.MILLISECOND, 0)
+    add(java.util.Calendar.DAY_OF_MONTH, -daysBack)
+    add(java.util.Calendar.MONTH, -monthsBack)
+    timeInMillis
+}
+
+/** Where to go from a day's line: yesterday, a week or a month back, the beginning, or a day chosen. */
+@Composable
+private fun GoToDateDialog(onDismiss: () -> Unit, onFrom: (Long) -> Unit, onChoose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(t("Go to a date")) },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                for ((label, tag, from) in listOf(
+                    Triple(t("Yesterday"), "date-yesterday", { dayStart(1) }),
+                    Triple(t("A week ago"), "date-week", { dayStart(7) }),
+                    Triple(t("A month ago"), "date-month", { dayStart(0, 1) }),
+                    Triple(t("The beginning"), "date-beginning", { 0L }),
+                )) {
+                    TextButton(onClick = { onFrom(from()) }, modifier = Modifier.fillMaxWidth().testTag(tag)) {
+                        Text(label, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                TextButton(onClick = onChoose, modifier = Modifier.fillMaxWidth().testTag("date-choose")) {
+                    Text(t("Choose a date…"), modifier = Modifier.fillMaxWidth())
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("Cancel")) } },
+    )
+}
+
+/** Choosing a day to go to, up to today; given as the start of that day, here. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChooseDayDialog(onDismiss: () -> Unit, onDay: (Long) -> Unit) {
+    val now = System.currentTimeMillis()
+    val picking = rememberDatePickerState(
+        // (Material's date picker counts in days of UTC.)
+        initialSelectedDateMillis = now + java.util.TimeZone.getDefault().getOffset(now),
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= now + java.util.TimeZone.getDefault().getOffset(now)
+        },
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                enabled = picking.selectedDateMillis != null,
+                onClick = {
+                    val chosen = picking.selectedDateMillis ?: return@TextButton
+                    val utc = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply { timeInMillis = chosen }
+                    val here = java.util.Calendar.getInstance().apply {
+                        clear()
+                        set(utc.get(java.util.Calendar.YEAR), utc.get(java.util.Calendar.MONTH), utc.get(java.util.Calendar.DAY_OF_MONTH))
+                    }
+                    onDay(here.timeInMillis)
+                },
+                modifier = Modifier.testTag("date-go"),
+            ) { Text(t("Go")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("Cancel")) } },
+    ) { DatePicker(state = picking) }
+}
+
+@Composable
+private fun Divider(label: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = Space.s),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s),
+    ) {
+        HorizontalDivider(Modifier.weight(1f))
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        HorizontalDivider(Modifier.weight(1f))
+    }
+}
+
+/** The sender's picture beside the first message of a group. */
+private val PICTURE = 32.dp
+
+/**
+ * Where the text of every message starts: a little inside the right edge of the sender's
+ * picture, as in Element X. Under the name the text starts below the
+ * picture ([NAME_GAP]), so the two never meet; the name beside it keeps clear of it
+ * ([NAME_CLEAR]). The measures are Element X's, taken from it on the same emulator: its
+ * text starts 2 dp inside the picture's edge and 3 dp below it, its name 6 dp past it, the
+ * top of its letters 5 dp below the picture's top.
+ */
+private val GUTTER = 29.dp
+
+/** How much further in the name beside the picture starts than the text under it. */
+private val NAME_CLEAR = 7.5.dp
+
+/** The room under the name, which brings the text below the picture. */
+private val NAME_GAP = 8.dp
+
+/**
+ * How much lower the name beside the picture stands than the top of its place: where it stood
+ * on the message's ground, as measured (the web's `--name-drop`, iOS's `nameDrop`).
+ */
+private val NAME_DROP = 1.dp
+
+/**
+ * How far a message's ground (or its highlight) reaches past it, so that its edge keeps off
+ * the text: as far as Element X's bubbles reach past theirs (measured on the same emulator).
+ */
+private val HALO_ACROSS = 12.dp
+private val HALO_DOWN = 5.dp
+
+/** The room over and under a message's words inside its ground, besides [HALO_DOWN] (iOS's `MessageMeasure.wordsDown`, added to its `down`). */
+private val WORDS_DOWN = 1.dp
+
+/** On the right, where the time is, a little less: Element X's time is as near its edge. */
+private val HALO_END = 8.dp
+
+/** How much lower the time sits than the bottom of what it is beside: Element X's. */
+private val STAMP_DROP = 1.dp
+
+/** The corners of a message's ground. */
+private val GROUND_CORNER = 12.dp
+
+/** The most of the screen's width a message's ground takes: Element X's bubbles take 78%. */
+private const val GROUND_SHARE = 0.78f
+
+/** The space between two messages of a group: between their grounds. */
+private val BETWEEN = 2.dp
+
+/**
+ * The space over a run of messages (another sender, or the same after a while), and over a
+ * speaker's first words in the reading view: the web's `--run-gap`, iOS's `runGap`.
+ */
+private val RUN_GAP = 14.dp
+
+/**
+ * How far the reactions under a message reach up over the bottom of its ground: its padding
+ * there, and a dp more, which keeps them off the words.
+ */
+private val REACTIONS_OVER = 6.dp
+
+/** How large a reaction is, of its own size, as it starts to come in. */
+private const val CHIP_FROM = 0.8f
+
+/** The least room between the end of a message's last line and its time beside it. */
+private val STAMP_GAP = 10.dp
+
+/**
+ * The tallest a picture or a video in a message is shown: a tall one is narrower, not
+ * taller than this.
+ */
+private val PICTURE_TALLEST = 360.dp
+
+/** How far the time on a picture, or a video's length, stands from its corner (the web's `--pill-inset`). */
+private val PILL_INSET = 8.dp
+
+/**
+ * Where the line of who is typing stands at the foot of the conversation: its words 20 in
+ * from the side (as on the web and iOS), on a ground 4 wider at either side.
+ */
+private val TYPING_ACROSS = 20.dp
+
+/**
+ * How far the line of who is typing keeps from the conversation's other side: clear of the
+ * button down to the latest (40 across, 16 in, 8 more).
+ */
+private val TYPING_CLEAR = 64.dp
+
+/** The day's chip over the conversation: as high as Material's chips, its words in the middle. */
+private val DAY_CHIP = 32.dp
+
+/**
+ * How far down the day's chip stands while the button to the first unread message is there:
+ * under that button (8 from the top, 40 high) and 8 more.
+ */
+private val UNDER_UNREAD_BUTTON = 56.dp
+
+/**
+ * The ground of every message that is not highlighted: a little off the conversation's own,
+ * so that each message stands apart from it; a step stronger than
+ * Element X's bubbles (#F0F2F5 on white). A link's card on it has the
+ * conversation's ground (LinkCard).
+ */
+@Composable
+private fun messageGround(): Color = MaterialTheme.colorScheme.surfaceContainerHigh
+
+/**
+ * The ground of the user's own messages: a step beyond everyone else's, as much as Element
+ * X's (#E1E6EC against #F0F2F5), in smaltino's own in grey; the theme's
+ * (Colors.kt's InChatRoles).
+ */
+@Composable
+private fun ownGround(): Color = themeColours().inChat.own
+
+/**
+ * A message that names the user: the theme's container colour; in smaltino's own dark 60% of
+ * it over the conversation's black, where at full strength it glared.
+ * The theme's (Colors.kt's InChatRoles), as on the web and iOS.
+ */
+@Composable
+private fun mentionColour(): Color = themeColours().inChat.mention
+
+/** Whether the room's conversation is shown as the reading view (see [ReaderRow]). */
+val LocalReading = compositionLocalOf { false }
+
+/** The way into the room's call, from the word of a call that goes on; none while not offered. */
+private val LocalCallJoin = compositionLocalOf<(() -> Unit)?> { null }
+
+/** A pause after which the reading view says the time again. */
+private const val READING_PAUSE = 30 * 60_000L
+
+/**
+ * Who sent a message, as the name over it says: their name, or the first part of their
+ * Matrix ID where they have none. A name that someone else in the conversation has too
+ * comes with the Matrix ID beside it (the core says when): one could write as the other.
+ */
+internal fun senderOf(item: TimelineItem.Event): String {
+    val name = item.senderName ?: return localpart(item.sender)
+    return if (item.senderNameAmbiguous) "$name (${item.sender})" else name
+}
+
+/**
+ * A message as the reading view shows it: the conversation as one column of words, as an
+ * article, a little larger and with more room between the lines; pictures and files among
+ * them. Who said it stands over it where someone else begins to speak, and the time where
+ * the conversation was quiet for a while; no grounds, no pictures of the senders, no
+ * reactions or receipts. As on the web (RoomView.tsx, ReaderRow).
+ */
+@Composable
+private fun ReaderRow(
+    client: Client,
+    item: TimelineItem.Event,
+    /** The message before it in the conversation, if there is one. */
+    previous: TimelineItem.Event?,
+    found: Boolean,
+    onFile: (EventBody.Media, TimelineItem.Event) -> Unit,
+    onProblem: (String) -> Unit,
+    onPerson: (String) -> Unit,
+) {
+    val sender = senderOf(item)
+    val (text, quiet) = messageText(item.body)
+    val paused = previous != null && item.timestamp.toLong() - previous.timestamp.toLong() > READING_PAUSE
+    val speaks = previous == null || previous.sender != item.sender || paused
+    val type = MaterialTheme.typography.bodyLarge.let { it.copy(fontSize = it.fontSize * 1.125f, lineHeight = it.fontSize * 1.125f * 1.6f) }
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier
+                .widthIn(max = 640.dp)
+                .fillMaxWidth()
+                .then(
+                    if (found) {
+                        Modifier.background(foundColor(), RoundedCornerShape(Radius.xs)).semantics(mergeDescendants = true) { foundMessage() }
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(top = if (speaks) RUN_GAP else Space.xxs, start = Space.s, end = Space.s)
+                .testTag("reading-entry"),
+        ) {
+            if (paused) {
+                Text(
+                    clockTime(LocalContext.current, item.timestamp.toLong()),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = Space.s),
+                )
+            }
+            if (speaks) {
+                Text(
+                    sender,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = hueOf(item.sender).ink,
+                    modifier = Modifier.semantics { heading() }.testTag("reading-who"),
+                )
+            }
+            val media = item.body as? EventBody.Media
+            var asked by remember(item.id) { mutableStateOf(false) }
+            val waits = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) && !asked &&
+                mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, item.isOwn)
+            if (waits) {
+                OutlinedButton(onClick = { asked = true }) {
+                    Text(if (media?.media == MediaKind.IMAGE) t("Show the picture") else t("Show the video"))
+                }
+            } else if (media != null) {
+                Attached(client, media, onProblem, wide = 360.dp, on = null, also = Modifier) { onFile(media, item) }
+            }
+            (item.body as? EventBody.Poll)?.let { Text(t("Poll: {question}", "question" to it.question), style = type, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            (item.body as? EventBody.Location)?.takeIf { it.place != null }?.let { PlaceCard(it) }
+            if (text.isNotEmpty()) {
+                CompositionLocalProvider(LocalTextStyle provides type) {
+                    val words = formatted(item.body, onPerson)
+                    Words(
+                        if (item.body is EventBody.Emote) remember(words, sender) { AnnotatedString("$sender ") + words } else words,
+                        onPerson,
+                        color = if (quiet) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                        fontStyle = if (quiet || item.body is EventBody.Emote) FontStyle.Italic else FontStyle.Normal,
+                        large = item.emojiOnly,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EventRow(
+    client: Client,
+    item: TimelineItem.Event,
+    older: TimelineItem?,
+    /** Whether this is the latest message that the server has. */
+    latest: Boolean,
+    /** Whether a link, a search or what is pinned has led to this message, and the reader is still there. */
+    found: Boolean,
+    /** Called with a picture to look at by itself, or another file to keep, and its message. */
+    onFile: (EventBody.Media, TimelineItem.Event) -> Unit,
+    onProblem: (String) -> Unit,
+    /** Called with the Matrix ID of someone whose name was touched. */
+    onPerson: (String) -> Unit,
+    onActions: () -> Unit,
+    /** Called with the event ID of a message to open the thread under it. None in a thread. */
+    onThread: ((String) -> Unit)?,
+    /** For a message that was not sent: called with true to try again, false to give it up. */
+    onUnsent: (Boolean) -> Unit,
+    onReact: (String) -> Unit,
+    /** Called with the answers to vote for in a poll, or with none of them to end it. */
+    onPoll: (List<String>?) -> Unit,
+) {
+    val sender = senderOf(item)
+    narration(item.body, sender, item.isOwn)?.let { line ->
+        // Whom the line is about: who joined or left, which need not be who did it.
+        val about = when (val body = item.body) {
+            is EventBody.Membership -> body.userId
+            is EventBody.ProfileChange -> body.userId
+            else -> item.sender
+        }
+        // A call that goes on, by its latest word: the way into it, beside the line.
+        val join = LocalCallJoin.current?.takeIf { (item.body as? EventBody.Call)?.standing is CallStanding.Ongoing }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .padding(start = GUTTER - Space.xs)
+                    .clip(RoundedCornerShape(Radius.xs))
+                    .clickable(onClickLabel = t("About this person")) { onPerson(about) }
+                    // Its words are its own, not only its text's: where a toast lies over the line
+                    // (Toast.kt), a screen reader is no longer given the text under it, while the
+                    // margin a touch has around the line, which reaches past the toast, is still
+                    // there to be touched and has to say what it is.
+                    .semantics { contentDescription = line }
+                    .padding(Space.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                Avatar(client, item.sender, item.senderAvatar, sender, 14.dp)
+                Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (join != null) {
+                TextButton(onClick = join, modifier = Modifier.testTag("call-item-join")) { Text(t("Join")) }
+            }
+        }
+        return
+    }
+    // Whether the message has been drawn before: a reaction that comes to it after that is
+    // seen coming. (Not state: it changes nothing drawn by itself.)
+    val drawn = remember { BooleanArray(1) }
+    SideEffect { drawn[0] = true }
+
+    val continues = older is TimelineItem.Event &&
+        older.sender == item.sender &&
+        narration(older.body, "") == null &&
+        item.timestamp.toLong() - older.timestamp.toLong() < GROUP_WITHIN
+    val (text, quiet) = messageText(item.body)
+    val highlight = when {
+        found -> foundColor()
+        item.highlighted -> mentionColour()
+        item.isOwn -> ownGround()
+        else -> messageGround()
+    }
+    // The user's own messages stand on the right, without their picture and name; everyone
+    // else's on the left, as in Element X.
+    val mine = item.isOwn
+    val introduced = !continues && !mine
+    val ground = MaterialTheme.colorScheme.background
+    // What a long press does, as it is now: the listener for it is set up once.
+    val actNow by rememberUpdatedState(onActions)
+    val feel = LocalHapticFeedback.current
+    // Whether the sender's menu is open, after a long press on their name or picture
+    // (PersonMenu.kt): what can be done about them, where a touch shows who they are.
+    var personMenu by remember(item.id) { mutableStateOf(false) }
+    // The picture overlaps the corner of the message beside it (see GUTTER), so the two lie
+    // over each other rather than side by side.
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = if (continues) 0.dp else RUN_GAP)
+            // Room for the message's ground to reach past it above and below, rather than over
+            // the messages around it, and a little space between it and theirs.
+            .padding(vertical = HALO_DOWN + BETWEEN / 2),
+    ) {
+        // The picture does what the name beside it does: it shows who this is. It lies over the
+        // corner of the message's ground, with a ring of the conversation's keeping the two apart.
+        if (introduced) {
+            Avatar(
+                client,
+                item.sender,
+                item.senderAvatar,
+                sender,
+                PICTURE,
+                Modifier
+                    .zIndex(1f)
+                    .padding(top = Space.xxs)
+                    .drawBehind { drawCircle(ground, radius = size.minDimension / 2 + 2.dp.toPx()) }
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        onClickLabel = t("About {sender}", "sender" to sender),
+                        onLongClickLabel = t("Actions for {name}", "name" to sender),
+                        onLongClick = { personMenu = true },
+                    ) { onPerson(item.sender) }
+                    .semantics { contentDescription = t("Picture of {sender}", "sender" to sender) },
+            )
+        }
+        // What ends the message has the message's time in its bottom right corner (Stamped).
+        val failed = item.sendState is SendState.Failed
+        val under = item.thread
+        val root = item.eventId
+        val threaded = under != null && root != null && onThread != null
+        val ending = when {
+            threaded -> Ending.THREAD
+            failed -> Ending.FAILED
+            text.isNotEmpty() -> Ending.WORDS
+            else -> Ending.OTHER
+        }
+        // A picture or a video by itself stands without a ground, as wide as a ground may
+        // be and where one would be, with its time on it, as in Element X. With words, an answered or forwarded message, or a highlight, it is on
+        // the ground.
+        val media = item.body as? EventBody.Media
+        val bare = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) &&
+            ending == Ending.OTHER && item.replyTo == null && item.forwardedFrom == null && !found && !item.highlighted
+        val edited = item.edited
+        val time = clockTime(LocalContext.current, item.timestamp.toLong())
+        val stampIn: @Composable (Color) -> Unit = { colour ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                val small = MaterialTheme.typography.labelSmall
+                item.shield?.let { ShieldMark(it, colour) }
+                if (edited) Text(t("(edited)"), style = small, color = colour)
+                Text(time, style = small, color = colour)
+            }
+        }
+        val stamp: @Composable () -> Unit = { stampIn(MaterialTheme.colorScheme.onSurfaceVariant) }
+        // (The end padding keeps the ground as far from the screen's right edge as Element X
+        // keeps its bubbles.)
+        val widest = (LocalConfiguration.current.screenWidthDp * GROUND_SHARE).dp - HALO_ACROSS - HALO_END
+        Column(
+            Modifier.padding(start = GUTTER, end = HALO_END).fillMaxWidth(),
+            horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+        ) {
+            // The name stands over the message, beside the picture, off its ground: only the
+            // message is on that, and its time is in the ground's corner.
+            if (introduced) {
+                // (The sender's menu opens from the name, for the picture beside it as well.)
+                Box {
+                    Text(
+                        sender,
+                        color = hueOf(item.sender).ink,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(start = NAME_CLEAR, top = NAME_DROP, bottom = NAME_GAP)
+                            .clip(RoundedCornerShape(Radius.xs))
+                            .combinedClickable(
+                                onClickLabel = t("About {sender}", "sender" to sender),
+                                onLongClickLabel = t("Actions for {name}", "name" to sender),
+                                onLongClick = { personMenu = true },
+                            ) { onPerson(item.sender) },
+                    )
+                    // (Only while asked for: nothing of it is asked of the core for every row.)
+                    if (personMenu) PersonMenu(client, LocalRoomId.current, item.sender, sender, expanded = true) { personMenu = false }
+                }
+            }
+            // The message and its reactions, which start where it starts.
+            Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+                // A touch on the message lights the whole of its ground, in the ground's shape
+                // (Material's ripple, drawn over the ground's place); the touch itself is taken
+                // where the message is, as before. What in it has a touch of its own (a picture,
+                // a link card, the thread under it) lights itself instead.
+                val pressed = remember { MutableInteractionSource() }
+                Column(
+                    Modifier
+                        // As wide as what it holds, up to most of the screen's width, as Element
+                        // X's bubbles are; what fills its width (a time, a poll) fills that.
+                        .widthIn(max = widest)
+                        .then(
+                            if (bare) {
+                                // (Its touches too: a long press anywhere on the picture.)
+                                Modifier.overGround()
+                            } else {
+                                Modifier
+                                    .width(IntrinsicSize.Max)
+                                    // The message's ground, or its highlight, reaching past it
+                                    // all round, as Element X's bubbles do; the text stays where it is.
+                                    .drawBehind {
+                                        val across = HALO_ACROSS.toPx()
+                                        val down = HALO_DOWN.toPx()
+                                        drawRoundRect(
+                                            highlight,
+                                            topLeft = Offset(-across, -down),
+                                            size = Size(size.width + across + HALO_END.toPx(), size.height + 2 * down),
+                                            cornerRadius = CornerRadius(GROUND_CORNER.toPx()),
+                                        )
+                                    }
+                                    // The ripple's place: the ground's, and its shape.
+                                    .overGround()
+                                    .clip(RoundedCornerShape(GROUND_CORNER))
+                                    .indication(pressed, ripple())
+                                    .padding(start = HALO_ACROSS, top = HALO_DOWN, end = HALO_END, bottom = HALO_DOWN)
+                                    // What it holds is drawn inside its place, in what is drawn
+                                    // only: a touch beside its edge still reaches what is there
+                                    // (the thread under it, a sound's button). Square: what in
+                                    // it is rounded rounds itself (a picture, a card, a map),
+                                    // and a table that reaches its corners is drawn whole, as
+                                    // on the web and iOS (Radius.s here cut a table's corner
+                                    // lines, until 2026-12-03).
+                                    .clipDrawn(RectangleShape)
+                            },
+                        )
+                        // The message gone to says so, and is said as it is marked.
+                        .then(if (found) Modifier.semantics { foundMessage() } else Modifier)
+                        // A long press offers what can be done with the message, also a long press
+                        // on a link or a picture in it, which would otherwise keep the touch to
+                        // itself. It is felt, once, wherever it was.
+                        .longPressAnywhere {
+                            feel.performHapticFeedback(Haptics.opens)
+                            actNow()
+                        }
+                        // (A picture by itself is the message: it offers them itself, below.)
+                        .then(
+                            if (bare) {
+                                Modifier
+                            } else {
+                                Modifier.combinedClickable(
+                                    interactionSource = pressed,
+                                    indication = null,
+                                    onLongClickLabel = t("Message actions"),
+                                    onLongClick = onActions,
+                                    // (Felt from the long press above, which sees every one.)
+                                    hapticFeedbackEnabled = false,
+                                    onClick = {},
+                                )
+                            },
+                        )
+                        .padding(vertical = if (bare) 0.dp else WORDS_DOWN),
+                ) {
+                    item.forwardedFrom?.let { Forwarded(it) }
+                    item.replyTo?.let { Quote(it.sender, it.text) }
+                    // Others' pictures and videos as the user wants them shown (PictureRules.kt):
+                    // this one when asked; one asked for stays shown.
+                    var asked by remember(item.id) { mutableStateOf(false) }
+                    val waits = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) && !asked &&
+                        mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, item.isOwn)
+                    if (waits && media != null) {
+                        OutlinedButton(onClick = { asked = true }, modifier = Modifier.padding(Space.xs).testTag("media-hidden")) {
+                            Column {
+                                Text(if (media.media == MediaKind.IMAGE) t("Show the picture") else t("Show the video"))
+                                Text(media.text.ifEmpty { media.filename }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    media?.takeIf { !waits }?.let {
+                        Attached(
+                            client,
+                            it,
+                            onProblem,
+                            wide = if (bare) widest + HALO_ACROSS + HALO_END else widest,
+                            on = if (bare) stampIn else null,
+                            // (To those who hear the screen read: a touch held is caught above.)
+                            also = if (bare) {
+                                Modifier.semantics { onLongClick(t("Message actions")) { actNow(); true } }
+                            } else {
+                                Modifier
+                            },
+                        ) { onFile(it, item) }
+                    }
+                    (item.body as? EventBody.Location)?.takeIf { it.place != null }?.let { PlaceCard(it) }
+                    (item.body as? EventBody.LiveLocation)?.let { LiveLocationCard(it, client, own = item.isOwn) }
+                    (item.body as? EventBody.Poll)?.let { poll ->
+                        Poll(
+                            poll,
+                            me = client.userId(),
+                            mayVote = item.actionable,
+                            onVote = { onPoll(it) },
+                            onEnd = if (item.isOwn) ({ onPoll(null) }) else null,
+                        )
+                    }
+                    if (text.isNotEmpty()) {
+                        val words = formatted(item.body, onPerson)
+                        val laid = remember { arrayOfNulls<TextLayoutResult>(1) }
+                        Stamped(ending == Ending.WORDS, stamp, lastLine = { laid[0] }, across = remember(words) { endsInBlock(words) }) {
+                            Column {
+                                Words(
+                                    // Something one does (`/me waves`) reads with one's name before it.
+                                    if (item.body is EventBody.Emote) remember(words, sender) { AnnotatedString("$sender ") + words } else words,
+                                    onPerson,
+                                    color = if (quiet) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
+                                    fontStyle = if (quiet || item.body is EventBody.Emote) FontStyle.Italic else FontStyle.Normal,
+                                    large = item.emojiOnly,
+                                    onTextLayout = { laid[0] = it },
+                                )
+                                if (item.body !is EventBody.Media) LinkCard(client, text, formattedOf(item.body))
+                            }
+                        }
+                    }
+                    // It is tried again by itself, after a while; the user need not wait for that,
+                    // and need not keep what they no longer want sent.
+                    if (failed) {
+                        Stamped(ending == Ending.FAILED, stamp) {
+                            Column {
+                                Text(t("Not sent"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                // Why, as the server or the core said it (as on the web).
+                                (item.sendState as? SendState.Failed)?.message?.takeIf(String::isNotBlank)?.let {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.testTag("not-sent-why"),
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                                    TextButton(onClick = { onUnsent(true) }, modifier = Modifier.testTag("send-again")) { Text(t("Try again")) }
+                                    DangerTextButton(onClick = { onUnsent(false) }, modifier = Modifier.testTag("unsent-delete")) { Text(t("Delete")) }
+                                }
+                            }
+                        }
+                    }
+                    // The thread under it: how many answers, and the latest; a touch opens it.
+                    if (under != null && root != null && onThread != null) {
+                        Stamped(ending == Ending.THREAD, stamp) {
+                            Row(
+                                Modifier
+                                    .padding(top = Space.xs)
+                                    .clip(RoundedCornerShape(Radius.s))
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(Radius.s))
+                                    .clickable(onClickLabel = t("Open the thread")) { onThread(root) }
+                                    .padding(horizontal = Space.s, vertical = Space.xs)
+                                    .testTag("thread-under"),
+                                horizontalArrangement = Arrangement.spacedBy(Space.s),
+                            ) {
+                                Text(
+                                    if (under.replies == 1u) t("1 reply") else t("{n} replies", "n" to under.replies),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                under.latestText?.let { latest ->
+                                    Text(
+                                        "${under.latestSender}: ${oneLine(latest)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (ending == Ending.OTHER && !bare) Box(Modifier.align(Alignment.End).offset(y = STAMP_DROP)) { stamp() }
+                }
+                // The reactions under the message, lying a little over the bottom of its ground,
+                // as in WhatsApp; from its start, on either side. Their
+                // row opens out as the first comes, and folds away as the last goes, as a band
+                // does (Moving.kt).
+                BandOf(
+                    item.reactions.takeIf { it.isNotEmpty() },
+                    Modifier
+                        .align(Alignment.Start)
+                        .layout { measurable, constraints ->
+                            val chips = measurable.measure(constraints)
+                            // (The ground reaches HALO_DOWN past the message.)
+                            val lift = (REACTIONS_OVER - HALO_DOWN).roundToPx()
+                            layout(chips.width, (chips.height - lift).coerceAtLeast(0)) { chips.place(0, -lift) }
+                        },
+                ) { reactions ->
+                    val listReactions = LocalReactionsList.current
+                    val chip = RoundedCornerShape(Radius.full)
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        for (reaction in reactions) key(reaction.key) {
+                            // One that comes once the message is there grows in from a little
+                            // smaller as it fades in, at `short`; those the message came with
+                            // are simply there.
+                            val coming = remember { if (drawn[0]) Animatable(0f) else null }
+                            if (coming != null) LaunchedEffect(Unit) { coming.animateTo(1f, tween(Motion.short, easing = Motion.enter)) }
+                            ReactionLabel(
+                                client,
+                                reaction.key,
+                                " ${reaction.count}",
+                                // (Figures of one width: a count that changes moves nothing,
+                                // and changes in place.)
+                                style = MaterialTheme.typography.labelLarge.tabular(),
+                                color = if (reaction.own) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                                counted = reaction.count.toLong(),
+                                modifier = Modifier
+                                    .then(
+                                        if (coming == null) {
+                                            Modifier
+                                        } else {
+                                            Modifier.graphicsLayer {
+                                                val there = coming.value
+                                                alpha = there
+                                                scaleX = CHIP_FROM + (1f - CHIP_FROM) * there
+                                                scaleY = scaleX
+                                            }
+                                        },
+                                    )
+                                    // A chip: the user's own filled, the others on the
+                                    // conversation's ground; both edged, as they lie over
+                                    // the message's ground and the conversation's at once.
+                                    .clip(chip)
+                                    // A touch adds the user's own to it, or takes it back; a
+                                    // long one lists who gave which.
+                                    .combinedClickable(
+                                        onClickLabel = t("React"),
+                                        onLongClickLabel = t("Reactions"),
+                                        onLongClick = { listReactions(item.reactions) },
+                                        onClick = { if (item.actionable) onReact(reaction.key) },
+                                    )
+                                    .testTag("reaction")
+                                    .background(if (reaction.own) MaterialTheme.colorScheme.secondaryContainer else ground)
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, chip)
+                                    .padding(horizontal = Space.m, vertical = Space.xs),
+                            )
+                        }
+                    }
+                }
+            }
+            // Where the message stands, under it on the right, off its ground, as in Element X:
+            // who has read up to it, else whether it is on its way or with
+            // the server.
+            val standing: (@Composable () -> Unit)? = when {
+                item.readBy.isNotEmpty() -> ({ Readers(client, item.readBy) })
+                item.sendState is SendState.Sending -> ({ Receipt(sent = false) })
+                item.isOwn && latest -> ({ Receipt(sent = true) })
+                else -> null
+            }
+            // Its place grows and shrinks as it comes and goes, rather than at once: as who has
+            // read up to where moves on from one message to the next, what is above moves with
+            // it smoothly.
+            Box(Modifier.align(Alignment.End).animateContentSize(tween(Motion.medium, easing = Motion.standard))) {
+                if (standing != null) Box(Modifier.padding(top = HALO_DOWN + Space.xs)) { standing() }
+            }
+        }
+    }
+}
+
+/** The message that another one answers, as far as it is known. */
+/** What a message ends with, which gets the message's time in its corner. */
+private enum class Ending { WORDS, FAILED, THREAD, OTHER }
+
+/**
+ * What ends a message, with the message's time ([stamp]) in the bottom right corner of the
+ * message's ground, as in Element X: beside its last line when there is
+ * room there, else under it. Where something else ends the message, [stamped] is false and
+ * this is [content] alone.
+ */
+@Composable
+private fun Stamped(
+    stamped: Boolean,
+    stamp: @Composable () -> Unit,
+    /** If [content] is words (and what follows them, if anything): how they were laid out. */
+    lastLine: () -> TextLayoutResult? = { null },
+    /**
+     * Whether what is last in [content] reaches across it (a block of code's ground, at the
+     * end of words): the time is then under it, as on the web, and takes no room beside it.
+     */
+    across: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    if (!stamped) {
+        content()
+        return
+    }
+    Layout(content = {
+        Box { content() }
+        Box { stamp() }
+    }) { (body, time), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val written = body.measure(loose)
+        val clock = time.measure(loose)
+        // Where the last line ends: of the words, unless something follows them (a link's
+        // card); of the whole, otherwise.
+        val words = lastLine()?.takeIf { written.height <= it.size.height + 1 }
+        val ends = words?.getLineRight(words.lineCount - 1) ?: written.width.toFloat()
+        // (The gap in whole pixels both times: a bubble made just wide enough for the time
+        // beside must find it fits there.)
+        val gap = STAMP_GAP.roundToPx()
+        val width = when {
+            constraints.hasBoundedWidth -> constraints.maxWidth
+            across -> maxOf(written.width, clock.width)
+            else -> written.width + gap + clock.width
+        }
+        val beside = !across && ends + gap + clock.width <= width + 0.5f
+        val height = if (beside) maxOf(written.height, clock.height) else written.height + clock.height
+        layout(width, height) {
+            written.place(0, 0)
+            // (A little lower, into the ground's padding below it.)
+            clock.place(width - clock.width, height - clock.height + STAMP_DROP.roundToPx())
+        }
+    }
+}
+
+@Composable
+private fun Quote(sender: String?, text: String?) {
+    Row(Modifier.padding(vertical = Space.xxs).height(IntrinsicSize.Min)) {
+        Box(Modifier.width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.onSurfaceVariant))
+        Column(Modifier.padding(start = Space.s)) {
+            if (sender != null) {
+                Text(sender, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            }
+            Text(
+                text ?: t("An earlier message"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Where a forwarded message was first written, over what it says (MSC2723): from whom and
+ * when, as the forwarder's app says; the message stays the forwarder's. Where the reader is
+ * in that room, a touch leads to the original as a link to a message does (`follow` in
+ * MainActivity.kt); else it only says so. As on the web (`Forwarded` in RoomView.tsx) and on
+ * iOS (Forwarded.swift); heard as one: "Forwarded from X, date".
+ */
+@Composable
+private fun Forwarded(from: ForwardedFrom) {
+    val follow = LocalMatrixLinks.current
+    val name = from.senderName ?: from.sender
+    val date = dayAndTime(LocalContext.current, from.timestamp.toLong())
+    val said = t("Forwarded from {name}, {date}", "name" to name, "date" to date)
+    val link = from.link
+    val line = t("Forwarded from {name}", "name" to name)
+    val ink = LocalContentColor.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier
+            .padding(vertical = Space.xxs)
+            .then(
+                if (link != null && follow != null) {
+                    Modifier.clip(RoundedCornerShape(Radius.xs)).clickable(role = Role.Button) { follow(link) }
+                } else {
+                    Modifier
+                },
+            )
+            // (Its tag before what clears what is said of all within it, itself included.)
+            .testTag("forwarded")
+            .clearAndSetSemantics { contentDescription = said },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+    ) {
+        Icon(Drawing.Forward.image, contentDescription = null, modifier = Modifier.size(16.dp), tint = muted)
+        Text(
+            buildAnnotatedString {
+                append(line)
+                val at = line.indexOf(name)
+                if (at >= 0) addStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = ink), at, at + name.length)
+                append(" · ")
+                append(date)
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = muted,
+        )
+    }
+}
+
+/**
+ * What a message carries besides words. A picture is shown, and a touch shows it by
+ * itself; a sound can be played; a video shows its still picture, and a touch plays it;
+ * anything else is named, and a touch keeps it as a file. A picture or a video is as wide
+ * as [wide] (see [Pictured]); with [on], it stands by itself and has the message's time on it.
+ * [also] goes with the touch on a picture or a video.
+ */
+@Composable
+private fun Attached(
+    client: Client,
+    body: EventBody.Media,
+    onProblem: (String) -> Unit,
+    wide: Dp,
+    on: (@Composable (Color) -> Unit)?,
+    also: Modifier,
+    onOpen: () -> Unit,
+) {
+    if (body.media == MediaKind.AUDIO) {
+        Sound(client, body, onKeep = onOpen, onProblem = onProblem)
+        return
+    }
+    if (body.media == MediaKind.VIDEO) {
+        VideoTile(client, body, wide, on, also, onOpen)
+        return
+    }
+    if (body.media != MediaKind.IMAGE) {
+        val kind = when (body.media) {
+            MediaKind.VIDEO -> t("Video")
+            MediaKind.AUDIO -> if (body.voice) t("Voice message") else t("Sound")
+            else -> t("File")
+        }
+        val size = body.size?.let { " (${fileSize(it.toLong())})" }.orEmpty()
+        Text(
+            "$kind: ${body.filename}$size",
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(Radius.s))
+                .clickable(onClickLabel = if (body.media == MediaKind.VIDEO) t("Play") else t("Save"), onClick = onOpen)
+                .padding(vertical = Space.xs),
+        )
+        return
+    }
+    val source = body.thumbnail ?: body.source
+    val picture by produceState(Pictures.mediaAtHand(source), client, source) {
+        value = Pictures.mediaAtHand(source) ?: Pictures.media(client, source)
+    }
+    val shown = picture
+    // A GIF plays where it stands, once the whole of it is there; its still version until then.
+    val moving by produceState<Drawable?>(null, client, body.source) {
+        value = Pictures.moving(client, body.source, body.mime)
+    }
+    val playing = moving
+    // Its shape as its sender gave it, else as it came, if it was here already when it came on
+    // screen. Where neither was known then, its place has a usual photo's height from the
+    // start and keeps it when the picture comes: only the width follows the picture's shape,
+    // so that nothing above or below it moves. (The next time, it has its own shape at once.)
+    val given = shapeOf(body.width, body.height)
+    val known = remember(source, given) { given ?: shown?.let { shapeOf(it.width.toUInt(), it.height.toUInt()) } }
+    val ratio = known ?: shown?.let { shapeOf(it.width.toUInt(), it.height.toUInt()) } ?: PHOTO
+    val high = if (known == null) minOf(wide, PICTURE_TALLEST * PHOTO) / PHOTO else null
+    val named = t("Picture: {name}", "name" to (body.text.ifEmpty { body.filename }))
+    Pictured(ratio, wide, on, Modifier.clickable(onClickLabel = t("Look at it by itself"), onClick = onOpen).then(also), high = high) {
+        if (playing != null) {
+            Moving(playing, named, Modifier.matchParentSize())
+        } else if (shown != null) {
+            Image(shown, contentDescription = named, contentScale = ContentScale.Fit, modifier = Modifier.matchParentSize())
+        } else {
+            Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surfaceVariant).padding(Space.m)) {
+                Text(t("Picture: {name}", "name" to body.filename), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+/** A usual photo's shape, width over height: a picture's until its own is known. */
+private const val PHOTO = 4f / 3f
+
+/** Width over height, where both are known and not nothing. */
+private fun shapeOf(width: UInt?, height: UInt?): Float? =
+    if (width != null && height != null && width > 0u && height > 0u) width.toFloat() / height.toFloat() else null
+
+/**
+ * The place of a picture or a video in a message: of its [ratio] (width over height), as
+ * wide as [wide] unless that would make it taller than [PICTURE_TALLEST], its corners
+ * rounded. With [on], it stands by itself, as Element X shows one:
+ * rounded as a message's ground is, with the message's time in a dark pill in its bottom
+ * right corner, drawn by [on] in the colour it is given. With [high], it is that high
+ * whatever its shape, and as wide as the shape makes it up to [wide] (what it holds is then
+ * fitted inside).
+ */
+@Composable
+private fun Pictured(
+    ratio: Float,
+    wide: Dp,
+    on: (@Composable (Color) -> Unit)?,
+    modifier: Modifier,
+    high: Dp? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        Modifier
+            .padding(vertical = if (on != null) 0.dp else Space.xs)
+            // (A width it asks for, not only one it may take: a message's ground is as wide
+            // as what it holds says it would like to be.)
+            .then(
+                if (high != null) {
+                    Modifier.width(minOf(wide, high * ratio)).height(high)
+                } else {
+                    Modifier.width(minOf(wide, PICTURE_TALLEST * ratio)).aspectRatio(ratio)
+                },
+            )
+            .clip(RoundedCornerShape(if (on != null) GROUND_CORNER else Radius.s))
+            .then(modifier),
+    ) {
+        content()
+        if (on != null) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(PILL_INSET)
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(Radius.full))
+                    .padding(horizontal = Space.s, vertical = Space.xxs)
+                    .testTag("time-on-picture"),
+            ) { on(Color.White) }
+        }
+    }
+}
+
+/**
+ * Lays out what comes after it in the chain over the room a message's ground takes: past its
+ * place as far as a ground reaches past what is on it, without taking more room than its
+ * place. A message that stands without a ground (a picture by itself) is so as wide as a
+ * ground and stands where one would, a touch on it included; on a message with a ground, the
+ * ripple is so as large as the ground (a padding of the ground's reach after it brings what
+ * the message holds back to its place). A size it must have, it has with the reach added.
+ */
+private fun Modifier.overGround(): Modifier = layout { measurable, constraints ->
+    val across = HALO_ACROSS.roundToPx()
+    val end = HALO_END.roundToPx()
+    val down = HALO_DOWN.roundToPx()
+    val laid = measurable.measure(
+        constraints.copy(
+            minWidth = if (constraints.minWidth > 0) constraints.minWidth + across + end else 0,
+            maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + across + end else Constraints.Infinity,
+            minHeight = if (constraints.minHeight > 0) constraints.minHeight + 2 * down else 0,
+            maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight + 2 * down else Constraints.Infinity,
+        ),
+    )
+    layout(
+        constraints.constrainWidth(laid.width - across - end),
+        constraints.constrainHeight(laid.height - 2 * down),
+    ) { laid.place(-across, -down) }
+}
+
+/**
+ * Clips what is drawn after it in the chain to [shape], as `clip` does, but leaves where it
+ * can be touched alone: `clip` keeps a touch near something small inside from reaching it
+ * where that touch lies outside the shape (Compose takes a touch within 48 dp of a small
+ * target as one on it).
+ */
+private fun Modifier.clipDrawn(shape: Shape): Modifier = drawWithCache {
+    val outline = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
+    onDrawWithContent { clipPath(outline) { this@onDrawWithContent.drawContent() } }
+}
+
+/**
+ * A video in a message, as messaging apps show one: its still picture where the sender sent
+ * one (dark where not), in the video's shape, with a round play button over the middle and
+ * its length in a corner. A touch plays it. Nothing of the video itself is fetched before.
+ */
+@Composable
+private fun VideoTile(
+    client: Client,
+    body: EventBody.Media,
+    wide: Dp,
+    on: (@Composable (Color) -> Unit)?,
+    also: Modifier,
+    onOpen: () -> Unit,
+) {
+    val still by produceState(body.thumbnail?.let(Pictures::mediaAtHand), client, body.thumbnail) {
+        val source = body.thumbnail ?: return@produceState
+        value = Pictures.mediaAtHand(source) ?: Pictures.media(client, source)
+    }
+    val shape = shapeOf(body.width, body.height) ?: (16f / 9f)
+    val length = body.duration?.toInt()?.takeIf { it > 0 }?.let(::played)
+    val named = t("Play video: {name}", "name" to body.filename) + (length?.let { ", $it" } ?: "")
+    Pictured(
+        shape,
+        wide,
+        on,
+        Modifier
+            .background(Color(0xFF202020))
+            .clickable(onClickLabel = t("Play"), onClick = onOpen)
+            .then(also)
+            .semantics(mergeDescendants = true) { contentDescription = named }
+            .testTag("video"),
+    ) {
+        still?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.align(Alignment.Center).size(56.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
+        ) {
+            Icon(Drawing.Play.image, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+        }
+        if (length != null) {
+            Text(
+                length,
+                color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    // (Where the message's time is not on it.)
+                    .align(if (on != null) Alignment.BottomStart else Alignment.BottomEnd)
+                    .padding(PILL_INSET)
+                    .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(Radius.xs))
+                    .padding(horizontal = Space.s, vertical = Space.xxs),
+            )
+        }
+    }
+}
+
+/** "@" and the start of a name at the end of what is written: the second group is that start. */
+private val NAMING = Regex("(^|\\s)@([^\\s@]*)$")
+
+/**
+ * Where the people named in `text` are written: every place of each one's words, the longer
+ * words first, as the core makes them into links when the message goes (so "@Ann Lee" is not
+ * taken for "@Ann"). In the order they stand in. As in the browser (`namedIn`).
+ */
+internal fun namedIn(text: String, mentions: List<Mention>): List<IntRange> {
+    val taken = mutableListOf<IntRange>()
+    for (words in mentions.map { it.text }.filter { it.isNotEmpty() }.sortedByDescending { it.length }) {
+        var at = text.indexOf(words)
+        while (at != -1) {
+            val one = at until at + words.length
+            if (taken.none { it.first <= one.last && one.first <= it.last }) taken += one
+            at = text.indexOf(words, at + words.length)
+        }
+    }
+    return taken.sortedBy { it.first }
+}
+
+/** What may stand right before a name typed out, and after it (before a space or the end). */
+private const val OPENING_A_NAME = "([{\"'“‘«¿<*_~"
+private const val CLOSING_A_NAME = ",.;:!?)]}\"'’”»…>*_~"
+
+/** Code in what is written: blocks between ``` and words between `. */
+private val CODE_IN_WRITING = Regex("```[\\s\\S]*?(?:```|$)|`[^`\\n]*`")
+
+/** A name typed out in `text` that stands for someone in the room, and where it stands. */
+internal data class TypedName(val mention: Mention, val range: IntRange)
+
+/**
+ * The names typed out with an "@" in `text` that stand for someone in the room, where they
+ * stand, as the core makes them mentions when the message goes (`named_html` in the core's
+ * timeline.rs): the name someone goes by ("@Tess Ray"), the first part of their ID ("@tess"),
+ * both in any case where that still says who, or their whole ID. Only where it stands for
+ * exactly one of the joined members and not for the user; as a word of its own; not in code.
+ * Not one that ends at `typing` (where the cursor is): that is still being written, and
+ * becomes a pill with the space or the stop after it. The longer ones first, as the core
+ * has it ("@Ann Lee" is not "@Ann"). As in the browser and on iOS (`typedNames`).
+ */
+internal fun typedNames(text: String, members: List<Member>, typing: Int? = null): List<TypedName> {
+    if ('@' !in text || members.isEmpty()) return emptyList()
+    val exact = mutableMapOf<String, MutableSet<String>>()
+    val anyCase = mutableMapOf<String, MutableSet<String>>()
+    val own = mutableSetOf<String>()
+    for (member in members) {
+        if (member.membership != Membership.JOINED) continue
+        if (member.isOwn) own += member.userId
+        val name = member.displayName?.trim()?.ifEmpty { null }
+        val ways = listOfNotNull("@" + localpart(member.userId), name?.let { "@$it" })
+        for (way in ways) anyCase.getOrPut(way.lowercase()) { mutableSetOf() } += member.userId
+        for (way in ways + member.userId) exact.getOrPut(way) { mutableSetOf() } += member.userId
+    }
+    // (Only those written somewhere in it: a room can have thousands of people.)
+    val lower = text.lowercase()
+    data class Way(val words: String, val anyCase: Boolean, val userId: String)
+    val ways = mutableListOf<Way>()
+    for ((whose, folded) in listOf(exact to false, anyCase to true)) {
+        for ((words, meant) in whose) {
+            val userId = meant.singleOrNull() ?: continue
+            if (userId in own || words == "@room") continue
+            if ((if (folded) lower else text).contains(words)) ways += Way(words, folded, userId)
+        }
+    }
+    ways.sortWith(compareByDescending<Way> { it.words.length }.thenBy { it.anyCase })
+    // Code is left as written, as the core leaves it.
+    val code = CODE_IN_WRITING.findAll(text).map { it.range }.toList()
+    val found = mutableListOf<TypedName>()
+    for (way in ways) {
+        var at = text.indexOf('@')
+        while (at != -1) {
+            val end = at + way.words.length
+            if (end <= text.length) {
+                val written = text.substring(at, end)
+                val one = at until end
+                if ((if (way.anyCase) written.lowercase() else written) == way.words &&
+                    end != typing &&
+                    standsAlone(text, at, end) &&
+                    code.none { it.first <= at && end - 1 <= it.last } &&
+                    found.none { it.range.first <= one.last && one.first <= it.range.last }
+                ) {
+                    found += TypedName(Mention(way.userId, written), one)
+                }
+            }
+            at = text.indexOf('@', at + 1)
+        }
+    }
+    return found.sortedBy { it.range.first }
+}
+
+/** Whether what stands from `at` to `end` in `text` is a word of its own (`stands_alone` in the core). */
+private fun standsAlone(text: String, at: Int, end: Int): Boolean {
+    val before = text.getOrNull(at - 1)
+    if (before != null && !before.isWhitespace() && before !in OPENING_A_NAME) return false
+    var after = end
+    while (after < text.length && text[after] in CLOSING_A_NAME) after++
+    return after == text.length || text[after].isWhitespace()
+}
+
+/**
+ * Where the people named in what is written stand, for their pills: those chosen ([namedIn]),
+ * and the names typed out in full ([typedNames]) where no chosen one is.
+ */
+internal fun pillsIn(text: String, mentions: List<Mention>, members: List<Member>, typing: Int?): List<IntRange> {
+    val chosen = namedIn(text, mentions)
+    val typed = typedNames(text, members, typing).map { it.range }
+        .filter { one -> chosen.none { it.first <= one.last && one.first <= it.last } }
+    return (chosen + typed).sortedBy { it.first }
+}
+
+/**
+ * Draws a pill's ground behind each of `named` in a field laid out as `layout`, scrolled down
+ * by `scrolled`: one for each line a name stands on, reaching a little past its words.
+ */
+private fun DrawScope.pillGrounds(layout: TextLayoutResult, named: List<IntRange>, scrolled: Int, ground: Color) {
+    val past = 2.dp.toPx()
+    val apart = 1.dp.toPx()
+    clipRect(left = -past, top = 0f, right = size.width + past, bottom = size.height) {
+        for (one in named) {
+            if (one.last >= layout.layoutInput.text.length) continue
+            for (line in layout.getLineForOffset(one.first)..layout.getLineForOffset(one.last)) {
+                val from = maxOf(one.first, layout.getLineStart(line))
+                val to = minOf(one.last, layout.getLineEnd(line, visibleEnd = true) - 1)
+                if (to < from) continue
+                val left = layout.getBoundingBox(from).left - past
+                val right = layout.getBoundingBox(to).right + past
+                val top = layout.getLineTop(line) + apart - scrolled
+                val bottom = layout.getLineBottom(line) - apart - scrolled
+                drawRoundRect(ground, Offset(left, top), Size(right - left, bottom - top), CornerRadius((bottom - top) / 2))
+            }
+        }
+    }
+}
+
+/** How many people are offered at most for a name that is being written. */
+private const val MOST_NAMES = 5
+
+/**
+ * The room's people for the mentions in its messages. The members are asked for only once a
+ * message names someone, as the composer asks for them only to complete a name.
+ */
+@Composable
+private fun roomPeople(client: Client, roomId: String): People {
+    var wanted by remember(roomId) { mutableStateOf(false) }
+    val known = if (wanted) members(client, roomId) else emptyList()
+    return remember(client, known) {
+        val byId = known.associateBy { it.userId }
+        People(
+            client,
+            client.userId(),
+            lookup = { userId ->
+                byId[userId]?.let { Named(it.displayName?.trim()?.ifEmpty { null } ?: it.userId, it.avatarUrl) }
+            },
+            want = { wanted = true },
+        )
+    }
+}
+
+/** The people of a room, for as long as the caller is on screen; empty until they are known. */
+@Composable
+private fun members(client: Client, roomId: String): List<Member> {
+    val known = remember(client, roomId) { MutableStateFlow<List<Member>>(emptyList()) }
+    DisposableEffect(client, roomId) {
+        val subscription = try {
+            client.subscribeRoomDetails(
+                roomId,
+                object : RoomDetailsListener {
+                    override fun onUpdate(details: RoomDetails) = onMain { known.value = details.members }
+                },
+            )
+        } catch (_: ClientException) {
+            null
+        }
+        onDispose { subscription?.cancel() }
+    }
+    val members by known.collectAsStateWithLifecycle()
+    return members
+}
+
+/** What is being answered or corrected, as it is read out. */
+private fun draftLine(draft: Draft): String? = when (draft) {
+    Draft.New -> null
+    is Draft.Reply -> {
+        val who = draft.to.senderName ?: localpart(draft.to.sender)
+        t("Replying to {who}: {text}", "who" to who, "text" to preview(draft.to.body).ifEmpty { t("a message") })
+    }
+    is Draft.Edit -> t("Editing your message")
+}
+
+/** What is being answered or corrected, as the card in the box shows it: a heading, and the words. */
+private fun draftCard(draft: Draft): Pair<String, String?>? = when (draft) {
+    Draft.New -> null
+    is Draft.Reply -> (draft.to.senderName ?: localpart(draft.to.sender)) to
+        preview(draft.to.body).ifEmpty { t("a message") }
+    is Draft.Edit -> t("Editing your message") to null
+}
+
+/**
+ * A message in a few words, for the card of what is answered: a file by its words or its
+ * name, a poll by its question (as on the web).
+ */
+private fun preview(body: EventBody): String = when (body) {
+    is EventBody.Media -> body.text.ifEmpty { body.filename }
+    is EventBody.Poll -> t("Poll: {question}", "question" to body.question)
+    is EventBody.Location -> if (body.place != null) "📍 ${placeTitle(body)}" else messageText(body).first
+    is EventBody.LiveLocation -> "📍 " + (body.description ?: t("Live location"))
+    else -> messageText(body).first
+}
+
+/**
+ * The card at the top of the box for what is being answered or corrected: on the
+ * conversation's own ground, set into the box's filled one (ComposerRow.kt), [heading] (who
+ * sent it) over up to two lines of [words], and a cross that gives the answer or the
+ * correction up. Read out as [spoken].
+ */
+@Composable
+private fun DraftCard(heading: String, words: String?, spoken: String, onCancel: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = Space.s, end = Space.s, top = Space.s)
+            // (The box's corner, less the room between its edge and the card.)
+            .clip(RoundedCornerShape(Radius.xl - Space.s))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(start = Space.l, top = Space.s, bottom = Space.s),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(top = Space.xxs)
+                .testTag("draft-card")
+                .clearAndSetSemantics { contentDescription = spoken },
+        ) {
+            Text(
+                heading,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (words != null) {
+                Text(
+                    words,
+                    style = MaterialTheme.typography.bodyMedium.inChat(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        DrawnButton(Drawing.Close, t("Cancel"), onClick = onCancel)
+    }
+}
+
+/** What the filled button at the end of the box does: record, send, or save a correction. */
+private enum class MainButton { RECORD, SEND, SAVE }
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun Composer(
+    client: Client,
+    roomId: String,
+    /** For a thread: the event ID of the message it hangs under. */
+    thread: String?,
+    timeline: Timeline?,
+    draft: Draft,
+    onDone: () -> Unit,
+    /** Called when what was written was a command such as "/part" or "/join", and is done. */
+    onCommanded: (Commanded) -> Unit,
+    /** Brings the conversation to its latest message: asked for when a message is sent, as Element does it. */
+    toLatest: () -> Unit,
+    /** Someone to name where the cursor stands, from their menu among the messages; taken back once named. */
+    toName: MutableStateFlow<Mention?>? = null,
+    /** Called whenever what is in the box changes, as the user writes. */
+    onWrite: () -> Unit = {},
+    /** Told whether the box holds something not sent: words, files or stickers laid ready, a recording. */
+    onFilled: (Boolean) -> Unit = {},
+    /** The conversation the picker under the box measures its height against. */
+    pickerRoom: PickerRoom? = null,
+) {
+    // The box: its words, and where the cursor is in them. It is the kind of box that can
+    // also be handed a picture (see `receiver` below), which the older kind cannot.
+    // What was written here earlier and not sent is in it again: each conversation keeps
+    // its own, also over a new start of the app (see [Drafts]).
+    val context = LocalContext.current
+    val drafts = remember(client) { Drafts(context, client.userId()) }
+    // A thread keeps what was written in it apart from what was written in its room.
+    val kept = thread?.let { "$roomId $it" } ?: roomId
+    val box = remember(client, kept) { TextFieldState(drafts[kept]) }
+    val text = box.text.toString()
+    var problem by remember { mutableStateOf<String?>(null) }
+    var stickers by remember { mutableStateOf(false) }
+    // While an emoji is being added from the picker, whose name is typed in a dialog of
+    // its own: the keyboard is that dialog's, and the picker stays under it.
+    var addingEmoji by remember { mutableStateOf(false) }
+    // While one of the picker's own searches (emoji, GIFs) has the keyboard: the picker
+    // stays, with the keyboard under it, as WhatsApp's does.
+    var searchingPicker by remember { mutableStateOf(false) }
+    LaunchedEffect(stickers) { if (!stickers) searchingPicker = false }
+    // The keyboard coming up for the box (a touch on it) puts the picker away: one or the
+    // other. So does going from a search in the picker to the box, the keyboard staying.
+    val keyboard = LocalSoftwareKeyboardController.current
+    val typing = WindowInsets.isImeVisible
+    LaunchedEffect(typing, searchingPicker) { if (typing && !addingEmoji && !searchingPicker) stickers = false }
+    // How high the keyboard stands, for the picker to open as tall.
+    KeepKeyboardHeight()
+    val scope = rememberCoroutineScope()
+    val notice = remember(client, roomId) { TypingNotice(client, roomId) }
+    DisposableEffect(notice) { onDispose { notice.stop() } }
+    // The others are told while something is being written, and when the box is empty again.
+    // What is written is kept as it is written. Not the words of a message that is being
+    // corrected: those are that message's, and the draft waits behind them.
+    val drafting by rememberUpdatedState(draft)
+    val writing by rememberUpdatedState(onWrite)
+    LaunchedEffect(box, notice) {
+        snapshotFlow { box.text.toString() }.drop(1).collect {
+            writing()
+            notice.tell(it.isNotBlank())
+            if (drafting !is Draft.Edit) drafts[kept] = it
+        }
+    }
+    // A message to correct comes into the box as it reads now, the cursor at its end. Answering
+    // or correcting one, the user wants to type next: the box takes the keyboard, as on the web
+    // and iOS (and in Element X).
+    val boxFocus = remember { FocusRequester() }
+    LaunchedEffect(draft) {
+        if (draft is Draft.Edit) box.setTextAndPlaceCursorAtEnd(messageText(draft.item.body).first)
+        if (draft !is Draft.New) {
+            try {
+                boxFocus.requestFocus()
+                keyboard?.show()
+            } catch (_: IllegalStateException) {
+                // No box to take it: a recording stands in its place.
+            }
+        }
+    }
+    // Files that were picked, to go out with the next "Send", one after the other; what is
+    // written then goes under the first.
+    // Like the words, they wait with their conversation: there again when one comes back
+    // to it, also after a new start of the app (see [Drafts.laidReady]).
+    var picked by remember(client, kept) { mutableStateOf(drafts.laidReady(kept).files) }
+    // And stickers that were chosen, which go out with it too: as stickers when nothing is
+    // written, and with words the first of them as the picture it is, to carry them.
+    var pickedStickers by remember(client, kept) { mutableStateOf(drafts.laidReady(kept).stickers) }
+    // After a new start of the app, what was kept comes back from the device's storage in its
+    // own time, before anything laid ready since. What the box holds is kept from then on
+    // only: until then it does not know all that lies ready here.
+    var takenUp by remember(client, kept) { mutableStateOf(false) }
+    LaunchedEffect(drafts, kept) {
+        val back = drafts.restored(kept)
+        picked = back.files.filter { one -> picked.none { it === one } } + picked
+        pickedStickers = back.stickers.filter { one -> pickedStickers.none { it === one } } + pickedStickers
+        takenUp = true
+    }
+    LaunchedEffect(picked, pickedStickers, takenUp) { if (takenUp) drafts.keep(kept, LaidReady(picked, pickedStickers)) }
+    // Files being read to send: a large video takes a while to be made smaller.
+    var preparing by remember { mutableStateOf(0) }
+    suspend fun read(uri: Uri): Attachment {
+        preparing++
+        try {
+            return readPicked(context, uri)
+        } finally {
+            preparing--
+        }
+    }
+    // Files picked, in the system's picker of files or of photos and videos, or among the recent
+    // ones of the attach panel: laid ready, one after the other.
+    fun lay(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            problem = null
+            for (uri in uris) {
+                try {
+                    picked = picked + read(uri)
+                } catch (_: IOException) {
+                    problem = t("A file could not be read.")
+                } catch (_: SecurityException) {
+                    // (One of the recent ones, no longer allowed since it was shown.)
+                    problem = t("A file could not be read.")
+                }
+            }
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { lay(it) }
+    // The attach panel's Gallery: Android's own picker of photos and videos (where there is
+    // none, its picker of documents, shown only those).
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { lay(it) }
+    // A photo or a video taken here, from the attach panel: the camera app writes it where
+    // the app says (cameraFile), and it is laid ready as a picked file is. The place is kept
+    // over a new start of the screen, which the camera app may cause.
+    var shot by rememberSaveable { mutableStateOf<String?>(null) }
+    val taken = { done: Boolean ->
+        val at = shot
+        shot = null
+        if (done && at != null) {
+            scope.launch {
+                problem = null
+                try {
+                    picked = picked + read(Uri.parse(at))
+                } catch (_: IOException) {
+                    problem = t("What the camera took could not be read.")
+                }
+            }
+        }
+    }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken(it) }
+    val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { taken(it) }
+    fun camera(video: Boolean) {
+        val at = cameraFile(context, video)
+        shot = at.toString()
+        try {
+            if (video) takeVideo.launch(at) else takePhoto.launch(at)
+        } catch (_: ActivityNotFoundException) {
+            shot = null
+            problem = t("There is no camera app on this device.")
+        }
+    }
+    // The app may use the camera (for calls): then Android asks that it be allowed before
+    // another app takes a picture for it.
+    var forVideo by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val cameraAllowed = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val video = forVideo
+        forVideo = null
+        if (granted && video != null) camera(video) else if (!granted) problem = t("The camera is not allowed for smaltino.")
+    }
+    fun take(video: Boolean) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            camera(video)
+        } else {
+            forVideo = video
+            cameraAllowed.launch(Manifest.permission.CAMERA)
+        }
+    }
+    var attaching by remember { mutableStateOf(false) }
+    // The formatting bar over the box, while it is wanted.
+    var formatting by remember { mutableStateOf(false) }
+    var polling by remember { mutableStateOf(false) }
+    // Whether a place is being chosen to be sent.
+    var locating by remember { mutableStateOf(false) }
+    // What was shared from another app comes into this conversation's box, as written or
+    // as a picked file: nothing is sent before "Send".
+    LaunchedEffect(box) {
+        val shared = Sharing.waiting.value ?: return@LaunchedEffect
+        Sharing.waiting.value = null
+        shared.text?.let { words -> box.edit { append(words) } }
+        shared.file?.let { file ->
+            try {
+                if (!givenByAnotherApp(file)) throw SecurityException("not the sharer's to give: $file")
+                picked = picked + read(file)
+            } catch (_: IOException) {
+                problem = t("What was shared could not be read.")
+            } catch (_: SecurityException) {
+                problem = t("What was shared could not be read.")
+            }
+        }
+    }
+    // A voice message being recorded, and for how long; a few times a second its loudness
+    // is noted. Leaving the conversation throws it away.
+    var recording by remember { mutableStateOf<Recording?>(null) }
+    var recordedFor by remember { mutableStateOf(0L) }
+    LaunchedEffect(recording) {
+        val going = recording ?: return@LaunchedEffect
+        while (true) {
+            delay(100)
+            going.sample()
+            recordedFor = going.length
+        }
+    }
+    DisposableEffect(Unit) { onDispose { recording?.cancel() } }
+    val filledNow = text.isNotBlank() || picked.isNotEmpty() || pickedStickers.isNotEmpty() || recording != null
+    LaunchedEffect(filledNow) { onFilled(filledNow) }
+    // What the keyboard hands over that is not writing: a GIF, a sticker, a picture from
+    // its clipboard; also what is pasted or dragged in from another app. It is taken like
+    // a file that was picked, and goes out with the next "Send". Because the box says it
+    // takes such things, a keyboard offers them at all: Gboard greys out its GIFs and
+    // stickers for a box that does not.
+    // The keyboard lends the right to read its file for as long as what it handed over is
+    // held on to, so that is kept until the file has been read.
+    val lent = remember { arrayOfNulls<Any>(1) }
+    val receiver = ReceiveContentListener { handed ->
+        var file: Uri? = null
+        // The first file of what came is taken; writing among it goes into the box as ever.
+        val rest = handed.consume { item ->
+            val uri = item.uri
+            (uri != null && file == null).also { if (it) file = uri }
+        }
+        val uri = file ?: return@ReceiveContentListener handed
+        if (draft !is Draft.New) {
+            problem = t("A picture goes with a new message, not with an answer or a correction.")
+            return@ReceiveContentListener rest
+        }
+        lent[0] = handed
+        scope.launch {
+            problem = null
+            try {
+                if (!givenByAnotherApp(uri)) throw SecurityException("not the giver's to give: $uri")
+                picked = picked + read(uri)
+            } catch (_: IOException) {
+                problem = t("That picture could not be read.")
+            } catch (_: SecurityException) {
+                problem = t("That picture could not be read.")
+            } finally {
+                lent[0] = null
+            }
+        }
+        rest
+    }
+    // A recording started is felt, and one stopped, sent or thrown away (Tokens.kt, Haptics).
+    val feel = LocalHapticFeedback.current
+    fun record() {
+        problem = null
+        try {
+            recording = Recording.start(context)
+            recordedFor = 0
+            feel.performHapticFeedback(Haptics.done)
+        } catch (_: IOException) {
+            problem = t("The microphone could not be used.")
+        }
+    }
+    val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) {
+            record()
+        } else {
+            problem = t("Without the microphone there is nothing to record. Android's settings for this app can allow it.")
+        }
+    }
+
+    // Naming someone: "@" and the start of a name, at the end of what is written, offers
+    // the people of the room that fit. The one chosen is named in full, and the message
+    // will point at them.
+    // Those chosen are kept with the draft (Drafts.mentions), as its words are: when the box
+    // comes back, after the conversation was left, a thread opened, the reading view shown,
+    // or the app started anew, a name in it is still a pill and still a mention when it
+    // goes. Not those chosen
+    // in a correction: those are that message's.
+    var mentions by remember(client, kept) {
+        mutableStateOf(drafts.mentions(kept).filter { box.text.contains(it.text) })
+    }
+    LaunchedEffect(drafts, kept, mentions) { if (drafting !is Draft.Edit) drafts.keepMentions(kept, mentions) }
+    // Someone named from their menu among the messages (PersonMenu.kt): where the cursor
+    // stands, with a space before and after where there is none, as if chosen after an "@".
+    LaunchedEffect(box, toName) {
+        val asked = toName ?: return@LaunchedEffect
+        asked.collect { named ->
+            if (named == null) return@collect
+            asked.value = null
+            val all = box.text.toString()
+            val at = box.selection.end.coerceAtMost(all.length)
+            val before = all.take(at)
+            val after = all.drop(at)
+            val lead = if (before.isEmpty() || before.last().isWhitespace()) "" else " "
+            val then = if (after.startsWith(" ")) "" else " "
+            val ahead = before + lead + named.text + then
+            box.edit {
+                replace(0, length, ahead + after)
+                selection = TextRange(ahead.length)
+            }
+            mentions = mentions + named
+        }
+    }
+    // A name is being written where the cursor is, which need not be the end: what counts
+    // is what stands before the cursor.
+    val caret = box.selection.end.coerceAtMost(text.length)
+    val naming = NAMING.find(text.take(caret))?.groupValues?.get(2)
+    // The people in the room are asked for at the first "@" in the box, wherever it stands,
+    // and at once for words with one that come back with the conversation, and kept: a name
+    // typed out in full is a pill when it is done (typedNames), which needs them. Not when the conversation opens: in a room
+    // of thousands that is a long list, fetched for nothing where no one is named.
+    var askedForPeople by remember(client, roomId) { mutableStateOf(false) }
+    val wantPeople = askedForPeople || naming != null || '@' in text
+    SideEffect { if (wantPeople) askedForPeople = true }
+    val people = if (wantPeople) members(client, roomId) else emptyList()
+    val fitting = if (naming == null) {
+        emptyList()
+    } else {
+        people.filter { member ->
+            !member.isOwn && member.membership == Membership.JOINED &&
+                listOfNotNull(member.displayName, localpart(member.userId)).any { it.contains(naming, ignoreCase = true) }
+        }.take(MOST_NAMES)
+    }
+    Column(Modifier.fillMaxWidth()) {
+        if (preparing > 0) {
+            Text(
+                t("Getting the file ready…"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = Space.l).semantics { liveRegion = LiveRegionMode.Polite }.testTag("preparing"),
+            )
+        }
+        problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
+        if (fitting.isNotEmpty()) {
+            Column(Modifier.semantics { paneTitle = t("People to name") }) {
+                for (member in fitting) {
+                    PersonRow(client, Person(member.userId, member.displayName, member.avatarUrl)) {
+                        val word = "@" + (member.displayName ?: localpart(member.userId))
+                        // In place of what was typed of it, with the cursor behind it, and
+                        // whatever stood after the cursor still after it.
+                        val before = text.take(caret).dropLast((naming?.length ?: 0) + 1) + word + " "
+                        val after = text.drop(caret)
+                        box.edit {
+                            replace(0, length, before + after.trimStart(' '))
+                            selection = TextRange(before.length)
+                        }
+                        mentions = mentions + Mention(member.userId, word)
+                    }
+                }
+            }
+        }
+        for (file in picked) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = Space.l, end = Space.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+            ) {
+                // A picture is shown, small, so that it can be seen to be the right one.
+                if (file.mime.startsWith("image/")) {
+                    val small = remember(file) { smallPicture(file.bytes) }
+                    if (small != null) {
+                        Image(
+                            small,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(Radius.xs)).testTag("picked-picture"),
+                        )
+                    }
+                }
+                Text(
+                    "${file.filename} (${fileSize(file.bytes.size.toLong())})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                DrawnButton(Drawing.Close, t("Remove"), onClick = { picked = picked.filter { it !== file } })
+            }
+        }
+        for (sticker in pickedStickers) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = Space.l, end = Space.xs).testTag("picked-sticker"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+            ) {
+                PackPicture(client, sticker, Modifier.size(40.dp))
+                Text(
+                    sticker.body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                DrawnButton(Drawing.Close, t("Remove"), onClick = { pickedStickers = pickedStickers.filter { it !== sticker } })
+            }
+        }
+        recording?.let { going ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+            ) {
+                Text(
+                    t("Recording {time}", "time" to "${recordedFor / 60_000}:${"%02d".format(recordedFor / 1000 % 60)}"),
+                    // (Figures of one width: the time runs without the line shifting.)
+                    style = LocalTextStyle.current.tabular(),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                DrawnButton(Drawing.Close, t("Cancel"), onClick = {
+                    going.cancel()
+                    recording = null
+                    feel.performHapticFeedback(Haptics.done)
+                })
+                DrawnButton(
+                    Drawing.Send,
+                    t("Send"),
+                    filled = true,
+                    enabled = timeline != null,
+                    onClick = {
+                        val open = timeline ?: return@DrawnButton
+                        recording = null
+                        feel.performHapticFeedback(Haptics.done)
+                        val message = try {
+                            going.finish()
+                        } catch (_: IOException) {
+                            problem = t("Nothing was recorded.")
+                            null
+                        }
+                        // In its place among what is sent in the room (SendOrder.kt).
+                        if (message != null) {
+                            SendOrder.launch(scope, roomId) {
+                                try {
+                                    open.sendFile(message)
+                                } catch (e: ClientException) {
+                                    problem = e.message
+                                }
+                            }
+                        }
+                        // Sent, it brings the reader to the latest, as what is written does.
+                        // (After its place among what is sent: from an older part of the room
+                        // the latest is opened behind it.)
+                        toLatest()
+                    },
+                )
+            }
+            return@Column
+        }
+        if (formatting) {
+            // The formatting bar: the marks, then the way to close it. A mark keeps what is
+            // selected, so that another can follow.
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Space.s).testTag("format-bar")
+                    .semantics { paneTitle = t("Text formatting") },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for ((mark, drawing, label) in listOf(
+                    Triple(Mark.BOLD, Drawing.Bold, t("Bold")),
+                    Triple(Mark.ITALIC, Drawing.Italic, t("Italic")),
+                    Triple(Mark.STRIKE, Drawing.Strike, t("Strikethrough")),
+                    Triple(Mark.CODE, Drawing.Code, t("Code")),
+                    Triple(Mark.LINK, Drawing.Link, t("Link")),
+                    Triple(Mark.QUOTE, Drawing.Quote, t("Quote")),
+                    Triple(Mark.BULLETS, Drawing.Bullets, t("Bulleted list")),
+                    Triple(Mark.NUMBERS, Drawing.Numbers, t("Numbered list")),
+                )) {
+                    DrawnButton(
+                        drawing,
+                        label,
+                        enabled = timeline != null,
+                        onClick = {
+                            val selected = box.selection
+                            val done = marked(box.text.toString(), selected.min, selected.max, mark)
+                            box.edit {
+                                replace(0, length, done.text)
+                                selection = TextRange(done.start, done.end)
+                            }
+                        },
+                        modifier = Modifier.testTag("format-${mark.name.lowercase()}"),
+                    )
+                }
+                DrawnButton(Drawing.Close, t("Close text formatting"), onClick = { formatting = false }, modifier = Modifier.testTag("format-close"))
+            }
+        }
+        // A poll or a place sent from its dialog is a message sent: it leads to the latest too.
+        if (polling) timeline?.let { PollDialog(roomId, it, onSent = toLatest) { polling = false } }
+        if (locating) timeline?.let { LocationSheet(client, roomId, it, onSent = toLatest) { locating = false } }
+        // The people named in what is written as pills, as in the messages (and as Element has
+        // them): their words in the colour for that, on a ground drawn behind them.
+        val named = pillsIn(text, mentions, people, caret)
+        val mentionsNow by rememberUpdatedState(mentions)
+        val peopleNow by rememberUpdatedState(people)
+        val caretNow by rememberUpdatedState(caret)
+        val pillGround = MaterialTheme.colorScheme.primary
+        val pillInk = MaterialTheme.colorScheme.onPrimary
+        var laidOut by remember { mutableStateOf<TextLayoutResult?>(null) }
+        val scrolled = rememberScrollState()
+        // With nothing written and nothing picked, the button records instead of sending.
+        // The one turns into the other in place (Swapping).
+        val button = when {
+            text.isBlank() && picked.isEmpty() && pickedStickers.isEmpty() && draft is Draft.New -> MainButton.RECORD
+            draft is Draft.Edit -> MainButton.SAVE
+            else -> MainButton.SEND
+        }
+        // The box a message is written in, the plus and the emoji inside it at its foot and
+        // the button that sends beside it, as WhatsApp has it (ComposerRow.kt).
+        ComposerRow(
+            Modifier.fillMaxWidth().padding(start = Space.m, end = Space.s, top = Space.s, bottom = Space.s),
+            // What is being answered or corrected: a card at the top of the box, its sender over
+            // up to two lines of it, as Element X has it.
+            card = draftCard(draft)?.let { (heading, words) ->
+                {
+                    DraftCard(heading, words, spoken = draftLine(draft).orEmpty()) {
+                        // The correction is given up; what was being written before it is
+                        // back, with the people named in it.
+                        if (draft is Draft.Edit) {
+                            box.setTextAndPlaceCursorAtEnd(drafts[kept])
+                            mentions = drafts.mentions(kept)
+                        }
+                        onDone()
+                    }
+                }
+            },
+            attach = {
+                // What goes with a message besides words: a panel from below, recent photos and
+                // videos at its top and round buttons under them, as Signal and WhatsApp have it
+                // (asked for on 2026-12-04; AttachPanel.kt). A file goes with a new message, not
+                // with an answer or a correction: for those it holds only the formatting. A
+                // plus, as it leads to more than files.
+                DrawnButton(
+                    Drawing.Plus,
+                    t("Attach"),
+                    enabled = timeline != null,
+                    onClick = { attaching = true },
+                )
+                if (attaching) {
+                    AttachPanel(
+                        forNew = draft is Draft.New,
+                        formatting = formatting,
+                        onDismiss = { attaching = false },
+                        onPhotos = { lay(it) },
+                        onGallery = {
+                            try {
+                                gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                            } catch (_: ActivityNotFoundException) {
+                                picker.launch("*/*")
+                            }
+                        },
+                        onCamera = { take(video = false) },
+                        onVideo = { take(video = true) },
+                        onFile = { picker.launch("*/*") },
+                        onPoll = { polling = true },
+                        onLocation = { locating = true },
+                        // Marks for bold, a list and so on, over the box (as in Element X): for an
+                        // answer or a correction too.
+                        onFormatting = { formatting = !formatting },
+                    )
+                }
+            },
+            field = {
+                BasicTextField(
+                    state = box,
+                    // One for as long as the box is there, which reads who is named and
+                    // where the cursor is as they change: a new one restarts the keyboard's
+                    // connection to the box, which then loses what it was composing.
+                    outputTransformation = remember(pillInk) {
+                        OutputTransformation {
+                            for (one in pillsIn(toString(), mentionsNow, peopleNow, caretNow)) {
+                                addStyle(SpanStyle(color = pillInk), one.first, one.last + 1)
+                            }
+                        }
+                    },
+                    onTextLayout = { result -> laidOut = result() },
+                    scrollState = scrolled,
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
+                    // Written in the typeface chosen for conversations.
+                    textStyle = MaterialTheme.typography.bodyLarge.inChat().copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("composer")
+                        .focusRequester(boxFocus)
+                        .contentReceiver(receiver)
+                        // As high as the buttons beside it, which stand at its foot: level with
+                        // one line.
+                        .heightIn(min = 48.dp),
+                    decorator = { field ->
+                        // (Its words start 12 after the plus's drawing and end 12 before the
+                        // emoji's: the buttons' own room.)
+                        Box(Modifier.padding(vertical = Space.m), contentAlignment = Alignment.CenterStart) {
+                            if (text.isEmpty()) {
+                                Text(
+                                    if (picked.isNotEmpty() || pickedStickers.isNotEmpty()) t("Add a few words") else t("Message…"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyLarge.inChat(),
+                                )
+                            }
+                            Box(
+                                Modifier.drawBehind {
+                                    val layout = laidOut
+                                    if (layout != null && named.isNotEmpty()) pillGrounds(layout, named, scrolled.value, pillGround)
+                                },
+                            ) { field() }
+                        }
+                    },
+                )
+            },
+            // Emoji, and for a new message GIFs and stickers too: all behind one button.
+            // The picker takes the keyboard's place, and the keyboard the picker's: one or the
+            // other, as in WhatsApp.
+            emoji = {
+                DrawnButton(
+                    Drawing.Emoji,
+                    t("Emoji"),
+                    enabled = timeline != null,
+                    onClick = {
+                        if (!stickers) keyboard?.hide()
+                        stickers = !stickers
+                    },
+                )
+            },
+            main = {
+                Swapping(button) { shown ->
+                    if (shown == MainButton.RECORD) {
+                        DrawnButton(
+                            Drawing.Microphone,
+                            t("Record a voice message"),
+                            filled = true,
+                            enabled = timeline != null,
+                            onClick = {
+                                val allowed = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                    PackageManager.PERMISSION_GRANTED
+                                if (allowed) record() else microphone.launch(Manifest.permission.RECORD_AUDIO)
+                            },
+                        )
+                        return@Swapping
+                    }
+                    DrawnButton(
+                        if (shown == MainButton.SAVE) Drawing.Save else Drawing.Send,
+                        if (shown == MainButton.SAVE) t("Save") else t("Send"),
+                        filled = true,
+                        enabled = timeline != null && (text.isNotBlank() || picked.isNotEmpty() || pickedStickers.isNotEmpty()),
+                        onClick = {
+                            val open = timeline ?: return@DrawnButton
+                            val words = text.trim()
+                            val writing = draft
+                            val files = picked.takeIf { writing is Draft.New }.orEmpty()
+                            val chosen = pickedStickers.takeIf { writing is Draft.New }.orEmpty()
+                            // Those whose name is still in what was written, each once.
+                            val named = mentions.filter { words.contains(it.text) }.distinctBy { it.userId }
+                            // After a correction, what was being written before it is back, with
+                            // the people named in it.
+                            if (writing is Draft.Edit) box.setTextAndPlaceCursorAtEnd(drafts[kept]) else box.clearText()
+                            mentions = if (writing is Draft.Edit) drafts.mentions(kept) else emptyList()
+                            picked = emptyList()
+                            pickedStickers = emptyList()
+                            problem = null
+                            notice.tell(false)
+                            onDone()
+                            // In its place among what is sent in the room, files and all, whatever
+                            // is made ready before the core is called (SendOrder.kt).
+                            SendOrder.launch(scope, roomId) {
+                                try {
+                                    // A command such as "/invite" or "/topic" is done and not
+                                    // sent; anything else goes out as a message. A caption and
+                                    // what a message is corrected to are never commands.
+                                    val outcome =
+                                        if (files.isEmpty() && chosen.isEmpty() && writing !is Draft.Edit) client.runCommand(roomId, words) else null
+                                    when {
+                                        outcome?.done == true -> onCommanded(outcome)
+                                        // The words go under the first file; the others follow it.
+                                        files.isNotEmpty() || chosen.isNotEmpty() -> {
+                                            files.forEachIndexed { index, file ->
+                                                open.sendFile(if (index == 0) file.copy(caption = words.ifEmpty { null }) else file)
+                                            }
+                                            chosen.forEachIndexed { index, sticker ->
+                                                if (index == 0 && files.isEmpty() && words.isNotEmpty()) {
+                                                    // A sticker cannot carry words: with words it goes as the picture it is.
+                                                    val bytes = client.media("{\"url\":${org.json.JSONObject.quote(sticker.url)}}")
+                                                    open.sendFile(
+                                                        Attachment(sticker.body.ifEmpty { sticker.name }, sticker.mime ?: "image/png", bytes, sticker.width, sticker.height, null, words, null, null),
+                                                    )
+                                                } else {
+                                                    open.sendSticker(sticker)
+                                                }
+                                            }
+                                        }
+                                        else -> when (writing) {
+                                            Draft.New -> if (named.isEmpty()) open.sendText(words) else open.sendMessage(words, named)
+                                            is Draft.Reply -> open.sendReply(writing.to.id, words, named)
+                                            is Draft.Edit -> open.edit(writing.item.id, words)
+                                        }
+                                    }
+                                } catch (e: ClientException) {
+                                    problem = e.message
+                                    // Not lost: back in the box, the people named in it with it,
+                                    // unless something else was typed since.
+                                    if (box.text.isEmpty()) {
+                                        box.setTextAndPlaceCursorAtEnd(words)
+                                        if (writing !is Draft.Edit) {
+                                            mentions = named
+                                            // (Kept at once: sent from an older part of the room,
+                                            // the box goes as the latest opens, and comes back there
+                                            // with what was kept.)
+                                            drafts[kept] = words
+                                            drafts.keepMentions(kept, named)
+                                        }
+                                    }
+                                    if (picked.isEmpty()) picked = files
+                                    if (pickedStickers.isEmpty()) pickedStickers = chosen
+                                }
+                            }
+                            // What is sent comes in at the end, and its writer is brought there to
+                            // see it, from wherever in the conversation they were reading (as in
+                            // Element). Not for the new words of a message: those stand where the
+                            // message does. (After its place among what is sent: from an older
+                            // part of the room the latest is opened behind it.)
+                            if (writing !is Draft.Edit) toLatest()
+                        },
+                    )
+                }
+            },
+        )
+        if (stickers && timeline != null) {
+            // Under the box, in the keyboard's place (see Picker). An emoji goes where the
+            // cursor stands, and the picker stays for more. A sticker or a GIF lies ready
+            // above the box like a file: sent with "Send", with words or without, or taken
+            // out again.
+            Picker(
+                client,
+                roomId,
+                onlyEmoji = draft !is Draft.New,
+                onEmoji = { emoji ->
+                    box.edit {
+                        replace(selection.min, selection.max, emoji)
+                    }
+                },
+                onSticker = { pickedStickers = pickedStickers + it },
+                onGif = { picked = picked + it },
+                onDismiss = { stickers = false },
+                onAddingEmoji = { addingEmoji = it },
+                onSearching = { searchingPicker = it },
+                room = pickerRoom,
+            )
+        }
+    }
+}
+
+/** How many messages up from the end the reader is taken to have moved away from it. */
+private const val AWAY_FROM_END = 3
+
+/**
+ * Calls `onLongPress` when a finger rests on this or on anything inside it, whatever that
+ * is: a link in a text takes touches for itself, and the long press its parent listens for
+ * never comes. Seen before the children see it; once it is a long press, the rest of the
+ * touch is kept from them, so that lifting the finger does not also follow the link.
+ * A touch that begins where `except` says so is left alone.
+ */
+private fun Modifier.longPressAnywhere(
+    except: (Offset) -> Boolean = { false },
+    onLongPress: () -> Unit,
+): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        // A place that has a long press of its own keeps it.
+        if (except(down.position)) return@awaitEachGesture
+        val held = try {
+            withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                // Lifted, or moved as for scrolling: not a long press.
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val finger = event.changes.firstOrNull { it.id == down.id }
+                    if (finger == null || !finger.pressed) break
+                    if ((finger.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                }
+                false
+            }
+        } catch (_: PointerEventTimeoutCancellationException) {
+            true
+        }
+        if (held) {
+            onLongPress()
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { it.consume() }
+                if (event.changes.none { it.pressed }) break
+            }
+        }
+    }
+}
+
+/**
+ * A picture made small enough to show beside its name: read at a fraction of its size,
+ * so that a photograph of many megapixels costs no more than a thumbnail of it. Null for
+ * what Android cannot read as a picture.
+ */
+private fun smallPicture(bytes: ByteArray): ImageBitmap? = try {
+    val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
+    var step = 1
+    while (size.outWidth / (step * 2) >= 160 && size.outHeight / (step * 2) >= 160) step *= 2
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = step })?.asImageBitmap()
+} catch (_: RuntimeException) {
+    null
+}
+
+/**
+ * A room that is still being opened: its bar with the way back to the list, as on the web,
+ * and "Opening…" where the conversation will be.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OpeningScreen(onBack: () -> Unit, backToRooms: Boolean = true) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = { if (backToRooms) DrawnButton(Drawing.Back, t("Back to rooms"), onClick = onBack) },
+                title = {},
+            )
+        },
+    ) { inner ->
+        LoadingView(Modifier.fillMaxSize().padding(inner), words = t("Opening…"))
+    }
+}
+
+/**
+ * A poll asked from the attach panel, as Element X has it and as on the web: the question,
+ * two to twenty answers (one more field whenever the last is filled in), and whether
+ * several may be chosen and whether who chose what is kept until it has ended.
+ */
+@Composable
+private fun PollDialog(roomId: String, timeline: Timeline, onSent: () -> Unit, onDone: () -> Unit) {
+    var question by rememberSaveable { mutableStateOf("") }
+    var answers by remember { mutableStateOf(listOf("", "")) }
+    var several by rememberSaveable { mutableStateOf(false) }
+    var hidden by rememberSaveable { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val filled = answers.map(String::trim).filter(String::isNotEmpty)
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text(t("Poll")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                TextInput(
+                    question,
+                    { question = it },
+                    Modifier.fillMaxWidth().testTag("poll-question"),
+                    label = t("Question"),
+                    kind = FieldKind.Lines(4),
+                )
+                answers.forEachIndexed { n, answer ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextInput(
+                            answer,
+                            { now ->
+                                answers = answers.toMutableList().also {
+                                    it[n] = now
+                                    // One more field once the last is written in, up to twenty.
+                                    if (n == it.lastIndex && now.isNotBlank() && it.size < 20) it.add("")
+                                }
+                            },
+                            Modifier.weight(1f).testTag("poll-answer-$n"),
+                            label = t("Answer {n}", "n" to n + 1),
+                        )
+                        if (answers.size > 2) {
+                            DrawnButton(Drawing.Close, t("Remove answer {n}", "n" to n + 1), onClick = {
+                                answers = answers.filterIndexed { m, _ -> m != n }
+                            })
+                        }
+                    }
+                }
+                // Boxes the whole row ticks, reaching out over the dialog's padding, in line with the fields.
+                ListRow(
+                    t("Several answers may be chosen"),
+                    Modifier.outset(),
+                    leading = Leading.Check(several) { several = it },
+                    density = RowDensity.Compact,
+                    wrap = true,
+                )
+                ListRow(
+                    t("Results only when the poll has ended"),
+                    Modifier.outset(),
+                    supporting = t("Until then everyone sees only their own choice."),
+                    leading = Leading.Check(hidden) { hidden = it },
+                    density = RowDensity.Compact,
+                    wrap = true,
+                )
+                problem?.let { ErrorText(it) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && question.isNotBlank() && filled.size >= 2,
+                onClick = {
+                    busy = true
+                    problem = null
+                    SendOrder.launch(scope, roomId) {
+                        try {
+                            timeline.sendPoll(question, filled, several, hidden)
+                            onSent()
+                            onDone()
+                        } catch (e: ClientException) {
+                            problem = e.message
+                            busy = false
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("poll-ask"),
+            ) { Text(if (busy) t("Asking…") else t("Ask")) }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text(t("Cancel")) } },
+    )
+}

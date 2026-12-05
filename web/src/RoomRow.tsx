@@ -1,0 +1,71 @@
+import { t } from "./i18n";
+import { useContext } from "react";
+import type { Client, RoomSummary } from "./core";
+import { inCallLine, localpart, oneLine, recency } from "./format";
+import { Icon } from "./Icon";
+import { ListRow } from "./ListRow";
+import { PictureRulesContext } from "./pictures";
+
+/**
+ * A room, in the list and wherever else conversations are listed (the search's): a row of two
+ * lines (ListRow.tsx, 72px with a picture of 40) with its picture, its name, and what was said
+ * in it last or why it is there; two lines high also while nothing is said in it yet, so that
+ * it keeps its height as its first message comes. Its name in weight 600 while something in
+ * it waits to be read, as in Element. At its end when that was, and under it a call going on
+ * in it and how much waits to be read, side by side, as on Android; a room marked as unread
+ * with nothing new in it has a dot there instead of a number, as on iOS. `current`: the one
+ * that is open, lit as chosen.
+ */
+export function RoomRow({ client, room, current, onSelect }: { client: Client; room: RoomSummary; current?: boolean; onSelect: () => void }) {
+  const pictureRules = useContext(PictureRulesContext);
+  const unread = room.unread_notifications || room.unread_messages;
+  const invited = room.membership === "invited";
+  const waiting = unread > 0 || room.marked_unread || invited;
+  const name = room.name || t("Unnamed room");
+  const said =
+    room.membership === "knocked"
+      ? t("Asked to join")
+      : invited
+        ? room.inviter
+          ? t("Invitation from {name}", { name: room.inviter.display_name ?? localpart(room.inviter.user_id) })
+          : t("Invitation")
+        : room.latest
+          ? `${room.latest.is_own ? t("You") : room.latest.sender}: ${oneLine(room.latest.text)}`
+          : "";
+  const calling = room.in_call.length > 0;
+  // Marked as unread, with nothing new in it to count.
+  const dotted = unread === 0 && room.marked_unread;
+  // A call going on, then what waits: as on Android, side by side under the time.
+  const marks =
+    calling || unread > 0 || dotted ? (
+      <span className="room-marks">
+        {calling && (
+          <span className="in-call" role="img" title={inCallLine(room.in_call, client.userId)} aria-label={t("A call is going on")}>
+            <Icon name="call" />
+          </span>
+        )}
+        {unread > 0 && (
+          <span className={room.unread_mentions > 0 ? "badge mention" : "badge"} aria-label={t("{unread} unread", { unread })}>
+            {unread > 99 ? "99+" : unread}
+          </span>
+        )}
+        {dotted && <span className="badge dot" role="img" aria-label={t("Marked as unread")} />}
+      </span>
+    ) : undefined;
+  const time = room.latest && <time dateTime={new Date(room.latest.timestamp).toISOString()}>{recency(room.latest.timestamp)}</time>;
+  return (
+    <ListRow
+      className="room-row"
+      density="two-line"
+      emphasized={waiting}
+      selected={current}
+      aria-current={current ? "page" : undefined}
+      headline={name}
+      supporting={said || undefined}
+      // An invitation's picture is someone else's choice: shown as the user wants (pictures.ts).
+      leading={{ avatar: { client, id: room.id, url: invited && !pictureRules.invite_pictures ? null : room.avatar_url, name } }}
+      trailing={time || marks ? { meta: time, badge: marks } : undefined}
+      onClick={onSelect}
+    />
+  );
+}

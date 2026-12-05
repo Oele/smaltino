@@ -1,0 +1,925 @@
+import CoreText
+import UIKit
+import XCTest
+
+/// Whether the device's emoji font draws `symbol` as one picture, as the app's picker asks.
+private func drawnAsOne(_ symbol: String) -> Bool {
+    let font = CTFontCreateWithName("AppleColorEmoji" as CFString, 20, nil)
+    let written = NSAttributedString(string: symbol, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+    let runs = CTLineGetGlyphRuns(CTLineCreateWithAttributedString(written)) as? [CTRun] ?? []
+    guard runs.count == 1, CTRunGetGlyphCount(runs[0]) == 1 else { return false }
+    let used = (CTRunGetAttributes(runs[0]) as NSDictionary)[kCTFontAttributeName as String]
+    guard let used, CFGetTypeID(used as CFTypeRef) == CTFontGetTypeID() else { return true }
+    return (CTFontCopyPostScriptName(used as! CTFont) as String) != "LastResort"
+}
+
+/// The picker: every emoji there is, the room's own, stickers and GIFs; for a reaction and
+/// for what is being written. The other side acts through the API, and what the app sent
+/// is looked for there.
+final class PickerTests: RoomTest {
+    /// Every emoji to pick from, by group or by name, for a reaction and in the box; those
+    /// picked most often first, kept with the account for all its devices.
+    func testAllEmojiForAReactionAndInTheBoxAndThosePickedMostOften() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "pia\(run)"
+        // (Signed in here too: a device of Pia's beside the app, for what the account keeps.)
+        let mine = try await lab.register(me, "pia-secret-1", signedIn: true)
+        let quin = try await lab.register("quin\(run)", "quin-secret-1", signedIn: true)
+        // Picked on another device before: the account keeps it, and the app offers it first.
+        try await mine.setAccountData("io.element.recent_emoji", ["recent_emoji": [["🦊", 2]]])
+        let room = "Glazes \(run)"
+        let roomId = try await quin.createRoom(named: room, invite: [mine.userId])
+        let celadon = try await quin.send("the celadon came out well", to: roomId)
+
+        signIn(lab, me, "pia-secret-1")
+        accept(room, saying: "the celadon came out well")
+
+        // A reaction: after the six that are one touch away, the way to all the others.
+        press(message("the celadon came out well"), until: element("react-more"), "the way to more reactions")
+        tap(element("react-more"), until: element("emoji-search"), "every emoji, to pick from")
+        XCTAssertTrue(app.buttons["grinning face"].waitForExistence(timeout: 30), "the emoji, group after group")
+        try await eventually("the fox that another device picked, first among those picked most often") {
+            app.staticTexts["Picked most often"].exists && firstEmoji() == "fox"
+        }
+        shot("emoji-for-a-reaction")
+        // The list is Emoji 18's: an emoji of 2025 is offered where the device draws it, and
+        // left out where its font would show an empty box (the app asks Core Text the same).
+        write("distorted face", in: "emoji-search")
+        if drawnAsOne("🫪") {
+            XCTAssertTrue(app.buttons["distorted face"].waitForExistence(timeout: 30), "an emoji of Emoji 17, which this device draws")
+        } else {
+            XCTAssertFalse(app.buttons["distorted face"].waitForExistence(timeout: 3), "no emoji this device cannot draw")
+        }
+        element("emoji-search").typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "distorted face".count))
+        // By name.
+        write("rocket", in: "emoji-search")
+        let rocket = app.buttons["rocket"]
+        XCTAssertTrue(rocket.waitForExistence(timeout: 30), "what the search found")
+        XCTAssertFalse(app.buttons["grinning face"].exists, "and nothing else")
+        shot("emoji-found")
+        // The search's cross empties it and keeps the keyboard: every emoji again.
+        let search = element("emoji-search")
+        let clear = app.buttons["emoji-search-clear"]
+        XCTAssertTrue(clear.exists, "the cross that empties the search")
+        clear.tap()
+        XCTAssertTrue(app.staticTexts["Picked most often"].waitForExistence(timeout: 30), "every emoji again, those picked most often first")
+        XCTAssertFalse(clear.exists, "no cross while the search is empty")
+        XCTAssertEqual(search.value(forKey: "hasKeyboardFocus") as? Bool, true, "the keyboard kept")
+        search.typeText("rocket")
+        XCTAssertTrue(rocket.waitForExistence(timeout: 30), "what the search found again")
+        rocket.tap()
+        XCTAssertTrue(reaction("🚀 1").waitForExistence(timeout: 30), "the reaction under the message")
+        try await eventually("the rocket at Quin") {
+            try await quin.events(in: roomId).contains { pickerAnnotation($0) == "\(celadon) 🚀" && $0["sender"] as? String == mine.userId }
+        }
+        try await eventually("the rocket kept with the account, before the fox: the latest first, each counted") {
+            let kept = await mine.accountData("io.element.recent_emoji")?["recent_emoji"] as? [[Any]] ?? []
+            return kept.map { "\($0.first ?? "") \($0.last ?? "")" } == ["🚀 1", "🦊 2"]
+        }
+
+        // In the box: an emoji goes where the cursor stands, and the picker stays for more.
+        let composer = element("composer")
+        composer.tap()
+        composer.typeText("tea")
+        composerCursor(toEnd: false)
+        tap(element("emoji-button"), until: element("tab-Emoji"), "the picker under the box")
+        XCTAssertTrue(app.buttons["grinning face"].waitForExistence(timeout: 30), "the emoji, on the first tab")
+        // It stands under the box, in the keyboard's place, and the box stays in sight above it.
+        XCTAssertLessThanOrEqual(composer.frame.maxY, element("tab-Emoji").frame.minY + 1, "the box above the picker")
+        XCTAssertEqual(app.keyboards.count, 0, "no keyboard with the picker")
+        // Offered by how often: the fox, picked twice, first; the rocket, picked once just now,
+        // after it.
+        try await eventually("the fox picked twice first, then the rocket picked just now") {
+            emojiOffered(2) == ["fox", "rocket"]
+        }
+        shot("emoji-in-the-box")
+        app.buttons["grinning face"].firstMatch.tap()
+        app.buttons["grinning face"].firstMatch.tap()
+        composerHolds("😀😀tea", "both before what was written")
+        // By group: a sign for each, which goes to it.
+        let food = app.buttons.matching(NSPredicate(format: "identifier == 'emoji-group' AND label == 'Food & Drink'")).firstMatch
+        XCTAssertTrue(food.waitForExistence(timeout: 10), "a sign for each group")
+        tap(food, until: app.buttons["grapes"], "the group gone to")
+        app.buttons["grapes"].tap()
+        composerHolds("😀😀🍇tea", "the grapes in the box")
+        chosen(food, "the sign of the group that is looked at, marked")
+        shot("emoji-by-group")
+        // By name: the search takes the keyboard, and the picker stays for what it finds.
+        write("teapot", in: "emoji-search")
+        let teapot = app.buttons["teapot"]
+        XCTAssertTrue(teapot.waitForExistence(timeout: 30), "the teapot, found")
+        XCTAssertTrue(element("tab-Emoji").exists, "the picker stays with the keyboard")
+        shot("emoji-by-name")
+        teapot.tap()
+        composerHolds("😀😀🍇🫖tea", "the teapot in the box")
+        // A touch on the box brings the keyboard for it, which puts the picker away.
+        composer.tap()
+        XCTAssertTrue(element("tab-Emoji").waitForNonExistence(timeout: 10), "the picker gone for the keyboard")
+        app.buttons["send"].tap()
+        XCTAssertTrue(message("😀😀🍇🫖tea").waitForExistence(timeout: 30), "the message here")
+        try await eventually("the message at Quin") {
+            try await quin.messages(in: roomId).contains("😀😀🍇🫖tea")
+        }
+    }
+
+    /// A picture in the room's pack is an emoji of the room's own: offered first among the
+    /// emoji, written as its name, drawn as its picture in the message, and reacted with.
+    /// And one of one's own is added from the emoji: a picture, the name it is written by,
+    /// for oneself in every room or for everyone in the room.
+    func testTheRoomsOwnEmojiAndOneOfOnesOwn() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "rhea\(run)"
+        let mine = try await lab.register(me, "rhea-secret-1", signedIn: true)
+        let sol = try await lab.register("sol\(run)", "sol-secret-1", signedIn: true)
+        let room = "Kiln log \(run)"
+        let roomId = try await sol.createRoom(named: room, invite: [mine.userId])
+        // Sol, whose room it is, puts a picture in its pack: an emoji, of one loud colour.
+        let blob = try await sol.uploadMedia(pngOf(.magenta, width: 32, height: 32), mime: "image/png", named: "blobcat.png")
+        try await sol.setState("im.ponies.room_emotes", [
+            "pack": ["display_name": "Kiln pack"],
+            "images": ["blobcat": ["url": blob, "usage": ["emoticon"], "info": ["w": 32, "h": 32, "mimetype": "image/png"]]],
+        ], in: roomId)
+        try await sol.send("what came out of the kiln?", to: roomId)
+
+        signIn(lab, me, "rhea-secret-1")
+        accept(room, saying: "what came out of the kiln?")
+
+        // Offered first among the emoji, under its pack's name; picked, its name is written.
+        let composer = element("composer")
+        tap(element("emoji-button"), until: element("tab-Emoji"), "the picker under the box")
+        let blobcat = app.buttons[":blobcat:"]
+        XCTAssertTrue(blobcat.waitForExistence(timeout: 30), "the room's own emoji")
+        XCTAssertTrue(app.staticTexts["Kiln pack"].exists, "under the name of its pack")
+        XCTAssertLessThan(blobcat.frame.minY, app.buttons["grinning face"].frame.minY, "before Unicode's")
+        shot("own-emoji-offered")
+        blobcat.tap()
+        composerHolds(":blobcat:", "its name in the box")
+        composerCursor(toEnd: true)
+        composer.typeText(" fresh glaze")
+        composerHolds(":blobcat: fresh glaze", "written behind it")
+        app.buttons["send"].tap()
+        // Sent as the picture, and drawn as the picture here.
+        var sentId = ""
+        try await eventually("the picture at Sol") {
+            guard let sent = try await sol.events(in: roomId).first(where: {
+                (($0["content"] as? [String: Any])?["body"] as? String) == ":blobcat: fresh glaze"
+            }) else { return false }
+            sentId = sent["event_id"] as! String
+            let formatted = (sent["content"] as? [String: Any])?["formatted_body"] as? String ?? ""
+            XCTAssertTrue(formatted.contains(blob) && formatted.contains("data-mx-emoticon"), formatted)
+            return true
+        }
+        let said = message("fresh glaze")
+        XCTAssertTrue(said.waitForExistence(timeout: 30), "the message here")
+        try await eventually("its picture among the words") { self.showsColour(.magenta, in: said.frame) }
+        XCTAssertTrue(said.label.contains(":blobcat:"), "read out as its name: \(said.label)")
+        shot("own-emoji-in-a-message")
+
+        // Reacted with: among every emoji there is, the room's own first.
+        press(said, until: element("react-more"), "the way to more reactions")
+        tap(element("react-more"), until: app.buttons[":blobcat:"], "the room's own emoji among the reactions")
+        app.buttons[":blobcat:"].tap()
+        let given = app.buttons.matching(NSPredicate(format: "identifier == 'reaction' AND label == '1'")).firstMatch
+        XCTAssertTrue(given.waitForExistence(timeout: 30), "the reaction, as its picture")
+        try await eventually("the picture on the reaction") { self.showsColour(.magenta, in: given.frame) }
+        try await eventually("the reaction at Sol, by the picture's address") {
+            try await sol.events(in: roomId).contains { pickerAnnotation($0) == "\(sentId) \(blob)" && $0["sender"] as? String == mine.userId }
+        }
+        shot("own-emoji-reaction")
+
+        // An emoji of one's own, added from the emoji: a picture from the library, a name to
+        // write it by; for oneself, in every room, as an emoji only.
+        tap(element("emoji-button"), until: element("add-emoji"), "the way to add one")
+        tap(element("add-emoji"), until: element("emoji-picture-pick"), "the question")
+        XCTAssertFalse(app.buttons["emoji-add"].isEnabled, "nothing to add yet")
+        XCTAssertFalse(app.buttons["emoji-room"].isEnabled, "the room's pack is Sol's to change")
+        chooseLibraryPhoto(after: element("emoji-picture-pick"))
+        try await eventually("the picture, named") { self.element("emoji-picture-pick").label.hasPrefix("IMG_") }
+        write("Glaze Kiln", in: "emoji-name")
+        XCTAssertTrue(showing("Written as :glaze_kiln:").waitForExistence(timeout: 10), "how it is written")
+        shot("add-emoji")
+        app.buttons["emoji-add"].tap()
+        let added = app.buttons[":glaze_kiln:"]
+        XCTAssertTrue(added.waitForExistence(timeout: 60), "the emoji among those offered")
+        try await eventually("kept with the account, as an emoji only") {
+            let kept = await mine.accountData("im.ponies.user_emotes")?["images"] as? [String: Any]
+            let image = kept?["glaze_kiln"] as? [String: Any]
+            return (image?["url"] as? String)?.hasPrefix("mxc://") == true && image?["usage"] as? [String] == ["emoticon"]
+        }
+        added.tap()
+        composerHolds(":glaze_kiln:", "its name in the box")
+        shot("own-emoji-added")
+
+        // Who may change the room adds one for everyone in it, as an emoji and a sticker.
+        try await sol.promote(mine.userId, in: roomId)
+        try await eventually("the room's pack, Rhea's to add to as well", seconds: 60) {
+            if !self.element("emoji-picture-pick").exists {
+                self.element("add-emoji").tap()
+                _ = self.element("emoji-picture-pick").waitForExistence(timeout: 10)
+            }
+            // (The question asks the server whose the room's pack is, which takes a moment.)
+            for _ in 0..<6 {
+                if self.app.buttons["emoji-room"].isEnabled { return true }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            self.app.buttons["Cancel"].tap()
+            return false
+        }
+        chooseLibraryPhoto(after: element("emoji-picture-pick"))
+        try await eventually("the picture, named") { self.element("emoji-picture-pick").label.hasPrefix("IMG_") }
+        write("lid", in: "emoji-name")
+        app.buttons["emoji-room"].tap()
+        app.buttons["emoji-both"].tap()
+        app.buttons["emoji-add"].tap()
+        XCTAssertTrue(app.buttons[":lid:"].waitForExistence(timeout: 60), "the emoji among the room's own")
+        try await eventually("in the room's pack, for everyone, as both") {
+            let images = try await sol.state("im.ponies.room_emotes", in: roomId)?["images"] as? [String: Any]
+            let image = images?["lid"] as? [String: Any]
+            return (image?["url"] as? String)?.hasPrefix("mxc://") == true && image?["usage"] == nil && images?["blobcat"] != nil
+        }
+    }
+
+    /// Sticker packs: the room's, sent with a touch once it lies ready above the box (with
+    /// words, as the picture it is); taken along to every room; and a pack of one's own, kept
+    /// with the account, into which the stickers that come with the app go with one touch.
+    func testStickersOfTheRoomAndOfOnesOwn() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "tess\(run)"
+        let mine = try await lab.register(me, "tess-secret-1", signedIn: true)
+        let ugo = try await lab.register("ugo\(run)", "ugo-secret-1", signedIn: true)
+        let room = "Stickers \(run)"
+        let roomId = try await ugo.createRoom(named: room, invite: [mine.userId])
+        // Ugo, whose room it is, puts a picture in its pack.
+        let wave = try await ugo.uploadMedia(pngOf(.systemTeal, width: 64, height: 48), mime: "image/png", named: "wave.png")
+        try await ugo.setState("im.ponies.room_emotes", [
+            "pack": ["display_name": "Studio pack"],
+            "images": ["wave": ["url": wave, "body": "a wave", "info": ["w": 64, "h": 48, "mimetype": "image/png"]]],
+        ], in: roomId)
+        try await ugo.send("any stickers yet?", to: roomId)
+
+        signIn(lab, me, "tess-secret-1")
+        accept(room, saying: "any stickers yet?")
+        let composer = element("composer")
+
+        // One picker for all that goes into a message besides words; without a key for
+        // Giphy in the build, emoji and stickers only.
+        tap(element("emoji-button"), until: element("tab-Stickers"), "the picker's tabs")
+        XCTAssertFalse(element("tab-GIFs").exists, "no GIFs without a key for Giphy")
+        element("tab-Stickers").tap()
+        let sticker = app.buttons.matching(NSPredicate(format: "identifier == 'sticker' AND label == 'a wave'")).firstMatch
+        XCTAssertTrue(sticker.waitForExistence(timeout: 30), "the room's sticker")
+        XCTAssertTrue(app.staticTexts["Studio pack"].exists, "under the name of its pack")
+        // (One way to add a picture: to the pack of one's own. The room's is Ugo's to change.)
+        XCTAssertEqual(app.buttons.matching(identifier: "sticker-add").count, 1, "the room's pack is Ugo's to change")
+        shot("stickers")
+        // Chosen, it lies ready above the box and the picker has gone; nothing is sent yet.
+        sticker.tap()
+        XCTAssertTrue(element("picked-sticker").waitForExistence(timeout: 10), "the sticker, ready above the box")
+        XCTAssertTrue(element("tab-Stickers").waitForNonExistence(timeout: 10), "the picker gone")
+        XCTAssertFalse(app.buttons["record"].exists, "to be sent, not a voice message recorded")
+        shot("sticker-ready")
+        let stickersAtUgo = { try await ugo.events(in: roomId).filter { $0["type"] as? String == "m.sticker" } }
+        let noneYet = try await stickersAtUgo()
+        XCTAssertTrue(noneYet.isEmpty, "not sent yet")
+        // It waits with its conversation, as words do: left and come back to, it lies ready still.
+        back()
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the list of rooms")
+        tap(row, until: composer, "the conversation again")
+        XCTAssertTrue(element("picked-sticker").waitForExistence(timeout: 10), "the sticker, still ready above the box")
+        app.buttons["send"].tap()
+        XCTAssertTrue(element("picked-sticker").waitForNonExistence(timeout: 10), "nothing left above the box")
+        try await eventually("the sticker at Ugo, as a sticker") {
+            try await stickersAtUgo().contains { event in
+                let content = event["content"] as? [String: Any]
+                return content?["url"] as? String == wave && content?["body"] as? String == "a wave"
+            }
+        }
+        XCTAssertTrue(element("media").waitForExistence(timeout: 30), "the sticker in the conversation")
+
+        // A sticker cannot carry words: with words it goes as the picture it is, the words under it.
+        tap(element("emoji-button"), until: sticker, "the picker again, on the tab it was left on")
+        sticker.tap()
+        XCTAssertTrue(element("picked-sticker").waitForExistence(timeout: 10), "the sticker, ready again")
+        composer.tap()
+        composer.typeText("hello from the wheel")
+        app.buttons["send"].tap()
+        try await eventually("the picture with its words at Ugo") {
+            try await ugo.events(in: roomId).contains { event in
+                let content = event["content"] as? [String: Any]
+                return content?["msgtype"] as? String == "m.image" && content?["body"] as? String == "hello from the wheel"
+                    && content?["filename"] as? String == "a wave"
+            }
+        }
+        XCTAssertTrue(message("hello from the wheel").waitForExistence(timeout: 30), "the words here")
+
+        // Taken along to every room, or not: kept with the account.
+        tap(element("emoji-button"), until: element("pack-everywhere"), "the room's pack, to take along")
+        XCTAssertEqual(element("pack-everywhere").label, "Use in every room")
+        element("pack-everywhere").tap()
+        // (A tick drawn before the words: no glyph in them.)
+        try await eventually("said to be in every room") { self.element("pack-everywhere").label == "In every room" }
+        shot("pack-everywhere")
+        try await eventually("kept with the account") {
+            let rooms = await mine.accountData("m.image_pack.rooms")?["rooms"] as? [String: Any]
+            return rooms?[roomId] != nil
+        }
+
+        // A pack of one's own, there in every room: the stickers that come with the app are
+        // put into it with one touch, with whom they are owed to.
+        let bundled = element("add-openmoji")
+        XCTAssertTrue(bundled.waitForExistence(timeout: 30), "the offer of the stickers that come with the app")
+        bundled.tap()
+        try await eventually("the stickers that come with the app, in Tess's own pack", seconds: 180) {
+            self.app.buttons.matching(identifier: "sticker").count >= 12 && !bundled.exists
+        }
+        XCTAssertTrue(showing("All emojis designed by OpenMoji").waitForExistence(timeout: 10), "whom they are owed to")
+        shot("openmoji")
+        try await eventually("kept with the account, all of them") {
+            let kept = await mine.accountData("im.ponies.user_emotes")
+            let images = kept?["images"] as? [String: Any] ?? [:]
+            let owed = (kept?["pack"] as? [String: Any])?["attribution"] as? String ?? ""
+            return images.count >= 30 && images.keys.allSatisfy { $0.hasPrefix("openmoji_") } && owed.contains("OpenMoji")
+        }
+        // One of them, sent.
+        let grinning = app.buttons.matching(NSPredicate(format: "identifier == 'sticker' AND label == 'Grinning face'")).firstMatch
+        XCTAssertTrue(grinning.waitForExistence(timeout: 30), "one of one's own stickers")
+        grinning.tap()
+        XCTAssertTrue(element("picked-sticker").waitForExistence(timeout: 10), "ready above the box")
+        app.buttons["send"].tap()
+        try await eventually("one's own sticker at Ugo") {
+            try await stickersAtUgo().contains { ($0["content"] as? [String: Any])?["body"] as? String == "Grinning face" }
+        }
+    }
+
+    /// A sticker stands on nothing: through its clear parts the conversation shows, one's own
+    /// (sent from the picker) as another's (sent as Element sends one), in light, dark and
+    /// black; so does a picture of one's own with clear parts, its size said or not. (On the
+    /// web one's own sticker stood on a grey box there, its message's ground; here a picture
+    /// whose size was not said kept a grey ground, 2026-12-01.) Read off the screen: in a clear
+    /// corner (the bottom left: the time is in the other) the conversation's ground, as beside
+    /// the picture; in the middle the disc, whose colour says which picture it is.
+    func testAStickerHasNoGroundBehindItsClearParts() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "tess\(run)"
+        let mine = try await lab.register(me, "tess-secret-1", signedIn: true)
+        let ugo = try await lab.register("ugo\(run)", "ugo-secret-1", signedIn: true)
+        let room = "Clear \(run)"
+        let roomId = try await ugo.createRoom(named: room, invite: [mine.userId])
+        try await mine.join(roomId)
+        // Four discs on clear ground, each of its own colour.
+        let discs: [(what: String, colour: Colour)] = [
+            ("one's own picture", Colour(red: 40, green: 160, blue: 60)),
+            ("one's own picture of a size not said", Colour(red: 30, green: 90, blue: 200)),
+            ("another's sticker", Colour(red: 190, green: 40, blue: 150)),
+            ("one's own sticker", Colour(red: 230, green: 120, blue: 20)),
+        ]
+        var at: [String] = []
+        for disc in discs {
+            at.append(try await ugo.uploadMedia(clearDisc(disc.colour.ui), mime: "image/png", named: "disc.png"))
+        }
+        let sized: [String: Any] = ["mimetype": "image/png", "w": 96, "h": 96]
+        // Ugo's room's pack holds the one Tess sends from the picker.
+        try await ugo.setState("im.ponies.room_emotes", [
+            "pack": ["display_name": "Clear pack"],
+            "images": ["disc": ["url": at[3], "body": "a disc", "info": sized]],
+        ], in: roomId)
+        // Tess's pictures from another of her devices, with the size said and without; then
+        // Ugo's sticker, as Element sends one.
+        try await mine.sendEvent("m.room.message", ["msgtype": "m.image", "body": "clear.png", "url": at[0], "info": sized], to: roomId)
+        try await mine.sendEvent("m.room.message", ["msgtype": "m.image", "body": "unsized.png", "url": at[1], "info": ["mimetype": "image/png"]], to: roomId)
+        try await ugo.sendEvent("m.sticker", ["body": "a cone", "url": at[2], "info": sized], to: roomId)
+
+        signIn(lab, me, "tess-secret-1")
+        let row = app.buttons["room \(room)"]
+        let composer = element("composer")
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room in the list")
+        tap(row, until: composer, "the conversation")
+        // Tess's own sticker, from the room's pack, as the picker sends one.
+        tap(element("emoji-button"), until: element("tab-Stickers"), "the picker's tabs")
+        element("tab-Stickers").tap()
+        let sticker = app.buttons.matching(NSPredicate(format: "identifier == 'sticker' AND label == 'a disc'")).firstMatch
+        XCTAssertTrue(sticker.waitForExistence(timeout: 30), "the room's sticker")
+        sticker.tap()
+        XCTAssertTrue(element("picked-sticker").waitForExistence(timeout: 10), "the sticker, ready above the box")
+        app.buttons["send"].tap()
+        XCTAssertTrue(element("picked-sticker").waitForNonExistence(timeout: 10), "nothing left above the box")
+        try await eventually("Tess's sticker sent as one") {
+            try await ugo.events(in: roomId).contains { event in
+                event["type"] as? String == "m.sticker" && (event["content"] as? [String: Any])?["body"] as? String == "a disc"
+            }
+        }
+
+        // (What is not as it should be is told at the end, after every look's picture.)
+        var wrong: [String] = []
+        for (look, segment) in [("light", "Light"), ("dark", "Dark"), ("black", "Black")] {
+            back()
+            XCTAssertTrue(row.waitForExistence(timeout: 30), "the list of rooms")
+            appearance(segment)
+            tap(row, until: composer, "the conversation, in \(look)")
+            settle()
+            shot("sticker-own-\(look)")
+            // Each picture as it comes into sight, going back from the latest.
+            var seen = Set<String>()
+            let width = app.windows.firstMatch.frame.width
+            for _ in 0..<12 where seen.count < discs.count {
+                let top = app.navigationBars.firstMatch.frame.maxY
+                let bottom = composer.frame.minY
+                // (One in sight that is not drawn yet is waited for, not scrolled past.)
+                var waiting = false
+                for picture in app.descendants(matching: .any).matching(identifier: "media").allElementsBoundByIndex {
+                    let frame = picture.frame
+                    // (Where it is looked at in sight, its middle and its clear corner: the bar
+                    // over the conversation is of glass, and a picture under it still counts.)
+                    let y = frame.minY + frame.height * 0.88
+                    guard frame.height > 40, frame.midY > top + 8, y < bottom - 8,
+                          let middle = pixel(at: CGPoint(x: frame.midX, y: frame.midY)) else { continue }
+                    // (The disc nearest in colour, if near at all: a picture's colours on the
+                    // screen are not quite those it was drawn in.)
+                    let apart = { (colour: Colour) in abs(colour.red - middle.red) + abs(colour.green - middle.green) + abs(colour.blue - middle.blue) }
+                    guard let disc = discs.min(by: { apart($0.colour) < apart($1.colour) }), apart(disc.colour) < 90 else {
+                        waiting = true
+                        continue
+                    }
+                    guard !seen.contains(disc.what) else { continue }
+                    // (One's own stands at the right, with the conversation to its left; another's the other way.)
+                    let beside = frame.minX > width - frame.maxX ? frame.minX / 2 : (frame.maxX + width) / 2
+                    guard let corner = pixel(at: CGPoint(x: frame.minX + frame.width * 0.12, y: y)),
+                          let ground = pixel(at: CGPoint(x: beside, y: y)) else { continue }
+                    seen.insert(disc.what)
+                    note("\(disc.what) (\(look)): \(corner) in its clear corner, \(ground) beside it")
+                    if corner.differs(ground) { wrong.append("\(disc.what) (\(look)): \(corner) in its clear corner, not the conversation's \(ground)") }
+                }
+                if waiting {
+                    settle()
+                } else if seen.count < discs.count {
+                    // Back by a third of the screen, held so that it goes no further: a swipe
+                    // went past a picture in one go.
+                    let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+                    from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: 0, dy: (bottom - top) / 3)))
+                    settle()
+                }
+            }
+            let missed = Set(discs.map(\.what)).subtracting(seen)
+            if !missed.isEmpty { wrong.append("not looked at in \(look): \(missed.sorted().joined(separator: ", "))") }
+        }
+        back()
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the list of rooms")
+        appearance("Light")
+        XCTAssertTrue(wrong.isEmpty, wrong.joined(separator: "\n"))
+    }
+
+    /// Who may change the room adds pictures to its pack, and takes one out again after a
+    /// long press on it.
+    func testPicturesAreAddedToARoomsPackAndTakenOut() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "vera\(run)"
+        let mine = try await lab.register(me, "vera-secret-1", signedIn: true)
+        let wim = try await lab.register("wim\(run)", "wim-secret-1", signedIn: true)
+        let room = "Pack \(run)"
+        let roomId = try await wim.createRoom(named: room, invite: [mine.userId])
+        try await wim.send("the pack is yours to fill", to: roomId)
+
+        signIn(lab, me, "vera-secret-1")
+        accept(room, saying: "the pack is yours to fill")
+        try await wim.promote(mine.userId, in: roomId)
+        // (Asked again until the room is Vera's to change: the picker reads the packs as it opens.)
+        // The second of the two ways to add: the first is to the pack of one's own, above it.
+        let add = app.buttons.matching(identifier: "sticker-add").element(boundBy: 1)
+        try await eventually("the way to add a picture to the room's pack", seconds: 60) {
+            if !self.element("tab-Stickers").exists {
+                self.element("emoji-button").tap()
+                _ = self.element("tab-Stickers").waitForExistence(timeout: 10)
+                self.element("tab-Stickers").tap()
+            }
+            if add.waitForExistence(timeout: 5) { return true }
+            self.element("emoji-button").tap()
+            _ = self.element("tab-Stickers").waitForNonExistence(timeout: 5)
+            return false
+        }
+        XCTAssertTrue(app.staticTexts[room].exists, "the room's pack, by the room's name until it has one of its own")
+        shot("pack-to-fill")
+        // (A plus drawn over the word: no glyph in it.)
+        looks(add.label == "Add", "the way to add a picture, in a word: \(add.label)")
+        // A picture from the library, chosen in iOS's own picker.
+        let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        tap(add, until: photo, "the photos of the library")
+        photo.tap()
+        // (iOS's picker's own button: the packs' own ways to add say "Add" too, under it.)
+        let picker = app.buttons.matching(NSPredicate(format: "identifier != 'sticker-add'"))
+        let done = picker["Add"].exists ? picker["Add"] : picker["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "the picker's button to add what was chosen")
+        done.tap()
+        let added = app.buttons.matching(identifier: "sticker").firstMatch
+        XCTAssertTrue(added.waitForExistence(timeout: 60), "the picture, a sticker of the room's now")
+        var name = ""
+        try await eventually("in the room's pack, for everyone") {
+            let images = try await wim.state("m.room.image_pack", in: roomId)?["images"] as? [String: Any] ?? [:]
+            name = images.keys.first ?? ""
+            return images.count == 1 && name.hasPrefix("IMG_") && ((images[name] as? [String: Any])?["url"] as? String)?.hasPrefix("mxc://") == true
+        }
+        shot("pack-filled")
+
+        // Taken out again, asked first.
+        press(added, until: element("sticker-take-out"), "what a long press on it offers")
+        element("sticker-take-out").tap()
+        let asked = app.alerts.firstMatch
+        XCTAssertTrue(asked.waitForExistence(timeout: 10), "asked first")
+        XCTAssertTrue(asked.staticTexts["Where it was sent before, it stays."].exists)
+        asked.buttons["Take out"].tap()
+        XCTAssertTrue(added.waitForNonExistence(timeout: 30), "gone from the pack here")
+        try await eventually("and from the room's pack") {
+            let images = try await wim.state("m.room.image_pack", in: roomId)?["images"] as? [String: Any] ?? [:]
+            return images.isEmpty
+        }
+    }
+
+    /// GIFs from Giphy, where the build was given a key: searched for, and the one chosen is
+    /// fetched and lies ready above the box, to be sent as a picture. (The tests never call
+    /// Giphy: started with `--giphy-stand-in` the app answers for it itself, with one small
+    /// GIF, so that everything but Giphy's own answer is as in a build with a key.)
+    func testAGifIsSearchedForAndSentAsAPicture() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "xan\(run)"
+        let mine = try await lab.register(me, "xan-secret-1", signedIn: true)
+        let yara = try await lab.register("yara\(run)", "yara-secret-1", signedIn: true)
+        let room = "Gifs \(run)"
+        let roomId = try await yara.createRoom(named: room, invite: [mine.userId])
+        try await yara.send("show me how it turns", to: roomId)
+
+        app.launchArguments += ["--giphy-stand-in"]
+        signIn(lab, me, "xan-secret-1")
+        accept(room, saying: "show me how it turns")
+        let composer = element("composer")
+
+        // Three tabs now, emoji first; nothing is asked before the GIFs' tab is opened.
+        tap(element("emoji-button"), until: element("tab-GIFs"), "the GIFs' tab, in a build with a key")
+        XCTAssertLessThan(element("tab-Emoji").frame.minX, element("tab-GIFs").frame.minX)
+        XCTAssertLessThan(element("tab-GIFs").frame.minX, element("tab-Stickers").frame.minX)
+        element("tab-GIFs").tap()
+        // What is much used, until something is sought.
+        let muchUsed = app.buttons.matching(NSPredicate(format: "identifier == 'gif' AND label == 'Much Used'")).firstMatch
+        XCTAssertTrue(muchUsed.waitForExistence(timeout: 30), "what is much used right now")
+        XCTAssertTrue(app.staticTexts["Powered by GIPHY"].exists, "Giphy's name where its pictures are offered")
+        shot("gifs")
+        write("nothing", in: "gif-search")
+        XCTAssertTrue(app.staticTexts["Giphy has nothing by that name."].waitForExistence(timeout: 30), "nothing found, said so")
+        let field = element("gif-search")
+        // Its cross empties it and keeps the keyboard: what is much used again.
+        let clear = app.buttons["gif-search-clear"]
+        XCTAssertTrue(clear.exists, "the cross that empties the search")
+        clear.tap()
+        XCTAssertTrue(muchUsed.waitForExistence(timeout: 30), "what is much used, again")
+        XCTAssertFalse(clear.exists, "no cross while the search is empty")
+        XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true, "the keyboard kept")
+        field.typeText("kiln")
+        let found = app.buttons.matching(NSPredicate(format: "identifier == 'gif' AND label == 'Found kiln'")).firstMatch
+        XCTAssertTrue(found.waitForExistence(timeout: 30), "what the search found")
+        XCTAssertTrue(element("tab-GIFs").exists, "the picker stays with the keyboard")
+        shot("gifs-found")
+        // Chosen, it is fetched and lies ready above the box like a file; nothing is sent yet.
+        found.tap()
+        let ready = element("picked")
+        XCTAssertTrue(ready.waitForExistence(timeout: 30), "the GIF, ready above the box")
+        XCTAssertTrue(showing("Found kiln.gif").exists, "named after what it shows")
+        XCTAssertTrue(element("tab-GIFs").waitForNonExistence(timeout: 10), "the picker gone")
+        let before = try await yara.events(in: roomId).filter { ($0["content"] as? [String: Any])?["msgtype"] as? String == "m.image" }
+        XCTAssertTrue(before.isEmpty, "not sent yet")
+        composer.tap()
+        composer.typeText("this is how")
+        shot("gif-ready")
+        app.buttons["send"].tap()
+        try await eventually("the GIF at Yara, as a picture with its words") {
+            try await yara.events(in: roomId).contains { event in
+                let content = event["content"] as? [String: Any]
+                let info = content?["info"] as? [String: Any]
+                return content?["msgtype"] as? String == "m.image" && content?["body"] as? String == "this is how"
+                    && content?["filename"] as? String == "Found kiln.gif" && info?["mimetype"] as? String == "image/gif"
+                    && info?["w"] as? Int == 32 && info?["h"] as? Int == 24
+            }
+        }
+        // And here it plays.
+        let picture = element("media")
+        XCTAssertTrue(picture.waitForExistence(timeout: 30), "the GIF in the conversation")
+        try await pictureTurns(picture)
+        shot("gif-sent")
+    }
+
+    /// Where the picker under the box stands, once it stands still: from its top down to the
+    /// foot of the window. (XCTest gives its frame with the strip under the safe area one time
+    /// and without it another, 34 points apart: its top is what moves.)
+    private func rested(_ picker: XCUIElement) -> CGRect {
+        var was = picker.frame
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.3)
+            let now = picker.frame
+            if abs(now.minY - was.minY) < 0.5 { break }
+            was = now
+        }
+        let foot = app.windows.firstMatch.frame.maxY
+        return CGRect(x: was.minX, y: was.minY, width: was.width, height: foot - was.minY)
+    }
+
+    /// The picker under the box (ComposerPicker.swift, PickerSize.swift) opens tall: as tall
+    /// as the keyboard was, and at least 45% of the window, as the keyboard's own GIF panel is.
+    /// The handle on its top edge drags it taller, the box staying in
+    /// sight and a strip of the conversation; let go, it rests there, and the next picker opens
+    /// as tall, also after the app's look was changed. Dragged down, it rests as it opens, then
+    /// lower; a little up, as it opens again. Pictures as it opens and dragged taller, on the
+    /// GIFs, in light, dark and black (`picker-open-…`, `picker-high-…`).
+    func testThePickerOpensTallAndKeepsTheHeightItIsDraggedTo() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "pia\(run)"
+        let mine = try await lab.register(me, "pia-secret-1", signedIn: true)
+        let quin = try await lab.register("quin\(run)", "quin-secret-1", signedIn: true)
+        let room = "Tall picker \(run)"
+        let roomId = try await quin.createRoom(named: room, invite: [mine.userId])
+        try await quin.send("the glaze is ready", to: roomId)
+
+        app.launchArguments += ["--giphy-stand-in"]
+        signIn(lab, me, "pia-secret-1")
+        accept(room, saying: "the glaze is ready")
+        let window = app.windows.firstMatch.frame
+        // The keyboard up once for the box, where the simulator shows one: the app keeps how
+        // high it stands, for the picker to open as tall.
+        element("composer").tap()
+        var keyboard: CGFloat = 0
+        if app.keyboards.firstMatch.waitForExistence(timeout: 10) {
+            try await Task.sleep(for: .milliseconds(1500))
+            keyboard = app.keyboards.firstMatch.frame.height
+        }
+
+        tap(element("emoji-button"), until: element("picker-handle"), "the picker under the box")
+        let picker = element("picker")
+        let opened = rested(picker)
+        XCTAssertGreaterThanOrEqual(opened.height, 0.45 * window.height - 2, "it opens \(opened.height) high, at least 45% of the window, \(window.height)")
+        // (The keyboard's frame reaches over the bar at the screen's foot, the picker's not.)
+        if keyboard > 200 {
+            XCTAssertGreaterThanOrEqual(opened.height, keyboard - 40, "it opens \(opened.height) high, as the keyboard, \(keyboard)")
+        }
+        let bar = app.navigationBars.firstMatch.frame
+        XCTAssertGreaterThanOrEqual(element("composer").frame.minY - bar.maxY, 0.25 * (opened.maxY - bar.maxY) - 2,
+                                    "a quarter of the conversation in sight over the box")
+        element("tab-GIFs").tap()
+        let muchUsed = app.buttons.matching(NSPredicate(format: "identifier == 'gif' AND label == 'Much Used'")).firstMatch
+        XCTAssertTrue(muchUsed.waitForExistence(timeout: 30), "the GIFs")
+
+        // Dragged up by its handle, held a moment before it is let go (no flick): taller, the
+        // box and a strip of the conversation in sight.
+        let handle = element("picker-handle")
+        XCTAssertEqual(handle.label, "Resize", "the handle's name, for VoiceOver")
+        let drag = { (by: CGFloat) in
+            let from = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: 0, dy: by)),
+                       withVelocity: .slow, thenHoldForDuration: 0.4)
+        }
+        drag(-0.3 * window.height)
+        let high = rested(picker)
+        XCTAssertGreaterThan(high.height, opened.height + 0.1 * window.height, "dragged up, \(high.height) taller than \(opened.height)")
+        let box = element("composer").frame
+        XCTAssertLessThanOrEqual(box.maxY, high.minY + 1, "the box \(box) over the picker \(high)")
+        XCTAssertGreaterThanOrEqual(box.minY - bar.maxY, 30, "a strip of the conversation in sight under the bar")
+
+        // Put away with its button, and opened again: as tall as it was left.
+        tap(element("emoji-button"), until: element("composer"), "the picker put away")
+        XCTAssertTrue(handle.waitForNonExistence(timeout: 10), "the picker gone")
+        tap(element("emoji-button"), until: handle, "the picker again")
+        XCTAssertEqual(rested(picker).height, high.height, accuracy: 2, "opened again as tall")
+        // In each look, by way of the settings: as tall each time.
+        let row = app.buttons["room \(room)"]
+        inEachLook("picker-high", away: { self.back() }, again: {
+            self.touch(row, until: self.element("emoji-button"), "the conversation of \(room)")
+            self.tap(self.element("emoji-button"), until: handle, "the picker, in this look")
+            XCTAssertEqual(self.rested(picker).height, high.height, accuracy: 2, "as tall in this look")
+        })
+
+        // Dragged down: back to as it opens, and lower; up a little, as it opens again.
+        // (VoiceOver's "Larger" and "Smaller" go the same way, from stop to stop; XCTest has
+        // no way to ask for an element's actions.)
+        drag(high.height - opened.height)
+        XCTAssertEqual(rested(picker).height, opened.height, accuracy: 2, "down: as it opens")
+        inEachLook("picker-open", away: { self.back() }, again: {
+            self.touch(row, until: self.element("emoji-button"), "the conversation of \(room)")
+            self.tap(self.element("emoji-button"), until: handle, "the picker, in this look")
+        })
+        drag(0.2 * window.height)
+        let low = rested(picker)
+        XCTAssertLessThan(low.height, opened.height - 1, "down again: \(low.height)")
+        XCTAssertGreaterThanOrEqual(low.height, 0.3 * window.height - 2, "at least 30% of the window: \(low.height)")
+        drag(-0.1 * window.height)
+        XCTAssertEqual(rested(picker).height, opened.height, accuracy: 2, "up a little: as it opens")
+    }
+
+    /// A picture that moves plays where it stands in the conversation: not its first
+    /// picture alone.
+    func testAPictureThatMovesPlays() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "zef\(run)"
+        let mine = try await lab.register(me, "zef-secret-1", signedIn: true)
+        let abe = try await lab.register("abe\(run)", "abe-secret-1", signedIn: true)
+        let room = "Turning \(run)"
+        let roomId = try await abe.createRoom(named: room, invite: [mine.userId])
+        try await abe.send("watch the wheel", to: roomId)
+        // Two pictures of one colour each, a fifth of a second apart: red, then blue.
+        try await abe.sendFile(turningGif, named: "turning.gif", mime: "image/gif", as: "m.image", to: roomId)
+
+        signIn(lab, me, "zef-secret-1")
+        accept(room, saying: "watch the wheel")
+        let picture = element("media")
+        XCTAssertTrue(picture.waitForExistence(timeout: 30), "the GIF in the conversation")
+        try await pictureTurns(picture)
+        shot("gif-playing")
+        // A picture that stands still is left as it is.
+        try await abe.sendFile(pngOf(.systemGreen), named: "still.png", mime: "image/png", as: "m.image", to: roomId)
+        let pictures = app.descendants(matching: .any).matching(identifier: "media")
+        try await eventually("the second picture") { pictures.count == 2 }
+        let still = pictures.element(boundBy: 1).frame
+        for _ in 0..<6 {
+            let seen = colour(at: CGPoint(x: still.midX, y: still.midY))
+            XCTAssertTrue(seen.green > seen.red + 40 && seen.green > seen.blue + 40, "the still picture, green as it is: \(seen)")
+            try await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
+    /// The name of the first emoji the picker shows.
+    private func firstEmoji() -> String {
+        app.buttons.matching(identifier: "emoji").firstMatch.label
+    }
+
+    /// The names of the first `count` emoji the picker shows, in order.
+    private func emojiOffered(_ count: Int) -> [String] {
+        let shown = app.buttons.matching(identifier: "emoji")
+        return (0..<min(count, shown.count)).map { shown.element(boundBy: $0).label }
+    }
+
+    /// A reaction under a message, by what it reads, such as "👍 1".
+    private func reaction(_ label: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == 'reaction' AND label == %@", label)).firstMatch
+    }
+}
+
+/// Two pictures of one colour each, 32 by 24, a fifth of a second apart: a GIF that turns
+/// from red to blue and back (the one Android's tests send).
+let turningGif = Data(base64Encoded: "R0lGODlhIAAYAIEAAMg8HgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAIAAYAAAILwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJjQEBACH5BAEUAAEALAAAAAAgABgAgR48yAAAAAAAAAAAAAgvAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOKHEmypMmNAQEAOw==")!
+
+/// A reaction event as "event key"; nil for any other.
+private func pickerAnnotation(_ event: [String: Any]) -> String? {
+    let relation = (event["content"] as? [String: Any])?["m.relates_to"] as? [String: Any] ?? [:]
+    guard relation["rel_type"] as? String == "m.annotation",
+          let target = relation["event_id"] as? String, let key = relation["key"] as? String else { return nil }
+    return "\(target) \(key)"
+}
+
+/// 96 pixels square and clear, with a disc of `colour` 56 across in its middle: a sticker's
+/// clear parts.
+@MainActor private func clearDisc(_ colour: UIColor) -> Data {
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    format.opaque = false
+    return UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96), format: format).pngData { context in
+        colour.setFill()
+        context.cgContext.fillEllipse(in: CGRect(x: 20, y: 20, width: 56, height: 56))
+    }
+}
+
+private func pickerPart(_ text: String) -> String {
+    text.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
+}
+
+extension AppTest {
+    /// Touches the box a message is written in at its far end, which puts the cursor there
+    /// (and brings the keyboard); or puts the cursor at the start of what it holds. Either
+    /// way it waits until the cursor stands there: iOS moves it a moment after the touch, once
+    /// it knows that no second touch follows, and what a test types right away goes where the
+    /// cursor stood before.
+    ///
+    /// For the start a touch on the first letters is not to be relied on. Seen in recordings
+    /// (2026-11-22): the cursor at the start for a moment, then back at the end, where it
+    /// stood just after "tea" was typed, and iOS's menu of Paste, Select and Select All, as
+    /// for a touch on the cursor itself; in every touch of some runs and in none of others.
+    /// Likely why: in a word this short the start is little more than 20 points from the
+    /// cursor at its end, and iOS takes a touch that near for one on the cursor (Inter at 15
+    /// makes "tea" some 4 points narrower than SF at 17 did, and it happened more often; it
+    /// was seen with SF too, two runs in five). A long press there did the same, with SF as
+    /// well. So it moves the cursor as a person does who wants it somewhere exact: the
+    /// keyboard's space bar held until the keyboard turns into a trackpad, and drawn to the
+    /// far left, which takes the cursor to the start of a box of one line. A touch is tried
+    /// first, then that. It looks whether the cursor went there, by a letter typed and taken
+    /// away again. The first word is to be one a dictionary knows: a touch on a word iOS
+    /// takes for misspelt selects it, to offer others.
+    func composerCursor(toEnd: Bool) {
+        let composer = element("composer")
+        if toEnd {
+            composer.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+            Thread.sleep(forTimeInterval: 0.8)
+            return
+        }
+        let held = composer.value as? String ?? ""
+        // The first line's middle: the box's own, while it holds one line; some 11 points down
+        // where it holds more, as a line of its typeface is some 22 high.
+        let line = min(composer.frame.height / 2, 11)
+        for attempt in 0..<4 {
+            if attempt == 0 {
+                composer.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 8, dy: line)).tap()
+            } else {
+                // (The keyboard is up: the box has it.)
+                let space = app.keyboards.keys["space"]
+                let window = app.windows.firstMatch
+                if space.waitForExistence(timeout: 5) {
+                    let farLeft = window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+                        .withOffset(CGVector(dx: 0, dy: space.frame.midY - window.frame.midY))
+                    space.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2, thenDragTo: farLeft)
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.8)
+            composer.typeText("x")
+            let now = composer.value as? String ?? ""
+            composer.typeText(XCUIKeyboardKey.delete.rawValue)
+            XCTAssertEqual(composer.value as? String ?? "", held, "the box as it was, the letter taken away again")
+            if now == "x" + held {
+                XCTContext.runActivity(named: "the cursor at the start after \(attempt + 1) attempt(s)") { _ in }
+                return
+            }
+        }
+        XCTFail("the cursor did not go to the start of the box in four attempts")
+    }
+
+    /// Waits until the picture at `element` was seen red and seen blue: it moves.
+    func pictureTurns(_ element: XCUIElement) async throws {
+        var seen: Set<String> = []
+        try await eventually("the picture, red and blue by turns (seen so far: \(seen))", seconds: 40) {
+            let frame = element.frame
+            let colour = self.colour(at: CGPoint(x: frame.midX, y: frame.midY))
+            if colour.red > 150 && colour.blue < 100 { seen.insert("red") }
+            if colour.blue > 150 && colour.red < 100 { seen.insert("blue") }
+            return seen.count == 2
+        }
+    }
+
+    /// Chooses the newest photo of the library in iOS's own picker, opened by a touch on
+    /// `button`: one that takes a single picture, and goes by itself once it has it.
+    func chooseLibraryPhoto(after button: XCUIElement) {
+        let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        tap(button, until: photo, "the photos of the library")
+        photo.tap()
+        XCTAssertTrue(photo.waitForNonExistence(timeout: 30), "the picker gone with the photo")
+    }
+
+    /// Whether something of about `colour` shows in `frame` of the screen: looked for along
+    /// its level middle and two lines beside that, in one picture of the screen, a point
+    /// every two. `places` is in how many of those it must be found: more than one for
+    /// something wider than a cursor, which has the theme's colour too.
+    func showsColour(_ colour: UIColor, in frame: CGRect, places: Int = 1) -> Bool {
+        var (red, green, blue): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
+        colour.getRed(&red, green: &green, blue: &blue, alpha: nil)
+        let screen = XCUIScreen.main.screenshot().image
+        var found = 0
+        for line in [0.5, 0.35, 0.65] {
+            var x = frame.minX + 1
+            while x < frame.maxX {
+                let seen = self.colour(at: CGPoint(x: x, y: frame.minY + frame.height * line), in: screen)
+                if abs(seen.red - Int(red * 255)) < 40, abs(seen.green - Int(green * 255)) < 40, abs(seen.blue - Int(blue * 255)) < 40 {
+                    found += 1
+                    if found >= places { return true }
+                }
+                x += 2
+            }
+        }
+        return false
+    }
+
+    /// Waits until the box a message is written in holds `text`; where it never does, says
+    /// what it holds instead.
+    func composerHolds(_ text: String, _ what: String, seconds: TimeInterval = 20) {
+        let composer = element("composer")
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until, composer.value as? String != text { Thread.sleep(forTimeInterval: 0.3) }
+        XCTAssertEqual(composer.value as? String, text, what)
+    }
+}
+
+extension Someone {
+    /// What the account keeps at the server under `type`; nil where it keeps nothing there.
+    func accountData(_ type: String) async -> [String: Any]? {
+        try? await lab.call("GET", "/_matrix/client/v3/user/\(pickerPart(userId))/account_data/\(pickerPart(type))", token: token)
+    }
+
+    /// Has the account keep `content` under `type`.
+    func setAccountData(_ type: String, _ content: [String: Any]) async throws {
+        _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(pickerPart(userId))/account_data/\(pickerPart(type))", content, token: token)
+    }
+
+    /// Uploads a file, and gives its address at the server (mxc://…).
+    func uploadMedia(_ bytes: Data, mime: String, named name: String = "file") async throws -> String {
+        let uploaded = try await lab.bytes("POST", "/_matrix/media/v3/upload?filename=\(pickerPart(name))", bytes, type: mime, token: token)
+        return (try JSONSerialization.jsonObject(with: uploaded) as? [String: Any])?["content_uri"] as! String
+    }
+}

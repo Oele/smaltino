@@ -1,0 +1,650 @@
+//! Being in a room's call: the Matrix side of it, which is vermiculatum's work.
+//!
+//! A call here is the membership of this device in the call of a room, kept alive for as
+//! long as its [`CallHandle`] is, with what the media layer needs to know passed on: who
+//! else is there, the keys their media is encrypted with and our own, and how to get into
+//! the SFU. The media itself (the SFU's client, the microphone, what is heard) belongs to
+//! each client: the browser's is JavaScript, Android's is native.
+
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use matrix_sdk::{
+    ruma::{OwnedUserId, time::Instant},
+    sleep::sleep,
+};
+use serde::Serialize;
+use tokio::sync::{broadcast::error::RecvError, mpsc, oneshot};
+use vermiculatum::notification::Kind;
+use vermiculatum::{Member, Slot, call::Event, upkeep::Status};
+use vermiculatum_matrix_sdk::SfuAccess;
+
+use crate::{
+    App, Callback, Error, Result, Subscription,
+    rings::{Rung, heard_of, now_ms},
+    rooms::{in_call, membership_since},
+};
+
+/// How long before the call was joined its ring may have gone out, by the homeserver's
+/// clock, for a decline of it to count: the two clocks need not agree.
+const RING_CLOCK_SLACK_MS: u64 = 60_000;
+
+/// How long a list of who is in the call waits before it goes to the apps, for a newer one
+/// to take its place. One sync answer can change the list twice: vermiculatum (since
+/// bc51585) takes sticky memberships (MSC4354) from the SDK as soon as the SDK has them,
+/// before the room's state is handed out, so our own membership in room state and someone's
+/// sticky membership that came back in one answer were told as her alone and then, a moment
+/// later, as the two of them. vermiculatum cannot cheaply put the two together; its author
+/// suggests that a client bundles the lists for a few tens of milliseconds.
+///
+/// That bundles most of them, not all: the moment is the SDK's, which stores the answer in
+/// its event cache in between, 5 to 40 ms in a test build here and more than 50 with the
+/// machine busy (2026-12-02). Nothing shows when it does not: the apps leave their own
+/// device out of who they show in the call, so her alone and the two of them look alike.
+///
+/// Every list waits, the first of a call too: that is the one told twice, when our own
+/// membership comes back beside someone else's. And a leave as well: nobody notices 50 ms,
+/// and the one thing an app decides by the list at once, whether a declined ring leaves it
+/// alone, has the list passed on before it.
+const MEMBERS_SETTLE: Duration = Duration::from_millis(50);
+
+/// How often a call of two looks whether the other is still in it (see [`Company`]).
+const LOOK_FOR_COMPANY_EVERY: Duration = Duration::from_secs(1);
+
+/// How many looks in a row a call of two finds the other gone before it ends: one look
+/// could fall between two memberships of theirs. (The first is taken as soon as the call's
+/// list loses them, the next a look later: see [`Company::lost`].)
+const GONE_FOR_LOOKS: u8 = 2;
+
+/// Where our own membership in a call stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum CallStatus {
+    Joining,
+    Joined,
+    /// The homeserver has not been reached for so long that it has probably ended the
+    /// membership; it is restored when it is reached again.
+    Disconnected,
+    Leaving,
+    Left,
+    Failed,
+}
+
+/// A device that is in the call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CallMember {
+    pub user_id: String,
+    pub device_id: String,
+    /// The id the device goes by in the call, which a media key names it by.
+    pub member_id: String,
+    /// Whether it is this device.
+    pub own: bool,
+    /// Every identity the device may have on an SFU, of which the SFU shows one: how the
+    /// media layer tells whose sound and pictures it has.
+    pub identities: Vec<String>,
+}
+
+/// A key that media is encrypted with, for the media layer.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CallKey {
+    pub user_id: String,
+    pub device_id: String,
+    /// Every identity that device may have on the SFU, of which the SFU shows one: the
+    /// key is to be set under each.
+    pub identities: Vec<String>,
+    /// The index media encrypted with this key carries.
+    pub index: u8,
+    pub key: Vec<u8>,
+    /// Whether it is our own: the one to encrypt with from now on, at this index.
+    pub own: bool,
+}
+
+impl std::fmt::Debug for CallKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Not the key itself.
+        f.debug_struct("CallKey")
+            .field("user_id", &self.user_id)
+            .field("device_id", &self.device_id)
+            .field("index", &self.index)
+            .field("own", &self.own)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Someone who was in the call while this device was, and left it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CallLeaver {
+    pub user_id: String,
+    /// Their display name in the room, if they have one.
+    pub name: Option<String>,
+}
+
+/// Something that happened in a call this device is in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CallUpdate {
+    Status {
+        status: CallStatus,
+    },
+    /// The devices in the call now, longest in it first.
+    Members {
+        members: Vec<CallMember>,
+        /// Of those who were in the call with this device (other people than the user), the
+        /// one who left it last, if anyone has. With nobody else in it, the call is then not
+        /// waiting for anyone to come: the apps say who left, not that they are calling. In
+        /// a call of two that stands until the call ends here, a second or two later (it
+        /// looks twice that the other is gone: `Company`); an iPhone showed "Calling …" then
+        /// (4 December 2026).
+        left: Option<CallLeaver>,
+    },
+    Key {
+        key: CallKey,
+    },
+    /// Someone the call rang declined it. With nobody else in the call, there is no one to
+    /// wait for any more: the interface says so and leaves.
+    Declined {
+        user_id: String,
+        /// Their display name in the room, if they have one.
+        name: Option<String>,
+    },
+    /// The call is over for this device; with why, if it was not left on purpose.
+    Ended {
+        problem: Option<String>,
+    },
+}
+
+/// Where the media of a call goes to and comes from: an SFU (of the `LiveKit` kind) and a token for it.
+/// The token does not last: ask again for each connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CallSfu {
+    pub url: String,
+    pub token: String,
+}
+
+impl From<SfuAccess> for CallSfu {
+    fn from(access: SfuAccess) -> Self {
+        Self {
+            url: access.url,
+            token: access.jwt,
+        }
+    }
+}
+
+enum Asked {
+    OwnSfu(oneshot::Sender<Result<CallSfu>>),
+    /// The SFU of the member that goes by this id, if it has one we can get into.
+    SfuOf(String, oneshot::Sender<Result<Option<CallSfu>>>),
+    Leave,
+}
+
+/// This device in a call. Dropping it leaves the call.
+#[derive(Debug)]
+pub struct CallHandle {
+    asked: mpsc::UnboundedSender<Asked>,
+    _running: Subscription,
+}
+
+impl CallHandle {
+    /// How to get into the SFU that our own media goes to.
+    pub async fn own_sfu(&self) -> Result<CallSfu> {
+        let (answer, answered) = oneshot::channel();
+        self.asked
+            .send(Asked::OwnSfu(answer))
+            .map_err(|_| Error::Call("the call is over".to_owned()))?;
+        answered
+            .await
+            .map_err(|_| Error::Call("the call is over".to_owned()))?
+    }
+
+    /// How to get into the SFU that a member's media comes from: `None` when it is on
+    /// none that we can get into. Members of one homeserver usually share one, so compare
+    /// the URL with those already connected to.
+    pub async fn sfu_of(&self, member_id: &str) -> Result<Option<CallSfu>> {
+        let (answer, answered) = oneshot::channel();
+        self.asked
+            .send(Asked::SfuOf(member_id.to_owned(), answer))
+            .map_err(|_| Error::Call("the call is over".to_owned()))?;
+        answered
+            .await
+            .map_err(|_| Error::Call("the call is over".to_owned()))?
+    }
+
+    /// Leaves the call. What follows is told to the listener: leaving, left, ended.
+    pub fn leave(&self) {
+        let _ = self.asked.send(Asked::Leave);
+    }
+}
+
+impl App {
+    /// Whether a call joined in `room` now rings the others, and whether it ends when the
+    /// other leaves (see [`beginning`]). A call joined where a ring is on, or was answered a
+    /// moment ago, answers it.
+    async fn beginning(&self, room: &matrix_sdk::Room) -> (Option<Kind>, Option<Company>) {
+        let answering = match self.answered_ring(room.room_id()) {
+            Some(rung) if rung.caller.is_none() || rung.sent.is_none() => {
+                Some(who_rang(room, rung).await)
+            }
+            other => other,
+        };
+        let (notify, company) = beginning(room, answering.as_ref()).await;
+        tracing::info!(
+            room_id = %room.room_id(),
+            ?notify,
+            answering = answering.as_ref().map(|rung| rung.event_id.as_str()),
+            "joining a call"
+        );
+        (notify, company)
+    }
+
+    /// Joins the call of a room, or starts it if nobody is in one, and calls `on_update`
+    /// with what happens in it from then on. The media is the caller's to see to, with
+    /// the keys and the SFU it is told of.
+    pub async fn join_call(
+        &self,
+        room_id: &str,
+        on_update: Callback<CallUpdate>,
+    ) -> Result<CallHandle> {
+        let room = self.room(room_id)?;
+        // Parental control: only in a room it allows, while it holds.
+        self.parental.check_room(&room)?;
+        let own = (
+            self.client.user_id().map(ToString::to_string),
+            self.client.device_id().map(ToString::to_string),
+        );
+        let mut config = vermiculatum_matrix_sdk::default_config(&room)
+            .await
+            .map_err(|e| Error::Call(e.to_string()))?;
+        let (notify, mut company) = self.beginning(&room).await;
+        config.notify = notify;
+        // (Listening before the ring goes out, so that no decline of it is missed.)
+        let mut declines = self.ringer.declines.subscribe();
+        // Every event of the room reaches the call from here on, also while the room is not
+        // open: who joins, a decline of the ring (see `FullRooms`).
+        let in_full = self.full_rooms.call(room.room_id()).await;
+        let joined_at = now_ms();
+        let mut call = vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config))
+            .await
+            .map_err(|e| Error::Call(e.to_string()))?;
+        let (asked, mut asking) = mpsc::unbounded_channel();
+        let running = Subscription::spawn(async move {
+            // For as long as the call goes on here.
+            let _in_full = in_full;
+            let mut seen = Seen::default();
+            // The list of who is in it as the apps are to be told, while it settles.
+            let mut held: Option<Held> = None;
+            let mut hearing_declines = true;
+            let problem = loop {
+                let settles_in = held
+                    .as_ref()
+                    .map(|held| held.until.saturating_duration_since(Instant::now()));
+                let look_in = company
+                    .as_ref()
+                    .map(|company| company.next_look.saturating_duration_since(Instant::now()));
+                tokio::select! {
+                    () = sleep(settles_in.unwrap_or_default()), if settles_in.is_some() => {
+                        pass_on(&mut held, &on_update);
+                    }
+                    () = sleep(look_in.unwrap_or_default()), if look_in.is_some() => {
+                        if let Some(company) = company.as_mut()
+                            && company.look(&seen.members, &room).await
+                        {
+                            tracing::debug!("the other left the call of two: leaving it too");
+                            break call.leave().await.err().map(|e| e.to_string());
+                        }
+                    }
+                    heard = declines.recv(), if hearing_declines => match heard {
+                        Ok(no) => {
+                            if no.room_id == room.room_id()
+                                && no.sent + RING_CLOCK_SLACK_MS >= joined_at
+                            {
+                                let name = room
+                                    .get_member_no_sync(&no.by)
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|member| member.display_name().map(str::to_owned));
+                                // (Who is in the call first: with nobody else in it, the
+                                // apps leave.)
+                                pass_on(&mut held, &on_update);
+                                on_update(CallUpdate::Declined {
+                                    user_id: no.by.to_string(),
+                                    name,
+                                });
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => hearing_declines = false,
+                    },
+                    event = call.events().next() => match event {
+                        Some(Event::Members(now)) => seen.change(now, &room, &own, company.as_mut(), &mut held).await,
+                        Some(event) => report(event, &mut held, &on_update),
+                        // The stream ends when the call does.
+                        None => break call.ended().await.err().map(|e| e.to_string()),
+                    },
+                    wanted = asking.recv() => match wanted {
+                        Some(Asked::OwnSfu(answer)) => {
+                            let _ = answer.send(call.own_sfu().await.map(Into::into).map_err(|e| Error::Call(e.to_string())));
+                        }
+                        Some(Asked::SfuOf(member_id, answer)) => {
+                            let found = match seen.members.iter().find(|m: &&Member| m.member_id == member_id) {
+                                Some(member) => call.sfu_of(member).await.map(|sfu| sfu.map(Into::into)).map_err(|e| Error::Call(e.to_string())),
+                                None => Ok(None),
+                            };
+                            let _ = answer.send(found);
+                        }
+                        // Asked to leave, or the handle was dropped.
+                        Some(Asked::Leave) | None => break call.leave().await.err().map(|e| e.to_string()),
+                    },
+                }
+            };
+            // In words for the user where it is known what happened.
+            let problem = problem.map(|told| {
+                if told.contains("Permanent") {
+                    "The homeserver refused. In this room, not everyone may take part in calls: someone who runs it has to allow that.".to_owned()
+                } else {
+                    told
+                }
+            });
+            pass_on(&mut held, &on_update);
+            on_update(CallUpdate::Ended { problem });
+        });
+        Ok(CallHandle {
+            asked,
+            _running: running,
+        })
+    }
+}
+
+/// Whether the other one of a call of two is in it, as it looks every
+/// [`LOOK_FOR_COMPANY_EVERY`].
+struct Company {
+    /// Whether someone else was in the call while this device was, or as it joined.
+    had: bool,
+    /// How many looks in a row found nobody else since.
+    gone_for: u8,
+    /// When it looks next.
+    next_look: Instant,
+    /// The one whose ring this call answered, and when they rang, while they have not been
+    /// seen in it: they are in it all the same (they rang from it), until a membership of
+    /// theirs since then that this device reads says otherwise.
+    presumed: Option<(OwnedUserId, u64)>,
+}
+
+impl Company {
+    /// The call's own list no longer has the other: the next look is now, not up to a
+    /// second later; unless a look found them gone already, which the next follows a whole
+    /// look later all the same. Two looks a second apart still end the call: it ends up to
+    /// a second sooner, not on less.
+    ///
+    /// Not sooner on the SFU's word that they left as well, which the media layer hears:
+    /// one whose connection breaks for a while is gone from the SFU, and their membership
+    /// ended by their homeserver (its delayed leave), in the same moment, and they come
+    /// back to both.
+    fn lost(&mut self) {
+        self.had = true;
+        if self.gone_for == 0 {
+            self.next_look = Instant::now();
+        }
+    }
+
+    /// Looks whether the other is in the call: in the call's own list of who is in it
+    /// (vermiculatum's, `members`), or in the room's, which reads what the call could not
+    /// (yet). True once both have said for [`GONE_FOR_LOOKS`] looks that they are gone,
+    /// after they were there: the call is to end.
+    ///
+    /// The one whose ring was answered here is there before they are seen: their membership
+    /// may not be readable here yet, where its key has not come (an iPhone that answered from
+    /// the lock screen stayed in the call alone when Element X hung up, "Calling phonetest…",
+    /// build 1238, 3 December 2026). They are gone once a membership of theirs that this
+    /// device reads comes after their ring and does not put them in the call: their leave.
+    /// (One it cannot read says nothing: a call sends its membership again, as vermiculatum
+    /// does when someone joins, and a leave that cannot be read is not told from that. Where
+    /// none of their memberships can ever be read here, the call stays until it is left.)
+    async fn look(&mut self, members: &[Member], room: &matrix_sdk::Room) -> bool {
+        self.next_look = Instant::now() + LOOK_FOR_COMPANY_EVERY;
+        let own = room.own_user_id().as_str();
+        if members.iter().any(|m| m.user_id != own) || someone_else_in_call(room).await {
+            self.had = true;
+            self.gone_for = 0;
+            self.presumed = None;
+        } else if let Some((caller, since)) = &self.presumed {
+            if membership_since(room, caller, *since).await == Some(true) {
+                tracing::debug!(%caller, "the one whose ring was answered left the call");
+                self.presumed = None;
+                self.had = true;
+                self.gone_for = 1;
+            }
+        } else if self.had {
+            self.gone_for += 1;
+        }
+        self.had && self.gone_for >= GONE_FOR_LOOKS
+    }
+}
+
+/// Whom joining the call of `room` tells, and whether it is a call of two, which ends when
+/// the other leaves.
+///
+/// Whoever starts a call says so to the room: a conversation of two is rung, as a phone is,
+/// and a larger room is told, as of a message. (Whoever is rung hears of it in `rings.rs`.)
+/// Nobody is told of a call that was already going. vermiculatum sees to that by who it
+/// finds in the call, which leaves out a membership it cannot read (yet): an iPhone that
+/// answered a ring from Element X rang it back when it hung up (build 1172, 2 December
+/// 2026). So also not where the room shows someone else in its call, as the ring that is
+/// being answered does (`rings.rs`); and never where the call answers a ring (`answering`),
+/// whatever the room shows yet: an iPhone that answered from the ring's notification
+/// joined before its sync had Element X in the call, rang it, and Element X rang as soon as
+/// it had hung up, the ring still good (build 1238, 3 December 2026).
+///
+/// A conversation of two is called as a phone is, and hung up as one: when the other
+/// leaves, the call is over here too, as in Element X; where the call answered their ring,
+/// also when nothing of them could be read in it. So is a call that rang, or answered a
+/// ring, in a room of two that is no conversation of two here: a ring is a phone call
+/// whatever the room is called (vermiculatum rings in any room of two). An iPhone in such a
+/// room (made as a room, and joined without the app's marking it) stayed in the call alone,
+/// "Calling …", half a minute after the one who called had hung up (a test on the phone, 3
+/// December 2026). Only a call joined there without a ring, beside someone already in it,
+/// leaves whoever stays in the call, as in a larger room.
+async fn beginning(
+    room: &matrix_sdk::Room,
+    answering: Option<&Rung>,
+) -> (Option<Kind>, Option<Company>) {
+    let two = room.active_members_count() <= 2;
+    let going = someone_else_in_call(room).await;
+    let notify = (!going && answering.is_none()).then_some(if two {
+        Kind::Ring
+    } else {
+        Kind::Notification
+    });
+    let direct = room.is_direct().await.unwrap_or(false);
+    let phoned = answering.is_some() || notify == Some(Kind::Ring);
+    let company = (two && (direct || phoned)).then(|| Company {
+        had: going,
+        gone_for: 0,
+        next_look: Instant::now() + LOOK_FOR_COMPANY_EVERY,
+        presumed: answering
+            .filter(|_| !going)
+            .and_then(|rung| Some((rung.caller.clone()?, rung.sent.unwrap_or_else(now_ms)))),
+    });
+    (notify, company)
+}
+
+/// The ring `rung` with who rang and when, as the ring's event says where they are not
+/// known here yet (one answered from its notification before this device heard it).
+async fn who_rang(room: &matrix_sdk::Room, mut rung: Rung) -> Rung {
+    let fetched =
+        matrix_sdk::timeout::timeout(room.event(&rung.event_id, None), Duration::from_secs(3))
+            .await;
+    if let Ok(Ok(event)) = fetched
+        && let Some(heard) = heard_of(event.raw(), room.own_user_id())
+    {
+        rung.caller.get_or_insert(heard.caller);
+        rung.sent.get_or_insert(heard.sent);
+    }
+    rung
+}
+
+/// Whether the room shows someone else than the user in its call.
+async fn someone_else_in_call(room: &matrix_sdk::Room) -> bool {
+    let own = room.own_user_id().as_str();
+    in_call(room)
+        .await
+        .iter()
+        .any(|person| person.user_id != own)
+}
+
+/// A list of who is in the call that waits for [`MEMBERS_SETTLE`] before it goes to the
+/// apps, with who left it last, and when it goes.
+struct Held {
+    members: Vec<CallMember>,
+    left: Option<CallLeaver>,
+    until: Instant,
+}
+
+/// Tells the apps the list of who is in the call that waits, if one does.
+fn pass_on(held: &mut Option<Held>, on_update: &Callback<CallUpdate>) {
+    if let Some(held) = held.take() {
+        on_update(CallUpdate::Members {
+            members: held.members,
+            left: held.left,
+        });
+    }
+}
+
+/// Who is in the call, as its own list last had them (the SFU of a member is looked up in
+/// the newest), and who of the others left it last, of those who were in it with this
+/// device.
+#[derive(Default)]
+struct Seen {
+    members: Vec<Member>,
+    left: Option<CallLeaver>,
+}
+
+impl Seen {
+    /// The call's list is `now`: who left it is noted, the other one of a call of two gone
+    /// from it is looked for again at once ([`Company::lost`]), and the list waits to go to
+    /// the apps ([`hold`]).
+    async fn change(
+        &mut self,
+        now: Vec<Member>,
+        room: &matrix_sdk::Room,
+        own: &(Option<String>, Option<String>),
+        company: Option<&mut Company>,
+        held: &mut Option<Held>,
+    ) {
+        let own_user = own.0.as_deref().unwrap_or_default();
+        if let Some(gone) = gone_from(&self.members, &now, own_user) {
+            let name = room
+                .get_member_no_sync(&gone)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|member| member.display_name().map(str::to_owned));
+            self.left = Some(CallLeaver {
+                user_id: gone.to_string(),
+                name,
+            });
+        }
+        if let Some(company) = company
+            && self.members.iter().any(|m| m.user_id != own_user)
+            && !now.iter().any(|m| m.user_id != own_user)
+        {
+            company.lost();
+        }
+        hold(&now, own, self.left.clone(), held);
+        self.members = now;
+    }
+}
+
+/// Someone (not the user) who is in the call's list `before` and not in it `now`: of
+/// several, the one who came last.
+fn gone_from(before: &[Member], now: &[Member], own_user: &str) -> Option<OwnedUserId> {
+    before
+        .iter()
+        .rev()
+        .filter(|m| m.user_id != own_user && !now.iter().any(|n| n.user_id == m.user_id))
+        .find_map(|m| OwnedUserId::try_from(m.user_id.as_str()).ok())
+}
+
+/// The list of who is in the call `now`, as the apps are to be told once it has settled.
+fn hold(
+    now: &[Member],
+    own: &(Option<String>, Option<String>),
+    left: Option<CallLeaver>,
+    held: &mut Option<Held>,
+) {
+    let told = now
+        .iter()
+        .map(|m| CallMember {
+            user_id: m.user_id.clone(),
+            device_id: m.device_id.clone(),
+            member_id: m.member_id.clone(),
+            own: Some(&m.user_id) == own.0.as_ref() && Some(&m.device_id) == own.1.as_ref(),
+            identities: vermiculatum::livekit::identities(
+                &m.transports,
+                &m.user_id,
+                &m.device_id,
+                &m.member_id,
+            ),
+        })
+        .collect();
+    // It waits for a newer one to take its place, which does not wait longer: lists that
+    // keep coming go out every `MEMBERS_SETTLE` all the same.
+    let until = held
+        .take()
+        .map_or_else(|| Instant::now() + MEMBERS_SETTLE, |held| held.until);
+    *held = Some(Held {
+        members: told,
+        left,
+        until,
+    });
+}
+
+/// Passes on what vermiculatum reports, in our own words: all but who is in the call
+/// (`hold`).
+fn report(event: Event, held: &mut Option<Held>, on_update: &Callback<CallUpdate>) {
+    match event {
+        Event::Status(status) => {
+            // (In the order vermiculatum told the two.)
+            pass_on(held, on_update);
+            on_update(CallUpdate::Status {
+                status: match status {
+                    Status::Joining => CallStatus::Joining,
+                    Status::Joined => CallStatus::Joined,
+                    Status::Disconnected => CallStatus::Disconnected,
+                    Status::Leaving => CallStatus::Leaving,
+                    Status::Left => CallStatus::Left,
+                    Status::Failed(_) => CallStatus::Failed,
+                },
+            });
+        }
+        // A key does not wait for the list, nor does it take the list along: the apps keep
+        // keys by the identities they are for, whoever they know to be in the call, and a
+        // new key of our own, for whoever joined, can come between the two lists of one
+        // answer.
+        Event::Key(key) => on_update(CallUpdate::Key {
+            key: CallKey {
+                user_id: key.user_id,
+                device_id: key.device_id,
+                identities: key.livekit_identities,
+                index: key.index,
+                key: key.key,
+                own: key.own,
+            },
+        }),
+        // A slot that closed ends the call by itself, which is told when it has; and
+        // what vermiculatum comes to report later is not ours to pass on unseen.
+        _ => {}
+    }
+}

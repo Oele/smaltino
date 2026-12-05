@@ -1,0 +1,224 @@
+import SwiftUI
+
+final class DevicesHeard: DevicesListener, @unchecked Sendable {
+    private let heard: @Sendable ([Device]) -> Void
+    init(_ heard: @escaping @Sendable ([Device]) -> Void) { self.heard = heard }
+    func onUpdate(devices: [Device]) { heard(devices) }
+}
+
+/// The account's devices, this one first, kept up to date for as long as someone listens.
+/// The core reads the list again every half minute while someone does: only while the page
+/// is on screen, then.
+@Observable @MainActor
+final class DeviceList {
+    private(set) var devices: [Device]?
+    @ObservationIgnored private var heard: Subscription?
+
+    func open(_ session: Session) {
+        guard heard == nil else { return }
+        heard = session.client.subscribeDevices(listener: DevicesHeard { [weak self] devices in
+            onMain { self?.devices = devices }
+        })
+    }
+
+    func close() {
+        heard?.cancel()
+        heard = nil
+    }
+}
+
+/// The account's sign-ins, in three groups: this one, those the account vouches for (green),
+/// and the others (red); verifying a new one, and signing out the ones chosen, all at once.
+/// As on Android (ui/Account.kt, `Devices`): each group under a header that counts it
+/// ("Verified (1)"), "Select all" a row over the rows of those not verified, and each device a
+/// row (`ListRow`) with its box, its trust as a mark under its name, and "Verify" at its end.
+struct DevicesView: View {
+    let session: Session
+
+    @State private var list = DeviceList()
+    /// The other devices chosen to be signed out together.
+    @State private var chosen: Set<String> = []
+    /// Whether the password is being asked for, to sign the chosen ones out.
+    @State private var asking = false
+    @State private var problem: String?
+
+    /// A device that is itself vouched for can vouch for a new one.
+    private var mayVerify: Bool { session.security?.device == .verified }
+
+    var body: some View {
+        let devices = list.devices
+        let others = (devices ?? []).filter { !$0.isCurrent }
+        let unverified = others.filter { $0.trust != .verified }
+        // (One that went meanwhile, signed out elsewhere, is no longer among the chosen.)
+        let picked = others.filter { chosen.contains($0.id) }.map(\.id)
+        List {
+            Group {
+                if let problem {
+                    ErrorText(problem, id: "devices-problem")
+                }
+                // Letting a new device in by a QR code (QrSignIn.swift).
+                LinkDeviceRow(session: session)
+                if let devices {
+                    group("current", t("This device"), devices.filter(\.isCurrent), counted: false)
+                    group("verified", t("Verified"), others.filter { $0.trust == .verified })
+                    // All of them at once: the way to be rid of every sign-in nothing vouches for.
+                    group("unverified", t("Not verified"), unverified, all: unverified.allSatisfy { chosen.contains($0.id) })
+                    if others.isEmpty { EmptyState(text: t("No other devices are signed in.")).stateRow() }
+                } else {
+                    // While they come: rows in the shape of the devices'.
+                    LoadingRows(shape: .twoLine, words: t("Loading devices…")).stateRow()
+                }
+            }
+            .raised()
+        }
+        .surfaces()
+        .navigationTitle(t("Devices"))
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            if !picked.isEmpty {
+                HStack(spacing: Space.s) {
+                    Text(picked.count == 1 ? t("1 device selected") : t("{n} devices selected", ["n": picked.count]))
+                        .accessibilityIdentifier("devices-selected")
+                    Spacer(minLength: 0)
+                    // (Red words, never a red ground: Buttons.swift. Asked once more, with the
+                    // password, on a sheet whose answer is a red row.)
+                    Button(signOutWords(picked.count), role: .destructive) { asking = true }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("sign out chosen")
+                }
+                .padding(Space.m)
+                .background(.bar)
+            }
+        }
+        .sheet(isPresented: $asking) {
+            SignOutDevices(session: session, ids: picked, title: signOutWords(picked.count), cancel: { asking = false }) {
+                asking = false
+                chosen = []
+            }
+        }
+        .onAppear { list.open(session) }
+        .onDisappear { list.close() }
+    }
+
+    private func signOutWords(_ count: Int) -> String {
+        count == 1 ? t("Sign out 1 device") : t("Sign out {n} devices", ["n": count])
+    }
+
+    /// A group of devices under its name; `all` is whether all of them are chosen, where
+    /// they can be chosen all at once.
+    @ViewBuilder
+    private func group(_ id: String, _ title: String, _ devices: [Device], counted: Bool = true, all: Bool? = nil) -> some View {
+        if !devices.isEmpty {
+            Section {
+                if let all {
+                    ListRow(t("Select all"), leading: .check(all), density: .oneLine, highlight: .card) {
+                        choose(devices.map(\.id), !all)
+                    }
+                    .accessibilityIdentifier("select all")
+                }
+                ForEach(devices, id: \.id) { device in
+                    DeviceRow(session: session, device: device, mayVerify: mayVerify,
+                              chosen: device.isCurrent ? nil : chosen.contains(device.id)) { on in
+                        choose([device.id], on)
+                    } failed: { problem = $0 }
+                }
+            } header: {
+                SectionHeader(title, count: counted ? devices.count : nil, tone: .primary, inCards: true)
+                    .accessibilityIdentifier("devices \(id)")
+            }
+        }
+    }
+
+    private func choose(_ ids: [String], _ on: Bool) {
+        if on { chosen.formUnion(ids) } else { chosen.subtract(ids) }
+    }
+}
+
+/// One of the account's sign-ins: whether the account vouches for it (green) or not (red), and
+/// verifying it. `chosen` is whether it is chosen to be signed out; none for this device.
+private struct DeviceRow: View {
+    let session: Session
+    let device: Device
+    let mayVerify: Bool
+    let chosen: Bool?
+    let choose: (Bool) -> Void
+    let failed: (String?) -> Void
+
+    var body: some View {
+        let vouched = device.trust == .verified
+        let trust = switch device.trust {
+        case .verified: t("Verified")
+        case .unverified: t("Not verified")
+        case .unknown: t("No encryption")
+        }
+        let seen = device.lastSeen.map {
+            " · " + t("last seen") + " " + date($0).formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(Locale(identifier: Language.current)))
+        }
+        // The comparing of emoji that follows is on the security screen, which the
+        // account's screen opens when it begins.
+        let verify = Button(t("Verify")) {
+            failed(nil)
+            Task {
+                do {
+                    try await session.client.requestVerificationOf(deviceId: device.id)
+                } catch {
+                    failed(said(error))
+                }
+            }
+        }
+        // (Outlined: what matters beside the row's own words, as on Android and the web.)
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("verify \(device.id)")
+        let verifiable = !device.isCurrent && mayVerify && device.trust == .unverified
+        // (This device has no box: it is not signed out from here.)
+        let box: Leading = chosen.map { Leading.check($0) } ?? .none
+        let touched: (() -> Void)? = chosen.map { on in { choose(!on) } }
+        ListRow(device.name ?? t("Unnamed device"), supporting: device.id + (seen ?? ""), supportingLines: 2,
+                leading: box, trailing: verifiable ? .control(AnyView(verify)) : .none, highlight: .card,
+                mark: RowMark(symbol: vouched ? "checkmark.shield.fill" : "exclamationmark.shield.fill", words: trust,
+                              colour: vouched ? Palette.good : Theme.error),
+                action: touched)
+            .accessibilityIdentifier("device \(device.id)")
+    }
+}
+
+/// Signs the chosen devices out, all at once. The server wants the account's password for it.
+private struct SignOutDevices: View {
+    let session: Session
+    let ids: [String]
+    let title: String
+    let cancel: () -> Void
+    let done: () -> Void
+    @State private var password = ""
+    @State private var busy = false
+    @State private var problem: String?
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        Asked(title: title, cancel: cancel) {
+            SecureField(ids.count == 1 ? t("Your password, to sign this device out") : t("Your password, to sign these devices out"), text: $password)
+                .focused($typing)
+                .accessibilityIdentifier("sign-out password")
+            if let problem { ErrorText(problem, id: "sign-out problem") }
+            Button(busy ? t("Signing out…") : t("Sign out"), role: .destructive) {
+                busy = true
+                problem = nil
+                let password = PasswordOffer.taken($password)
+                Task {
+                    do {
+                        try await session.client.signOutDevices(deviceIds: ids, password: password.typed)
+                        done()
+                    } catch {
+                        problem = said(error)
+                        busy = false
+                        password.back()
+                    }
+                }
+            }
+            .disabled(busy || password.isEmpty)
+            .accessibilityIdentifier("sign out confirm")
+        }
+        .presentationDetents([.medium])
+        .onAppear { typing = true }
+    }
+}

@@ -1,0 +1,314 @@
+import AVFoundation
+import CoreTransferable
+import ImageIO
+import Photos
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The longer side, in pixels, of a picture's small version, which shows before the whole is
+/// fetched; as on Android.
+private let thumbnailSide = 800
+/// A picture up to this many bytes and no larger than `thumbnailSide` needs no small version.
+private let smallEnough = 300_000
+/// The longer side, in pixels, of a photo as it is sent.
+private let sentSide = 2048
+
+/// A file chosen to go with the next message: what goes, and what the box shows of it.
+struct Picked: Identifiable {
+    /// (Given again when it is read back after a new start of the app: LaidReady.swift.)
+    var id = UUID()
+    let attachment: Attachment
+    let preview: UIImage?
+}
+
+/// Reads a chosen file to send: its name, its kind and its bytes. A photo goes at most
+/// `sentSide` pixels on its longer side, as JPEG, upright, and without the notes the camera
+/// wrote into it (where it was taken among them), as on Android with pictures going smaller;
+/// a PNG is only brought down where it is larger than that; a GIF, or anything that moves,
+/// goes as it is. With that switched off a picture goes as it is, but for a HEIC photo,
+/// which goes as JPEG at its full size. A picture has its size and, when it is large, a small version; a video its
+/// shape, its length and its first picture.
+func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
+    var name = name
+    var bytes = data
+    var mime = type?.preferredMIMEType ?? "application/octet-stream"
+    var width: UInt32?
+    var height: UInt32?
+    var duration: UInt64?
+    var thumbnail: Thumbnail?
+    var preview: UIImage?
+
+    if mime.hasPrefix("image/"), let source = CGImageSourceCreateWithData(bytes as CFData, nil) {
+        let moving = CGImageSourceGetCount(source) > 1
+        let photo = ["image/jpeg", "image/heic", "image/heif", "image/webp"].contains(mime) && !moving
+        let png = mime == "image/png" && !moving
+        let (w, h) = pixels(source)
+        // (Unless that was switched off in the settings: then a picture goes as it is.)
+        if Look.shared.smaller, photo || (png && max(w, h) > sentSide), let made = resized(bytes, side: sentSide, png: png, quality: 0.88) {
+            bytes = made.data
+            if !png {
+                mime = "image/jpeg"
+                let lower = name.lowercased()
+                if !lower.hasSuffix(".jpg") && !lower.hasSuffix(".jpeg") {
+                    name = (name as NSString).deletingPathExtension + ".jpg"
+                }
+            }
+            width = UInt32(made.width)
+            height = UInt32(made.height)
+        } else if ["image/heic", "image/heif"].contains(mime), !moving,
+                  let made = resized(bytes, side: max(w, h), png: false, quality: 0.92) {
+            // Switched off, a HEIC or HEIF photo still goes as JPEG, which every browser can
+            // show (Chrome and Firefox cannot show HEIC): at its full size, upright, without
+            // the camera's notes; as on Android.
+            bytes = made.data
+            mime = "image/jpeg"
+            name = (name as NSString).deletingPathExtension + ".jpg"
+            width = UInt32(made.width)
+            height = UInt32(made.height)
+        } else {
+            width = UInt32(w)
+            height = UInt32(h)
+        }
+        if max(width ?? 0, height ?? 0) > UInt32(thumbnailSide) || bytes.count > smallEnough,
+           let small = resized(bytes, side: thumbnailSide, png: false, quality: 0.82) {
+            thumbnail = Thumbnail(mime: "image/jpeg", bytes: small.data, width: UInt32(small.width), height: UInt32(small.height))
+        }
+        preview = UIImage(data: thumbnail?.bytes ?? bytes)
+    } else if mime.hasPrefix("video/") {
+        // Its shape, its length and its first picture go with it: the other side shows them
+        // before it plays the video, and fetches nothing of it until then.
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString)-\(name)")
+        if (try? bytes.write(to: file)) != nil {
+            defer { try? FileManager.default.removeItem(at: file) }
+            var asset = AVURLAsset(url: file)
+            // Larger than 720p, where pictures go smaller, it goes as 720p (as on Android).
+            var smaller: URL?
+            defer { if let smaller { try? FileManager.default.removeItem(at: smaller) } }
+            if Look.shared.smaller, let made = await smallerVideo(asset), let read = try? Data(contentsOf: made) {
+                smaller = made
+                bytes = read
+                mime = "video/mp4"
+                if !name.lowercased().hasSuffix(".mp4") { name = (name as NSString).deletingPathExtension + ".mp4" }
+                asset = AVURLAsset(url: made)
+            }
+            if let track = try? await asset.loadTracks(withMediaType: .video).first,
+               let size = try? await track.load(.naturalSize), let turn = try? await track.load(.preferredTransform) {
+                let shown = size.applying(turn)
+                width = UInt32(abs(shown.width))
+                height = UInt32(abs(shown.height))
+            }
+            if let length = try? await asset.load(.duration), length.isNumeric {
+                duration = UInt64(length.seconds * 1000)
+            }
+            let stills = AVAssetImageGenerator(asset: asset)
+            stills.appliesPreferredTrackTransform = true
+            stills.maximumSize = CGSize(width: thumbnailSide, height: thumbnailSide)
+            if let still = try? await stills.image(at: .zero).image, let jpeg = encoded(still, png: false, quality: 0.82) {
+                thumbnail = Thumbnail(mime: "image/jpeg", bytes: jpeg, width: UInt32(still.width), height: UInt32(still.height))
+                preview = UIImage(cgImage: still)
+            }
+        }
+    }
+    let attachment = Attachment(filename: name, mime: mime, bytes: bytes, width: width, height: height,
+                                duration: duration, caption: nil, thumbnail: thumbnail, voice: nil)
+    return Picked(attachment: attachment, preview: preview)
+}
+
+/// The shorter side, in pixels, of a video as it is sent when videos go smaller: 720p.
+private let sentVideoSide: CGFloat = 720
+
+/// A video larger than 720p brought down to it (at most 1280 by 720), as H.264 with AAC
+/// sound in an MP4 file, by iOS's own encoders: the file, among the passing ones. Nothing
+/// for a video that is no larger, or where that could not be made: it then goes as it is.
+private func smallerVideo(_ asset: AVURLAsset) async -> URL? {
+    guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+          let size = try? await track.load(.naturalSize),
+          min(abs(size.width), abs(size.height)) > sentVideoSide,
+          let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720) else { return nil }
+    let made = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")
+    export.outputURL = made
+    export.outputFileType = .mp4
+    export.shouldOptimizeForNetworkUse = true
+    await export.export()
+    guard export.status == .completed else {
+        NSLog("smaltino: a video was not made smaller: \(export.error?.localizedDescription ?? "no reason given")")
+        try? FileManager.default.removeItem(at: made)
+        return nil
+    }
+    return made
+}
+
+/// A picture's size in pixels, as it is to be seen: turned where its orientation says so.
+private func pixels(_ source: CGImageSource) -> (Int, Int) {
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
+    let w = properties[kCGImagePropertyPixelWidth] as? Int ?? 0
+    let h = properties[kCGImagePropertyPixelHeight] as? Int ?? 0
+    let orientation = properties[kCGImagePropertyOrientation] as? UInt32 ?? 1
+    return orientation >= 5 ? (h, w) : (w, h)
+}
+
+/// A picture brought down to at most `side` pixels on its longer side (never up), upright,
+/// saved again without its notes: as JPEG, or as PNG to keep its clear parts.
+private func resized(_ data: Data, side: Int, png: Bool, quality: Double) -> (data: Data, width: Int, height: Int)? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    let (w, h) = pixels(source)
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: min(side, max(w, h, 1)),
+    ]
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+          let made = encoded(image, png: png, quality: quality) else { return nil }
+    return (made, image.width, image.height)
+}
+
+private func encoded(_ image: CGImage, png: Bool, quality: Double) -> Data? {
+    let out = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(out, (png ? UTType.png : UTType.jpeg).identifier as CFString, 1, nil)
+    else { return nil }
+    CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+    return CGImageDestinationFinalize(destination) ? out as Data : nil
+}
+
+/// A video from the photo library, as a file of its own.
+struct Movie: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let copy = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString)-\(received.file.lastPathComponent)")
+            try FileManager.default.copyItem(at: received.file, to: copy)
+            return Movie(url: copy)
+        }
+    }
+}
+
+private let stampFormat: DateFormatter = {
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.dateFormat = "yyyyMMdd_HHmmss"
+    return format
+}()
+
+/// Reads what was chosen from the photo library: a picture or a video, named after when it
+/// was chosen (the library gives no name).
+func readPicked(_ item: PhotosPickerItem) async -> Picked? {
+    let type = item.supportedContentTypes.first { $0.conforms(to: .movie) || $0.conforms(to: .image) }
+        ?? item.supportedContentTypes.first
+    let stamp = stampFormat.string(from: .now)
+    if type?.conforms(to: .movie) == true {
+        guard let movie = try? await item.loadTransferable(type: Movie.self) else { return nil }
+        defer { try? FileManager.default.removeItem(at: movie.url) }
+        guard let data = try? Data(contentsOf: movie.url) else { return nil }
+        let ext = movie.url.pathExtension.isEmpty ? (type?.preferredFilenameExtension ?? "mov") : movie.url.pathExtension
+        return await attachment(named: "VID_\(stamp).\(ext)", data: data, type: UTType(filenameExtension: ext) ?? type)
+    }
+    guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
+    return await attachment(named: "IMG_\(stamp).\(type?.preferredFilenameExtension ?? "jpg")", data: data, type: type)
+}
+
+/// Reads a photo or a video chosen in the panel behind the plus (AttachPanel.swift), as one
+/// chosen in iOS's picker is read: as it looks now (edited, where it was), named after when it
+/// was chosen; fetched from iCloud where it is only there.
+func readPicked(_ asset: PHAsset) async -> Picked? {
+    let stamp = stampFormat.string(from: .now)
+    if asset.mediaType == .video {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let resource = resources.first(where: { $0.type == .fullSizeVideo }) ?? resources.first(where: { $0.type == .video })
+        else { return nil }
+        let ext = (resource.originalFilename as NSString).pathExtension.isEmpty ? "mov" : (resource.originalFilename as NSString).pathExtension
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).\(ext)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        let written: Bool = await withCheckedContinuation { done in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: file, options: options) { error in
+                done.resume(returning: error == nil)
+            }
+        }
+        guard written, let data = try? Data(contentsOf: file) else { return nil }
+        return await attachment(named: "VID_\(stamp).\(ext)", data: data, type: UTType(filenameExtension: ext) ?? .movie)
+    }
+    let options = PHImageRequestOptions()
+    options.version = .current
+    options.deliveryMode = .highQualityFormat
+    options.isNetworkAccessAllowed = true
+    let (data, kind): (Data?, String?) = await withCheckedContinuation { done in
+        PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, kind, _, _ in
+            done.resume(returning: (data, kind))
+        }
+    }
+    guard let data else { return nil }
+    let type = kind.flatMap { UTType($0) } ?? .jpeg
+    return await attachment(named: "IMG_\(stamp).\(type.preferredFilenameExtension ?? "jpg")", data: data, type: type)
+}
+
+/// Reads a file chosen among the device's files.
+func readPicked(_ url: URL) async -> Picked? {
+    let access = url.startAccessingSecurityScopedResource()
+    defer { if access { url.stopAccessingSecurityScopedResource() } }
+    guard let data = try? Data(contentsOf: url) else { return nil }
+    return await attachment(named: url.lastPathComponent, data: data, type: UTType(filenameExtension: url.pathExtension))
+}
+
+/// A name for a picture that came without one (pasted in, or handed over by the keyboard),
+/// after when it came.
+func pictureName(_ ext: String) -> String { "IMG_\(stampFormat.string(from: .now)).\(ext)" }
+
+/// The files chosen for the next message, and the stickers, in a row above the box: each can
+/// be taken out again.
+struct PickedRow: View {
+    let picked: [Picked]
+    var stickers: [PackImage] = []
+    var session: Session?
+    let remove: (Picked) -> Void
+    var removeSticker: (PackImage) -> Void = { _ in }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Space.s) {
+                ForEach(Array(stickers.enumerated()), id: \.offset) { _, sticker in
+                    HStack(spacing: Space.s) {
+                        if let session {
+                            PackPicture(session: session, image: sticker).frame(width: 36, height: 36)
+                        }
+                        Text(sticker.body).font(.bodySmall).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
+                        Button { removeSticker(sticker) } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(InChat.onSurfaceVariant).touchArea()
+                        }
+                        .accessibilityLabel(t("Remove {name}", ["name": sticker.body]))
+                    }
+                    .padding(Space.xs)
+                    .background(RoundedRectangle(cornerRadius: Radius.s).fill(InChat.surfaceContainerHigh))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("picked-sticker")
+                }
+                ForEach(picked) { one in
+                    HStack(spacing: Space.s) {
+                        if let preview = one.preview {
+                            Image(uiImage: preview).resizable().scaledToFill()
+                                .frame(width: 36, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: Radius.xs))
+                        } else {
+                            Image(systemName: "doc").frame(width: 36, height: 36)
+                        }
+                        Text(one.attachment.filename).font(.bodySmall).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
+                        Button { remove(one) } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(InChat.onSurfaceVariant).touchArea()
+                        }
+                        .accessibilityLabel(t("Remove {name}", ["name": one.attachment.filename]))
+                    }
+                    .padding(Space.xs)
+                    .background(RoundedRectangle(cornerRadius: Radius.s).fill(InChat.surfaceContainerHigh))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("picked")
+                }
+            }
+            .padding(.horizontal, Space.m)
+        }
+        .padding(.top, Space.s)
+    }
+}

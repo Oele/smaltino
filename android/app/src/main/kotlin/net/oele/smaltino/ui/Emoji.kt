@@ -1,0 +1,603 @@
+package net.oele.smaltino.ui
+
+import net.oele.smaltino.t
+import android.content.Context
+import android.graphics.Paint
+import androidx.emoji2.text.EmojiCompat
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.heading
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.size
+import net.oele.smaltino.Client
+import net.oele.smaltino.ClientException
+import net.oele.smaltino.core.ImagePack
+import net.oele.smaltino.core.PackImage
+import net.oele.smaltino.core.PackUse
+import net.oele.smaltino.core.Attachment
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.TextButton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
+
+/** One emoji with the name Unicode gives it. */
+data class Emoji(val symbol: String, val name: String)
+
+/** The emoji of one of Unicode's groups, in Unicode's order. */
+data class EmojiGroup(val name: String, val emoji: List<Emoji>)
+
+/**
+ * Every emoji this device can draw, by Unicode's groups, and the ones picked most often.
+ * The list comes with the app (made by scripts/make-emoji.py) and is read once.
+ */
+object Emojis {
+    /** The name of the tab with the emoji picked before. */
+    const val MOST_OFTEN = "Picked most often"
+    private const val KEPT_AT_MOST = 24
+
+    /** One emoji standing for each group, on its tab. */
+    val SIGNS = mapOf(
+        MOST_OFTEN to "🕒",
+        "Smileys & Emotion" to "😀",
+        "People & Body" to "👋",
+        "Animals & Nature" to "🐻",
+        "Food & Drink" to "🍔",
+        "Travel & Places" to "🚗",
+        "Activities" to "⚽",
+        "Objects" to "💡",
+        "Symbols" to "🔣",
+        "Flags" to "🏁",
+    )
+
+    @Volatile
+    private var read: List<EmojiGroup>? = null
+
+    @Volatile
+    private var named: Map<String, String>? = null
+
+    /** An emoji with and without its variation selectors is the same emoji: the key of [names]. */
+    fun plain(emoji: String): String = emoji.replace("\uFE0F", "")
+
+    /**
+     * Every emoji's name in Unicode's tables (the list that comes with the app), by the emoji
+     * without its variation selectors ([plain]), whether this device draws it or not: what a
+     * reaction is called, in who reacted.
+     */
+    suspend fun names(context: Context): Map<String, String> = named ?: withContext(Dispatchers.IO) {
+        val found = HashMap<String, String>()
+        context.assets.open("emoji.txt").bufferedReader().useLines { lines ->
+            for (line in lines) {
+                val tab = line.indexOf('\t')
+                if (tab > 0 && !line.startsWith("# ")) found.putIfAbsent(plain(line.substring(0, tab)), line.substring(tab + 1))
+            }
+        }
+        found.also { named = it }
+    }
+
+    suspend fun groups(context: Context): List<EmojiGroup> = read ?: withContext(Dispatchers.Default) {
+        val paint = Paint()
+        val compat = Compat.now()
+        val groups = mutableListOf<Pair<String, MutableList<Emoji>>>()
+        context.assets.open("emoji.txt").bufferedReader().useLines { lines ->
+            for (line in lines) {
+                if (line.startsWith("# ")) {
+                    groups += line.substring(2) to mutableListOf()
+                } else {
+                    val tab = line.indexOf('\t')
+                    if (tab <= 0 || groups.isEmpty()) continue
+                    val symbol = line.substring(0, tab)
+                    // An emoji that neither draws would show as an empty box.
+                    if (Compat.drawn(symbol, paint, compat)) groups.last().second += Emoji(symbol, line.substring(tab + 1))
+                }
+            }
+        }
+        // (Read again next time while EmojiCompat is still fetching its font.)
+        groups.filter { it.second.isNotEmpty() }.map { EmojiGroup(it.first, it.second) }.also { if (compat.settled) read = it }
+    }
+
+    /**
+     * What draws an emoji in the app's text: the device's emoji font, and EmojiCompat, which
+     * Compose's `Text` hands every emoji to. EmojiCompat takes a font that Google Play keeps
+     * up to date (where the device has Play): emoji newer than the system's, in messages as
+     * in the picker. A keyboard asks it the same (`getEmojiMatch`).
+     */
+    class Compat private constructor(private val compat: EmojiCompat?, val settled: Boolean) {
+        companion object {
+            /** EmojiCompat as it is now: with its font, without one, or still fetching it. */
+            fun now(): Compat {
+                val state = if (EmojiCompat.isConfigured()) EmojiCompat.get().loadState else EmojiCompat.LOAD_STATE_FAILED
+                val ready = state == EmojiCompat.LOAD_STATE_SUCCEEDED
+                return Compat(if (ready) EmojiCompat.get() else null, ready || state == EmojiCompat.LOAD_STATE_FAILED)
+            }
+
+            /** Whether `symbol` is drawn as one picture, by the device's font or EmojiCompat's. */
+            fun drawn(symbol: String, paint: Paint, compat: Compat): Boolean =
+                paint.hasGlyph(symbol) || compat.compat?.getEmojiMatch(symbol, Int.MAX_VALUE) == EmojiCompat.EMOJI_SUPPORTED
+        }
+    }
+
+    /**
+     * Where this device keeps its own lists of the emoji picked: one for each account, by its
+     * Matrix ID ([keyOf]), so that another account here does not start from this one's. They
+     * were once kept as one list for the whole device ([DEVICE_WIDE]); whose that was is not
+     * known, so it goes.
+     */
+    private fun kept(context: Context) = context.getSharedPreferences("emoji", Context.MODE_PRIVATE).also {
+        if (it.contains(DEVICE_WIDE)) it.edit().remove(DEVICE_WIDE).apply()
+    }
+
+    private const val DEVICE_WIDE = "lately"
+
+    private fun keyOf(user: String) = "lately:$user"
+
+    /**
+     * This device's own list of the emoji picked by [user]'s account: the account's as it was
+     * last read here, with what was picked here since put first. It stands in for the
+     * account's until that is read, a moment after what offers them opens, and where the
+     * account has none. Without an account, none.
+     */
+    fun ownList(context: Context, user: String?): List<String> {
+        if (user == null) return emptyList()
+        return kept(context).getString(keyOf(user), "").orEmpty().split('\n').filter(String::isNotEmpty)
+    }
+
+    /** Makes [emoji] this device's own list for [user]'s account. */
+    fun keep(context: Context, user: String?, emoji: List<String>) {
+        if (user == null) return
+        kept(context).edit().putString(keyOf(user), emoji.take(KEPT_AT_MOST).joinToString("\n")).apply()
+    }
+
+    /** Forgets this device's own list for [user]'s account, which signed out. */
+    fun forget(context: Context, user: String) {
+        kept(context).edit().remove(keyOf(user)).apply()
+    }
+
+    /** For telling the account, which outlives the sheet the emoji was picked in. */
+    private val telling = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * Tells this device and the account that [emoji] was picked, from the picker or from the
+     * reactions one touch away: it counts once more, here (in [user]'s own list) and on every
+     * device. Without an [account] to tell, only here.
+     */
+    fun picked(context: Context, emoji: String, account: Client?, user: String? = account?.userId()) {
+        val app = context.applicationContext
+        keep(app, user, listOf(emoji) + ownList(app, user).filter { it != emoji })
+        // With the account too, for every device; nothing is lost where that fails. Then this
+        // device's own list is the account's again, in its order (the core's: the most often
+        // picked first), so that what opens next starts as it will stay; unless the account
+        // signed out meanwhile, and its list went with it.
+        account?.let { client ->
+            telling.launch {
+                runCatching { client.emojiPicked(emoji) }
+                runCatching { client.recentEmoji() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                    if (ownList(app, user).isNotEmpty()) keep(app, user, it)
+                }
+            }
+        }
+    }
+
+    /** The reactions one touch away before any emoji was picked, in this order. */
+    val USUAL_REACTIONS = listOf("👍", "❤️", "😂", "🎉", "😮", "😢")
+
+    /**
+     * The reactions one touch away, from the emoji picked most often
+     * ([rememberPickedMostOften]): those first, in that order, then the usual ones, six in all
+     * and each once. With none picked yet, the usual ones. (The same rule on the web and iOS.)
+     */
+    fun quickReactions(often: List<String>): List<String> = (often + USUAL_REACTIONS).distinct().take(USUAL_REACTIONS.size)
+}
+
+/**
+ * The emoji picked, the most often picked first (of those picked as often, the latest), as
+ * they were when what offers them opened: they do not shift while one picks. The account's,
+ * which every device shares (and Element), once they are read; this device's own for [user]'s
+ * account until then, or where the account has none.
+ */
+@Composable
+fun rememberPickedMostOften(account: Client?, user: String? = account?.userId()): List<String> {
+    val context = LocalContext.current
+    var often by remember(user) { mutableStateOf(Emojis.ownList(context, user)) }
+    LaunchedEffect(account, user) {
+        val kept = account?.let { runCatching { it.recentEmoji() }.getOrNull() }
+        if (!kept.isNullOrEmpty()) {
+            Emojis.keep(context, user, kept)
+            often = kept
+        }
+    }
+    return often
+}
+
+/**
+ * The emoji of the room's own (custom emoji, from its packs and those the user takes along),
+ * where a picker offers them: what is picked of them goes to [onPick].
+ */
+class CustomEmoji(
+    val client: Client,
+    val roomId: String,
+    /** Told while an emoji is being added, in a dialog of its own. */
+    val onAdding: (Boolean) -> Unit = {},
+    val onPick: (PackImage) -> Unit,
+)
+
+/** Every emoji there is, to pick one from (see [EmojiBody]), coming up from below. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EmojiPicker(onDismiss: () -> Unit, custom: CustomEmoji? = null, user: String? = custom?.client?.userId(), onPick: (String) -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.semantics { paneTitle = t("Emoji") },
+    ) {
+        Column(Modifier.fillMaxWidth().height(460.dp).padding(start = Space.m, end = Space.m, bottom = Space.m)) { EmojiBody(onPick, custom, user) }
+    }
+}
+
+/**
+ * The emoji themselves, without a window around them: for whatever picker shows them. All
+ * of them in one list that scrolls, group after group under its name, those picked most often
+ * first, as WhatsApp has them; the row above has a sign for each group,
+ * which goes to it, and marks the group being looked at. A search in their names shows only
+ * what it finds. Those picked most often are [user]'s account's (the account of [custom]'s
+ * room, unless said otherwise), and what is picked counts for it.
+ */
+@Composable
+fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null, user: String? = custom?.client?.userId()) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val groups by produceState<List<EmojiGroup>?>(null) { value = Emojis.groups(context) }
+    // The room's own emoji, first, pack by pack, where there are any; asked again once one
+    // was added.
+    var added by remember { mutableStateOf(0) }
+    var adding by remember { mutableStateOf(false) }
+    val packs by produceState(emptyList<ImagePack>(), custom?.client, custom?.roomId, added) {
+        val asked = custom ?: return@produceState
+        value = try {
+            asked.client.emoticonPacks(asked.roomId).filter { it.images.isNotEmpty() }
+        } catch (_: ClientException) {
+            emptyList()
+        }
+    }
+    // Those picked before this picker opened.
+    val account = custom?.client
+    val often = rememberPickedMostOften(account, user)
+    var sought by rememberSaveable { mutableStateOf("") }
+    val all = groups
+    val names = remember(all) { all.orEmpty().flatMap { it.emoji }.associate { it.symbol to it.name } }
+    val words = sought.lowercase().split(' ').filter(String::isNotEmpty)
+    val found = remember(all, sought) {
+        if (words.isEmpty() || all == null) null else all.flatMap { it.emoji }.filter { emoji -> words.all { it in emoji.name } }
+    }
+    val foundOwn = remember(packs, sought) {
+        if (words.isEmpty()) emptyList() else packs.flatMap { it.images }.filter { image -> words.all { it in image.name.lowercase() } }
+    }
+    // The groups in the order they are listed, and where in the list each begins (its name).
+    val sections = remember(all, often) {
+        (if (often.isNotEmpty()) listOf(EmojiGroup(Emojis.MOST_OFTEN, often.map { Emoji(it, names[it] ?: it) })) else emptyList()) +
+            all.orEmpty()
+    }
+    // Where in the list each section begins (its name): the room's packs, then the groups.
+    val starts = remember(packs, sections) {
+        (packs.map { it.images.size } + sections.map { it.emoji.size }).runningFold(0) { at, size -> at + 1 + size }.dropLast(1)
+    }
+    val grid = rememberLazyGridState()
+    // The room's own come first once they have come: a list keeps what it showed in view when
+    // something comes above it, which would leave them out of sight.
+    LaunchedEffect(packs) { if (packs.isNotEmpty()) grid.scrollToItem(0) }
+    // The group at the top of what is shown; or the one gone to, where the list cannot go
+    // far enough to bring it to the top (the last ones).
+    var goneTo by remember { mutableStateOf<Int?>(null) }
+    val looking by remember(starts) {
+        derivedStateOf {
+            goneTo?.takeIf { !grid.canScrollForward } ?: starts.indexOfLast { it <= grid.firstVisibleItemIndex }.coerceAtLeast(0)
+        }
+    }
+
+    // The search, and beside it the way to add an emoji of one's own, where the room's
+    // own are offered: taking nothing of the list's height.
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        SearchField(sought, { sought = it }, t("Search emoji"), "emoji-search", Modifier.weight(1f), size = SearchSize.Compact)
+        if (custom != null) {
+            DrawnButton(
+                Drawing.Plus,
+                t("Add emoji"),
+                onClick = {
+                    custom.onAdding(true)
+                    adding = true
+                },
+                modifier = Modifier.testTag("add-emoji"),
+            )
+        }
+    }
+    if (custom != null) {
+        if (adding) {
+            val done = {
+                adding = false
+                custom.onAdding(false)
+            }
+            AddEmoji(custom.client, custom.roomId, onAdded = {
+                done()
+                added++
+            }, onDismiss = done)
+        }
+    }
+    if (found == null) {
+        // Each wide enough to touch; with more of them than fit, the row moves sideways.
+        Row(Modifier.fillMaxWidth().padding(top = Space.s).horizontalScroll(rememberScrollState())) {
+            val tab: @Composable (Int, String, @Composable () -> Unit) -> Unit = { index, name, sign ->
+                val here = index == looking
+                Box(
+                    Modifier
+                        .width(40.dp)
+                        .clip(RoundedCornerShape(Radius.s))
+                        .background(if (here) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0f))
+                        .clickable {
+                            goneTo = index
+                            scope.launch { grid.scrollToItem(starts[index]) }
+                        }
+                        .padding(vertical = Space.s)
+                        .clearAndSetSemantics {
+                            contentDescription = name
+                            role = Role.Tab
+                            selected = here
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    sign()
+                }
+            }
+            val client = custom?.client
+            packs.forEachIndexed { index, pack ->
+                tab(index, pack.name) { if (client != null) PackPicture(client, pack.images[0], Modifier.size(22.dp)) }
+            }
+            sections.forEachIndexed { index, group ->
+                tab(packs.size + index, t(group.name)) { Text(Emojis.SIGNS[group.name] ?: "", fontSize = 18.sp) }
+            }
+        }
+    }
+    val tile: @Composable (Emoji) -> Unit = { emoji ->
+        Box(
+            Modifier
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(Radius.s))
+                .clickable {
+                    Emojis.picked(context, emoji.symbol, account, user)
+                    onPick(emoji.symbol)
+                }
+                .clearAndSetSemantics {
+                    contentDescription = emoji.name
+                    role = Role.Button
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(emoji.symbol, fontSize = 24.sp)
+        }
+    }
+    // One of the room's own, by its name as it is written.
+    val ownTile: @Composable (PackImage) -> Unit = { image ->
+        Box(
+            Modifier
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(Radius.s))
+                .clickable { custom?.onPick?.invoke(image) }
+                .clearAndSetSemantics {
+                    contentDescription = ":${image.name}:"
+                    role = Role.Button
+                }
+                .testTag("own-emoji"),
+            contentAlignment = Alignment.Center,
+        ) {
+            custom?.client?.let { PackPicture(it, image, Modifier.size(28.dp)) }
+        }
+    }
+    when {
+        all == null -> Text(t("Fetching the emoji…"), modifier = Modifier.padding(top = Space.m))
+        found != null && found.isEmpty() && foundOwn.isEmpty() -> Text(t("No emoji by that name."), modifier = Modifier.padding(top = Space.m))
+        found != null -> LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs)) {
+            items(foundOwn, key = { "own:${it.name}:${it.url}" }) { ownTile(it) }
+            items(found, key = { it.symbol }) { tile(it) }
+        }
+        else -> LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs), state = grid) {
+            packs.forEachIndexed { index, pack ->
+                item(key = "pack:$index", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        pack.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = Space.s, bottom = Space.xxs, start = Space.xs).semantics { heading() },
+                    )
+                }
+                items(pack.images, key = { "pack:$index:${it.name}" }) { ownTile(it) }
+            }
+            for (group in sections) {
+                item(key = "group:${group.name}", span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        t(group.name),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = Space.s, bottom = Space.xxs, start = Space.xs).semantics { heading() },
+                    )
+                }
+                items(group.emoji, key = { "${group.name}:${it.symbol}" }) { tile(it) }
+            }
+        }
+    }
+}
+
+/** A name for an emoji as it is written between colons: letters, digits, `-` and `_`. */
+private fun emojiName(said: String): String =
+    said.trim().lowercase().replace(Regex("[^a-z0-9_-]+"), "_").trim('_').take(100)
+
+/**
+ * A picture made an emoji of one's own: the user's own, with them in every room, or the
+ * room's, for everyone in it, where they may change the room's pack; an emoji only, or a
+ * sticker as well. Its name is what is written between colons. As on the web.
+ */
+@Composable
+private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var picture by remember { mutableStateOf<Attachment?>(null) }
+    var name by remember { mutableStateOf("") }
+    var mine by remember { mutableStateOf(true) }
+    var usage by remember { mutableStateOf(PackUse.EMOJI) }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    // The room's pack the user may add to, if there is one.
+    val roomPack by produceState<ImagePack?>(null, client, roomId) {
+        value = try {
+            client.imagePacks(roomId).firstOrNull { it.roomId == roomId && it.mayChange }
+        } catch (_: ClientException) {
+            null
+        }
+    }
+    val picking = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        problem = null
+        scope.launch {
+            try {
+                val read = readPicked(context, uri)
+                if (!read.mime.startsWith("image/")) {
+                    problem = t("{name} is not a picture.", "name" to read.filename)
+                    return@launch
+                }
+                picture = read
+                if (name.isEmpty()) name = emojiName(read.filename.substringBeforeLast('.'))
+            } catch (_: java.io.IOException) {
+                problem = t("That picture could not be read.")
+            }
+        }
+    }
+    val written = emojiName(name)
+    fun add() {
+        val shown = picture ?: return
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                val pack = roomPack
+                if (!mine && pack != null) {
+                    client.addToPack(roomId, pack.key, written, shown.mime, shown.bytes, shown.width, shown.height, usage)
+                } else {
+                    val url = client.uploadForPack(shown.mime, shown.bytes)
+                    client.putInOwnPack(
+                        listOf(PackImage(written, url, written, shown.mime, shown.width, shown.height, shown.bytes.size.toULong())),
+                        null,
+                        usage,
+                    )
+                }
+                onAdded()
+            } catch (e: ClientException) {
+                problem = e.message
+                busy = false
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(t("Add emoji")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                OutlinedButton(onClick = { picking.launch("image/*") }, modifier = Modifier.testTag("emoji-picture-pick")) {
+                    Text(picture?.filename ?: t("Picture"))
+                }
+                // How it is written, as the field's help.
+                TextInput(
+                    name,
+                    { name = it },
+                    Modifier.fillMaxWidth().testTag("emoji-name"),
+                    label = t("Name"),
+                    supporting = if (written.isNotEmpty()) t("Written as {name}", "name" to ":$written:") else null,
+                    keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+                )
+                SectionHeader(t("For whom"), Modifier.outset(), tone = HeaderTone.Primary)
+                Choosing(t("Me, in every room"), mine, enabled = true, tag = "emoji-mine") { mine = true }
+                Choosing(
+                    if (roomPack != null) t("Everyone in this room") else t("Everyone in this room (only for who may change the room)"),
+                    !mine,
+                    enabled = roomPack != null,
+                    tag = "emoji-room",
+                ) { mine = false }
+                SectionHeader(t("As"), Modifier.outset(), tone = HeaderTone.Primary)
+                Choosing(t("An emoji"), usage == PackUse.EMOJI, enabled = true, tag = "emoji-only") { usage = PackUse.EMOJI }
+                Choosing(t("An emoji and a sticker"), usage == PackUse.BOTH, enabled = true, tag = "emoji-both") { usage = PackUse.BOTH }
+                problem?.let { ErrorText(it) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = ::add, enabled = picture != null && written.isNotEmpty() && !busy, modifier = Modifier.testTag("emoji-add")) {
+                Text(t("Add"))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("Cancel")) } },
+    )
+}
+
+/** One of a few choices: a list's row with a choice at its start, in line with the dialog's title. */
+@Composable
+private fun Choosing(said: String, chosen: Boolean, enabled: Boolean, tag: String, onChoose: () -> Unit) {
+    ListRow(
+        said,
+        Modifier.outset().testTag(tag),
+        leading = Leading.Radio(chosen, onChoose),
+        density = RowDensity.Compact,
+        enabled = enabled,
+        wrap = true,
+    )
+}

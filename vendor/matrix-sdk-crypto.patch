@@ -1,0 +1,512 @@
+diff -ruN a/src/backups/mod.rs b/src/backups/mod.rs
+--- a/src/backups/mod.rs
++++ b/src/backups/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-11-14: the mark on the key of a backup that was
++// disabled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
++// smaltino repository.
+ 
+ //! Server-side backup support for room keys
+ //!
+@@ -49,6 +53,16 @@
+ 
+ pub use keys::{DecodeError, DecryptionError, MegolmV1BackupKey};
+ 
++/// The custom value in the store which marks the stored backup decryption
++/// key as the key of a backup that has been disabled.
++///
++/// The stores have no way to remove a backup decryption key, so a backup that
++/// gets disabled, for example because the homeserver told us that it has been
++/// replaced by a new one, leaves its key behind. The mark lets the code which
++/// requests missing secrets from our other devices treat such a key as a
++/// missing one.
++pub(crate) const DISABLED_BACKUP_KEY_MARK: &str = "disabled_backup_decryption_key";
++
+ /// A state machine that handles backing up room keys.
+ ///
+ /// The state machine can be activated using the
+@@ -411,6 +425,10 @@
+ 
+         self.store.reset_backup_state().await?;
+ 
++        // The decryption key stays in the store, remember that it belongs to a
++        // backup we no longer use.
++        self.store.set_custom_value(DISABLED_BACKUP_KEY_MARK, vec![1]).await?;
++
+         debug!("Done disabling backup");
+ 
+         Ok(())
+@@ -431,9 +449,16 @@
+         backup_decryption_key: Option<BackupDecryptionKey>,
+         version: Option<String>,
+     ) -> Result<(), CryptoStoreError> {
++        let new_key = backup_decryption_key.is_some();
+         let changes =
+             Changes { backup_decryption_key, backup_version: version, ..Default::default() };
+-        self.store.save_changes(changes).await
++        self.store.save_changes(changes).await?;
++
++        if new_key {
++            self.store.remove_custom_value(DISABLED_BACKUP_KEY_MARK).await?;
++        }
++
++        Ok(())
+     }
+ 
+     /// Get the backup keys we have saved in our crypto store.
+diff -ruN a/src/store/mod.rs b/src/store/mod.rs
+--- a/src/store/mod.rs
++++ b/src/store/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-11-14: the mark on the key of a backup that was
++// disabled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
++// smaltino repository.
+ 
+ //! Types and traits to implement the storage layer for the [`OlmMachine`]
+ //!
+@@ -1167,7 +1171,14 @@
+         changes.private_identity = Some(identity.clone());
+         changes.identities.new.push(UserIdentityData::Own(public_identity));
+ 
+-        Ok(self.save_changes(changes).await?)
++        let new_backup_key = changes.backup_decryption_key.is_some();
++        self.save_changes(changes).await?;
++
++        if new_backup_key {
++            self.remove_custom_value(crate::backups::DISABLED_BACKUP_KEY_MARK).await?;
++        }
++
++        Ok(())
+     }
+ 
+     /// Import the given `secret` named `secret_name` into the keystore.
+diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
+--- a/src/verification/machine.rs
++++ b/src/verification/machine.rs
+@@ -11,8 +11,16 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+-
+-use std::{collections::HashMap, sync::Arc};
++//
++// Changed for smaltino on 2026-12-01: what is due for the other side while our
++// MAC is on its way can wait for it (`Sas::hold_until_mac_sent`); a start in a request that
++// has ended here is ignored also once the request is gone (`ended_requests`). See
++// vendor/README.md and vendor/matrix-sdk-crypto.patch in the smaltino repository.
++
++use std::{
++    collections::{HashMap, VecDeque},
++    sync::Arc,
++};
+ 
+ use matrix_sdk_common::locks::RwLock as StdRwLock;
+ use ruma::{
+@@ -44,11 +52,25 @@
+     },
+ };
+ 
++/// How many requests that have ended [`VerificationMachine::ended_requests`] keeps.
++const ENDED_REQUESTS_KEPT: usize = 64;
++
+ #[derive(Clone, Debug)]
+ pub struct VerificationMachine {
+     pub(crate) store: VerificationStore,
+     verifications: VerificationCache,
+     requests: Arc<StdRwLock<HashMap<OwnedUserId, HashMap<String, VerificationRequest>>>>,
++    /// The other user and the flow ID of the latest requests that were done or cancelled
++    /// and then removed by [`VerificationMachine::garbage_collect`], newest last.
++    ///
++    /// A start of the other device's can arrive after its request has ended here, as when
++    /// we cancel a request and send a new one while the other device is accepting the
++    /// first. While the request is kept, `VerificationRequest::receive_start` ignores such
++    /// a start; once the request was removed, the start was taken for one without a
++    /// request (the kind MSC3122 deprecated) and a SAS was made of it. That SAS counted as
++    /// a verification going on with the user, and when the start in the new request came
++    /// in the same sync response, `VerificationCache::insert` cancelled both.
++    ended_requests: Arc<StdRwLock<VecDeque<(OwnedUserId, String)>>>,
+ }
+ 
+ impl VerificationMachine {
+@@ -61,9 +83,16 @@
+             store: VerificationStore { account, private_identity: identity, inner: store },
+             verifications: VerificationCache::new(),
+             requests: Default::default(),
++            ended_requests: Default::default(),
+         }
+     }
+ 
++    /// Whether `flow_id` is that of a request with `user_id` that has ended and was
++    /// removed (see [`VerificationMachine::ended_requests`]).
++    fn request_has_ended(&self, user_id: &UserId, flow_id: &str) -> bool {
++        self.ended_requests.read().iter().any(|(user, flow)| user == user_id && flow == flow_id)
++    }
++
+     pub(crate) fn own_user_id(&self) -> &UserId {
+         &self.store.account.user_id
+     }
+@@ -254,9 +283,20 @@
+         let mut requests: Vec<OutgoingVerificationRequest> = {
+             let mut requests = self.requests.write();
+ 
++            let mut ended_requests = self.ended_requests.write();
+             for user_verification in requests.values_mut() {
+-                user_verification.retain(|_, v| !(v.is_done() || v.is_cancelled()));
++                user_verification.retain(|flow_id, v| {
++                    let ended = v.is_done() || v.is_cancelled();
++                    if ended {
++                        if ended_requests.len() == ENDED_REQUESTS_KEPT {
++                            ended_requests.pop_front();
++                        }
++                        ended_requests.push_back((v.other_user().to_owned(), flow_id.clone()));
++                    }
++                    !ended
++                });
+             }
++            drop(ended_requests);
+             requests.retain(|_, v| !v.is_empty());
+ 
+             requests.values().flatten().filter_map(|(_, v)| v.cancel_if_timed_out()).collect()
+@@ -290,7 +330,7 @@
+     ) -> Result<(), CryptoStoreError> {
+         match sas.mark_as_done().await? {
+             VerificationResult::Ok => {
+-                if let Some(c) = out_content {
++                if let Some(c) = out_content.and_then(|c| sas.unless_behind_mac(c)) {
+                     self.queue_up_content(sas.other_user_id(), sas.other_device_id(), c, None);
+                 }
+             }
+@@ -302,7 +342,7 @@
+             VerificationResult::SignatureUpload(r) => {
+                 self.verifications.add_request(r.into());
+ 
+-                if let Some(c) = out_content {
++                if let Some(c) = out_content.and_then(|c| sas.unless_behind_mac(c)) {
+                     self.queue_up_content(sas.other_user_id(), sas.other_device_id(), c, None);
+                 }
+             }
+@@ -451,6 +491,15 @@
+                     } else {
+                         flow_id_mismatch();
+                     }
++                } else if self.request_has_ended(event.sender(), flow_id.as_str()) {
++                    // As `VerificationRequest::receive_start` does while the request is
++                    // still kept.
++                    warn!(
++                        sender = ?event.sender(),
++                        device_id = c.from_device().as_str(),
++                        "Received a key verification start event for a request that has ended, \
++                         ignoring it"
++                    );
+                 } else if let FlowId::ToDevice(_) = flow_id {
+                     // TODO remove this soon, this has been deprecated by
+                     // MSC3122
+@@ -514,6 +563,8 @@
+                     // side of the verification process, but the other side has
+                     // not yet sent their "done".
+                     let Some((content, request_id)) = content else { return Ok(()) };
++                    // Our done, which waits if our MAC may still be on its way.
++                    let Some(content) = s.unless_behind_mac(content) else { return Ok(()) };
+ 
+                     self.queue_up_content(
+                         s.other_user_id(),
+diff -ruN a/src/verification/mod.rs b/src/verification/mod.rs
+--- a/src/verification/mod.rs
++++ b/src/verification/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-11-14: the mark on the key of a backup that was
++// disabled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
++// smaltino repository.
+ 
+ mod cache;
+ mod event_enums;
+@@ -608,7 +612,19 @@
+     async fn request_missing_secrets(&self) -> Result<Vec<GossipRequest>, CryptoStoreError> {
+         let mut secrets = self.private_identity.get_missing_secrets().await;
+ 
+-        if self.store.inner.load_backup_keys().await?.decryption_key.is_none() {
++        // A backup decryption key that belongs to a backup which has been
++        // disabled is as good as none: the backup might have been replaced, and
++        // the device we just verified might have the key of the new one.
++        let backup_key_is_missing =
++            self.store.inner.load_backup_keys().await?.decryption_key.is_none()
++                || self
++                    .store
++                    .inner
++                    .get_custom_value(crate::backups::DISABLED_BACKUP_KEY_MARK)
++                    .await?
++                    .is_some();
++
++        if backup_key_is_missing {
+             secrets.push(ruma::events::secret::request::SecretName::RecoveryKey);
+         }
+ 
+diff -ruN a/src/verification/sas/inner_sas.rs b/src/verification/sas/inner_sas.rs
+--- a/src/verification/sas/inner_sas.rs
++++ b/src/verification/sas/inner_sas.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-01: a done that arrives before the MAC it
++// follows. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
++// smaltino repository.
+ 
+ use std::sync::Arc;
+ 
+@@ -391,8 +395,17 @@
+                 // start from a `m.key.verification.start` event.
+                 {
+                     match if s.started_from_request {
+-                        s.into_waiting_for_done(sender, c)
+-                            .map(|s| (Some((s.done_content(), None)), InnerSas::WaitingForDone(s)))
++                        // The other side's done may have come already (see
++                        // `Confirmed::done_received`); ours goes out either way.
++                        let done_received = s.state.done_received;
++                        s.into_waiting_for_done(sender, c).map(|s| {
++                            let content = Some((s.done_content(), None));
++                            if done_received {
++                                (content, InnerSas::Done(s.into_done_received_before()))
++                            } else {
++                                (content, InnerSas::WaitingForDone(s))
++                            }
++                        })
+                     } else {
+                         s.into_done(sender, c).map(|s| (None, InnerSas::Done(s)))
+                     } {
+@@ -413,6 +426,16 @@
+                         (InnerSas::Cancelled(s), Some((content, None)))
+                     }
+                 },
++                // Ahead of the MAC it follows: kept until the MAC comes.
++                InnerSas::Confirmed(s) if s.started_from_request => {
++                    match s.with_done_received(sender, c) {
++                        Ok(s) => (InnerSas::Confirmed(s), None),
++                        Err(s) => {
++                            let content = s.as_content();
++                            (InnerSas::Cancelled(s), Some((content, None)))
++                        }
++                    }
++                }
+                 _ => (self, None),
+             },
+             AnyVerificationContent::Request(_)
+diff -ruN a/src/verification/sas/mod.rs b/src/verification/sas/mod.rs
+--- a/src/verification/sas/mod.rs
++++ b/src/verification/sas/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-01: what is due for the other side while our
++// MAC is on its way can wait for it (`Sas::hold_until_mac_sent`). See vendor/README.md and
++// vendor/matrix-sdk-crypto.patch in the smaltino repository.
+ 
+ mod helpers;
+ mod inner_sas;
+@@ -23,6 +27,7 @@
+ use futures_core::Stream;
+ use futures_util::StreamExt;
+ use inner_sas::InnerSas;
++use matrix_sdk_common::locks::Mutex;
+ use ruma::{
+     DeviceId, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId, TransactionId, UserId,
+     api::client::keys::upload_signatures::v3::Request as SignatureUploadRequest,
+@@ -57,6 +62,10 @@
+     flow_id: Arc<FlowId>,
+     we_started: bool,
+     request_handle: Option<RequestHandle>,
++    /// What came due for the other side while our MAC was on its way, kept to
++    /// go out behind it; `None` while nothing is kept. See
++    /// [`Sas::hold_until_mac_sent`].
++    behind_mac: Arc<Mutex<Option<Vec<OutgoingContent>>>>,
+ }
+ 
+ #[derive(Debug, Clone, Copy)]
+@@ -341,6 +350,7 @@
+                 flow_id: flow_id.into(),
+                 we_started,
+                 request_handle,
++                behind_mac: Default::default(),
+             },
+             content,
+         )
+@@ -422,6 +432,7 @@
+             flow_id: flow_id.into(),
+             we_started,
+             request_handle,
++            behind_mac: Default::default(),
+         })
+     }
+ 
+@@ -539,6 +550,50 @@
+         }
+     }
+ 
++    /// Keeps what comes due for the other side from now on, instead of adding
++    /// it to the outgoing requests, until [`Sas::mac_sent`]. For around
++    /// [`Sas::confirm`] and the sending of what it returns.
++    ///
++    /// Our MAC goes out when our user confirms. If the other side's MAC
++    /// arrives while ours is still on its way, our `m.key.verification.done`
++    /// is due, and sent with the outgoing requests it can reach the other side
++    /// ahead of our MAC; a device that drops a done which comes before the MAC
++    /// then waits for one for good.
++    pub fn hold_until_mac_sent(&self) {
++        self.behind_mac.lock().get_or_insert_with(Vec::new);
++    }
++
++    /// What [`Sas::confirm`] returned has been sent, or failed to go: ends
++    /// [`Sas::hold_until_mac_sent`], and returns what came due meanwhile, to
++    /// be sent now, in this order.
++    pub fn mac_sent(&self) -> Vec<OutgoingVerificationRequest> {
++        let held = self.behind_mac.lock().take().unwrap_or_default();
++        held.into_iter()
++            .map(|c| match c {
++                OutgoingContent::ToDevice(c) => self.content_to_request(&c).into(),
++                OutgoingContent::Room(room_id, content) => {
++                    RoomMessageRequest { room_id, txn_id: TransactionId::new(), content }.into()
++                }
++            })
++            .collect()
++    }
++
++    /// `content` for the other side, unless it is to be kept (see
++    /// [`Sas::hold_until_mac_sent`]): then `None`.
++    pub(crate) fn unless_behind_mac(&self, content: OutgoingContent) -> Option<OutgoingContent> {
++        match &mut *self.behind_mac.lock() {
++            Some(held) => {
++                trace!(
++                    flow_id = self.flow_id().as_str(),
++                    "Keeping a verification message until our MAC has been sent"
++                );
++                held.push(content);
++                None
++            }
++            None => Some(content),
++        }
++    }
++
+     pub(crate) async fn mark_as_done(&self) -> Result<VerificationResult, CryptoStoreError> {
+         self.identities_being_verified
+             .mark_as_done(self.verified_devices().as_deref(), self.verified_identities().as_deref())
+diff -ruN a/src/verification/sas/sas_state.rs b/src/verification/sas/sas_state.rs
+--- a/src/verification/sas/sas_state.rs
++++ b/src/verification/sas/sas_state.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-01: a done that arrives before the MAC it
++// follows. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
++// smaltino repository.
+ 
+ use std::{matches, sync::Arc, time::Duration};
+ 
+@@ -442,6 +446,16 @@
+ pub struct Confirmed {
+     sas: Arc<Mutex<EstablishedSas>>,
+     pub accepted_protocols: AcceptedProtocols,
++    /// Whether the other side's `m.key.verification.done` has arrived already,
++    /// ahead of its MAC.
++    ///
++    /// The other side sends its done once it has our MAC and has confirmed
++    /// itself. Its own MAC goes out when it confirms, and a done can overtake
++    /// it on the way: the matrix-sdk sends the MAC as soon as the user confirms,
++    /// and a done that our MAC causes in the meantime goes out with the next
++    /// batch of outgoing requests, beside it. Dropped, as it used to be, the
++    /// done left this side waiting for it for good once the MAC came.
++    pub done_received: bool,
+ }
+ 
+ /// The SAS state we're going to be in after we receive a MAC event from the
+@@ -1216,12 +1230,45 @@
+             state: Arc::new(Confirmed {
+                 sas: self.state.sas.clone(),
+                 accepted_protocols: self.state.accepted_protocols.clone(),
++                done_received: false,
+             }),
+         }
+     }
+ }
+ 
+ impl SasState<Confirmed> {
++    /// Receive a m.key.verification.done event that came before the
++    /// m.key.verification.mac event it follows. It counts once the MAC has
++    /// arrived and checks out (see [`Confirmed::done_received`]).
++    ///
++    /// # Arguments
++    ///
++    /// - `event` - The m.key.verification.done event that was sent to us by
++    ///   the other side.
++    pub fn with_done_received(
++        self,
++        sender: &UserId,
++        content: &DoneContent<'_>,
++    ) -> Result<SasState<Confirmed>, SasState<Cancelled>> {
++        self.check_event(sender, content.flow_id()).map_err(|c| self.clone().cancel(true, c))?;
++
++        Ok(SasState {
++            inner: self.inner,
++            our_public_key: self.our_public_key,
++            creation_time: self.creation_time,
++            last_event_time: Instant::now().into(),
++            verification_flow_id: self.verification_flow_id,
++            started_from_request: self.started_from_request,
++            ids: self.ids,
++
++            state: Arc::new(Confirmed {
++                sas: self.state.sas.clone(),
++                accepted_protocols: self.state.accepted_protocols.clone(),
++                done_received: true,
++            }),
++        })
++    }
++
+     /// Receive a m.key.verification.mac event, changing the state into a `Done`
+     /// one
+     ///
+@@ -1409,6 +1456,28 @@
+ }
+ 
+ impl SasState<WaitingForDone> {
++    /// The verification is done: the other side's m.key.verification.done
++    /// came before its MAC, and was checked when it came (see
++    /// [`SasState::<Confirmed>::with_done_received`]).
++    pub fn into_done_received_before(self) -> SasState<Done> {
++        SasState {
++            inner: self.inner,
++            our_public_key: self.our_public_key,
++            creation_time: self.creation_time,
++            last_event_time: self.last_event_time,
++            verification_flow_id: self.verification_flow_id,
++            started_from_request: self.started_from_request,
++            ids: self.ids,
++
++            state: Arc::new(Done {
++                sas: self.state.sas.clone(),
++                verified_devices: self.state.verified_devices.clone(),
++                verified_master_keys: self.state.verified_master_keys.clone(),
++                accepted_protocols: self.state.accepted_protocols.clone(),
++            }),
++        }
++    }
++
+     /// Get the content for the mac event.
+     ///
+     /// The content needs to be automatically sent to the other side if it

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What the extension that broadcasts the screen may do that asks for Apple's leave: reach
+     the folder it shares with the app (the app group, as in Smaltino.entitlements), where the
+     socket lies through which it hands the app the screen's pictures. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.net.oele.smaltino</string>
+	</array>
+</dict>
+</plist>

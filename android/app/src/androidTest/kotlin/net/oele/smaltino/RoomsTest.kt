@@ -1,0 +1,520 @@
+package net.oele.smaltino
+
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import kotlinx.coroutines.runBlocking
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.Intents.intending
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
+import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicReference
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.RoomList
+import net.oele.smaltino.core.RoomSummary
+import org.junit.After
+import org.junit.Before
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Starting conversations and rooms, what a room's details are for, and its sheet in the list. */
+@RunWith(AndroidJUnit4::class)
+class RoomsTest : AppTest() {
+    // The system's own screen for picking a file is stood in for.
+    @Before
+    fun standIn() = Intents.init()
+
+    @After
+    fun standInGone() = Intents.release()
+
+    @Test
+    fun startAConversationAndRunARoom() {
+        val eve = register("eve$run", "eve-secret-1")
+        val fay = register("fay$run", "fay-secret-1")
+        val gus = register("gus$run", "gus-secret-1")
+        val fays = peer("fay$run", "fay-secret-1")
+        val atFay = AtomicReference<List<RoomSummary>>(emptyList())
+        val watching = fays.subscribeRooms(
+            object : RoomListListener {
+                override fun onUpdate(list: RoomList) = atFay.set(list.rooms)
+            },
+        )
+
+        signIn("eve$run", "eve-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+
+        // A conversation with someone found by their address: it opens, and they are invited.
+        // (Started from the "+" in the corner, from its sheet of what it starts.)
+        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        waitFor("what the + starts", hasTestTag("start-space"))
+        app.onNodeWithTag("start-person").performClick()
+        waitFor("the field for finding someone", hasTestTag("people"))
+        app.onNodeWithTag("people").performTextReplacement(fay)
+        waitFor("fay, found", hasText("fay$run"))
+        app.onNodeWithText("fay$run").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        waitUntil("the invitation to talk, at fay") {
+            atFay.get().any { it.membership == Membership.INVITED && it.isDirect }
+        }
+        shot("direct")
+        // Its name leads to the conversation's info, as a room's does:
+        // who is in it and its files, without the settings of a room of more.
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the conversation's info, from its name", hasText("Room info"))
+        waitFor("the way to who is in it", hasTestTag("people-row"))
+        assertTrue("no settings in a conversation of two", app.onAllNodes(hasTestTag("room-settings")).fetchSemanticsNodes().isEmpty())
+        app.onNodeWithContentDescription("Back").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+
+        // A room of one's own, with a name.
+        waitFor("the room list", hasContentDescription("New chat, room or space"))
+        // A room that is there already is joined from the "+" too: one the server lists, or
+        // any by its address. (That it is then joined is the core's own test and the web
+        // client's; here, that the way to it is there.)
+        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        waitFor("what the + starts", hasTestTag("start-join"))
+        app.onNodeWithTag("start-join").performClick()
+        waitFor("the field for a room to join", hasTestTag("join-sought"))
+        app.onNodeWithTag("join-sought").performTextReplacement("#pottery:example.org")
+        waitFor("the offer to join it by its address", hasText("Join #pottery:example.org"))
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        waitFor("what the + starts", hasTestTag("start-room"))
+        app.onNodeWithTag("start-room").performClick()
+        waitFor("the field for the room's name", hasTestTag("room-name"))
+        app.onNodeWithTag("room-name").performTextReplacement("Kiln rota")
+        // Someone is invited as the room is made.
+        app.onNodeWithTag("people").performTextReplacement(gus)
+        waitFor("gus, found", hasText("gus$run"))
+        app.onNodeWithText("gus$run").performClick()
+        waitFor("gus among those to invite", hasContentDescription("Do not invite gus$run"))
+        keyboardSettled()
+        app.onNodeWithTag("create-room").performScrollTo().performClick()
+        waitFor("the new room", hasTestTag("composer"))
+
+        // A message is pinned by who runs the room, found among the pinned ones, and unpinned.
+        app.onNodeWithTag("composer").performTextReplacement("the rota hangs by the door")
+        send()
+        waitFor("the message", hasText("the rota hangs by the door"))
+        waitFor("the mark that it was sent", hasContentDescription("Sent"))
+        app.onNode(hasText("the rota hangs by the door")).performTouchInput { longClick() }
+        waitFor("the way to pin it", hasText("Pin"))
+        app.onNodeWithText("Pin").performClick()
+        waitFor("the pinned ones, in the bar", hasContentDescription("1 pinned message"))
+        app.onNodeWithContentDescription("1 pinned message").performClick()
+        waitFor("the pinned message, listed", hasTestTag("pinned-message"))
+        shot("pinned")
+        inASheet("the pinned messages", hasTestTag("pinned-list"))
+        // (The words of a pinned message, and the mark, are read with it as one.)
+        val corrected = hasTestTag("pinned-message") and hasText("(edited)")
+        assertTrue("not corrected", app.onAllNodes(corrected).fetchSemanticsNodes().isEmpty())
+        // Corrected, it is listed as it reads now, marked as corrected as in the
+        // conversation.
+        back()
+        waitUntil("the sheet put away") { app.onAllNodes(hasTestTag("pinned-list")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(hasText("the rota hangs by the door")).performTouchInput { longClick() }
+        waitFor("what can be done with one's own message", hasText("Edit"))
+        app.onNodeWithText("Edit").performClick()
+        waitFor("the card that says what is corrected", hasContentDescription("Editing your message"))
+        app.onNodeWithTag("composer").performTextReplacement("the rota hangs by the back door")
+        app.onNodeWithContentDescription("Save").performClick()
+        waitFor("the corrected message", hasText("the rota hangs by the back door"))
+        app.onNodeWithContentDescription("1 pinned message").performClick()
+        waitFor("the pinned message, as it reads now", hasTestTag("pinned-message") and hasText("the rota hangs by the back door"))
+        waitFor("the mark that it was corrected", corrected)
+        shot("pinned-edited")
+        app.onNodeWithText("Unpin").performClick()
+        waitFor("nothing pinned any more", hasText("Nothing is pinned here any more."))
+        // A sheet (as the other lists are): it goes with the back key.
+        back()
+        waitUntil("the pinned ones gone from the bar") {
+            app.onAllNodes(hasContentDescription("1 pinned message")).fetchSemanticsNodes().isEmpty()
+        }
+
+        // Its details are behind its name, picture and the line under them in the bar, one
+        // button that says where it leads; there is no "i" beside them. A topic for it, and a guest.
+        waitFor("the room's name above it", hasText("Kiln rota"))
+        val toInfo = SemanticsMatcher("one button to the room's info") {
+            it.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
+                it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show the room info"
+        }
+        waitFor("the room's name, a button to its info", hasTestTag("room-title") and hasText("Kiln rota", substring = true) and toInfo)
+        assertTrue("no \"i\" in the bar", app.onAllNodes(hasContentDescription("Room info")).fetchSemanticsNodes().isEmpty())
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info", hasText("Room info"))
+        waitFor("its maker and the one invited as it was made", hasText("People (2)"))
+        app.onNodeWithText("Edit").performClick()
+        waitFor("the field for the topic", hasTestTag("room-topic"))
+        app.onNodeWithTag("room-topic").performTextReplacement("Who fires when")
+        app.onNodeWithText("Save").performClick()
+        waitFor("the topic", hasText("Who fires when"))
+
+        // How the room is run: who may join is changed, and is still so on a second look.
+        app.onNodeWithTag("room-settings").performClick()
+        waitFor("the room's settings", hasText("Room settings"))
+        // (Rows with a radio each, all of them seen: as the room was made, invited only.)
+        waitFor("who may join, as the room was made", hasTestTag("joining-invited") and isSelected())
+        app.onNodeWithTag("joining-anyone").performScrollTo().performClick()
+        waitFor("the new choice, shown", hasTestTag("joining-anyone") and isSelected())
+        // Held once the server has it: the others not chosen, and the rows to be touched again.
+        waitUntil("the choice held") {
+            app.onAllNodes(hasTestTag("joining-invited") and isSelected()).fetchSemanticsNodes().isEmpty() &&
+                app.onAllNodes(hasTestTag("joining-anyone") and isSelected() and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        shot("room-settings")
+        // A page of the info, as its people and files are: back leads there.
+        app.onNodeWithContentDescription("Back").performClick()
+        waitFor("the info again", hasTestTag("room-settings"))
+        app.onNodeWithTag("room-settings").performClick()
+        waitFor("the choice, kept", hasTestTag("joining-anyone") and isSelected())
+        app.onNodeWithContentDescription("Back").performClick()
+        waitUntil("the settings gone") { app.onAllNodes(hasText("Room settings")).fetchSemanticsNodes().isEmpty() }
+        // Its people are a page of the info: from the name, the info, then the people; back
+        // leads to the info, and from there to the conversation.
+        app.onNodeWithContentDescription("Back").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info, from its name", hasTestTag("people-row"))
+        app.onNodeWithTag("people-row").performClick()
+        waitFor("the room's people, from its info", hasTestTag("people-search"))
+        app.onNodeWithContentDescription("Back").performClick()
+        waitFor("the room's info again", hasTestTag("people-row"))
+        app.onNodeWithContentDescription("Back").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info", hasText("Room info"))
+
+        // A picture for the room, picked from the device's files.
+        val mine = AtomicReference<List<RoomSummary>>(emptyList())
+        val own = (account.stage.value as Stage.SignedIn).client.subscribeRooms(
+            object : RoomListListener {
+                override fun onUpdate(list: RoomList) = mine.set(list.rooms)
+            },
+        )
+        val picture = File(instrumentation.targetContext.cacheDir, "rota.png")
+        picture.outputStream().use {
+            Bitmap.createBitmap(300, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(190, 80, 30)) }
+                .compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+        intending(hasAction(Intent.ACTION_GET_CONTENT))
+            .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(Uri.fromFile(picture))))
+        app.onNodeWithText("Change picture").performClick()
+        waitUntil("the room's picture") { mine.get().any { it.name == "Kiln rota" && it.avatarUrl != null } }
+        own.cancel()
+        // A touch on the room's picture shows it by itself.
+        waitFor("the room's picture, to touch", hasContentDescription("Picture of Kiln rota"))
+        app.onNode(hasContentDescription("Picture of Kiln rota")).performClick()
+        waitFor("the room's picture by itself", hasContentDescription("Kiln rota, full size"))
+        shot("room-picture")
+        app.onNode(hasContentDescription("Back to Kiln rota")).performClick()
+        waitUntil("the room's picture by itself gone") {
+            app.onAllNodes(hasContentDescription("Kiln rota, full size")).fetchSemanticsNodes().isEmpty()
+        }
+        app.onNodeWithText("Invite").performClick()
+        waitFor("the invitation's title", hasText("Invite to Kiln rota"))
+        waitFor("the field for finding someone", hasTestTag("people"))
+        app.onNodeWithTag("people").performTextReplacement(fay)
+        waitFor("fay, found", hasText("fay$run"))
+        app.onNodeWithText("fay$run").performClick()
+        // (Said in a toast at the foot of the room's info, over what is there.)
+        waitFor("word that fay was invited", hasText("Invited fay", substring = true) and hasAnyAncestor(hasTestTag("toast")))
+        // The people have a screen of their own: in groups, and searched by name.
+        waitFor("three people now", hasText("People (3)"))
+        app.onNodeWithTag("people-row").performClick()
+        waitFor("the search among the people", hasTestTag("people-search"))
+        waitFor("the one who runs the room", hasText("Admins (1)"))
+        waitFor("fay among the people, invited as gus was", hasText("Invited (2)"))
+        app.onNodeWithTag("people-search").performTextReplacement("nobody at all")
+        waitFor("nobody found", hasText("Nobody here by that name."))
+        app.onNodeWithTag("people-search").performTextReplacement("FAY")
+        waitFor("fay, found", hasText("Invited (1)"))
+        waitUntil("the others left out") { app.onAllNodes(hasText("Admins (1)")).fetchSemanticsNodes().isEmpty() }
+        shot("people")
+        waitUntil("the invitation to the room, at fay") {
+            atFay.get().any { it.name == "Kiln rota" && it.membership == Membership.INVITED }
+        }
+        shot("details")
+
+        // Someone's own details: the invitation can be taken back from there.
+        app.onNode(hasText("fay$run")).performClick()
+        waitFor("what can be done about fay", hasText("Take back invitation"))
+        shot("person")
+        app.onNodeWithText("Take back invitation").performClick()
+        waitFor("the question", hasText("Take back"))
+        app.onNodeWithText("Take back").performClick()
+        waitUntil("fay gone from the people") { app.onAllNodes(hasText("fay$run")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithContentDescription("Back").performClick()
+        waitFor("two people again", hasText("People (2)"))
+        waitUntil("no invitation left at fay") { atFay.get().none { it.name == "Kiln rota" } }
+
+        // The line in the conversation that says fay was invited leads to her as well, though
+        // she is not in the room. From there she can be banned from it, and the ban lifted.
+        app.onNodeWithContentDescription("Back").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        val line = hasText("You invited fay$run")
+        waitFor("the line about fay's invitation", line)
+        waitFor("the line about taking it back", hasText("You withdrew fay$run's invitation"))
+        app.onNode(line).performClick()
+        waitFor("fay, not in the room", hasText("Not in this room."))
+        waitFor("that she can be banned", hasText("Ban from room"))
+        app.onNodeWithText("Ban from room").performClick()
+        waitFor("the question", hasText("Ban"))
+        app.onNodeWithTag("ban-reason").performTextReplacement("glaze thief")
+        app.onNodeWithText("Ban").performClick()
+        waitUntil("the closer look gone") { app.onAllNodes(hasText("Close")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the line that says so, and why", hasText("You banned fay$run: glaze thief"))
+        app.onNode(line).performClick()
+        waitFor("fay, banned, and why", hasText("Banned from this room. Reason: glaze thief"))
+        shot("banned")
+        app.onNodeWithText("Close").performClick()
+        // The room's details list her among the banned; from there the ban is lifted.
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("word of the banned in the details", hasText("1 banned"))
+        app.onNodeWithTag("people-row").performClick()
+        waitFor("the banned, listed", hasText("Banned (1)"))
+        app.onNode(hasText("glaze thief")).performClick()
+        waitFor("fay, banned, from the list", hasText("Unban"))
+        app.onNodeWithText("Unban").performClick()
+        waitUntil("nobody listed as banned") { app.onAllNodes(hasText("Banned (1)")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithContentDescription("Back").performClick()
+        waitFor("the room's info behind the people", hasText("Room info"))
+        app.onNodeWithContentDescription("Back").performClick()
+        waitFor("the line that says the ban is lifted", hasText("You unbanned fay$run"))
+        app.onNode(line).performClick()
+        waitFor("that she can be banned again", hasText("Ban from room"))
+        // Reported, with why: they are not told.
+        app.onNodeWithTag("report-person").performClick()
+        waitFor("the question", hasText("Report fay$run?"))
+        app.onNodeWithTag("report-reason").performTextReplacement("rings at midnight")
+        app.onNodeWithTag("report-person-confirm").performClick()
+        // The closer look closes, and the conversation says so in its toast.
+        waitUntil("the closer look gone again") { app.onAllNodes(hasText("Close")).fetchSemanticsNodes().isEmpty() }
+        waitFor("said so", hasText("Reported.") and hasAnyAncestor(hasTestTag("toast")))
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info again", hasText("Room info"))
+
+        // The whole room reported, with why, from its info.
+        app.onNodeWithTag("report-room").performScrollTo().performClick()
+        waitFor("the question", hasText("Report this room?"))
+        app.onNodeWithTag("report-room-reason").performTextReplacement("nothing but noise")
+        app.onNodeWithTag("report-room-confirm").performClick()
+        waitFor("said so", hasText("Reported.") and hasAnyAncestor(hasTestTag("toast")))
+        // (Gone again before the row under it is touched: with how much is heard of the room
+        // above them, the room's last rows are at the page's foot, where the toast stands.)
+        waitUntil("the toast gone") { app.onAllNodes(hasTestTag("toast")).fetchSemanticsNodes().isEmpty() }
+
+        // Leaving asks first, and leads back to the list, where the room is no more.
+        app.onNodeWithTag("leave-room").performScrollTo().performClick()
+        waitFor("the question", hasText("Leave Kiln rota?"))
+        app.onNodeWithText("Leave").performClick()
+        waitFor("the room list", hasContentDescription("New chat, room or space"))
+        waitUntil("the room gone from the list") {
+            app.onAllNodes(hasText("Kiln rota")).fetchSemanticsNodes().isEmpty()
+        }
+
+        // An invitation from fay, declined with her ignored from then on: asked once more.
+        runBlocking { fays.createRoom("Noise", listOf(eve), false, null) }
+        waitFor("the invitation", hasText("Noise"))
+        app.onNodeWithText("Noise").performClick()
+        waitFor("the way to decline and ignore", hasTestTag("decline-ignore"))
+        app.onNodeWithTag("decline-ignore").performClick()
+        waitFor("the question", hasText("Decline and ignore fay$run?"))
+        app.onNodeWithTag("decline-ignore-confirm").performClick()
+        waitUntil("the invitation gone") { app.onAllNodes(hasText("Noise")).fetchSemanticsNodes().isEmpty() }
+        watching.cancel()
+    }
+
+    /**
+     * A change to someone's place in a room that someone else made says who made it, by the
+     * name the conversation knows them by, and why where they said so: Ida, who runs the room, bans Jon with a reason over two lines, shown as
+     * one, and lifts the ban again. As on the web and iOS.
+     */
+    @Test
+    fun aChangeSomeoneElseMadeSaysWhoMadeItAndWhy() {
+        val hal = register("hal$run", "hal-secret-1")
+        register("ida$run", "ida-secret-1")
+        val jon = register("jon$run", "jon-secret-1")
+        val idas = peer("ida$run", "ida-secret-1")
+        val jons = peer("jon$run", "jon-secret-1")
+        runBlocking { idas.setDisplayName("Ida Kiln") }
+        signIn("hal$run", "hal-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val shed = runBlocking { idas.createRoom("Glaze shed", listOf(hal, jon), false, null) }
+        runBlocking {
+            jons.joinRoom(shed)
+            account.everyone().single().joinRoom(shed)
+        }
+        waitFor("the room", hasText("Glaze shed"))
+        app.onNodeWithText("Glaze shed").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        waitFor("who invited the user, by her name", hasText("Ida Kiln invited hal$run"))
+        waitFor("what jon did himself", hasText("jon$run joined"))
+        runBlocking { idas.banMember(shed, jon, "glaze in\nthe sink") }
+        waitFor("jon banned by Ida, and why", hasText("Ida Kiln removed and banned jon$run: glaze in the sink"))
+        shot("banned-by-someone-else")
+        runBlocking { idas.unbanMember(shed, jon) }
+        waitFor("the ban lifted by Ida", hasText("Ida Kiln unbanned jon$run"))
+    }
+
+    /**
+     * A room's sheet in the list follows how much is heard of the room while it is open: the
+     * room muted on another device (through the server, as the SDK mutes: a rule of the
+     * room's own, before all the others) shows there without the sheet being opened again.
+     * As in the browser tests.
+     */
+    @Test
+    fun aRoomsSheetFollowsHowMuchIsHeardOfIt() {
+        register("ivy$run", "ivy-secret-1")
+        val elsewhere = peer("ivy$run", "ivy-secret-1")
+        val room = runBlocking { elsewhere.createRoom("Glaze shelf", emptyList(), false, null) }
+        signIn("ivy$run", "ivy-secret-1")
+        waitFor("the room in the list", hasText("Glaze shelf"))
+        app.onNode(hasText("Glaze shelf")).performTouchInput { longClick() }
+        waitFor("what can be done about the room", hasText("Notifications"))
+        waitFor("every message heard, as the room was made", isSelected() and hasText("All messages"))
+        val rule = JSONObject()
+            .put("conditions", JSONArray().put(JSONObject().put("kind", "event_match").put("key", "room_id").put("pattern", room)))
+            .put("actions", JSONArray())
+        val token = JSONObject(elsewhere.session()).getString("access_token")
+        send("PUT", "/_matrix/client/v3/pushrules/global/override/${URLEncoder.encode(room, "UTF-8")}", rule, token)
+        waitFor("the room muted, in the sheet that stayed open", isSelected() and hasText("Mute"))
+        val chosen = isSelected() and (hasText("All messages") or hasText("Mentions only") or hasText("Mute"))
+        assertEquals("choices marked", 1, app.onAllNodes(chosen).fetchSemanticsNodes().size)
+        back()
+        waitUntil("the sheet gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /**
+     * How much to hear of a room is chosen in its info as well as from its sheet in the list,
+     * as on the web and iOS: three rows under "Notifications", the one that holds chosen. The
+     * server keeps what is chosen in either, and the other shows the same. The info follows a
+     * choice made on another device while it is open. As in the browser tests.
+     */
+    @Test
+    fun howMuchToHearOfARoomIsChosenInItsInfo() {
+        register("ida$run", "ida-secret-1")
+        val elsewhere = peer("ida$run", "ida-secret-1")
+        val room = runBlocking { elsewhere.createRoom("Bell tower", emptyList(), false, null) }
+        val token = JSONObject(elsewhere.session()).getString("access_token")
+        /** What the server keeps for the room: its own rules, as the SDK writes them (mute an override, the others a room rule). */
+        fun kept(): String {
+            val rules = JSONObject(send("GET", "/_matrix/client/v3/pushrules/", "", token)).getJSONObject("global")
+            fun own(kind: String): JSONObject? = rules.optJSONArray(kind)?.let { all ->
+                (0 until all.length()).map { all.getJSONObject(it) }.firstOrNull { it.optString("rule_id") == room }
+            }
+            if (own("override") != null) return "mute"
+            val actions = own("room")?.getJSONArray("actions") ?: return "all"
+            return if ((0 until actions.length()).any { actions.opt(it) == "notify" }) "all" else "mentions"
+        }
+        val chosen = isSelected() and (hasText("All messages") or hasText("Mentions only") or hasText("Mute"))
+        fun openInfo() {
+            app.onNodeWithText("Bell tower").performClick()
+            waitFor("the way to the room's info", hasTestTag("room-title"))
+            app.onNodeWithTag("room-title").performClick()
+            waitFor("the room's info", hasText("Room info"))
+            // (Its foot, where how much is heard of it stands before what can be done with it.)
+            waitFor("the way to export it", hasTestTag("export-room"))
+            app.onNodeWithTag("export-room").performScrollTo()
+        }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("the room in the list", hasText("Bell tower"))
+        openInfo()
+        shotInEach("room-notify-info")
+        waitFor("how much is heard of it", hasTestTag("notifications-head"))
+        waitFor("every message heard, as the room was made", hasTestTag("hear-all") and isSelected())
+        app.onNodeWithTag("hear-mentions").performScrollTo().performClick()
+        waitFor("mentions only, chosen", hasTestTag("hear-mentions") and isSelected())
+        assertEquals("choices marked", 1, app.onAllNodes(chosen).fetchSemanticsNodes().size)
+        waitUntil("mentions only, at the server") { kept() == "mentions" }
+        shotInEach("room-notify")
+
+        // The room's sheet in the list says the same; muted there, the info says so as it opens.
+        back()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the room list", hasContentDescription("New chat, room or space"))
+        app.onNode(hasText("Bell tower")).performTouchInput { longClick() }
+        waitFor("mentions only, in the room's sheet", isSelected() and hasText("Mentions only"))
+        app.onNodeWithText("Mute").performClick()
+        waitUntil("the sheet gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("muted, at the server") { kept() == "mute" }
+        openInfo()
+        waitFor("muted, in the info", hasTestTag("hear-mute") and isSelected())
+
+        // Heard of again on another device while the info is open: it follows.
+        send("DELETE", "/_matrix/client/v3/pushrules/global/override/${URLEncoder.encode(room, "UTF-8")}", "", token)
+        waitFor("all messages again, from the other device, in the info that stayed open", hasTestTag("hear-all") and isSelected())
+        assertEquals("choices marked", 1, app.onAllNodes(chosen).fetchSemanticsNodes().size)
+        // Muted once more, from the info: the server has that too.
+        app.onNodeWithTag("hear-mute").performScrollTo().performClick()
+        waitFor("muted, chosen in the info", hasTestTag("hear-mute") and isSelected())
+        waitUntil("muted, at the server, again") { kept() == "mute" }
+    }
+
+    /**
+     * A space, from the "+": once it is made it is chosen above the list, and a room made
+     * then goes into it.
+     */
+    @Test
+    fun aSpaceIsMadeAndARoomInIt() {
+        register("hal$run", "hal-secret-1")
+        signIn("hal$run", "hal-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        waitFor("what the + starts", hasTestTag("start-space"))
+        shot("new-sheet")
+        app.onNodeWithTag("start-space").performClick()
+        waitFor("the field for the space's name", hasTestTag("space-name"))
+        app.onNodeWithTag("space-name").performTextReplacement("Pottery club")
+        keyboardSettled()
+        app.onNodeWithTag("create-space").performScrollTo().performClick()
+        waitFor("the list, with the new space chosen above it and nothing in it yet", hasText("You are in none of this space's rooms yet."))
+        waitFor("the space above the list", hasText("Pottery club"))
+
+        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        waitFor("what the + starts", hasTestTag("start-room"))
+        app.onNodeWithTag("start-room").performClick()
+        waitFor("the space to make it in, chosen", hasText("Members of the space can join it without being invited."))
+        shot("new-room-in-space")
+        app.onNodeWithTag("room-name").performTextReplacement("Wheel")
+        keyboardSettled()
+        app.onNodeWithTag("create-room").performScrollTo().performClick()
+        waitFor("the new room", hasTestTag("composer"))
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the room, among the space's", hasText("Wheel"))
+        assertTrue(
+            "no longer empty",
+            app.onAllNodes(hasText("You are in none of this space's rooms yet.")).fetchSemanticsNodes().isEmpty(),
+        )
+    }
+}

@@ -1,0 +1,2176 @@
+import PhotosUI
+import QuickLook
+import SwiftUI
+
+/// What an event of the timeline holds, by name: the core's `TimelineItem.event`.
+struct Message {
+    let id: String
+    let eventId: String?
+    let sender: String
+    let senderName: String?
+    /// Whether someone else in the room goes by the same name.
+    let senderNameAmbiguous: Bool
+    let senderAvatar: String?
+    let timestamp: UInt64
+    let isOwn: Bool
+    let body: EventBody
+    let edited: Bool
+    let sendState: SendState?
+    let reactions: [Reaction]
+    let replyTo: ReplyPreview?
+    /// Where it was first written, if it was forwarded from there (MSC2723).
+    let forwardedFrom: ForwardedFrom?
+    /// Whether its words may be corrected: the user's own, and not a stand-in.
+    let editable: Bool
+    /// Whether it is with the server, to be answered, reacted to or deleted.
+    let actionable: Bool
+    /// Whether it names the user, or says what their rules for notifications look for.
+    let highlighted: Bool
+    /// Whether it is nothing but emoji, one or many: shown larger than words are.
+    let emojiOnly: Bool
+
+    /// Who sent it, by their name; with their Matrix ID after it where someone else in the
+    /// room goes by the same name, so that one cannot pass for the other. As on Android and
+    /// the web.
+    var who: String {
+        guard let senderName else { return localpart(sender) }
+        return senderNameAmbiguous ? "\(senderName) (\(sender))" : senderName
+    }
+}
+
+extension Message: Identifiable {}
+
+// (For `ItemView`: a row is drawn again only where the message above it changed.)
+extension Message: Equatable {}
+
+extension TimelineItem: Identifiable {
+    public var id: String {
+        switch self {
+        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
+        case let .dateDivider(id, _): id
+        case let .readMarker(id): id
+        case let .timelineStart(id): id
+        }
+    }
+
+    var message: Message? {
+        guard case let .event(id, eventId, sender, senderName, senderNameAmbiguous, senderAvatar, timestamp, isOwn, body, edited,
+                              sendState, reactions, replyTo, forwardedFrom, _, editable, actionable, _, highlighted, _, emojiOnly,
+                              _) = self else { return nil }
+        return Message(id: id, eventId: eventId, sender: sender, senderName: senderName,
+                       senderNameAmbiguous: senderNameAmbiguous, senderAvatar: senderAvatar,
+                       timestamp: timestamp, isOwn: isOwn, body: body, edited: edited, sendState: sendState,
+                       reactions: reactions, replyTo: replyTo, forwardedFrom: forwardedFrom, editable: editable,
+                       actionable: actionable, highlighted: highlighted, emojiOnly: emojiOnly)
+    }
+}
+
+/// An open room: its timeline, live for as long as this is kept.
+@Observable @MainActor
+final class Conversation {
+    /// What is shown, in order. Read by the rows alone (`ConversationRows`): what the page
+    /// around them needs of it is kept apart, below, and changes only when that does.
+    private(set) var items: [TimelineItem] = []
+    /// Whether nothing is shown; how many items are; the last of them, by ID; the newest
+    /// message, by its ID in the conversation; and the line above what is new, by its ID
+    /// (there only with something under it: `shown` in Words.swift). Each set only when it
+    /// changes: the page around the rows reads these, not `items`, and is not evaluated again
+    /// for a change that leaves them as they were (a receipt that moved, a reaction). Every
+    /// change to the items evaluated all of it, its bars, box, banners and overlays: 12 ms of
+    /// SwiftUI's at 780 items in a debug build (3 December 2026).
+    private(set) var isEmpty = true
+    private(set) var count = 0
+    private(set) var lastId: String?
+    private(set) var newest: String?
+    private(set) var newLine: String?
+    private(set) var atStart = false
+    /// When items last came above those that were shown (older messages loaded), until the
+    /// place read is kept for them (`HoldsThePlaceRead`, ConversationFurniture.swift).
+    @ObservationIgnored var grewAbove: Date?
+    /// Why the conversation could not be opened, if it could not: said in its place, with the
+    /// way to try again (`again`).
+    private(set) var failed: String?
+    /// Whether it is being opened (the server asked, for a part of it or a thread), and how
+    /// often it was tried again: a spinner in its place meanwhile, at once after "Try again".
+    private(set) var opening = false
+    private(set) var attempts = 0
+    /// What could not be done last (a message not sent, a reaction not given), and how many
+    /// such there were: each said for a moment in the conversation's toast.
+    private(set) var refused: String?
+    private(set) var refusals = 0
+    /// Whether the user keeps order in the room, and may delete what others said.
+    private(set) var mayDeleteOthers = false
+    /// The room's people: asked for only once they are wanted (`want`), to name someone or
+    /// to show who a message names.
+    private(set) var members: [Member] = []
+    /// The people typing in the room now, the user aside.
+    private(set) var typists: [Person] = []
+    @ObservationIgnored private(set) var timeline: Timeline?
+    /// All that the core told of the timeline, in its order, what is not shown too: `items`
+    /// is made from it (`shown`). The core tells what changed (TimelineChanges.swift); what it
+    /// does not name stays as it was, the very same values.
+    @ObservationIgnored private var told: [TimelineItem] = []
+    /// Whether the start of the timeline is among `told`.
+    @ObservationIgnored private var hasStart = false
+    /// Whether the changes stopped fitting `told` (which should never be): the whole list is
+    /// asked for again, and nothing that comes before it is made.
+    @ObservationIgnored private var lost = false
+    /// How many timelines the conversation opened: only the latest is heard. One opened anew
+    /// (tried again after it could not be opened, or back on screen before it was) may come
+    /// while the one before still tells something, of a list `told` no longer is.
+    @ObservationIgnored private var timelines = 0
+    @ObservationIgnored private var details: Subscription?
+    @ObservationIgnored private var typingHeard: Subscription?
+    @ObservationIgnored private var notice: TypingNotice?
+    @ObservationIgnored private var session: Session?
+    @ObservationIgnored private(set) var roomId = ""
+    @ObservationIgnored private(set) var loading = false
+    /// How often the conversation lost its start to a gap in what the sync brought.
+    private(set) var resets = 0
+    @ObservationIgnored private let cuts = CutWatch()
+
+    /// Opens the room as it goes on; or, with `at`, a part of it around that message
+    /// (Found.swift), which comes with what was said before and after it; or, with `thread`,
+    /// the thread under that message (ThreadView.swift): what is sent then goes into it.
+    ///
+    /// Open already, it stays as it is: the conversation comes back on screen after a page
+    /// that was over it (a thread, the room's info, its search), and its timeline was kept
+    /// open meanwhile, with all it had paged back to. It was opened anew each time: it began
+    /// again with the latest messages, what had been paged back to was gone, and the
+    /// timeline before it still told of changes until the new one was at hand. Only who may
+    /// delete what is asked again, which the room's info may have changed.
+    func open(_ session: Session, roomId: String, at: String? = nil, thread: String? = nil) async {
+        if timeline != nil, self.session === session, self.roomId == roomId, opened.at == at, opened.thread == thread {
+            mayDeleteOthers = (try? await session.client.mayDeleteOthers(roomId: roomId)) ?? false
+            return
+        }
+        self.session = session
+        self.roomId = roomId
+        opened = (at, thread)
+        await openTimeline(session, at: at, thread: thread)
+        typingHeard = try? session.client.subscribeTyping(roomId: roomId, listener: TypingHeard { [weak self] people in
+            onMain { self?.typists = people }
+        })
+        notice = TypingNotice { typing in
+            Task { try? await session.client.setTyping(roomId: roomId, typing: typing) }
+        }
+        mayDeleteOthers = (try? await session.client.mayDeleteOthers(roomId: roomId)) ?? false
+    }
+
+    /// Where the conversation was opened (`open`): for trying again.
+    @ObservationIgnored private var opened: (at: String?, thread: String?) = (nil, nil)
+
+    /// Tries again to open a conversation that could not be opened.
+    func again() async {
+        guard let session, failed != nil else { return }
+        attempts += 1
+        failed = nil
+        await openTimeline(session, at: opened.at, thread: opened.thread)
+    }
+
+    private func openTimeline(_ session: Session, at: String?, thread: String?) async {
+        let roomId = roomId
+        opening = true
+        defer { opening = false }
+        do {
+            let live = at == nil && thread == nil
+            lost = false
+            timelines += 1
+            let mine = timelines
+            let heard = TimelineChangesHeard { [weak self] changes in
+                onMain {
+                    guard let self, self.timelines == mine else { return }
+                    let before = self.items
+                    let after: [TimelineItem]
+                    if !self.lost, let set = setInPlace(changes, to: &self.told, shown: before) {
+                        // Only items set in their places, each shown as the one before it
+                        // was: nothing came or went, nothing is new (TimelineChanges.swift).
+                        after = set
+                        #if DEBUG
+                        self.checkShown(after)
+                        #endif
+                        self.show(after, lineMoved: changes.contains { $0.setsReadMarker })
+                    } else {
+                        guard let items = self.made(changes) else { return }
+                        after = shown(items)
+                        self.hasStart = items.contains { if case .timelineStart = $0 { return true }; return false }
+                        // (Not in a part of the room around an older message: what comes at its
+                        // foot there is fetched as the reader moves down to it.)
+                        if at == nil { self.arrived(before, after) }
+                        self.show(after)
+                    }
+                    // (Its start cut off by a gap in what the sync brought: CatchingUp.swift.)
+                    self.cuts.heard(before, after) { [weak self] in self?.resets += 1 }
+                    // At the start while the core shows where the room begins, as on Android:
+                    // a timeline begun anew after a gap (a sync that started over, as after
+                    // the extension for notifications fetched a key) loads older ones again.
+                    // (Only the room as it goes on shows its start so: not a part of it, nor
+                    // a thread, which was taken to be at its start no more at each change,
+                    // and showed its spinner and asked again every time.)
+                    if live, self.atStart, !self.hasStart { self.atStart = false }
+                }
+            }
+            if let thread {
+                timeline = try await session.client.openThreadChanges(roomId: roomId, rootEventId: thread, listener: heard)
+            } else if let at {
+                timeline = try await session.client.openTimelineAtChanges(roomId: roomId, eventId: at, listener: heard)
+            } else {
+                timeline = try await session.client.openTimelineChanges(roomId: roomId, listener: heard)
+            }
+            // (Changes that did not fit before the timeline was at hand to ask for it whole.)
+            if lost { timeline?.resend() }
+            opening = false
+            await older()
+        } catch {
+            failed = said(error)
+        }
+    }
+
+    /// The timeline's items, all of them, with `changes` made: nil where they do not fit
+    /// (`lost`). From the last whole list among them on: what came before that is gone.
+    private func made(_ changes: [TimelineChange]) -> [TimelineItem]? {
+        let whole = changes.lastIndex { $0.isReset }
+        if lost && whole == nil { return nil }
+        guard apply(changes[(whole ?? 0)...], to: &told) else {
+            NSLog("smaltino: %d changes of the timeline did not fit its %d items; it is sent again whole", changes.count, told.count)
+            lost = true
+            timeline?.resend()
+            return nil
+        }
+        lost = false
+        return told
+    }
+
+    /// Shows `items`, and keeps what the page reads of them (above) up with them. (The line
+    /// above what is new is looked for only where it may have moved: not where only other
+    /// items were set in their places.)
+    private func show(_ items: [TimelineItem], lineMoved: Bool = true) {
+        // (More items over the first message that was shown: older ones, loaded above it.)
+        if items.count > self.items.count, let first = self.items.firstIndex(where: { $0.message != nil }),
+           let moved = items.firstIndex(where: { $0.id == self.items[first].id }), moved > first {
+            grewAbove = Date()
+        }
+        self.items = items
+        if isEmpty != items.isEmpty { isEmpty = items.isEmpty }
+        if count != items.count { count = items.count }
+        let last = items.last?.id
+        if lastId != last { lastId = last }
+        let message = items.last { $0.message != nil }?.id
+        if newest != message { newest = message }
+        guard lineMoved else { return }
+        let line = items.first { if case .readMarker = $0 { true } else { false } }?.id
+        if newLine != line { newLine = line }
+    }
+
+    #if DEBUG
+    /// Fails where what was shown by setting items in their places is not what all of them
+    /// would show (`shown`): the conversation would show a wrong list without anyone knowing.
+    /// As the core checks the changes it sends; only in debug builds, which every test runs.
+    private func checkShown(_ after: [TimelineItem]) {
+        let whole = shown(told)
+        guard after != whole else { return }
+        NSLog("smaltino: SHOWN WRONG: %d items set in their places, %d shown from all of them", after.count, whole.count)
+        assertionFailure("SHOWN WRONG: the items set in their places are not what all of them show")
+    }
+    #endif
+
+    /// When what came in while the conversation was open came, by item ID: it rises into its
+    /// place as it comes (`Arrives`). Not what the conversation opened with, nor older
+    /// messages paged back to: only what comes after the latest message it showed.
+    @ObservationIgnored private var cameAt: [String: Date] = [:]
+
+    private func arrived(_ before: [TimelineItem], _ after: [TimelineItem]) {
+        guard let latest = before.last(where: { $0.message != nil })?.id,
+              let place = after.lastIndex(where: { $0.id == latest }), place < after.count - 1 else { return }
+        let had = Set(before.map(\.id))
+        let now = Date()
+        cameAt = cameAt.filter { now.timeIntervalSince($0.value) < 5 }
+        for item in after[(place + 1)...] where !had.contains(item.id) { cameAt[item.id] = now }
+    }
+
+    /// Whether the item came in just now, and is to rise into its place as it is first shown.
+    func justCame(_ id: String) -> Bool {
+        cameAt[id].map { Date().timeIntervalSince($0) < 1 } ?? false
+    }
+
+    /// The words in the box, as the user's hand left them: the room hears that the user is
+    /// typing while there are any, and that they stopped when there are none.
+    func typed(_ words: String) {
+        notice?.tell(!words.trimmed.isEmpty)
+    }
+
+    /// The conversation is left: whoever saw the user typing is told they stopped.
+    func leave() {
+        notice?.stop()
+    }
+
+    /// Whether the last load of older messages failed: said where they would be, at the
+    /// conversation's top, until one succeeds, with the way to try again at once; and tried
+    /// again a while later by itself (as on Android and the web).
+    private(set) var olderFailed = false
+
+    /// Loads older messages, until the start of the room.
+    func older() async {
+        while let timeline, !loading, !atStart {
+            loading = true
+            let start = try? await timeline.paginateBackwards(count: 30)
+            loading = false
+            // (Opened anew meanwhile: the timeline asked is gone, and what it said is not of
+            // the new one, which begins with the latest messages only. That one is asked in
+            // turn. The spinner at the top asks as soon as those are shown, before the new
+            // timeline is at hand; left at what the old one said, the conversation kept to the
+            // latest and went down to them, away from the message a thread hangs under, once
+            // the thread was left. That was each time it came back on screen; it is kept open
+            // now (`open`), and opened anew only where it came back before it was open.)
+            guard timeline === self.timeline else { continue }
+            olderFailed = start == nil
+            if let start { atStart = start }
+            return
+        }
+    }
+
+    /// Loads newer messages, in a part of the room around an older one: true at the latest,
+    /// nil when that could not be asked.
+    func newer() async -> Bool? {
+        guard let timeline else { return nil }
+        guard !loading else { return false }
+        loading = true
+        defer { loading = false }
+        return try? await timeline.paginateForwards(count: 30)
+    }
+
+    /// Asks for the room's people, once.
+    func want() {
+        guard details == nil, let session else { return }
+        details = try? session.client.subscribeRoomDetails(roomId: roomId, listener: RoomDetailsHeard { [weak self] details in
+            onMain { self?.members = details.members }
+        })
+    }
+
+    /// The room's people as mentions show them.
+    var people: [String: Named] {
+        Dictionary(members.map { member in
+            let name = member.displayName?.trimmed ?? ""
+            return (member.userId, Named(name: name.isEmpty ? member.userId : name, avatarUrl: member.avatarUrl))
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Sends what was written: a new message, an answer, or the new words of one; pointing at
+    /// the people it names.
+    func send(_ text: String, as draft: Draft, naming mentions: [Mention] = []) async {
+        let named = mentions.filter { text.contains($0.text) }
+        await doing {
+            switch draft {
+            case .new:
+                if named.isEmpty {
+                    try await $0.sendText(text: text)
+                } else {
+                    try await $0.sendMessage(text: text, mentions: named)
+                }
+            case let .reply(to): try await $0.sendReply(to: to.id, text: text, mentions: named)
+            case let .edit(message): try await $0.edit(id: message.id, text: text)
+            }
+        }
+    }
+
+    /// Adds the user's reaction to a message, or takes it back. One given is felt (not one
+    /// taken back), as on Android.
+    func react(_ message: Message, _ key: String) async {
+        if !message.reactions.contains(where: { $0.key == key && $0.own }) { Haptics.done() }
+        await doing { try await $0.toggleReaction(id: message.id, key: key) }
+    }
+
+    /// Sends a file, with words under it if it has a caption.
+    func send(_ file: Attachment) async {
+        await doing { try await $0.sendFile(file: file) }
+    }
+
+    /// Sends a sticker, as the sticker it is.
+    func send(_ sticker: PackImage) async {
+        await doing { try await $0.sendSticker(image: sticker) }
+    }
+
+    /// Something that could not be done, said for a moment in the conversation's toast
+    /// (`RoomView` hands it on), as what was done is: the conversation stands still for it.
+    func tell(_ problem: String) {
+        refused = problem
+        refusals += 1
+    }
+
+    /// Deletes a message for everyone.
+    func delete(_ message: Message) async {
+        await doing { try await $0.deleteMessage(id: message.id) }
+    }
+
+    private func doing(_ work: (Timeline) async throws -> Void) async {
+        guard let timeline else { return }
+        do {
+            try await work(timeline)
+        } catch {
+            tell(said(error))
+        }
+    }
+
+    /// Asks something of the open timeline and gives its answer; nil where it could not be
+    /// had, and why is said in the toast (`tell`). For what is done with a message from
+    /// elsewhere (MessageWork.swift).
+    func asking<Answer>(_ work: (Timeline) async throws -> Answer) async -> Answer? {
+        guard let timeline else { return nil }
+        do {
+            return try await work(timeline)
+        } catch {
+            tell(said(error))
+            return nil
+        }
+    }
+
+    func markAsRead() async { try? await timeline?.markAsRead() }
+}
+
+/// A conversation: its messages, newest at the bottom, and a box to write in.
+struct RoomView: View {
+    let session: Session
+    let roomId: String
+    /// Whether the account is suspended: no box to write in then (Restricted.swift).
+    private var suspended: Bool { session.account == .suspended }
+
+    @State private var conversation = Conversation()
+    /// What marks this view among the conversations on screen (`Push.showing`).
+    @State private var onScreen = UUID()
+    /// The words in the box.
+    @State private var words = ""
+    /// What the box is for: a new message, an answer, or a correction.
+    @State private var draft = Draft.new
+    /// The words of a new message, put aside while one is corrected.
+    @State private var aside = ""
+    /// How many times the reader was brought to the latest message: for each message sent
+    /// from the box (a poll and a place too), and each touch on the button in the corner
+    /// that leads down to it (`ToLatest`).
+    @State private var latestAsked = 0
+    /// The message whose actions are offered, after a long press on it.
+    @State private var acting: Message?
+    /// What is done once the actions are gone from the screen.
+    @State private var then: (() -> Void)?
+    /// What else is under way with the messages: chosen ones, pinned ones, readers, links
+    /// (MessageWork.swift).
+    @State private var work = MessageWork()
+    /// The people named in the box, and the words that stand for each. Kept with the draft,
+    /// as its words are: a name chosen is still a pill, and still a mention when it goes,
+    /// after the conversation was left and opened again, or the app started anew.
+    @State private var mentions: [Mention] = []
+    /// The files to go with the next message.
+    @State private var picked: [Picked] = []
+    /// How many chosen files are being read.
+    @State private var preparing = 0
+    @State private var choosingPhotos = false
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var choosingFiles = false
+    /// The stickers to go with the next message, laid ready as the files are.
+    @State private var pickedStickers: [PackImage] = []
+    /// A hold on the box: where the cursor stands in it, and the ways to write into it.
+    @State private var hand = ComposerHand()
+    /// Whether the picker (emoji, GIFs, stickers) stands under the box, in the keyboard's
+    /// place; and the conversation it measures its height against (PickerSize.swift).
+    @State private var picking = false
+    @State private var pickerRoom = PickerRoom()
+    /// Whether the formatting bar stands by the box (FormattingBar.swift).
+    @State private var formatting = false
+    /// Every command there is, while it is shown after "/help".
+    @State private var commands: [CommandHelp]?
+    /// What the camera is taking, while its screen is up.
+    @State private var taking: CameraTake?
+    /// What is being made from the "+" besides files: a poll, or a place (ConversationFurniture.swift).
+    @State private var making: Making?
+    /// Whether the panel behind the "+" is up (AttachPanel.swift); and what follows once it is
+    /// gone, from a button touched in it.
+    @State private var attaching = false
+    @State private var afterAttaching: (() -> Void)?
+    /// The reading view of this room's conversation, as chosen
+    /// on this device.
+    @State private var reading: Bool
+
+    /// Whether the room's info is shown, over the conversation: from its name in the bar.
+    @State private var showingInfo = false
+    /// The page behind the info that the lock's popover leads to, if it was that (RoomLock.swift).
+    @State private var infoAt: InfoStart?
+    /// Whether the search of this conversation's messages is shown, over it (SearchView.swift).
+    @State private var searching = false
+    /// Someone looked at closely, after a touch on who sent a message.
+    @State private var person: Looked?
+    /// What someone's menu on their name or picture knows of the room's people (PersonMenu.swift).
+    @State private var personFacts = PersonMenuFacts()
+    /// A voice message being recorded, and for how long.
+    @State private var recording: Recording?
+    @State private var recordedFor: TimeInterval = 0
+    /// Called when the room is no longer there to show: it was left.
+    private let close: () -> Void
+    /// The message the room is opened for, by its event ID: one that a search found or a link
+    /// names (Found.swift); or, not `marking`, a place in it (a day), only brought into view.
+    private let sought: String?
+    private let marking: Bool
+    /// The message the room is opened at, when it is not among those at hand: then this is a
+    /// part of the room around it, not the room as it goes on.
+    private let at: String?
+    /// Called with a message to open the room at, or with none to go back to the latest.
+    private let onAt: (String?) -> Void
+    /// Called with a place to open the room at (a day, the line above what is new), which is
+    /// not marked as a message asked for is; without it, as `onAt`.
+    private let onPlace: ((String) -> Void)?
+    /// For a thread: the event ID of the message it hangs under. Without it, the room.
+    private let thread: String?
+    /// Whether the message asked for is still looked for; and that message, while it is
+    /// marked: until the reader scrolls away from it or writes (Found.swift).
+    @State private var looking: Bool
+    @State private var marked: String?
+    /// Whether all of the conversation is in sight, for going to a message (Found.swift).
+    @State private var allInSight = false
+    /// Whether the message the room was opened for has been gone to (or found not there).
+    @State private var wentToSought = false
+    /// How high the line of who is typing is (one line of its words, as the text size has
+    /// it): the place the messages keep for it under the latest.
+    @State private var typingHigh: CGFloat = 16
+
+    init(session: Session, roomId: String, sought: String? = nil, marking: Bool = true, at: String? = nil, thread: String? = nil,
+         close: @escaping () -> Void = {}, onPlace: ((String) -> Void)? = nil, onAt: @escaping (String?) -> Void = { _ in }) {
+        self.session = session
+        self.roomId = roomId
+        self.close = close
+        self.sought = sought
+        self.marking = marking
+        self.at = at
+        self.onPlace = onPlace
+        self.onAt = onAt
+        self.thread = thread
+        // (Not in a thread, which is read as it is.)
+        _reading = State(initialValue: thread == nil && Reading.isOn(roomId))
+        _looking = State(initialValue: sought != nil)
+        let draftWords = Drafts.of(draftPlace(roomId, thread: thread), for: session.userId)
+        _words = State(initialValue: draftWords)
+        // And the people named in them, as they were chosen (Drafts.mentions).
+        _mentions = State(initialValue: Drafts.mentions(of: draftPlace(roomId, thread: thread), for: session.userId)
+            .filter { draftWords.contains($0.text) })
+        // (What lies ready above the box waits with its conversation, a thread's apart.)
+        let ready = LaidReady.of(draftPlace(roomId, thread: thread), for: session.userId)
+        _picked = State(initialValue: ready.files)
+        _pickedStickers = State(initialValue: ready.stickers)
+    }
+
+    /// The room, as the conversation shows it: only its own changes are heard here, not every
+    /// change of the list (`RoomWatch`).
+    private var room: RoomSummary? { session.watch(roomId).room }
+
+    /// The way into the room's call, where it is offered (`joinCall`).
+    private var callJoining: (() -> Void)? {
+        guard let room, room.membership == .joined, thread == nil,
+              Calls.shared.state?.roomId != room.id || Calls.shared.state?.over == true else { return nil }
+        return { [session] in Task { await Calls.shared.join(session, room: room) } }
+    }
+
+    var body: some View {
+        // What moves the conversation is at hand in all of it: sending a message leads to
+        // its latest.
+        ScrollViewReader { scroller in page(scroller) }
+            // (For a picker of emoji opened anywhere in the room: EmojiPicker.swift.)
+            .environment(\.emojiHome, EmojiHome(session: session, roomId: roomId))
+    }
+
+    /// The conversation and all that goes with it on the screen; `scroller` moves it.
+    private func page(_ scroller: ScrollViewProxy) -> some View {
+        ScrollView {
+            LazyVStack(spacing: Space.xxs) {
+                if thread != nil && conversation.atStart {
+                    // (A thread begins with the message it hangs under: nothing is said over
+                    // that, as on Android.)
+                } else if conversation.atStart {
+                    Text(t("This is the beginning of the conversation."))
+                        .font(.bodySmall)
+                        .foregroundStyle(InChat.onSurfaceVariant)
+                        .padding(.vertical, Space.m)
+                } else {
+                    // Page after page for as long as it is in sight, until the start: a page that
+                    // does not fill the screen and does not reach the start either is followed by
+                    // the next (a server may say where a room begins only when asked once more, as
+                    // asaroton does). A page that failed is said, and asked for again a while
+                    // later, later after every failure in a row.
+                    if conversation.olderFailed {
+                        // Where older messages would be: that they did not come, and the way to
+                        // ask again at once rather than in a while (as on Android and the web).
+                        HStack(spacing: Space.s) {
+                            Text(t("Older messages could not be loaded."))
+                                .font(.bodySmall)
+                                .foregroundStyle(Theme.error)
+                            Button { Task { await conversation.older() } } label: {
+                                Text(t("Try again")).font(.labelLarge).touchArea()
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityIdentifier("older-try-again")
+                        }
+                        .padding(.vertical, Space.xs)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("older-failed")
+                    }
+                    ProgressView()
+                        .padding()
+                        // (Not beside the spinner of a conversation that is opening: one loader.)
+                        .opacity(conversation.opening && conversation.isEmpty ? 0 : 1)
+                        .modifier(AsksForOlder(conversation: conversation, inThread: thread != nil))
+                }
+                ConversationRows(session: session, conversation: conversation, reading: reading, suspended: suspended,
+                                 work: work, marked: $marked) { acting = $0 }
+                // In a part of the room around an older message, newer ones are fetched as
+                // the reader moves down; at the latest, the room as it goes on takes over.
+                if at != nil {
+                    NewerMessages(conversation: conversation, ready: !looking, scroller: scroller) { onAt(nil) }
+                }
+            }
+            // (So that it can be told which messages are in sight: ConversationFurniture.swift.)
+            .modifier(MessagesInSight())
+            .padding(.leading, MessageMeasure.inset.leading)
+            .padding(.trailing, MessageMeasure.inset.trailing)
+            // Under the latest, the place of the line of who is typing, which stands over it
+            // (not in a thread, where nobody is said to type): no band of its own between the
+            // messages and the box, and nothing moves as people start and stop.
+            .padding(.bottom, thread == nil ? max(Space.s, typingHigh) : Space.s)
+            .id(Self.all)
+        }
+        .defaultScrollAnchor(.bottom)
+        // (And further up, what is read stays where it is as older messages load above it.)
+        .modifier(HoldsThePlaceRead(conversation: conversation))
+        // On the conversation's own ground, under the bars too: black or white in smaltino's
+        // own, as iOS's page was; a known scheme's ground in it (Palette.swift, `InChat`).
+        .background(InChat.surface)
+        .scrollDismissesKeyboard(.interactively)
+        .modifier(AllInSight(fits: $allInSight))
+        // Who is typing, over the foot of the messages, in the place they keep for it under the
+        // latest; scrolled up, the messages run on under it, down to the box. (Not in a thread,
+        // as on Android: who is typing may be writing in the room.)
+        .overlay(alignment: .bottomLeading) {
+            if thread == nil {
+                TypingLine(conversation: conversation)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { typingHigh = $0 }
+            }
+        }
+        // Moved up from the end, a button in the corner leads back down (ConversationFurniture.swift):
+        // over the messages, above what stands on the box (a bar, as an identity's change).
+        // (In a part of the room around an older message, where the box stands in the banner's place.)
+        .overlay(alignment: .bottomTrailing) { ToLatest(around: at != nil, downInstead: at != nil && !older) { toLatest() } }
+        .messageWork(work, session: session, roomId: roomId, conversation: conversation, scroller: scroller,
+                     fits: $allInSight, looking: $looking, marked: $marked, close: close)
+        .safeAreaInset(edge: .bottom, spacing: 0) { IdentityBar(session: session, roomId: roomId) }
+        .environment(\.roomPeople, RoomPeople(me: session.userId, byId: conversation.people, want: { conversation.want() }))
+        .environment(\.showPerson) { person = Looked(id: $0) }
+        // The way into the room's call from the word of one that goes on, as the bar over the
+        // conversation has it: not while this app is in it, nor in a thread.
+        .environment(\.joinCall, callJoining)
+        // Someone's menu on their name or picture beside a message (PersonMenu.swift).
+        .environment(\.personWays, PersonWays(roomId: roomId, facts: personFacts, show: { person = Looked(id: $0, ask: $1) },
+                                              mention: boxed ? { mention($0, $1) } : nil, problem: { conversation.tell($0) }))
+        // (For others' pictures, which may wait to be asked for in a room anyone may join: PictureRules.swift.)
+        .environment(\.roomIsPublic, room?.isPublic ?? true)
+        // Back from a picture by itself leads here, by the room's name (OwnPicture.swift).
+        .environment(\.pictureBackTo, room.map { $0.name.isEmpty ? t("Unnamed room") : $0.name })
+        // What stands around the messages: the day at the top, the way to what is new, effects.
+        .modifier(ConversationFurniture(session: session, roomId: roomId, conversation: conversation, around: at != nil,
+                                        looking: looking, scroller: scroller, making: $making, sent: { toLatest() },
+                                        tell: { work.tell($0) }, onAt: { place in
+                                            if let place, let onPlace { onPlace(place) } else { onAt(place) }
+                                        }))
+        // (With nothing between: the messages keep their own room under the latest, as on
+        // Android and the web, where SwiftUI's own spacing put 8 more there.)
+        .safeAreaInset(edge: .bottom, spacing: 0) { below }
+        .bar(.top, thread == nil ? room?.replaces : nil) { ContinuesBar(older: $0) }
+        // Catching up with the server, or not reaching it (CatchingUp.swift).
+        .syncLine(session)
+        // (A call is the room's: said over its conversation, not over a thread of it.)
+        .safeAreaInset(edge: .top) { if thread == nil { InCallBar(session: session, room: room) } }
+        .bar(.top, thread == nil ? CallsAround.of(session, room: room) : nil) { CallsAround(session: session, room: room, told: $0) }
+        // Those asking to join, for those who may let them in (Knocking.swift).
+        .safeAreaInset(edge: .top) { if thread == nil { JoinRequestsBar(session: session, roomId: roomId) } }
+        // Where the conversation begins, under the room's bar: what the picker under the box
+        // measures its height against (PickerSize.swift). Told by nothing at the top of the safe
+        // area, which stands there whatever the view's own frame says (the messages' scroll
+        // view's begins under the bar and still has the bar in its insets).
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Color.clear.frame(height: 0)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { pickerRoom.top = $0 }
+        }
+        // A conversation that could not be opened: why, and the way to try again, in its place
+        // (States.swift); cross-faded with what was there. While it opens with nothing to show
+        // yet: a spinner, after a moment, or at once where "Try again" asked for it.
+        .overlay {
+            ZStack {
+                if let failed = conversation.failed {
+                    ErrorView(title: t("Could not open the conversation"), reason: failed) {
+                        Task { await conversation.again() }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(InChat.surface)
+                    .transition(.opacity)
+                } else if conversation.opening && conversation.isEmpty {
+                    LoadingView(words: t("Opening…"), atOnce: conversation.attempts > 0)
+                        .id(conversation.attempts)
+                        .allowsHitTesting(false)
+                }
+            }
+            .motion(Motion.standard(), value: conversation.failed == nil)
+        }
+        // What could not be done (a message not sent, a reaction not given): said for a
+        // moment, as what was done is (Toast.swift), and the conversation stands still.
+        .onChange(of: conversation.refusals) { if let refused = conversation.refused { work.tell(refused) } }
+        .overlay(alignment: .top) { if looking { LookingForMessage() } }
+        .navigationTitle(room?.name ?? "")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                if thread != nil {
+                    ThreadTitle(room: room?.name ?? "")
+                } else {
+                    RoomTitle(session: session, roomId: roomId) { page in
+                        infoAt = page
+                        showingInfo = true
+                    }
+                }
+            }
+            // The call, the reading view and the search, close together as on Android
+            // (RoomBarButtons.swift).
+            ToolbarItem(placement: .topBarTrailing) {
+                RoomBarButtons(session: session, room: room, reading: reading,
+                               toggleReading: {
+                                   reading.toggle()
+                                   Reading.set(roomId, reading)
+                               },
+                               search: { searching = true })
+            }
+            .ofTheRoom(thread)
+        }
+        .navigationDestination(isPresented: $showingInfo) {
+            RoomInfoView(session: session, roomId: roomId, left: close, start: infoAt)
+                // (A file's message, gone to from the room's files: RoomFilesPage.swift.)
+                .environment(\.showInConversation) { eventId in
+                    showingInfo = false
+                    work.goWhenBack(to: eventId)
+                }
+        }
+        .navigationDestination(isPresented: $searching) { SearchView(session: session, roomId: roomId) }
+        .sheet(item: $person) { PersonSheet(session: session, roomId: roomId, userId: $0.id, start: $0.ask) }
+        .task {
+            // (Again each time the conversation comes back on screen: it stays as it was left,
+            // its timeline kept open.)
+            await conversation.open(session, roomId: roomId, at: at, thread: thread)
+            // A message that a search found is gone to; the room is opened at one that is
+            // not at hand, and one that is not there either cannot be shown. (A thread is
+            // looked through as far as it goes: it is the place the message was said in.)
+            // Once: back on screen, the reader is where they were, not taken to it again.
+            guard let sought, !wentToSought else { return }
+            await goTo(sought, in: conversation, around: at != nil || thread != nil, scroller, fits: $allInSight,
+                       looking: $looking, marked: $marked, marking: marking) {
+                if at == nil && thread == nil { onAt(sought) } else { conversation.tell(t("That message cannot be shown.")) }
+            }
+            // (Not where the conversation left the screen meanwhile: gone to when it is back.)
+            if !Task.isCancelled { wentToSought = true }
+        }
+        // What was announced of this room is done with, now that it is open; and while it is
+        // on screen, what comes in it is not shown over the app (Push.swift, `willPresent`).
+        .onAppear {
+            Push.shared.seen(roomId)
+            Push.shared.showing(roomId, of: session.userId, in: onScreen)
+        }
+        // What another app shared, while it waited for a conversation (ShareInbox.swift).
+        .modifier(TakesShared(enabled: thread == nil, words: $words, picked: $picked, preparing: $preparing) { conversation.tell($0) })
+        .onDisappear {
+            Push.shared.notShowing(onScreen)
+            conversation.leave()
+            // What plays, and what is being recorded, are this conversation's: left with it.
+            Sounds.shared.stop()
+            recording?.cancel()
+            recording = nil
+        }
+        // While a voice message is recorded: how long it is, and how loud it was just now.
+        .task(id: recording != nil) {
+            while let going = recording, !Task.isCancelled {
+                going.sample()
+                recordedFor = going.length
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        // (A look at an older part of the room is not reading up to there.)
+        .modifier(ReadAlong(conversation: conversation, enabled: at == nil))
+        // A message sent brings the reader to the latest, from wherever in the conversation
+        // they were reading (as in Element): to the foot of all the messages, where the
+        // one that was sent comes in and is followed. So does the button in the corner.
+        .onChange(of: latestAsked) { scroller.scrollTo(Self.all, anchor: .bottom) }
+        // So does a conversation whose start was cut off: what it was scrolled to is gone
+        // (CatchingUp.swift). Not while a message is gone to, nor in a part of the room around one.
+        .modifier(LatestAfterACut(conversation: conversation, scroller: scroller, all: Self.all, going: looking, enabled: at == nil))
+        // Typed in the box, or emptied by sending: words put there to correct a message are
+        // not typing.
+        .onChange(of: words) { _, now in
+            // Writing is moving on from the message gone to: its mark goes (Found.swift).
+            marked = nil
+            // (What the user's own hand writes, the box itself tells of: see `entry`.)
+            if now.isEmpty { conversation.typed(now) }
+            // Kept until it is sent (Drafts.swift); not the new words of a message being corrected.
+            if !draft.isEdit { Drafts.keep(now, in: draftPlace(roomId, thread: thread), for: session.userId) }
+        }
+        // So are the people named in them; not those named in a correction.
+        .onChange(of: mentions) { _, now in
+            if !draft.isEdit { Drafts.keep(now, in: draftPlace(roomId, thread: thread), for: session.userId) }
+        }
+        .sheet(item: $acting, onDismiss: {
+            then?()
+            then = nil
+        }) { message in
+            MessageActions(
+                message: message,
+                mayDeleteOthers: conversation.mayDeleteOthers,
+                react: { key in Task { await conversation.react(message, key) } },
+                reply: { then = { write(.reply(message)) } },
+                edit: { then = { write(.edit(message)) } },
+                delete: { Task { await conversation.delete(message) } },
+                work: work)
+        }
+        // The way into a thread, from under a message and from what can be done with one;
+        // none from a thread (ThreadView.swift).
+        .modifier(LeadsToThreads(session: session, roomId: roomId, enabled: thread == nil))
+    }
+
+    /// The name all the messages together go by, for going to the foot of them.
+    private static let all = "messages"
+
+    /// Sets the box to answer or correct a message, or back to a new one.
+    private func write(_ next: Draft) {
+        if case .edit = draft {
+            words = aside
+            // With the people named in them, as they were kept.
+            mentions = Drafts.mentions(of: draftPlace(roomId, thread: thread), for: session.userId)
+        }
+        if case let .edit(message) = next {
+            aside = words
+            words = messageText(message.body).text
+        }
+        draft = next
+        if !next.isNew { hand.focus() }
+    }
+
+    private func send() {
+        let text = words.trimmed
+        let files = draft.isNew ? picked : []
+        let stickers = draft.isNew ? pickedStickers : []
+        guard !text.isEmpty || !files.isEmpty || !stickers.isEmpty else { return }
+        let what = draft
+        let named = mentions
+        // (This conversation, held for the send: from an older part of the room the view is
+        // made anew at the latest, with a conversation of its own.)
+        let conversation = self.conversation
+        words = ""
+        mentions = []
+        picked = []
+        pickedStickers = []
+        write(.new)
+        // Not for the new words of a message: those stand where the message does. (After its
+        // place among what is sent, below: from an older part of the room the latest is opened,
+        // and what is sent goes out through this part, which stays open for it.)
+        defer { if !what.isEdit { toLatest() } }
+        // In its place among what is sent in the room, files and all, whatever is made ready
+        // before the core is called (SendOrder.swift).
+        SendOrder.run(in: roomId) {
+            if files.isEmpty && stickers.isEmpty {
+                // A command such as "/invite" or "/topic" is done and not sent; anything else
+                // goes out as a message. A caption and what a message is corrected to are
+                // never commands.
+                if !what.isEdit, text.hasPrefix("/") {
+                    do {
+                        let outcome = try await session.client.runCommand(roomId: roomId, text: text)
+                        if outcome.done { return commanded(outcome) }
+                    } catch {
+                        conversation.tell(said(error))
+                        // Not lost: back in the box, unless something else was typed since.
+                        if words.isEmpty { words = text }
+                        return
+                    }
+                }
+                await conversation.send(text, as: what, naming: named)
+                return
+            }
+            // The words go under the first file; the others follow it.
+            for (index, file) in files.enumerated() {
+                let one = file.attachment
+                await conversation.send(Attachment(
+                    filename: one.filename, mime: one.mime, bytes: one.bytes, width: one.width, height: one.height,
+                    duration: one.duration, caption: index == 0 && !text.isEmpty ? text : nil,
+                    thumbnail: one.thumbnail, voice: one.voice))
+            }
+            for (index, sticker) in stickers.enumerated() {
+                // A sticker cannot carry words: with words it goes as the picture it is.
+                if index == 0, files.isEmpty, !text.isEmpty,
+                   let bytes = try? await session.client.media(source: mediaSource(sticker.url)) {
+                    await conversation.send(Attachment(
+                        filename: sticker.body.isEmpty ? sticker.name : sticker.body, mime: sticker.mime ?? "image/png", bytes: bytes,
+                        width: sticker.width, height: sticker.height, duration: nil, caption: text, thumbnail: nil, voice: nil))
+                } else {
+                    await conversation.send(sticker)
+                }
+            }
+        }
+    }
+
+    /// What a command that was done leads to: "/help" lists the commands; "/part" leaves
+    /// this room; "/join" and "/msg" lead to another.
+    private func commanded(_ outcome: Commanded) {
+        if !outcome.help.isEmpty {
+            commands = outcome.help
+        } else if let next = outcome.room {
+            openRoom(next)
+        } else if outcome.left {
+            close()
+        }
+    }
+
+    /// Reads what was chosen, to go with the next message.
+    private func take(_ reading: @escaping () async -> [Picked?]) {
+        preparing += 1
+        Task {
+            let read = await reading()
+            picked += read.compactMap { $0 }
+            if read.contains(where: { $0 == nil }) { conversation.tell(t("A file could not be read.")) }
+            preparing -= 1
+        }
+    }
+
+    /// Takes a photo or a video with the camera, once the user lets the app use it; what was
+    /// taken is laid ready as a picked file is.
+    private func camera(_ take: CameraTake) {
+        Task {
+            if let refusal = await Camera.refusal() { return conversation.tell(refusal) }
+            #if DEBUG
+            if Camera.standsIn {
+                let made = await Camera.standIn(take)
+                return taken(made)
+            }
+            #endif
+            hand.blur()
+            taking = take
+        }
+    }
+
+    /// What the camera took, as a file; nothing when it was given up.
+    private func taken(_ file: URL?) {
+        taking = nil
+        guard let file else { return }
+        preparing += 1
+        Task {
+            if let read = await readPicked(file) {
+                picked.append(read)
+            } else {
+                conversation.tell(t("What the camera took could not be read."))
+            }
+            try? FileManager.default.removeItem(at: file)
+            preparing -= 1
+        }
+    }
+
+    /// The start of a name after "@", where the cursor stands in what is written (which
+    /// need not be its end): someone is being named.
+    private var naming: String? {
+        beforeCursor.firstMatch(of: #/(?:^|\s)@([^\s@]*)$/#).map { String($0.1) }
+    }
+
+    /// What stands before the cursor.
+    private var beforeCursor: String {
+        let all = words as NSString
+        return all.substring(to: min(hand.selection.location, all.length))
+    }
+
+    /// The room's people that fit the name being written, a few at most.
+    private var fitting: [Member] {
+        guard let naming else { return [] }
+        return Array(conversation.members.filter { member in
+            !member.isOwn && member.membership == .joined
+                && (naming.isEmpty || [member.displayName, localpart(member.userId)].compactMap { $0 }
+                    .contains { $0.localizedCaseInsensitiveContains(naming) })
+        }.prefix(5))
+    }
+
+    /// Names `member` in full in place of what was typed of their name; the message will
+    /// point at them.
+    private func name(_ member: Member) {
+        let word = "@" + (member.displayName ?? localpart(member.userId))
+        // In place of what was typed of it, with the cursor behind it, and whatever stood
+        // after the cursor still after it.
+        let before = String(beforeCursor.dropLast((naming?.count ?? 0) + 1)) + word + " "
+        let all = words as NSString
+        let after = all.substring(from: min(hand.selection.location, all.length))
+        mentions.append(Mention(userId: member.userId, text: word))
+        hand.set(before + String(after.drop { $0 == " " }), selected: NSRange(location: (before as NSString).length, length: 0))
+    }
+
+    /// Whether there is a box to write in under the messages.
+    private var boxed: Bool { work.chosen == nil && !older && room?.replacedBy == nil && !reading }
+
+    /// Whether an older part of the room is shown with the banner in the box's place, which
+    /// leads back to the latest. Not where something is written there: an answer or a
+    /// correction chosen in it, or what was in the box already (words, files, a recording).
+    /// Then the box is there, as in Element X, without the view moving; the way back is the
+    /// button in the corner, and what is sent leads there. As on Android and the web.
+    private var older: Bool {
+        let filled = !words.trimmed.isEmpty || !picked.isEmpty || !pickedStickers.isEmpty || recording != nil
+        return at != nil && !(room?.replacedBy == nil && !reading && (!draft.isNew || filled))
+    }
+
+    /// Brings the reader to the latest message: in a part of the room around an older one,
+    /// the room is opened at it.
+    private func toLatest() {
+        guard at != nil else {
+            latestAsked += 1
+            return
+        }
+        // What the box holds now is what the view at the latest opens with: kept here, as
+        // this view goes before its `onChange`s would keep it (emptied by sending, say).
+        let place = draftPlace(roomId, thread: thread)
+        if !draft.isEdit {
+            Drafts.keep(words, in: place, for: session.userId)
+            Drafts.keep(mentions, in: place, for: session.userId)
+        }
+        LaidReady.keep(picked, pickedStickers, in: place, for: session.userId)
+        onAt(nil)
+    }
+
+    /// Names someone where the cursor stands, from their menu among the messages
+    /// (PersonMenu.swift), as if they had been chosen after an "@".
+    private func mention(_ userId: String, _ name: String) {
+        let word = "@" + name
+        let lead = beforeCursor.isEmpty || beforeCursor.last?.isWhitespace == true ? "" : " "
+        mentions.append(Mention(userId: userId, text: word))
+        hand.insert(lead + word + " ")
+    }
+
+    /// Under the conversation: the box to write in; no box in the reading view, which is for
+    /// reading. (Who is typing stands over the foot of the messages: `TypingLine`.)
+    private var below: some View {
+        VStack(spacing: 0) {
+            if work.chosen != nil {
+                // While messages are chosen to be forwarded: how many, and the way on.
+                ChosenBar(session: session, work: work)
+            } else if older {
+                // An older part of the room, with nothing being written in it: the way back is here.
+                OlderPart { onAt(nil) }
+            } else if room?.replacedBy != nil {
+                // Nor in a room that another took the place of: the way on is here.
+                Replaced(session: session, roomId: roomId)
+            } else if suspended {
+                // Nor while the account is suspended: the box's place says so (Restricted.swift).
+                SuspendedBanner(placement: .foot)
+            } else if !reading {
+                composer
+            }
+        }
+        // On the conversation's own ground, as on Android and the web; and in its own colours,
+        // the picker in the keyboard's place too (Palette.swift, `InChat`).
+        .background(InChat.surface)
+        .environment(\.inChat, true)
+        // (What the picker under the box measures its height against: PickerSize.swift.)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pickerRoom.below = $0 }
+    }
+
+    private var composer: some View {
+        VStack(spacing: 0) {
+            if !fitting.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Each with their address, as someone is everywhere: a row of two lines.
+                    ForEach(fitting, id: \.userId) { member in
+                        let shown = member.displayName ?? localpart(member.userId)
+                        ListRow(shown, supporting: member.userId,
+                                leading: .picture(session, id: member.userId, name: shown, mxc: member.avatarUrl)) { name(member) }
+                            .accessibilityIdentifier("person \(shown)")
+                    }
+                }
+                .padding(.top, Space.xs)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(t("People to name"))
+            }
+            if preparing > 0 {
+                LoadingInline(words: t("Getting the file ready…"), inset: false)
+                    .padding(.top, Space.xs)
+                    .accessibilityIdentifier("preparing")
+            }
+            if !picked.isEmpty || !pickedStickers.isEmpty {
+                PickedRow(picked: picked, stickers: pickedStickers, session: session,
+                          remove: { gone in picked.removeAll { $0.id == gone.id } },
+                          removeSticker: { gone in
+                              if let at = pickedStickers.firstIndex(of: gone) { pickedStickers.remove(at: at) }
+                          })
+            }
+            if let recording {
+                recorder(recording)
+            } else {
+                entry
+                // The formatting bar: between the box and the keyboard, where iOS's own apps
+                // have theirs. (Above the box, iOS's menu for what is selected would cover it.)
+                if formatting { FormattingBar(hand: hand) { formatting = false } }
+                // Under the box, in the keyboard's place: an emoji goes where the cursor
+                // stands, and the picker stays for more; a sticker or a GIF lies ready above
+                // the box like a file, to be sent with "Send", with words or without.
+                if picking {
+                    ComposerPicker(
+                        session: session, roomId: roomId, onlyEmoji: !draft.isNew,
+                        emoji: { hand.insert($0) },
+                        sticker: {
+                            pickedStickers.append($0)
+                            picking = false
+                        },
+                        gif: {
+                            picked.append($0)
+                            picking = false
+                        },
+                        room: pickerRoom)
+                }
+            }
+        }
+        // How high the keyboard stands when it comes up for the box, for the picker to open as tall.
+        .keepsKeyboardHeight()
+        // Like the words, what lies ready waits with its conversation, also over a new start of
+        // the app (LaidReady.swift): what was kept comes back in its own time, before anything
+        // laid ready since.
+        .task {
+            let back = await LaidReady.restored(draftPlace(roomId, thread: thread), for: session.userId)
+            if !back.files.isEmpty { picked = back.files.filter { one in !picked.contains { $0.id == one.id } } + picked }
+            if !back.stickers.isEmpty { pickedStickers = back.stickers + pickedStickers }
+        }
+        .onChange(of: picked.map(\.id)) { LaidReady.keep(picked, pickedStickers, in: draftPlace(roomId, thread: thread), for: session.userId) }
+        .onChange(of: pickedStickers) { LaidReady.keep(picked, pickedStickers, in: draftPlace(roomId, thread: thread), for: session.userId) }
+        .sheet(isPresented: Binding(get: { commands != nil }, set: { if !$0 { commands = nil } })) {
+            CommandList(commands: commands ?? [])
+        }
+        .fullScreenCover(item: $taking) { take in
+            CameraView(take: take) { taken($0) }.ignoresSafeArea()
+        }
+        .onChange(of: naming != nil) { if naming != nil { conversation.want() } }
+        // The people are asked for at the first "@" in the box, wherever it stands, and at
+        // once for words with one that come back with the conversation: a name typed out in
+        // full is a pill when it is done (`typedNames`), which needs them. Not when the
+        // conversation opens: in a room of thousands that is a long list, fetched for nothing
+        // where no one is named.
+        .onChange(of: words.contains("@"), initial: true) { if words.contains("@") { conversation.want() } }
+        .photosPicker(isPresented: $choosingPhotos, selection: $photos, maxSelectionCount: 10,
+                      matching: .any(of: [.images, .videos]))
+        .onChange(of: photos) {
+            let chosen = photos
+            guard !chosen.isEmpty else { return }
+            photos = []
+            take { var read: [Picked?] = []; for item in chosen { read.append(await readPicked(item)) }; return read }
+        }
+        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard case let .success(urls) = result, !urls.isEmpty else { return }
+            take { var read: [Picked?] = []; for url in urls { read.append(await readPicked(url)) }; return read }
+        }
+    }
+
+    /// What can go with a message besides words, in the panel the plus opens from below
+    /// (AttachPanel.swift): for a new message the newest photos and videos of the device, iOS's
+    /// picker for the others, a photo or a video taken now, any file, a poll or a place; and
+    /// marks for bold, a list and so on, over the box (for an answer or a correction too, which
+    /// have them alone).
+    private var attach: some View {
+        Button {
+            // (The keyboard would stand over the panel.)
+            hand.blur()
+            attaching = true
+        } label: {
+            // A plain plus, as on Android and the web.
+            ComposerGlyph(symbol: "plus")
+                .accessibilityLabel(t("Attach"))
+        }
+        .buttonStyle(.pressed)
+        .accessibilityIdentifier("attach")
+        .sheet(isPresented: $attaching, onDismiss: {
+            let then = afterAttaching
+            afterAttaching = nil
+            then?()
+        }) {
+            AttachPanel(new: draft.isNew, formatting: formatting) { choice in
+                // What the button does follows once the panel is gone: iOS shows one sheet at
+                // a time.
+                afterAttaching = { attached(choice) }
+                attaching = false
+            } add: { assets in
+                attaching = false
+                take { var read: [Picked?] = []; for asset in assets { read.append(await readPicked(asset)) }; return read }
+            }
+        }
+    }
+
+    /// What a button of the panel behind the plus does: what its item in the menu there did.
+    private func attached(_ choice: AttachChoice) {
+        switch choice {
+        case .gallery: choosingPhotos = true
+        case .camera: camera(.photo)
+        case .video: camera(.video)
+        case .file: choosingFiles = true
+        case .poll: making = .poll
+        case .location: making = .location
+        case .formatting: formatting.toggle()
+        }
+    }
+
+    private var entry: some View {
+        // As on Android and the web, in WhatsApp's form: one filled box, the plus and the
+        // emoji inside it at its foot and the words between them, and the button that sends
+        // or records beside it (ComposerRow.swift). Each button 48 points square at the box's
+        // foot, as on Android (ComposerButtons.swift).
+        ComposerRow {
+            // What is answered or corrected: a card at the top of the box, 8 points inside
+            // its edge, as on Android; the words 12 under it.
+            if let card = draft.card {
+                DraftCard(heading: card.heading, words: card.words, line: draft.line ?? "") { write(.new) }
+                    .padding([.horizontal, .top], Space.s)
+            }
+        } attach: {
+            // (A file goes with a new message, not with an answer or a correction: the menu
+            // behind the plus then has the formatting bar alone.)
+            attach
+        } field: {
+            // The words: no higher than a line of writing needs, and 12 points over and under
+            // it, at least 48 high, a line of them in the middle of it, level with the buttons.
+            ComposerBox(
+                text: $words, hand: hand, mentions: mentions, members: conversation.members,
+                typed: { conversation.typed($0) },
+                // The keyboard coming up for the box puts the picker away: one or the other.
+                focused: { has in
+                    if has { picking = false }
+                },
+                handed: { pictures in
+                    guard draft.isNew else {
+                        return conversation.tell(t("A picture goes with a new message, not with an answer or a correction."))
+                    }
+                    take { var read: [Picked?] = []; for one in pictures { read.append(await readPicked(one)) }; return read }
+                })
+                .overlay(alignment: .topLeading) {
+                    if words.isEmpty {
+                        Text(picked.isEmpty && pickedStickers.isEmpty ? t("Message…") : t("Add a few words"))
+                            .modifier(InChatWords())
+                            .foregroundStyle(InChat.onSurfaceVariant)
+                            .lineLimit(1)
+                            .padding(.leading, Space.xs)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.vertical, Space.m)
+                .frame(minHeight: composerButtonSide)
+        } emoji: {
+            // Emoji, and for a new message GIFs and stickers too: all behind one button. The
+            // picker takes the keyboard's place, and the keyboard the picker's; its drawing,
+            // a smile or a keyboard, cross-fades into the other (`Swapping`).
+            Button {
+                if !picking { hand.blur() }
+                picking.toggle()
+            } label: {
+                Swapping(picking) { picking in
+                    ComposerGlyph(symbol: picking ? "keyboard" : "face.smiling")
+                }
+                .accessibilityLabel(t("Emoji"))
+            }
+            .buttonStyle(.pressed)
+            .accessibilityAddTraits(picking ? .isSelected : [])
+            .accessibilityIdentifier("emoji-button")
+        } main: {
+            // With nothing written and nothing picked, the button records instead of sending:
+            // both filled, in the same place, as on Android; the one cross-fades into the other.
+            Swapping(words.trimmed.isEmpty && picked.isEmpty && pickedStickers.isEmpty && draft.isNew) { records in
+                if records {
+                    Button(action: record) {
+                        ComposerRound(symbol: "mic")
+                            .accessibilityLabel(t("Record a voice message"))
+                    }
+                    .buttonStyle(.pressed)
+                    .accessibilityIdentifier("record")
+                } else {
+                    Button(action: send) {
+                        Group {
+                            if draft.isEdit { ComposerRound(symbol: "checkmark") } else { ComposerSend() }
+                        }
+                        .accessibilityLabel(draft.isEdit ? t("Save") : t("Send"))
+                    }
+                    .buttonStyle(.pressed)
+                    .disabled(words.trimmed.isEmpty && ((picked.isEmpty && pickedStickers.isEmpty) || !draft.isNew))
+                    .accessibilityIdentifier("send")
+                }
+            }
+        }
+        // (12 points from the screen's edge to the box, and 8 to the filled button's square:
+        // its circle 12 from the edge, as on Android.)
+        .padding(.leading, Space.m)
+        .padding(.trailing, Space.s)
+        .padding(.vertical, Space.s)
+    }
+
+    /// In place of the box while a voice message is recorded: for how long, and the ways
+    /// out of it. As on Android: the time where the box was, then a plain cross and the
+    /// filled button that sends, where the microphone was.
+    private func recorder(_ going: Recording) -> some View {
+        HStack(spacing: Space.s) {
+            Text(t("Recording {time}", ["time": played(recordedFor)]))
+                .font(.bodyLarge.monospacedDigit())
+                .foregroundStyle(Theme.error)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.updatesFrequently)
+                .accessibilityIdentifier("recording")
+            Button {
+                going.cancel()
+                recording = nil
+                Haptics.done()
+            } label: {
+                ComposerGlyph(symbol: "xmark", size: 15)
+                    .accessibilityLabel(t("Cancel"))
+            }
+            .buttonStyle(.pressed)
+            .accessibilityIdentifier("record-cancel")
+            Button {
+                recording = nil
+                do {
+                    let message = try going.finish()
+                    Haptics.done()
+                    let conversation = self.conversation
+                    SendOrder.run(in: roomId) { await conversation.send(message) }
+                    toLatest()
+                } catch {
+                    NSLog("smaltino: the recording could not be sent: \(said(error))")
+                    conversation.tell(t("Nothing was recorded."))
+                }
+            } label: {
+                ComposerSend()
+                    .accessibilityLabel(t("Send"))
+            }
+            .buttonStyle(.pressed)
+            .accessibilityIdentifier("record-send")
+        }
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.s)
+    }
+
+    /// Begins a voice message, once the user lets the app hear the microphone.
+    private func record() {
+        Task {
+            guard await Recording.allowed() else {
+                conversation.tell(t("Without the microphone there is nothing to record. iOS's settings for this app can allow it."))
+                return
+            }
+            // One sound at a time: what was playing gives way.
+            Sounds.shared.stop()
+            do {
+                recordedFor = 0
+                recording = try Recording.start()
+                // (Felt as it begins, sent and thrown away, as on Android.)
+                Haptics.done()
+            } catch {
+                NSLog("smaltino: recording could not begin: \(error)")
+                conversation.tell(t("The microphone could not be used."))
+            }
+        }
+    }
+}
+
+/// The rows of a conversation, in a stack of them: the only part of its page that reads its
+/// items. A change to them (a receipt that moved, a reaction, a message that came) evaluates
+/// these, and draws again the rows whose items it changed; not the page around them, with
+/// its bars, box, banners and overlays, which it did at every change: 12 ms of SwiftUI's at
+/// 780 items, in a debug build (3 December 2026).
+private struct ConversationRows: View {
+    let session: Session
+    let conversation: Conversation
+    /// Whether it is the reading view.
+    let reading: Bool
+    /// Whether the account is suspended: a reaction is said not to work.
+    let suspended: Bool
+    let work: MessageWork
+    /// The message gone to, while it is marked (Found.swift).
+    @Binding var marked: String?
+    /// Offers what can be done with a message. (A closure, new at every evaluation of the
+    /// page, which evaluates these rows with it, as when they were part of it. Handed a
+    /// binding instead, they were evaluated only for what they read, and a link to a message
+    /// at hand, followed with the keyboard up, led back down to the latest as the message was
+    /// reached: MessageActionTests' links, 10 times in 12, 3 December 2026.)
+    let act: (Message) -> Void
+
+    var body: some View {
+        let items = conversation.items
+        let said = reading ? saidBefore(items) : [:]
+        let latestSent = latestWithServer(items)
+        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            Group {
+                if reading, let message = item.message {
+                    // Lines of narration (who joined, what changed) are not part of the read.
+                    if narration(message.body, sender: message.who) == nil {
+                        ReaderRow(session: session, message: message, previous: said[message.id])
+                            .found(marked != nil && message.eventId == marked) { marked = nil }
+                    }
+                } else {
+                    ItemView(session: session, item: item,
+                             before: index > 0 ? items[index - 1].message : nil,
+                             act: act,
+                             // (Suspended: who gave which can still be looked at; giving is said not to work.)
+                             react: { message, key in
+                                 if suspended { conversation.tell(suspendedWords()) } else { Task { await conversation.react(message, key) } }
+                             })
+                        // (Drawn again only where what it shows changed: TimelineChanges.swift.)
+                        .equatable()
+                        .found(marked != nil && item.message?.eventId == marked, onItsGround: true) { marked = nil }
+                        .worked(item, session: session, by: work, latest: item.id == latestSent)
+                }
+            }
+            .modifier(Arrives(now: conversation.justCame(item.id)))
+        }
+        // Who sent a message is in doubt, or someone's identity changed (Shields.swift).
+        .environment(\.messageShields, shields(in: items))
+    }
+
+    /// For the reading view: what was said before each message, lines of narration aside.
+    private func saidBefore(_ items: [TimelineItem]) -> [String: Message] {
+        var before: [String: Message] = [:]
+        var last: Message?
+        for message in items.compactMap(\.message) where narration(message.body, sender: message.who) == nil {
+            before[message.id] = last
+            last = message
+        }
+        return before
+    }
+
+    /// The latest event the server has: if it is the user's own message, it carries the mark
+    /// that says so (MessageLook.swift, `SentMark`), as on Android.
+    private func latestWithServer(_ items: [TimelineItem]) -> String? {
+        items.last {
+            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
+            switch sendState {
+            case .sending, .failed: return false
+            default: return true
+            }
+        }?.id
+    }
+}
+
+/// Has the conversation read up to its last item each time that changes. (A modifier of its
+/// own: the page it is on does not read the last item, and is not evaluated again for it.)
+private struct ReadAlong: ViewModifier {
+    let conversation: Conversation
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        content.onChange(of: conversation.lastId) {
+            if enabled { Task { await conversation.markAsRead() } }
+        }
+    }
+}
+
+/// One item of a conversation: a message, a line of narration, a day's line or where the
+/// reading stopped.
+struct ItemView: View {
+    let session: Session
+    let item: TimelineItem
+    /// The message just above, if it is one: a run of one sender's messages shows their
+    /// name and picture once.
+    let before: Message?
+    /// Offers what can be done with a message.
+    let act: (Message) -> Void
+    /// Adds the user's reaction to a message, or takes it back.
+    let react: (Message, String) -> Void
+
+    var body: some View {
+        // (As Android and the web have them: MessageLook.swift.)
+        switch item {
+        case let .dateDivider(_, timestamp):
+            ConversationDivider(words: dayLabel(timestamp))
+                .modifier(DayLineLeads())
+        case .readMarker:
+            ConversationDivider(words: t("New"))
+                .modifier(NewLineWatched())
+        case .timelineStart:
+            EmptyView()
+        case .event:
+            if let message = item.message {
+                if let line = narration(message.body, sender: message.who, own: message.isOwn) {
+                    NarrationLine(session: session, message: message, line: line)
+                } else {
+                    MessageView(session: session, message: message, first: begins(message), thread: item.threadUnder,
+                                act: act, react: react)
+                }
+            }
+        }
+    }
+}
+
+extension ItemView {
+    /// Whether `message` begins a run of its sender's: a line of narration in between, or
+    /// five minutes, ends one.
+    func begins(_ message: Message) -> Bool {
+        guard let before, narration(before.body, sender: before.who) == nil else { return true }
+        return before.sender != message.sender || message.timestamp > before.timestamp + 5 * 60 * 1000
+    }
+}
+
+/// A message as Element X lays one out, as on Android (Room.kt, `EventRow`) and the web, with
+/// their measures (MessageLook.swift): on a ground of its own, as wide as what it says up to
+/// 78% of the screen, its time in the ground's bottom right corner. Everyone else's on the
+/// left, the first of a run with their picture over the corner of its ground and their name
+/// over it; the user's own on the right, a step darker, without either. What it answers at
+/// its top, the thread under it at its foot; the reactions to it lie over the ground's foot.
+/// A picture or a video by itself stands without a ground, its time on it.
+struct MessageView: View {
+    let session: Session
+    let message: Message
+    /// Whether this begins a run of messages from its sender.
+    let first: Bool
+    /// The thread that hangs under it, if answers were given in one.
+    var thread: ThreadSummary?
+    let act: (Message) -> Void
+    let react: (Message, String) -> Void
+    @Environment(\.roomPeople) private var people
+    @Environment(\.showPerson) private var showPerson
+    @Environment(\.followLink) private var followLink
+    @Environment(\.openThread) private var openThread
+    @Environment(\.messageShields) private var shields
+    @Environment(\.roomIsPublic) private var roomIsPublic
+    /// Whether a link, a search or what is pinned led to it (Found.swift): its ground is
+    /// marked then, and it says so.
+    @Environment(\.foundHere) private var found
+    /// By day or by night: a mention's pill is drawn in the colours of either.
+    @Environment(\.colorScheme) private var scheme
+    /// The parts its writer hid that were touched, and are shown.
+    @State private var shown: Set<Int> = []
+
+    var body: some View {
+        let introduced = first && !message.isOwn
+        // (One's own has no picture beside it to keep clear of.)
+        let start = message.isOwn ? 0 : MessageMeasure.gutter - MessageMeasure.across
+        MessageAndReactions(own: message.isOwn, start: start) {
+            ZStack(alignment: .topLeading) {
+                // The message gone to says so first, as on the web and Android.
+                if found { FoundSaid() }
+                VStack(alignment: .leading, spacing: 0) {
+                    // The name over the message, beside the picture, off its ground.
+                    if introduced {
+                        Text(message.who)
+                            .font(.titleMedium)
+                            .foregroundStyle(Palette.of(message.sender))
+                            // (A Matrix ID after a name that is not the only one is never cut off.)
+                            .lineLimit(message.senderNameAmbiguous ? 2 : 1)
+                            .onTapGesture { showPerson(message.sender) }
+                            .personMenu(session: session, userId: message.sender, name: message.who)
+                            .padding(.leading, MessageMeasure.across + MessageMeasure.nameClear)
+                            .padding(.top, MessageMeasure.nameDrop)
+                            .padding(.bottom, MessageMeasure.nameGap - MessageMeasure.down)
+                    }
+                    grounded
+                }
+                .padding(.leading, start)
+                // Over the corner of the ground, ringed in the conversation's own so that the
+                // two read apart.
+                if introduced {
+                    Avatar(session: session, id: message.sender, name: message.who, mxc: message.senderAvatar,
+                           size: MessageMeasure.picture)
+                        .background(Circle().fill(InChat.surface).padding(-2))
+                        .onTapGesture { showPerson(message.sender) }
+                        .personMenu(session: session, userId: message.sender, name: message.who)
+                        .padding(.top, Space.xxs)
+                }
+            }
+            // A long press anywhere on it offers what can be done with it.
+            .contentShape(Rectangle())
+            .onLongPressGesture(minimumDuration: 0.4, perform: held)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("message")
+            .accessibilityAction(named: t("Message actions")) { if offers(message) { act(message) } }
+            .accessibilityAction(named: t("About {sender}", ["sender": message.who])) { showPerson(message.sender) }
+            // The thread's summary on the message's ground, where room was kept for it, and
+            // read out as a thing of its own: its answers are not the message's words.
+            .overlayPreferenceValue(ThreadUnderPlace.self) { place in
+                if let place, let threadOpen {
+                    GeometryReader { space in
+                        let frame = space[place]
+                        ThreadUnder(thread: threadOpen.0, open: threadOpen.1)
+                            .frame(width: frame.width, height: frame.height)
+                            .offset(x: frame.minX, y: frame.minY)
+                    }
+                }
+            }
+            // Where it was first written, over its words where room was kept for it, and
+            // read out by itself: a touch on it leads to the original (Forwarded.swift).
+            .overlayPreferenceValue(ForwardedPlace.self) { place in
+                if let place, let from = message.forwardedFrom {
+                    GeometryReader { space in
+                        let frame = space[place]
+                        Forwarded(from: from)
+                            .frame(width: frame.width, height: frame.height)
+                            .offset(x: frame.minX, y: frame.minY)
+                    }
+                }
+            }
+            // The button that copies each block of code in it, laid over the block's corner
+            // in the same way (MessageWords.swift); a long press on it is the message's.
+            .codeCopying(held: held)
+            if !message.reactions.isEmpty {
+                // (The first chip grows in as the others do: `Reactions`.)
+                Reactions(session: session, message: message, react: react).transition(.grow, taking: Motion.short)
+            }
+        }
+        // The row of reactions opens out as the first comes (and as one more takes another
+        // line), rather than pushing the conversation at once.
+        .motion(Motion.standard(), value: message.reactions.count)
+        .frame(maxWidth: .infinity, alignment: message.isOwn ? .trailing : .leading)
+        .padding(.top, first ? MessageMeasure.runGap : 0)
+        .task(id: message.id) { if namesSomeone(message.body) { people.want() } }
+    }
+
+    /// The ground: everyone else's a little off the conversation's own, the user's a step
+    /// darker, one that names the user in the theme's container colour, one a search led to
+    /// in its tertiary container's.
+    private var ground: Color {
+        found ? Theme.tertiaryContainer : message.highlighted ? Palette.mentionGround : message.isOwn ? Palette.ownGround : InChat.surfaceContainerHigh
+    }
+
+    /// A long press on it, anywhere: what can be done with it, if anything, and felt as it
+    /// opens (as on Android; not where it is asked for otherwise, as VoiceOver does).
+    private func held() {
+        guard offers(message) else { return }
+        Haptics.opens()
+        act(message)
+    }
+
+    /// Whether it is a picture or a video by itself, which stands without a ground.
+    private var bare: Bool {
+        guard case let .media(kind, text, _, _, _, _, _, _, _, _, _, _, _) = message.body, kind == .image || kind == .video,
+              text.isEmpty, message.replyTo == nil, message.forwardedFrom == nil, !message.highlighted, !found,
+              threadOpen == nil,
+              MediaWaiting(message.body, own: message.isOwn, roomIsPublic: roomIsPublic) == nil else { return false }
+        return true
+    }
+
+    /// The thread under it, and the way into it; none in a thread.
+    private var threadOpen: (ThreadSummary, () -> Void)? {
+        guard let thread, let openThread, let under = message.eventId else { return nil }
+        return (thread, { openThread(under) })
+    }
+
+    /// The message on its ground, or a picture by itself.
+    @ViewBuilder private var grounded: some View {
+        if bare {
+            Attached(session: session, of: message.body, own: message.isOwn, held: held, stamp: message, from: message)
+        } else {
+            let (text, _) = messageText(message.body)
+            let endsInWords = !text.isEmpty && threadOpen == nil
+            Group {
+                if endsInWords {
+                    content
+                } else {
+                    // Under what ends it, its time; beside a thread's summary where there is room.
+                    StampedBelow(beside: threadOpen != nil) {
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            content
+                            // Its place: the summary itself is laid over it, outside what the
+                            // message is read out as (`ThreadUnderPlace`).
+                            if let threadOpen {
+                                ThreadUnder(thread: threadOpen.0, open: {})
+                                    .hidden()
+                                    .accessibilityHidden(true)
+                                    .anchorPreference(key: ThreadUnderPlace.self, value: .bounds) { $0 }
+                            }
+                        }
+                        MessageStamp(message: message)
+                    }
+                }
+            }
+            .padding(.leading, MessageMeasure.across)
+            .padding(.trailing, MessageMeasure.end)
+            .padding(.vertical, MessageMeasure.down + MessageMeasure.wordsDown)
+            .frame(minWidth: 40, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: MessageMeasure.corner).fill(ground))
+            // Where it ends in words, its time in the ground's corner, over the room kept for it
+            // after the last of them (`MessageStamp.room`).
+            .overlay(alignment: .bottomTrailing) {
+                if endsInWords {
+                    MessageStamp(message: message)
+                        .padding(.trailing, MessageMeasure.end)
+                        .padding(.bottom, MessageMeasure.down)
+                }
+            }
+        }
+    }
+
+    /// The words with their formatting, and the pictures among them (an emoji of the
+    /// sender's own, someone named); what was hidden shows once it is touched. `before` and
+    /// `after` them, so that it is read out whole (MessageWords.swift).
+    private func words(before: String = "", after: Text) -> MessageWords {
+        MessageWords(of: message.body, session: session, people: people, shown: shown,
+                     size: UIFont.preferredFont(forTextStyle: .body).pointSize * (message.emojiOnly ? 3 : 1), dark: scheme == .dark,
+                     before: before, after: after)
+    }
+
+    @ViewBuilder private var content: some View {
+        let (text, standIn) = messageText(message.body)
+        // Where it ends in words, room for its time beside the last of them (`grounded`).
+        let room = threadOpen == nil ? MessageStamp.room(for: message, shielded: shields[message.id] != nil) : Text("")
+        VStack(alignment: .leading, spacing: Space.xs) {
+            if let from = message.forwardedFrom {
+                // Its place: the line itself is laid over it, outside what the message is
+                // read out as (`ForwardedPlace`).
+                Forwarded(from: from)
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .anchorPreference(key: ForwardedPlace.self, value: .bounds) { $0 }
+            }
+            if let answered = message.replyTo {
+                Quote(sender: answered.sender, text: answered.text)
+            }
+            // A long press on its file offers what can be done with the message, as anywhere on it.
+            Attached(session: session, of: message.body, own: message.isOwn, held: held, from: message)
+            // A poll, a place, or a place as it changes (PollCard.swift, PlaceCard.swift).
+            MessageCard(session: session, message: message)
+            if !text.isEmpty {
+                Group {
+                    // Something one does ("/me waves") reads with one's name before it, as on
+                    // Android and the web.
+                    if case .emote = message.body {
+                        words(before: "\(message.who) ", after: room).italic()
+                    } else if standIn {
+                        (Text(text) + room).italic().foregroundStyle(InChat.onSurfaceVariant)
+                    } else {
+                        words(after: room)
+                    }
+                }
+                // In the typeface chosen for conversations (Typefaces.swift). A message of emoji
+                // and nothing else: three times the size of words, as Element shows one,
+                // however many they are.
+                .modifier(InChatWords(emojiOnly: message.emojiOnly))
+                .environment(\.openURL, OpenURLAction { url in
+                    if url.scheme == hiddenScheme, let number = Int(url.absoluteString.dropFirst(hiddenScheme.count + 1)) {
+                        shown.insert(number)
+                        return .handled
+                    }
+                    // A link to a room or a message is followed in the app (MatrixLinks.swift).
+                    return followLink(url) ? .handled : .systemAction
+                })
+                // Under them, what the page of a link in them says of itself (LinkCard.swift),
+                // with room under it for the time, which is then under all.
+                .modifier(LinkCarded(session: session, of: message.body, under: threadOpen == nil ? 16 : 0))
+            }
+        }
+    }
+}
+
+/// A message's picture, video or file, if it has one. A touch on a picture shows it by itself
+/// in the app's own viewer, with a bar to turn, share it and look at its details, as on
+/// Android and the web (OwnPicture.swift, `PictureAlone`). A touch on anything else fetches it
+/// and shows it as the system shows such a file: a video to play, a document to read; and from
+/// there, to share or keep. (A video's details, which Quick Look has no room for, are among
+/// what can be done with its message: MediaDetails.swift.)
+struct Attached: View {
+    let session: Session
+    let of: EventBody
+    /// Whether the message is the user's own: others' pictures may wait to be asked for.
+    var own = false
+    /// What a long press on it does.
+    var held: () -> Void = {}
+    /// The message, where its picture stands by itself (MessageView's `bare`): as wide as a
+    /// message's ground, rounded as one, with the message's time on it in a dark pill.
+    var stamp: Message?
+    /// The message it is in: who sent it and when, for a picture's details.
+    var from: Message?
+    /// The widest a picture is shown; in a conversation, the room a message is given.
+    var widest: CGFloat = .infinity
+    /// Its file, fetched, while it is looked at.
+    @State private var looking: URL?
+    @State private var fetching = false
+    /// Whether the picture is shown by itself.
+    @State private var alone = false
+    @Environment(\.roomIsPublic) private var roomIsPublic
+    @Environment(\.pictureBackTo) private var backTo
+
+    var body: some View {
+        // Others' pictures and videos as the account wants them shown (PictureRules.swift).
+        if let waiting = MediaWaiting(of, own: own, roomIsPublic: roomIsPublic) {
+            waiting
+        } else if case let .media(.audio, _, _, filename, source, _, _, _, _, _, duration, voice, waveform) = of {
+            // A sound is played where it is; a voice message is drawn as its loudness.
+            SoundView(session: session, source: source, filename: filename, duration: duration,
+                      voice: voice, waveform: waveform, held: held)
+        } else if case let .media(kind, caption, _, filename, source, thumbnail, mime, size, width, height, duration, _, _) = of {
+            Group {
+                if kind == .image || kind == .video {
+                    // (A GIF plays where it stands, once the whole of it is there: Moving.swift.)
+                    // A video by its still picture, or dark where it has none, as on Android.
+                    Picture(session: session, source: kind == .image ? source : thumbnail, width: width, height: height,
+                            moving: kind == .image && mayMove(mime) ? source : nil, widest: widest,
+                            corner: stamp != nil ? MessageMeasure.corner : 8, dark: kind == .video)
+                        .overlay {
+                            if kind == .video {
+                                // (A drawing, not words: kept outside the type roles, over the
+                                // video's picture.)
+                                Image(systemName: "play.circle.fill").font(.system(size: 44)).foregroundStyle(.white, .black.opacity(0.4))
+                            }
+                        }
+                        // Its length in one corner (the message's time is in the other: below).
+                        .overlay(alignment: .bottomLeading) {
+                            if kind == .video, let duration, duration > 0 {
+                                Text(played(TimeInterval(duration) / 1000))
+                                    .font(.labelSmall.monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, Space.s)
+                                    .padding(.vertical, Space.xxs)
+                                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.xs))
+                                    .padding(Space.s)
+                            }
+                        }
+                } else {
+                    // Any other file by what it is, its name and its size, in the colour of a
+                    // link, as on Android and the web.
+                    Text("\(kind == .audio ? t("Sound") : t("File")): \(filename)\(size.map { " (\(fileSize($0)))" } ?? "")")
+                        .foregroundStyle(Theme.primary)
+                        .padding(.vertical, Space.xs)
+                }
+            }
+            // One thing to who cannot see it, a video with its length: not the message's time
+            // laid on it, which is read with the message as any message's time is. (Inside,
+            // the time was a second "media" button, and tests that counted pictures counted
+            // it, 2026-11-24.)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier("media")
+            .overlay(alignment: .bottomTrailing) {
+                if let stamp, kind == .image || kind == .video {
+                    MessageStamp(message: stamp, onPicture: true)
+                        .padding(.horizontal, Space.s)
+                        .padding(.vertical, Space.xxs)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .padding(Space.s)
+                }
+            }
+            .overlay { if fetching { ProgressView() } }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if kind == .image {
+                    alone = true
+                    return
+                }
+                guard !fetching else { return }
+                fetching = true
+                Task {
+                    looking = await session.file(source, named: filename)
+                    fetching = false
+                }
+            }
+            .onLongPressGesture(minimumDuration: 0.4) { held() }
+            .looksAtFile($looking)
+            .fullScreenCover(isPresented: $alone) {
+                PictureAlone(session: session, shown: .media(of, sender: from?.who ?? "", sent: from?.timestamp ?? 0),
+                             name: caption.isEmpty ? filename : caption, backTo: backTo)
+            }
+        }
+    }
+}
+
+/// A pause after which the reading view says the time again.
+private let readingPause: UInt64 = 30 * 60 * 1000
+
+/// A message as the reading view shows it: the conversation as one column of words, as an
+/// article, a little larger and with more room between the lines; pictures and files among
+/// them. Who said it stands over it where someone else begins to speak, and the time where
+/// the conversation was quiet for a while; no grounds, no pictures of the senders, no
+/// reactions. As on the web (RoomView.tsx, ReaderRow) and Android (Room.kt, ReaderRow).
+struct ReaderRow: View {
+    let session: Session
+    let message: Message
+    /// The message before it in the conversation, if there is one.
+    let previous: Message?
+    @Environment(\.roomPeople) private var people
+    @Environment(\.followLink) private var followLink
+    /// By day or by night: a mention's pill is drawn in the colours of either.
+    @Environment(\.colorScheme) private var scheme
+    /// Whether a link, a search or what is pinned led to it (Found.swift): it says so.
+    @Environment(\.foundHere) private var found
+    /// The parts its writer hid that were touched, and are shown.
+    @State private var shown: Set<Int> = []
+
+    var body: some View {
+        let paused = previous.map { message.timestamp > $0.timestamp + readingPause } ?? false
+        let speaks = previous?.sender != message.sender || paused
+        let size = UIFont.preferredFont(forTextStyle: .body).pointSize * 1.125
+        let (text, standIn) = messageText(message.body)
+        VStack(alignment: .leading, spacing: Space.xs) {
+            if paused {
+                Text(clockTime(message.timestamp))
+                    .font(.labelSmall)
+                    .foregroundStyle(InChat.onSurfaceVariant)
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, Space.s)
+            }
+            if speaks {
+                Text(message.who)
+                    .font(.titleSmall)
+                    .foregroundStyle(Palette.of(message.sender))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("reading-who")
+            }
+            Attached(session: session, of: message.body, own: message.isOwn, from: message, widest: 360)
+            ReaderCard(message: message)
+            if !text.isEmpty {
+                Group {
+                    if case .emote = message.body {
+                        words(before: "\(message.who) ").italic()
+                    } else if standIn {
+                        Text(text).italic().foregroundStyle(InChat.onSurfaceVariant)
+                    } else {
+                        words()
+                    }
+                }
+                // (Kept outside the type roles: what was said, in the conversation's typeface at
+                // the reading view's own measure, an eighth over the body, as InChatWords sets
+                // it in the conversation; emoji alone three times that, as there.)
+                .font(message.emojiOnly ? .system(size: size * 3) : .custom(Typefaces.shared.chat.family, fixedSize: size))
+                .lineSpacing(message.emojiOnly ? 0 : size * 0.4)
+                .environment(\.openURL, OpenURLAction { url in
+                    if url.scheme == hiddenScheme, let number = Int(url.absoluteString.dropFirst(hiddenScheme.count + 1)) {
+                        shown.insert(number)
+                        return .handled
+                    }
+                    return followLink(url) ? .handled : .systemAction
+                })
+            }
+        }
+        // (A block of code here is copied as in the conversation: MessageWords.swift.)
+        .codeCopying()
+        .overlay(alignment: .topLeading) { if found { FoundSaid() } }
+        .frame(maxWidth: 640, alignment: .leading)
+        .frame(maxWidth: .infinity)
+        .padding(.top, speaks ? MessageMeasure.runGap : MessageMeasure.between)
+        .padding(.horizontal, Space.s)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("reading-entry")
+        .task(id: message.id) { if namesSomeone(message.body) { people.want() } }
+    }
+
+    /// The words with their formatting, and the pictures among them; what was hidden shows
+    /// once it is touched.
+    private func words(before: String = "") -> MessageWords {
+        let size = UIFont.preferredFont(forTextStyle: .body).pointSize * 1.125
+        return MessageWords(of: message.body, session: session, people: people, shown: shown,
+                            size: size * (message.emojiOnly ? 3 : 1), dark: scheme == .dark, before: before,
+                            drawnAt: size, between: size * 0.4)
+    }
+}
+
+/// A picture in a message, at the size its sender gave, within the screen.
+struct Picture: View {
+    let session: Session
+    /// None for a video without a still picture, which is dark.
+    let source: String?
+    let width: UInt32?
+    let height: UInt32?
+    /// The whole file of a picture that may move (a GIF), which then plays here.
+    var moving: String?
+    /// The widest it is shown, within the room it is given: as wide as that (as a message's
+    /// ground may be, on Android and the web), unless that would make it taller than 360
+    /// points, when it is narrower.
+    var widest: CGFloat = 360
+    var corner: CGFloat = 8
+    /// Whether it stands for a video, whose ground is dark.
+    var dark = false
+    @State private var image: UIImage?
+    @State private var playing: UIImage?
+
+    /// Its shape, width over height, as its sender gave it.
+    private var given: CGFloat? {
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        return CGFloat(width) / CGFloat(height)
+    }
+
+    /// A video's shape: as its sender gave it, else a usual photo's, from before its still
+    /// comes to after. (A picture whose sender did not say: `UnsizedPlace`.)
+    private var ratio: CGFloat { given ?? 4.0 / 3 }
+
+    /// The shape of a picture whose sender did not say, once it has come.
+    private var came: CGFloat? {
+        guard given == nil, !dark, let drawn = playing ?? image, drawn.size.width > 0, drawn.size.height > 0 else { return nil }
+        return drawn.size.width / drawn.size.height
+    }
+
+    var body: some View {
+        placed {
+            ZStack {
+                // (A video's still, where the video's shape is not known: whole within a usual
+                // photo's shape, on the dark it waited on. A picture keeps no ground once it is
+                // there: it would show through a sticker's clear parts, as on Android and the web.)
+                if dark, given == nil, image != nil || playing != nil { Color(white: 0x20 / 255) }
+                if let playing {
+                    MovingPicture(image: playing, fills: given != nil)
+                } else if let image {
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: given != nil ? .fill : .fit)
+                } else if dark {
+                    Color(white: 0x20 / 255)
+                } else {
+                    InChat.surfaceVariant
+                    ProgressView()
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: corner))
+        // (One thing to who cannot see it, whatever draws it: a picture that moves is drawn
+        // by a view of UIKit's, which says nothing of itself.)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(t("picture"))
+        .task(id: source) { if let source { image = await session.picture(source) } }
+        .task(id: moving) { playing = await session.moving(moving) }
+    }
+
+    /// In its place: of the shape its sender gave (a video's, a usual photo's where not), or,
+    /// for a picture whose sender did not say, as `UnsizedPlace` lays it out.
+    @ViewBuilder private func placed<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if given == nil, !dark {
+            UnsizedPlace(came: came, widest: widest) { content() }
+        } else {
+            content()
+                .aspectRatio(ratio, contentMode: .fit)
+                .frame(maxWidth: min(widest, MessageMeasure.tallest * ratio))
+        }
+    }
+}
+
+/// The place of a picture whose sender did not say how large it is, as on Android and the
+/// web: as high, from before it comes to after, as a usual photo (4:3) is at the widest a
+/// picture is shown; until it has come as wide as that, and then as wide as its own shape
+/// makes it at that height, up to that width. Nothing above or below it moves as it comes.
+/// (A 4:3 place throughout, the picture whole within it on a grey ground, until 2026-12-01:
+/// the grey showed through a sticker's clear parts.)
+private struct UnsizedPlace: Layout {
+    let came: CGFloat?
+    let widest: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let photo: CGFloat = 4.0 / 3
+        let wide = min(proposal.width ?? widest, widest, MessageMeasure.tallest * photo)
+        let high = wide / photo
+        return CGSize(width: came.map { min(wide, high * $0) } ?? wide, height: high)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews { subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size)) }
+    }
+}
+
+/// The people of the room being shown, for the mentions in its messages.
+struct RoomPeople {
+    var me = ""
+    var byId: [String: Named] = [:]
+    /// Asks for them: until then, none are known.
+    var want: () -> Void = {}
+}
+
+private struct RoomPeopleKey: EnvironmentKey {
+    static let defaultValue = RoomPeople()
+}
+
+extension EnvironmentValues {
+    var roomPeople: RoomPeople {
+        get { self[RoomPeopleKey.self] }
+        set { self[RoomPeopleKey.self] = newValue }
+    }
+}
+
+/// A message that comes in while the conversation is open (`Conversation.justCame`), the
+/// user's own too: it fades in as it rises the last 8 points into its place, from the side
+/// the box is on (`medium`, `enter`). Drawn there only, so that nothing is laid out anew for
+/// it: the conversation's foot stays where it is, and so does anything that goes to it.
+/// What the conversation opened with, and older messages paged back to, are there at once;
+/// so is everything where the system is asked for less motion.
+private struct Arrives: ViewModifier {
+    @State private var risen: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    init(now: Bool) { _risen = State(initialValue: !now) }
+
+    func body(content: Content) -> some View {
+        let there = risen || reduced
+        content
+            .opacity(there ? 1 : 0)
+            .offset(y: there ? 0 : Space.s)
+            .onAppear {
+                guard !risen else { return }
+                withAnimation(reduced ? nil : Motion.enter()) { risen = true }
+            }
+    }
+}
+
+/// Who is typing, at the foot of the conversation, over the place the messages keep for it
+/// under the latest (one line high): the conversation does not move as people start and stop,
+/// and no band of its own stands between the messages and the box while nobody types. Scrolled up, the
+/// messages run on under it; its words stand on the conversation's ground. They fade in and
+/// out there. As on Android (Room.kt, `TypingLine`) and the web (`.typing`).
+private struct TypingLine: View {
+    /// (Read here, not handed in: the page around it is not evaluated again as people start
+    /// and stop.)
+    let conversation: Conversation
+    private var typists: [Person] { conversation.typists }
+
+    /// How far its words keep from the other side: clear of the button down to the latest
+    /// (ToLatest: 12 in from the side, and a button about 40 across).
+    private static let clear: CGFloat = 64
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            // (The line's height, while nobody types too: the place kept for it.)
+            Text(verbatim: " ").font(.bodySmall).hidden()
+            if !typists.isEmpty {
+                Text(typingLine(typists))
+                    .font(.bodySmall)
+                    // In the quiet words' colour at full strength, as on Android and the web: it
+                    // was dimmed to 80% as in Element X, 4.1:1 on white, under the 4.5 words need
+                    // (design step 9, Q4).
+                    .foregroundStyle(InChat.onSurfaceVariant)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.updatesFrequently)
+                    .accessibilityIdentifier("typing")
+                    // (The ground reaches a little past the words at either side.)
+                    .padding(.horizontal, Space.xs)
+                    .background(InChat.surface)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, MessageMeasure.typingAcross - Space.xs)
+        .padding(.trailing, Self.clear)
+        .allowsHitTesting(false)
+        .motion(Motion.standard(), value: typists.isEmpty)
+    }
+}
+
+/// Tells the room while the user is typing, as Android and the web do: `tell(true)` at every
+/// change that leaves words in the box, `tell(false)` when the box is emptied or its words
+/// sent, `stop()` when the conversation is left. A notice holds for three seconds before the
+/// room is told again; five seconds without a change count as having stopped.
+@MainActor
+final class TypingNotice {
+    private let say: (Bool) -> Void
+    private var told: Date?
+    private var pause: Task<Void, Never>?
+
+    init(_ say: @escaping (Bool) -> Void) { self.say = say }
+
+    func tell(_ typing: Bool) {
+        pause?.cancel()
+        pause = nil
+        if typing {
+            if told.map({ Date.now.timeIntervalSince($0) >= 3 }) ?? true {
+                told = .now
+                say(true)
+            }
+            pause = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                self?.tell(false)
+            }
+        } else if told != nil {
+            told = nil
+            say(false)
+        }
+    }
+
+    func stop() { tell(false) }
+}

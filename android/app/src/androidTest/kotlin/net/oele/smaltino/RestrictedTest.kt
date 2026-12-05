@@ -1,0 +1,122 @@
+package net.oele.smaltino
+
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.TimelineItem
+import org.json.JSONObject
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * An account that the server's admin suspends, and later locks (the core's `restricted.rs`,
+ * ui/Restricted.kt; as the web's and iOS's tests of it). Suspended, an invitation that is
+ * accepted is refused, and from then on the list, the invitation and the composer's place say
+ * why; what would be refused is not offered, and reading goes on. Lifted, the app finds that
+ * by itself. Locked, the app shows that and the way to sign out in place of everything else;
+ * unlocked, it goes back to where it was with no new start.
+ *
+ * The lab's admin is reached through the lab proxy (`POST /_proxy/admin`, scripts/lab-admin.py),
+ * which `scripts/test-android.sh` starts and names in `smaltinoProxy`. Without it, or where the
+ * lab server cannot suspend an account (a build of asaroton's before 28 November), the test is
+ * skipped.
+ */
+@RunWith(AndroidJUnit4::class)
+class RestrictedTest : AppTest() {
+    private val proxy = InstrumentationRegistry.getArguments().getString("smaltinoProxy")
+
+    /** Has the lab server's admin suspend, unsuspend, lock or unlock `user`; false where it cannot. */
+    private fun admin(what: String, user: String): Boolean = try {
+        send("POST", "/_proxy/admin", JSONObject().put("do", what).put("user", user), null, to = proxy!!)
+        true
+    } catch (e: IllegalStateException) {
+        android.util.Log.i("smaltino-test", "NOTED: the lab's admin could not $what $user: ${e.message}")
+        false
+    }
+
+    private fun shown(tag: String) = app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    fun aSuspendedOrLockedAccountIsToldSoAndWhatStillWorksKeepsWorking() {
+        assumeTrue("the lab proxy, named in smaltinoProxy", proxy != null)
+        val ann = register("ann$run", "ann-secret-1")
+        register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        signIn("ann$run", "ann-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = "Glaze $run"
+        val roomId = runBlocking { bob.createRoom(room, listOf(ann), false, null) }
+        val bobs = runBlocking {
+            bob.openTimeline(
+                roomId,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = Unit
+                },
+            )
+        }
+        waitFor("the invitation in the list", hasText(room))
+        app.onNodeWithText(room).performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        back()
+        waitFor("the list", hasText(room))
+
+        // Suspended: accepting a second invitation is refused (joining is), and from then on
+        // the list says why, and so does the invitation.
+        val other = "Wheel $run"
+        runBlocking { bob.createRoom(other, listOf(ann), false, null) }
+        waitFor("the second invitation in the list", hasText(other))
+        assumeTrue("the lab server can suspend an account", admin("suspend", ann))
+        app.onNodeWithText(other).performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the invitation saying why", hasTestTag("invitation-suspended"))
+        app.onNodeWithTag("accept").assertIsNotEnabled()
+        waitFor("the words", hasText("Your account is suspended: you can read, but not send"))
+        back()
+        waitFor("the banner over the list", hasTestTag("account-suspended"))
+        assertTrue("nothing new to start while suspended", !shown("new"))
+        shot("account-suspended-list-light")
+
+        // In a conversation, the composer's place says so; reading goes on.
+        app.onNodeWithText(room).performClick()
+        waitFor("the composer's place saying the account is suspended", hasTestTag("account-suspended"))
+        assertTrue("no composer while suspended", !shown("composer"))
+        runBlocking { bobs.sendText("you can still read this") }
+        waitFor("bob's message, read while suspended", hasText("you can still read this"))
+        shot("account-suspended-room-light")
+
+        // Lifted: the app finds that by itself.
+        assertTrue(admin("unsuspend", ann))
+        waitUntil("the suspension seen to be over") { !shown("account-suspended") }
+        waitFor("the composer back", hasTestTag("composer"))
+
+        // Locked: everything gives way to what happened, and the way to sign out. (Bob's
+        // message ends the sync's request under way; the next one is refused.)
+        assertTrue(admin("lock", ann))
+        runBlocking { bobs.sendText("something for the sync") }
+        waitFor("the account said to be locked", hasText("Your account is locked"))
+        assertTrue("nothing of the conversation while locked", !shown("composer"))
+        shot("account-locked-light")
+        // Signing out is asked once more; not now.
+        app.onNodeWithTag("locked-sign-out").performClick()
+        waitFor("the question", hasText("Sign out?"))
+        shot("account-locked-sign-out-light")
+        app.onNodeWithText("Cancel").performClick()
+
+        // Unlocked: back to where it was, with no new start.
+        assertTrue(admin("unlock", ann))
+        waitFor("the conversation again", hasTestTag("composer"))
+        runBlocking { bobs.sendText("after the lock") }
+        waitFor("bob's message after the lock", hasText("after the lock"))
+    }
+}

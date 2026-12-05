@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What the build cannot say by a setting of its own: that SmaltinoNotifications is the
+     part iOS starts for a notification on its way to the screen, and which class it starts
+     there. And that the build has Apple's leave to show notifications with the pictures of
+     who wrote and of the room (SmaltinoNotificationFaces: NotificationFaces.swift), which
+     goes together with the entitlement in SmaltinoNotifications.entitlements and
+     Smaltino.entitlements: without it iOS would show such a notification as a plain one.
+     Everything else in the extension's Info.plist is generated (project.pbxproj).
+     Kept here, outside the extension's folder: inside it Xcode would copy it along as a
+     resource too. -->
+<plist version="1.0">
+<dict>
+	<key>SmaltinoNotificationFaces</key>
+	<true/>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.usernotifications.service</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).NotificationService</string>
+	</dict>
+</dict>
+</plist>

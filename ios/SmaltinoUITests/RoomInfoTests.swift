@@ -1,0 +1,488 @@
+import XCTest
+
+/// A room's info: what it is and who is in it, its link, inviting someone, and leaving it;
+/// changing what it is called, what it is about and its picture; how much is heard of it;
+/// reporting it; and, on a page behind it, how it is run.
+final class RoomInfoTests: RoomTest {
+    func testTheRoomsPeopleItsLinkInvitingAndLeaving() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "pia\(run)"
+        try await lab.register(me, "pia-secret-1")
+        let quin = try await lab.register("quin\(run)", "quin-secret-1", signedIn: true)
+        try await lab.register("rex\(run)", "rex-secret-1")
+        let (myId, rexId) = ("@\(me):\(quin.server)", "@rex\(run):\(quin.server)")
+        let room = "Glaze club \(run)"
+        let roomId = try await quin.createRoom(named: room, invite: [myId], topic: "What came out of the kiln",
+                                               anyoneInvites: true)
+        try await quin.send("welcome", to: roomId)
+
+        signIn(lab, me, "pia-secret-1")
+        accept(room, saying: "welcome")
+
+        // The room's name over the conversation is one button to its info, with its picture and the line under it; there is no "i" beside it. Its
+        // people are a row there: back from them leads to the info, and from that to the
+        // conversation.
+        let title = app.buttons["room-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 30), "the room's name, a button")
+        XCTAssertTrue(title.label.contains(room), "called by the room's name: \(title.label)")
+        try await eventually("the line under the name, in the same button") { title.label.contains("2 people") }
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "room-title").count, 1,
+                       "the picture, the name and the line under it, one element")
+        XCTAssertFalse(app.buttons["room-info"].exists, "no \"i\" in the bar")
+        touch(title, until: element("people-row"), "the room's info, from its name")
+        touch(element("people-row"), until: element("people-search"), "the room's people, from its info")
+        XCTAssertTrue(showing("Admins (1)").waitForExistence(timeout: 30), "who runs the room")
+        back()
+        XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the room's info again")
+        back()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation again")
+
+        // Its info: what it is, and the way to who is in it. (The room's picture, at the start
+        // of the same button, leads there as well.)
+        XCTAssertTrue(title.waitForExistence(timeout: 30), "the room's name and picture again")
+        let picture = title.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 16, dy: 0))
+        for _ in 0..<3 where !element("people-row").exists {
+            picture.tap()
+            _ = element("people-row").waitForExistence(timeout: 8)
+        }
+        XCTAssertTrue(element("people-row").waitForExistence(timeout: 60), "the room's info, from its picture")
+        XCTAssertTrue(showing("What came out of the kiln").waitForExistence(timeout: 30), "its topic")
+        XCTAssertTrue(showing("People (2)").waitForExistence(timeout: 30), "two people")
+        // (Nothing to change for someone who does not run the room.)
+        XCTAssertFalse(element("edit-room").exists, "no editing for a member")
+        XCTAssertFalse(element("change-picture").exists, "no new picture from a member")
+        shot("room-info")
+
+        // Its link, for someone else.
+        app.buttons["copy-link"].tap()
+        XCTAssertTrue(showing("Link copied.").waitForExistence(timeout: 30), "word that the link was copied")
+
+        // Its people, on a page of their own behind the info: in groups.
+        touch(element("people-row"), until: element("people-search"), "the room's people")
+        XCTAssertTrue(showing("Admins (1)").waitForExistence(timeout: 30), "the one who runs the room")
+        XCTAssertTrue(showing("Members (1)").exists, "and the one who does not")
+        XCTAssertTrue(element("member \(me)").label.contains("You"), "which of them the user is")
+        shot("people")
+
+        // Found by name among the people, whatever the case.
+        write("QUIN", in: "people-search")
+        XCTAssertTrue(element("member \(me)").waitForNonExistence(timeout: 30), "only who fits the name")
+        XCTAssertTrue(element("member quin\(run)").exists, "Quin, found")
+        element("people-search").typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
+        XCTAssertTrue(element("member \(me)").waitForExistence(timeout: 30), "everyone again")
+        element("people-search").typeText("nobody at all")
+        XCTAssertTrue(showing("Nobody here by that name.").waitForExistence(timeout: 30), "word that nobody fits")
+        // Its cross empties it and keeps the keyboard: everyone again.
+        let clear = app.buttons["people-search-clear"]
+        XCTAssertTrue(clear.exists, "the cross that empties the search")
+        clear.tap()
+        XCTAssertTrue(element("member \(me)").waitForExistence(timeout: 30), "everyone again, from the cross")
+        XCTAssertFalse(clear.exists, "no cross while the search is empty")
+        XCTAssertEqual(element("people-search").value(forKey: "hasKeyboardFocus") as? Bool, true, "the keyboard kept")
+        back()
+        XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the info again, behind the people")
+
+        // Someone invited from here: found, invited, and then among the people as invited.
+        app.buttons["invite"].tap()
+        write(rexId, in: "people")
+        touch(found("rex\(run)"), until: showing("Invited rex\(run)."), "word that Rex was invited")
+        try await eventually("Rex is invited, as the server has it") { try await quin.invited(in: roomId) == [rexId] }
+        XCTAssertTrue(showing("People (3)").waitForExistence(timeout: 30), "three people now")
+        touch(element("people-row"), until: showing("Invited (1)"), "Rex among the people, invited")
+        back()
+
+        // Leaving: asked first; then the room is gone from the list, and Quin is alone in it.
+        XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the info again")
+        app.swipeUp()
+        let leave = app.alerts.buttons["Leave"]
+        touch(app.buttons["leave-room"], until: leave, "the question before leaving")
+        leave.tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the room list again")
+        XCTAssertTrue(app.buttons["room \(room)"].waitForNonExistence(timeout: 30), "the room, gone from the list")
+        try await eventually("only Quin is in the room") { try await quin.joined(in: roomId) == [quin.userId] }
+    }
+
+    /// Who runs a room changes what it is called and what it is about, gives it a picture
+    /// (which a touch shows by itself), says how much to hear of it, and reports it.
+    func testChangingARoomHearingLessOfItAndReportingIt() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "una\(run)"
+        try await lab.register(me, "una-secret-1")
+        // One more device of the user's, to see what the account keeps at the server.
+        let mine = try await lab.login(me, "una-secret-1")
+        let vik = try await lab.register("vik\(run)", "vik-secret-1", signedIn: true)
+        let room = "Kiln crew \(run)"
+        let roomId = try await vik.createRoom(named: room, invite: [mine.userId])
+        try await vik.promote(mine.userId, in: roomId)
+        try await vik.send("welcome", to: roomId)
+
+        signIn(lab, me, "una-secret-1")
+        accept(room, saying: "welcome")
+        touch(app.buttons["room-title"], until: element("edit-room"), "the room's info, with the way to change it")
+
+        // Its name and what it is about: only what changed is sent.
+        element("edit-room").tap()
+        let name = element("edit-name")
+        XCTAssertTrue(name.waitForExistence(timeout: 30), "the field for the name")
+        XCTAssertEqual(name.value as? String, room, "the name as it is")
+        // (Touched at its end, to write on from there.)
+        name.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        name.typeText(" two")
+        write("Who fires when", in: "edit-topic")
+        shot("edit-room")
+        element("edit-save").tap()
+        try await eventually("the new name, at Vik") {
+            try await vik.state("m.room.name", in: roomId)?["name"] as? String == "\(room) two"
+        }
+        try await eventually("the topic, at Vik") {
+            try await vik.state("m.room.topic", in: roomId)?["topic"] as? String == "Who fires when"
+        }
+        XCTAssertTrue(showing("Who fires when").waitForExistence(timeout: 30), "the topic, here")
+        XCTAssertTrue(showing("\(room) two").waitForExistence(timeout: 30), "the new name, here")
+
+        // A picture for the room, from the library: our photo, the newest there.
+        element("change-picture").tap()
+        let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 30), "a photo in the picker")
+        photo.tap()
+        try await eventually("the room's picture, at Vik", seconds: 60) {
+            (try await vik.state("m.room.avatar", in: roomId)?["url"] as? String)?.hasPrefix("mxc://") == true
+        }
+        // A touch on it shows it by itself, whole; and back.
+        let picture = element("own-picture")
+        XCTAssertTrue(picture.waitForExistence(timeout: 30), "the room's picture, to touch")
+        touch(picture, until: element("picture-alone"), "the picture by itself")
+        try await Task.sleep(for: .seconds(2))
+        shot("room-picture")
+        element("picture-close").tap()
+        XCTAssertTrue(element("picture-alone").waitForNonExistence(timeout: 15), "the info again")
+
+        // How much is heard of it: all at first; then only what names the user; then nothing.
+        app.swipeUp()
+        chosen(element("hear-all"), "all messages heard, to begin with")
+        element("hear-mentions").tap()
+        chosen(element("hear-mentions"), "mentions only, chosen")
+        try await eventually("a rule for the room, at the server") {
+            let rule = await mine.pushRule("room", roomId)
+            return rule != nil && (rule?["actions"] as? [Any])?.contains { $0 as? String == "notify" } != true
+        }
+        element("hear-mute").tap()
+        chosen(element("hear-mute"), "nothing heard, chosen")
+        try await eventually("the room muted, at the server") { await mine.pushRule("override", roomId) != nil }
+        shot("hearing")
+
+        // The whole room reported to those who run the server, with why.
+        element("report-room").tap()
+        answer("nothing but noise")
+        app.alerts.buttons["Report"].tap()
+        XCTAssertTrue(showing("Reported.").waitForExistence(timeout: 30), "word that it was reported")
+
+        // Its conversation exported: gathered, and then the system asks where to save it,
+        // under the room's name.
+        reach(element("export-room"), "the way to export the conversation")
+        touch(element("export-room"), until: element("export-go"), "the export's form")
+        element("export-go").tap()
+        let save = app.buttons.matching(NSPredicate(format: "label IN {'Save', 'Move'}")).firstMatch
+        if !save.waitForExistence(timeout: 60) {
+            add(XCTAttachment(string: app.debugDescription))
+            shot("export-save")
+            return XCTFail("the system's page for saving the export")
+        }
+        XCTAssertTrue(showing("\(room) two").exists, "the file named after the room")
+        shot("export-save")
+        // Saved there: the form is done with, and the room's info is back.
+        save.tap()
+        XCTAssertTrue(element("export-go").waitForNonExistence(timeout: 30), "saved, and the form gone")
+        XCTAssertTrue(element("export-room").waitForExistence(timeout: 30), "the room's info again")
+    }
+
+    /// A room of an older version is upgraded from its settings by who runs it: asked first;
+    /// then the new room is shown, which leads back to the older messages, and the old room
+    /// leads to the new one in place of its box.
+    func testUpgradingARoom() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ole\(run)"
+        try await lab.register(me, "ole-secret-1")
+        let pat = try await lab.register("pat\(run)", "pat-secret-1", signedIn: true)
+        let myId = "@\(me):\(pat.server)"
+        let room = "Old shed \(run)"
+        let roomId = try await pat.createOldRoom(named: room, invite: [myId])
+        try await pat.promote(myId, in: roomId)
+        try await pat.send("said in the old room", to: roomId)
+
+        signIn(lab, me, "ole-secret-1")
+        accept(room, saying: "said in the old room")
+        touch(app.buttons["room-title"], until: element("room-settings"), "the room's info")
+        touch(element("room-settings"), until: element("joining-invited"), "the room's settings")
+        app.swipeUp()
+        XCTAssertTrue(element("room-version").waitForExistence(timeout: 30), "the room's version")
+        XCTAssertEqual(element("room-version").label, "Room version 10.")
+        let upgrade = app.alerts.buttons["Upgrade"]
+        touch(element("upgrade-room"), until: upgrade, "the question before upgrading", timeout: 10)
+        shot("upgrade")
+        upgrade.tap()
+
+        // The new room, in place of the old: which says so at Pat's, and invites Pat.
+        XCTAssertTrue(element("continues").waitForExistence(timeout: 60), "the new room, which continues the old")
+        XCTAssertTrue(message("said in the old room").waitForNonExistence(timeout: 30), "another conversation than the old one")
+        guard let newer = try await pat.state("m.room.tombstone", in: roomId)?["replacement_room"] as? String
+        else { return XCTFail("the old room does not say where it went") }
+        try await eventually("Pat invited to the new room") { try await pat.invitations().contains(newer) }
+        shot("upgraded")
+
+        // Back to what was said before: the old room, with the way to the new one in place
+        // of its box; and from there to the new room again.
+        element("older-messages").tap()
+        XCTAssertTrue(message("said in the old room").waitForExistence(timeout: 60), "the older messages")
+        XCTAssertTrue(element("follow-upgrade").waitForExistence(timeout: 30), "the way to the new room")
+        XCTAssertFalse(element("composer").exists, "nothing to write in a room that was replaced")
+        shot("replaced")
+        element("follow-upgrade").tap()
+        XCTAssertTrue(element("continues").waitForExistence(timeout: 60), "the new room again")
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "where the conversation goes on")
+    }
+
+    /// A conversation exported as text: a line on top, then what was said and what happened,
+    /// oldest first, each with when and who; and as JSON. Then only a period: the days up to
+    /// yesterday hold nothing of it, today all of it, and a first day after the last is said
+    /// to be wrong and not exported. (What is exported is shown, in place of the system's
+    /// page that saves it: that one is in the test above.)
+    func testExportingAConversation() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "yva\(run)"
+        try await lab.register(me, "yva-secret-1")
+        let zed = try await lab.register("zed\(run)", "zed-secret-1", signedIn: true)
+        let room = "Firing log \(run)"
+        let roomId = try await zed.createRoom(named: room, invite: ["@\(me):\(zed.server)"])
+        try await zed.send("cone 6 reached", to: roomId)
+        try await zed.sendFile(pngOf(.orange), named: "kiln.png", mime: "image/png", as: "m.image", to: roomId)
+        try await zed.send("cooling now", to: roomId)
+
+        app.launchArguments.append("--show-exports")
+        signIn(lab, me, "yva-secret-1")
+        accept(room, saying: "cooling now")
+        touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+        app.swipeUp()
+        touch(element("export-room"), until: element("export-go"), "the export's form")
+        chosen(element("export-text"), "as text, to begin with")
+        shot("export")
+        exportWatched()
+        let exported = element("exported")
+        XCTAssertTrue(exported.waitForExistence(timeout: 60), "what was exported")
+        let text = exported.label
+        XCTAssertTrue(text.hasPrefix("\(room), exported by smaltino on 20"), "the line on top: \(text)")
+        let lines = text.split(separator: "\n").map(String.init)
+        func index(_ words: String) -> Int? { lines.firstIndex { $0.hasPrefix("[20") && $0.hasSuffix("] " + words) } }
+        let (made, first, picture, last, joined) = (
+            index("— zed\(run) created the room"), index("zed\(run): cone 6 reached"),
+            index("zed\(run): [Picture: kiln.png]"), index("zed\(run): cooling now"), index("— \(me) joined"))
+        guard let made, let first, let picture, let last, let joined else { return XCTFail("a line is missing: \(text)") }
+        XCTAssertTrue(made < first && first < picture && picture < last && last < joined, "oldest first: \(text)")
+        shot("exported")
+
+        // As JSON: the same events, for programs.
+        element("export-json").tap()
+        element("export-go").tap()
+        let json = expectation(for: NSPredicate(format: "label CONTAINS '\"cone 6 reached\"'"), evaluatedWith: exported)
+        XCTAssertEqual(XCTWaiter().wait(for: [json], timeout: 60), .completed, "the export as JSON: \(exported.label.prefix(300))")
+        XCTAssertNotNil(try? JSONSerialization.jsonObject(with: Data(exported.label.utf8)), "which is JSON")
+
+        // Only a period, as text. It begins as a month back up to today; up to yesterday, it
+        // holds nothing of what was said today.
+        element("export-text").tap()
+        element("export-period-some").tap()
+        chosen(element("export-period-some"), "only a period")
+        XCTAssertTrue(element("export-last-day").waitForExistence(timeout: 10), "the first and the last day")
+        shot("export-period")
+        let today = Date.now
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
+        let monthAgo = Calendar.current.date(byAdding: .month, value: -1, to: today)!
+        choose(yesterday, in: "export-last-day", shown: today)
+        exportWatched()
+        let header = NSPredicate(format: "label BEGINSWITH %@", "\(room), exported by smaltino on 20")
+        let asText = expectation(for: header, evaluatedWith: exported)
+        XCTAssertEqual(XCTWaiter().wait(for: [asText], timeout: 60), .completed, "the period as text: \(exported.label.prefix(300))")
+        let before = exported.label
+        XCTAssertFalse(before.split(separator: "\n").contains { $0.hasPrefix("[20") } || before.contains("cone 6 reached"),
+                       "nothing of today: \(before)")
+        shot("exported-before")
+
+        // A first day after the last: said so, and nothing to export.
+        choose(today, in: "export-first-day", shown: monthAgo)
+        let backwards = element("export-period-problem")
+        XCTAssertTrue(backwards.waitForExistence(timeout: 10), "the days the wrong way round, said")
+        XCTAssertEqual(backwards.label, "The first day comes after the last.")
+        XCTAssertFalse(element("export-go").isEnabled, "no export of days the wrong way round")
+        shot("export-backwards")
+
+        // Today alone: all that was said.
+        choose(today, in: "export-last-day", shown: yesterday)
+        XCTAssertTrue(backwards.waitForNonExistence(timeout: 10), "the days the right way round")
+        XCTAssertTrue(element("export-go").isEnabled, "to be exported")
+        exportWatched()
+        let said = expectation(for: NSPredicate(format: "label CONTAINS %@", "zed\(run): cooling now"), evaluatedWith: exported)
+        XCTAssertEqual(XCTWaiter().wait(for: [said], timeout: 60), .completed, "today: \(exported.label.prefix(300))")
+        let todays = exported.label
+        for words in ["zed\(run): cone 6 reached", "zed\(run): [Picture: kiln.png]", "zed\(run): cooling now"] {
+            XCTAssertTrue(todays.contains("] " + words), "\(words), today: \(todays)")
+        }
+    }
+
+    /// Chooses `day` in the date picker the tests know as `picker`, in iOS's calendar as a
+    /// person does: opened from the date in its row, a month on or back for each between
+    /// `shown` (the day it holds) and `day`, the day touched, and the calendar closed again
+    /// with a touch beside it. iOS names each day of its calendar with its weekday, month and
+    /// number ("Wednesday, November 25"): found here by the month and the number alone, the
+    /// number as a word of its own (not the 25 of 2025), in whichever order they stand.
+    private func choose(_ day: Date, in picker: String, shown: Date) {
+        let calendar = Calendar.current
+        let row = element(picker)
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the date picker \(picker)")
+        // (The date stands at the row's end; its name at the start opens nothing.)
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        let days = app.datePickers.collectionViews.firstMatch
+        XCTAssertTrue(days.waitForExistence(timeout: 10), "iOS's calendar: \(app.debugDescription)")
+        let month = { (date: Date) in calendar.component(.year, from: date) * 12 + calendar.component(.month, from: date) }
+        let steps = month(day) - month(shown)
+        for _ in 0..<abs(steps) { app.buttons[steps < 0 ? "Previous Month" : "Next Month"].tap() }
+        let name = day.formatted(Date.FormatStyle().month(.wide).locale(Locale(identifier: "en")))
+        let number = calendar.component(.day, from: day)
+        let button = days.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label MATCHES %@", name, "(?s).*\\b\(number)\\b.*")).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "\(name) \(number) in iOS's calendar: \(app.debugDescription)")
+        button.tap()
+        let beside = app.buttons["PopoverDismissRegion"]
+        if beside.waitForExistence(timeout: 5) { beside.tap() }
+        XCTAssertTrue(days.waitForNonExistence(timeout: 10), "iOS's calendar, closed: \(app.debugDescription)")
+    }
+
+    /// Starts the export, and looks at its form as often as XCTest can until it is done: at
+    /// the progress, and at the words that say how far back in time it has come, which name
+    /// today (all was said today). What is seen is checked; what is not, noted. In a room
+    /// this small the core is done within the second XCTest takes over the touch, before a
+    /// first look (on both lab servers; on the lab asaroton also with 300 messages more). With
+    /// 3000 more it took some 3 s and both were seen, but sending those costs more than this
+    /// test is worth.
+    private func exportWatched() {
+        let go = element("export-go")
+        go.tap()
+        let bar = element("export-progress")
+        let today = Date.now.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(Locale(identifier: "en")))
+        let gathered = app.staticTexts.matching(identifier: "export-gathered")
+        let back = gathered.matching(NSPredicate(format: "label BEGINSWITH 'Gathered ' AND label ENDSWITH %@",
+                                                 " events, back to \(today)…")).firstMatch
+        let elsewhere = gathered.matching(NSPredicate(format: "label CONTAINS ', back to ' AND NOT (label ENDSWITH %@)",
+                                                      ", back to \(today)…")).firstMatch
+        var seen = (bar: false, back: false)
+        let until = Date().addingTimeInterval(60)
+        while Date() < until, !go.isEnabled {
+            if !seen.bar, bar.exists {
+                seen.bar = true
+                shot("export-progress")
+            }
+            if !seen.back, back.exists { seen.back = true }
+            XCTAssertFalse(elsewhere.exists, "how far back, as a day other than today")
+        }
+        XCTAssertTrue(go.isEnabled, "the export, done")
+        let what = [seen.bar ? "the progress" : nil, seen.back ? "back to today" : nil].compactMap { $0 }
+        XCTContext.runActivity(named: what.isEmpty ? "Exported before a first look" : "Seen while exporting: " + what.joined(separator: ", ")) { _ in }
+    }
+
+    /// How a room is run, on a page behind its info: who may join, who may read what was
+    /// said before, its address, what it takes to invite, and encryption; each as the server
+    /// has it afterwards, and still so on a second look.
+    func testHowARoomIsRun() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "wim\(run)"
+        try await lab.register(me, "wim-secret-1")
+        let xan = try await lab.register("xan\(run)", "xan-secret-1", signedIn: true)
+        let myId = "@\(me):\(xan.server)"
+        let room = "Wheel room \(run)"
+        let roomId = try await xan.createRoom(named: room, invite: [myId])
+        try await xan.promote(myId, in: roomId)
+        try await xan.send("welcome", to: roomId)
+
+        signIn(lab, me, "wim-secret-1")
+        accept(room, saying: "welcome")
+        touch(app.buttons["room-title"], until: element("room-settings"), "the room's info, with the way to its settings")
+        touch(element("room-settings"), until: element("joining-invited"), "the room's settings")
+        chosen(element("joining-invited"), "only those invited, as the room was made")
+        shot("room-settings")
+
+        // Who may join.
+        element("joining-anyone").tap()
+        chosen(element("joining-anyone"), "anyone, chosen")
+        try await eventually("anyone may join, at Xan") {
+            try await xan.state("m.room.join_rules", in: roomId)?["join_rule"] as? String == "public"
+        }
+        // Who may read what was said before.
+        element("history-joined").tap()
+        chosen(element("history-joined"), "from when they joined, chosen")
+        try await eventually("read from joining on, at Xan") {
+            try await xan.state("m.room.history_visibility", in: roomId)?["history_visibility"] as? String == "joined"
+        }
+
+        // Its address.
+        let address = "#wheel-\(run):\(xan.server)"
+        write(address, in: "room-address")
+        element("save-address").tap()
+        try await eventually("the address, at Xan") {
+            try await xan.state("m.room.canonical_alias", in: roomId)?["alias"] as? String == address
+        }
+        XCTAssertTrue(element("save-address").waitForNonExistence(timeout: 30), "nothing left to save")
+        // Listed by the server, for anyone to find; or, where a server lets no room be listed
+        // (the lab Synapse does not), its refusal said: the page goes to it, and the switch
+        // is as it was. (Touched where the switch is, once the page stands still: saving the
+        // address put the keyboard away, and the form slides back under the finger.)
+        let unlisted = try await xan.listed(roomId)
+        XCTAssertFalse(unlisted, "not listed, to begin with")
+        _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 10)
+        try await Task.sleep(for: .seconds(1))
+        let listing = element("room-listed")
+        listing.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        let refusal = element("settings-problem")
+        try await eventually("the room listed, or the server's refusal said") {
+            if try await xan.listed(roomId) { return true }
+            return refusal.exists && refusal.isHittable
+        }
+        if try await xan.listed(roomId) {
+            XCTAssertEqual(listing.value as? String, "1", "the switch, on")
+        } else {
+            XCTAssertFalse(refusal.label.isEmpty, "why the room is not listed")
+            shot("listing-refused")
+            reach(listing, "the switch again")
+            XCTAssertEqual(listing.value as? String, "0", "the switch, as it was")
+        }
+
+        // Encryption, switched on for good: asked first.
+        let encrypt = element("encrypt-room")
+        reach(encrypt, "the way to switch encryption on")
+        let on = app.alerts.buttons["Switch on"]
+        touch(encrypt, until: on, "the question before encrypting", timeout: 10)
+        on.tap()
+        XCTAssertTrue(element("room-encrypted").waitForExistence(timeout: 30), "encrypted, here")
+        try await eventually("encrypted, at Xan") { try await xan.state("m.room.encryption", in: roomId) != nil }
+
+        // What it takes to invite someone.
+        let invite = element("level-invite")
+        reach(invite, "who may invite")
+        invite.tap()
+        let admins = app.buttons["Admins only"].firstMatch
+        XCTAssertTrue(admins.waitForExistence(timeout: 10), "the choices")
+        admins.tap()
+        try await eventually("only admins invite, at Xan") {
+            try await xan.state("m.room.power_levels", in: roomId)?["invite"] as? Int == 100
+        }
+        shot("room-levels")
+
+        // Back to the info, and in again: as it was left.
+        back()
+        touch(element("room-settings"), until: element("joining-anyone"), "the room's settings again")
+        chosen(element("joining-anyone"), "anyone may join, still")
+        chosen(element("history-joined"), "read from joining on, still")
+    }
+}

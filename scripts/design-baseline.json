@@ -1,0 +1,86 @@
+{
+ "ios/Smaltino/Banner.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/Calls.swift": {
+  "colour": 1,
+  "type": 3
+ },
+ "ios/Smaltino/Choices.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/Commands.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/ComposerButtons.swift": {
+  "type": 2
+ },
+ "ios/Smaltino/ComposerPicker.swift": {
+  "radius": 1,
+  "spacing": 1,
+  "type": 4
+ },
+ "ios/Smaltino/ConversationFurniture.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/EmojiPicker.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/Forwarding.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/InCall.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/ListRow.swift": {
+  "type": 6
+ },
+ "ios/Smaltino/MessageActions.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/MessageWords.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/Parental.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/PinnedPage.swift": {
+  "type": 2
+ },
+ "ios/Smaltino/PlaceCard.swift": {
+  "type": 2
+ },
+ "ios/Smaltino/PlaceSheet.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/QrSignIn.swift": {
+  "type": 3
+ },
+ "ios/Smaltino/Ringing.swift": {
+  "colour": 2,
+  "type": 1
+ },
+ "ios/Smaltino/RoomBarButtons.swift": {
+  "type": 2
+ },
+ "ios/Smaltino/RoomFilesPage.swift": {
+  "colour": 1,
+  "type": 1
+ },
+ "ios/Smaltino/RoomView.swift": {
+  "type": 3
+ },
+ "ios/Smaltino/SectionHeader.swift": {
+  "type": 1
+ },
+ "ios/Smaltino/Sounds.swift": {
+  "radius": 1
+ },
+ "ios/Smaltino/Tokens.swift": {
+  "colour": 1
+ },
+ "web/src/styles.css": {
+  "radius": 1,
+  "spacing": 5
+ }
+}
