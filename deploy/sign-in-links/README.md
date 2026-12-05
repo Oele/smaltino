@@ -51,7 +51,8 @@ browser response and the logs. It requires nginx, OpenSSL, curl and jq.
   client URI. Existing OAuth sessions keep their original client registrations after an update.
   Android chooses the route once, when a new browser sign-in starts. On Android 12+
   the host must be verified, link handling enabled, and this app the default handler.
-  On Android 7–11 the app checks the system’s default handler for the exact URL.
+  Android 7–11 keeps the private callback because its public resolver also accepts
+  a manually selected default for an unverified domain.
   If the link cannot be used, the distributed app still accepts
   `org.cluephone.chat:/oauth` for attempts started on that route. As in earlier builds,
   the pending attempt lives in the app process. Start sign-in again if Android stops
