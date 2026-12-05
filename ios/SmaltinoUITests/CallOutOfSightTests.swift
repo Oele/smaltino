@@ -17,7 +17,7 @@ final class CallOutOfSightTests: RoomTest {
     /// Ann in a call with Bob, on the call's own screen: the other side of it is the app's own
     /// call code with a second device's core (as in CallTests), on the lab asaroton, which has
     /// an SFU. Notifications are on (Apple stood in for), as iOS lets the app notify only then.
-    private func inACallWithBob(_ extra: [String] = []) async throws -> (run: String, atBob: CallSeen, bobs: CallSession) {
+    private func inACallWithBob(_ extra: [String] = [], group: Bool = false) async throws -> (run: String, atBob: CallSeen, bobs: CallSession) {
         try needsTheSfu()
         let lab = try Lab()
         let run = Lab.run
@@ -26,7 +26,12 @@ final class CallOutOfSightTests: RoomTest {
         try await lab.register("bob\(run)", "bob-secret-1")
         let bob = try await Peer.signIn(lab, "bob\(run)", "bob-secret-1")
         let room = "Studio \(run)"
-        let roomId = try await bob.client.createRoom(name: room, invite: [mine.userId], encrypted: true, space: nil)
+        // Cas stays out of the call. In a group Bob can stay in after Ann leaves,
+        // whereas a ringing two-person call can end at both devices.
+        let cas = group ? try await lab.register("cas\(run)", "cas-secret-1", signedIn: true) : nil
+        let invite = [mine.userId, cas?.userId].compactMap { $0 }
+        let roomId = try await bob.client.createRoom(name: room, invite: invite, encrypted: true, space: nil)
+        try await cas?.join(roomId)
 
         app.launchArguments += ["--no-microphone"] + extra
         try await signInWithNotifications(lab, me, "ann-secret-1", mine)
@@ -102,7 +107,7 @@ final class CallOutOfSightTests: RoomTest {
     /// monitoring", then "Hinting side swipe"); a banner shows its actions, as the tests of
     /// rings and messages choose them.
     func testTheCallsNotificationStopsTheScreenAndLeavesTheCall() async throws {
-        let (run, atBob, bobs) = try await inACallWithBob(["--call-notification-banner"])
+        let (run, atBob, bobs) = try await inACallWithBob(["--call-notification-banner"], group: true)
         let played = BroadcastPlayed()
         let share = element("call-share-screen")
         func hersAtBob() -> Bool { atBob.state?.pictures.contains { $0.screen } == true }
@@ -127,9 +132,10 @@ final class CallOutOfSightTests: RoomTest {
 
         app.activate()
         try await eventually("no call's bar of her own", seconds: 30) { !self.element("in-call-bar").exists }
-        try await eventually("bob's call, said over the conversation", seconds: 30) {
-            self.element("call-bar").exists && self.element("call-bar").label == "bob\(run) is in a call here."
-        }
+        let bar = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "call-bar", "bob\(run) is in a call here."
+        )).firstMatch
+        try await eventually("bob's call, said over the conversation", seconds: 30) { bar.exists }
         bobs.leave()
         try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
     }
