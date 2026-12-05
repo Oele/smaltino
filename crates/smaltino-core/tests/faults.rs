@@ -4048,7 +4048,7 @@ async fn notification_receipt_at(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_notification_reply_leaves_the_following_message_unread() {
     if let Some(lab) = lab_url() {
-        notification_reply(&lab, false).await;
+        Box::pin(notification_reply(&lab, false)).await;
     }
 }
 
@@ -4057,7 +4057,7 @@ async fn a_notification_reply_leaves_the_following_message_unread() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_notification_reply_preserves_a_later_private_receipt() {
     if let Some(lab) = lab_url() {
-        notification_reply(&lab, true).await;
+        Box::pin(notification_reply(&lab, true)).await;
     }
 }
 
@@ -4156,25 +4156,36 @@ async fn notification_reply(lab: &str, read_later_while_sending: bool) {
         notification_receipt_at(&sdk_room, kind.clone(), &milk).await;
     }
 
+    check_stale_notification_actions(&ina, &room, &bread, &proxy, &receipts, &kind).await;
+    notification_receipt_at(&sdk_room, kind, &milk).await;
+}
+
+async fn check_stale_notification_actions(
+    ina: &App,
+    room: &str,
+    bread: &str,
+    proxy: &Proxy,
+    receipts: &serde_json::Value,
+    kind: &matrix_sdk::ruma::events::receipt::ReceiptType,
+) {
     // A saved older action cannot move the receipt backwards, including one
     // whose event is no longer in the local timeline.
-    let requests = proxy.log(&receipts).await;
+    let requests = proxy.log(receipts).await;
     assert!(!requests.is_empty());
     assert!(
         requests
             .iter()
             .all(|r| r.path.contains(&format!("/receipt/{kind}/")))
     );
-    ina.mark_notification_read(&room, &bread).await.unwrap();
-    ina.mark_notification_read(&room, "$outside-the-retained-timeline")
+    ina.mark_notification_read(room, bread).await.unwrap();
+    ina.mark_notification_read(room, "$outside-the-retained-timeline")
         .await
         .unwrap();
     assert_eq!(
-        proxy.log(&receipts).await.len(),
+        proxy.log(receipts).await.len(),
         requests.len(),
         "a stale action sent a receipt"
     );
-    notification_receipt_at(&sdk_room, kind, &milk).await;
 }
 
 /// The list shows a room's latest message also while the room is not open: before it was
