@@ -21,8 +21,9 @@ enum BrowserSignIn {
 
     /// OAuth and SSO carry their answer in the query. Match the entire registered address
     /// before the core checks that the answer belongs to the pending sign-in.
-    static func matches(_ url: URL) -> Bool {
-        url.fragment == nil && url.absoluteString.hasPrefix(redirect + "?")
+    static func matches(_ url: URL, redirect: String = BrowserSignIn.redirect) -> Bool {
+        // MAS can end an otherwise ordinary query response with a bare "#".
+        (url.fragment(percentEncoded: true) ?? "").isEmpty && url.absoluteString.hasPrefix(redirect + "?")
     }
 
     @MainActor

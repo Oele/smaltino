@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5A17A10000000000000000C2 /* BrowserSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A17A10000000000000000C1 /* BrowserSignIn.swift */; };
 		5A17CA110000000000000001 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5A17CA110000000000000003 /* LiveKit */; };
 		5A17CA110000000000000002 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5A17CA110000000000000004 /* LiveKit */; };
 		5A17A1000000000000000076 /* SmaltinoNotifications.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5A17A1000000000000000071 /* SmaltinoNotifications.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -63,6 +64,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		5A17A10000000000000000C1 /* BrowserSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Smaltino/BrowserSignIn.swift; sourceTree = SOURCE_ROOT; };
 		5A17A1000000000000000011 /* Smaltino.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Smaltino.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A17A1000000000000000021 /* SmaltinoUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SmaltinoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A17A1000000000000000071 /* SmaltinoNotifications.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SmaltinoNotifications.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -435,6 +437,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5A17A10000000000000000C2 /* BrowserSignIn.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
