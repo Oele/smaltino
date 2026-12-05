@@ -44,6 +44,7 @@ ONLY_MOBILE = {
     ("QrLogin", "share_renewals"): "a session whose renewals another process shares",
     # Read out by a voice assistant (Siri, also in the car with CarPlay); a browser has none.
     ("Client", "unread_messages"): "what waits to be read, for a voice assistant to read out",
+    ("Client", "mark_notification_read"): "marking a notification read through its event; a web notification opens the room",
     # "Decline" and "Answer" on a ring's notification, in an app woken for it before its sync
     # brought the ring (iOS); the browser's notification of a ring has no actions.
     ("Client", "decline_ring_event"): "a ring declined from its notification, by its event",
