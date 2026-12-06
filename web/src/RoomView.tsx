@@ -13,7 +13,7 @@ import { copyWhenReady } from "./clipboard";
 import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { clockTime, dayAndTime, dayLabel, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
-import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia } from "./media";
+import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
 import { codeBlocksIn, MatrixLinks, MessageText, type Named, People, URL_IN_TEXT, withScheme } from "./MessageText";
 import { draftOf, keepDraft, keepLaidReady, keepMentions, keepSelection, type LaidReady, laidReadyIn, mentionsOf, restoredIn, selectionOf } from "./drafts";
 import { LinkCard, RoomContext } from "./LinkCard";
@@ -32,6 +32,7 @@ import { type InfoStart, RoomInfoPanel } from "./RoomDetails";
 import { RoomLock, warnsUnencrypted } from "./RoomLock";
 import { SearchPanel, type SearchState } from "./SearchPanel";
 import { type From, pictureOf, Viewer } from "./Viewer";
+import { PictureRetry } from "./PictureRetry";
 import { detailedOf, MediaDetailsDialog } from "./MediaDetails";
 import { EventSourceDialog } from "./Sources";
 import { developerMode } from "./developer";
@@ -2786,6 +2787,7 @@ const EventRow = memo(function EventRow({
   const elsewhere = roomsNow().filter((r) => r.membership === "joined" && r.id !== here);
   const failed = item.send_state?.state === "failed";
   const sending = item.send_state?.state === "sending";
+  const ownPicture = item.is_own && item.body.type === "media" && item.body.media === "image";
   // The user's own messages stand on the right, without their picture and name; everyone
   // else's on the left, with the picture and name over the first of a run, as in Element X.
   const introduced = !continues && !item.is_own;
@@ -3142,10 +3144,12 @@ const EventRow = memo(function EventRow({
         <div className="standing">
           {item.read_by.length > 0 ? (
             <Readers client={client} readers={item.read_by} onPerson={onPerson} />
+          ) : sending && ownPicture ? (
+            <PendingPicture onStop={timeline ? () => timeline.deleteMessage(item.id) : undefined} />
           ) : sending ? (
             <Receipt sent={false} />
           ) : (
-            item.is_own && latest && <Receipt sent />
+            item.is_own && latest && <Receipt sent words={ownPicture ? t("Sent") : undefined} />
           )}
         </div>
       </div>
@@ -3285,40 +3289,51 @@ function Picture({ client, body, from }: { client: Client; body: MediaBody; from
   // A picture that may move (a GIF) is shown as itself, so that it does: its small
   // version is a still.
   const moves = body.mime === "image/gif" || body.mime === "image/webp" || body.mime === "image/apng";
-  const shown = useMedia(client, moves ? body.source : (body.thumbnail ?? body.source), body.mime);
+  const source = moves ? body.source : (body.thumbnail ?? body.source);
+  const { picture, retry } = usePictureMedia(client, source, source === body.source ? body.mime : undefined);
+  const waiting = useShownAfter(undefined, picture.state === "loading");
+  const focusAfterRetry = useRef(false);
+  const pictureButton = useCallback((button: HTMLButtonElement | null) => {
+    if (button && focusAfterRetry.current) {
+      focusAfterRetry.current = false;
+      button.focus({ preventScroll: true });
+    }
+  }, []);
   const label = body.text || body.filename;
-  // As wide as a message may be, up to 400 pixels and 360 high (a tall one is narrower):
-  // a width it asks for, not only one it may take, so that a small GIF is not shown at
-  // its own few pixels (see .picture.sized).
   const ratio = body.width && body.height ? body.width / body.height : undefined;
-  // Where its sender did not say: its shape once it is there, whose width it takes when it
-  // stands by itself (.bubble.bare .picture.unsized).
-  const [came, setCame] = useState<number>();
-  const shape = ratio ?? came;
+  const shape = ratio ?? (picture.state === "ready" ? picture.ratio : undefined);
+  const className = `picture ${ratio ? "sized" : "unsized"}`;
+  const style = shape ? ({ "--ratio": shape } as CSSProperties) : undefined;
   return (
     <>
-      <button
-        type="button"
-        className={`picture${ratio ? " sized" : " unsized"}${shown && shown !== "failed" ? " shown" : ""}`}
-        style={shape ? ({ "--ratio": shape } as CSSProperties) : undefined}
-        onClick={() => setLarge(true)}
-        aria-label={t("Show picture: {label}", { label })}
-      >
-        {shown === "failed" ? (
-          <span className="error-text">{t("This picture could not be loaded.")}</span>
-        ) : shown ? (
-          <img
-            src={shown}
-            alt={label}
-            onLoad={(event) => {
-              const { naturalWidth, naturalHeight } = event.currentTarget;
-              if (!ratio && naturalWidth && naturalHeight) setCame(naturalWidth / naturalHeight);
+      {picture.state === "slow" || picture.state === "failed" ? (
+        <div className={`${className} has-problem`} style={style}>
+          <PictureRetry
+            slow={picture.state === "slow"}
+            onRetry={() => {
+              focusAfterRetry.current = true;
+              retry();
             }}
+            onOpenOriginal={source !== body.source ? () => setLarge(true) : undefined}
           />
-        ) : (
-          <span className="muted small">{t("Loading…")}</span>
-        )}
-      </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          ref={pictureButton}
+          aria-busy={picture.state === "loading" || undefined}
+          className={`${className}${picture.state === "ready" ? " shown" : ""}`}
+          style={style}
+          onClick={() => setLarge(true)}
+          aria-label={t("Show picture: {label}", { label })}
+        >
+          {picture.state === "ready" ? <img src={picture.url} alt={label} /> : waiting && (
+            <span className="loading inline" role="status">
+              <span className="spinner small" aria-hidden="true" /> {t("Loading picture…")}
+            </span>
+          )}
+        </button>
+      )}
       {large && <Viewer client={client} picture={pictureOf(body)} from={from} backTo={backTo} onClose={() => setLarge(false)} />}
     </>
   );
@@ -3406,14 +3421,37 @@ function preview(body: EventBody): string {
 /** How many readers of a message are shown by their picture; the rest are counted. */
 const READERS_SHOWN = 3;
 
-/**
- * The mark on a message of one's own that nobody has read yet: an open circle while it is
- * on its way to the server, a ticked one once the server has it.
- */
-function Receipt({ sent }: { sent: boolean }) {
-  const label = sent ? t("Sent") : t("Sending…");
+/** The send queue owns the upload. A pending picture can be taken out by its original item ID. */
+function PendingPicture({ onStop }: { onStop?: () => Promise<void> }) {
+  const slow = useShownAfter(10_000);
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <div className="pending-picture">
+      <span role="status">
+        <Receipt sent={false} words={slow ? t("Still sending. Check your connection.") : t("Sending…")} />
+      </span>
+      {onStop && (
+        <Button kind="text" onClick={() => setConfirm(true)}>{t("Stop sending")}</Button>
+      )}
+      {confirm && onStop && (
+        <ConfirmDialog
+          title={t("Stop sending this attachment?")}
+          text={t("If it was already sent, Smaltino will ask the server to remove it from the conversation.")}
+          action={t("Stop sending")}
+          onConfirm={onStop}
+          onCancel={() => setConfirm(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** An open circle on the way to the server, a ticked one once the server has the message. */
+function Receipt({ sent, words }: { sent: boolean; words?: string }) {
+  const label = words ?? (sent ? t("Sent") : t("Sending…"));
   return (
     <span className="receipt" role="img" aria-label={label} title={label}>
+      {words && <span className="receipt-words">{words}</span>}
       <svg viewBox="0 0 16 16" aria-hidden="true">
         <circle cx="8" cy="8" r="6.25" />
         {sent && <path d="M5.3 8.3l1.9 1.9 3.6-4" />}

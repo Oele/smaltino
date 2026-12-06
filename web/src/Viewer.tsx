@@ -1,9 +1,10 @@
 import { t } from "./i18n";
 import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import type { Client, EventBody } from "./core";
-import { download, mediaBlob, useMedia } from "./media";
+import { download, mediaBlob, usePictureMedia } from "./media";
 import { duration, lessMotion } from "./motion";
 import { LoadingView } from "./Loading";
+import { PictureRetry } from "./PictureRetry";
 import { DetailsList, detailsOf } from "./MediaDetails";
 
 type MediaBody = Extract<EventBody, { type: "media" }>;
@@ -86,9 +87,11 @@ export function Viewer({
   }, []);
 
   // The small version is at hand from the conversation, and stands in until the picture is.
-  const small = useMedia(client, picture.thumbnail ?? undefined);
-  const full = useMedia(client, picture.source, picture.mime);
-  const shown = full && full !== "failed" ? full : small && small !== "failed" ? small : undefined;
+  const { picture: small } = usePictureMedia(client, picture.thumbnail ?? undefined);
+  const { picture: full, retry } = usePictureMedia(client, picture.source, picture.mime);
+  const fullUrl = full.state === "ready" ? full.url : undefined;
+  const shown = fullUrl ?? (small.state === "ready" ? small.url : undefined);
+  const delayed = full.state === "slow" || full.state === "failed";
 
   const [scale, setScale] = useState(1); // 1: the size that fits the window
   const [turns, setTurns] = useState(0); // quarter turns, clockwise
@@ -166,7 +169,8 @@ export function Viewer({
   // share after all.
   const [file, setFile] = useState<File>();
   useEffect(() => {
-    if (!shareable || !filename) return;
+    setFile(undefined);
+    if (!fullUrl || !shareable || !filename) return;
     let current = true;
     mediaBlob(client, picture.source, picture.mime).then(
       (blob) => current && setFile(new File([blob], filename, { type: picture.mime ?? blob.type })),
@@ -176,7 +180,7 @@ export function Viewer({
     return () => {
       current = false;
     };
-  }, [client, picture.source, picture.mime, filename, shareable]);
+  }, [client, picture.source, picture.mime, filename, shareable, fullUrl]);
   const shareTaken = !file || navigator.canShare({ files: [file] });
   const share = () => {
     if (!file) return;
@@ -271,8 +275,8 @@ export function Viewer({
         </p>
       )}
       <div className="viewer-stage">
-        {full === "failed" || problem ? (
-          <p role="alert">{problem ? t("This picture could not be saved.") : t("This picture could not be loaded.")}</p>
+        {problem ? (
+          <p role="alert">{t("This picture could not be saved.")}</p>
         ) : shown ? (
           <img
             ref={image}
@@ -361,9 +365,10 @@ export function Viewer({
               if (!zoomed) setSwiped({ x: 0, y: 0 });
             }}
           />
-        ) : (
-          <LoadingView light />
+        ) : delayed ? null : (
+          <LoadingView light words={t("Loading picture…")} />
         )}
+        {delayed && <PictureRetry slow={full.state === "slow"} onRetry={retry} />}
       </div>
     </dialog>
   );

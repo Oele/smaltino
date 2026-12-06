@@ -8,7 +8,7 @@
 // is held by what shows it (`useMediaUrl`, `holdMedia`) and never let go of meanwhile. (Until
 // December 2026 nothing was let go of: every picture a tab had shown stayed for its life.)
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Client, Thumbnail } from "./core";
 import { smallerVideo } from "./video";
 
@@ -85,7 +85,12 @@ function make(of: Media, key: string, load: () => Promise<Uint8Array>, mime?: st
 
 /** Puts media nobody holds last among those, and lets go of the longest unseen beyond what is kept. */
 function unshown(of: Media, key: string, one: Kept): void {
-  if (!one.done || of.all.get(key) !== one) return;
+  if (!one.done) return;
+  if (of.all.get(key) !== one) {
+    // Replaced on retry. Anyone still displaying the old URL held it until now.
+    URL.revokeObjectURL(one.done.url);
+    return;
+  }
   if (of.unshown.delete(key)) of.unshownBytes -= one.done.blob.size;
   of.unshown.set(key, one);
   of.unshownBytes += one.done.blob.size;
@@ -101,6 +106,8 @@ function unshown(of: Media, key: string, one: Kept): void {
 /** Media held by what shows it: its URL, and how to let go of it once that no longer does. */
 export interface Held {
   url: Promise<string>;
+  /** An explicit retry should use a new request while other holders may still use this URL. */
+  forget(): void;
   release(): void;
 }
 
@@ -116,6 +123,9 @@ export function holdMedia(client: Client, key: string, load: () => Promise<Uint8
   let held = true;
   return {
     url: one.made.then((made) => made.url),
+    forget: () => {
+      if (held && of.all.get(key) === one) of.all.delete(key);
+    },
     release: () => {
       if (!held) return;
       held = false;
@@ -154,6 +164,54 @@ export function useAvatar(client: Client, mxcUri: string | null | undefined, siz
 /** The URL of an attachment, once it has loaded; `failed` if it could not be. */
 export function useMedia(client: Client, source: string | undefined, mime?: string | null): string | "failed" | undefined {
   return useMediaUrl(client, source, () => client.media(source!), mime ?? undefined);
+}
+
+type PictureResult =
+  | { state: "loading" | "slow" | "failed" }
+  | { state: "ready"; url: string; ratio: number };
+
+/** A picture is ready once the browser can draw it. A slow attempt may still succeed until retried. */
+export function usePictureMedia(client: Client, source: string | undefined, mime?: string | null) {
+  const [again, setAgain] = useState<{ source: string; client: Client }>();
+  const fresh = again && again.source === source && again.client === client ? again : undefined;
+  const request = useMemo(() => ({ source, client, mime, fresh }), [source, client, mime, fresh]);
+  const [result, setResult] = useState<{ request: typeof request; picture: PictureResult }>();
+  const held = useRef<Held>(undefined);
+  useEffect(() => {
+    if (!request.source) return;
+    let active = true;
+    let image: HTMLImageElement | undefined;
+    const source = request.source;
+    const attachment = holdMedia(client, source, () => client.media(source, !!request.fresh), request.mime ?? undefined);
+    held.current = attachment;
+    const finish = (picture: PictureResult) => { if (active) setResult({ request, picture }); };
+    const timer = window.setTimeout(() => finish({ state: "slow" }), 10_000);
+    void attachment.url.then(async (url) => {
+      if (!active) return;
+      image = new Image();
+      image.src = url;
+      await image.decode();
+      finish({ state: "ready", url, ratio: image.naturalWidth / image.naturalHeight });
+    }).catch(() => finish({ state: "failed" })).finally(() => {
+      clearTimeout(timer);
+      image?.removeAttribute("src");
+      image = undefined;
+    });
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      image?.removeAttribute("src");
+      held.current = undefined;
+      attachment.release();
+    };
+  }, [request, client]);
+  const retry = () => {
+    if (!source) return;
+    held.current?.forget();
+    setAgain({ source, client });
+  };
+  const picture: PictureResult = result?.request === request ? result.picture : { state: "loading" };
+  return { picture, retry };
 }
 
 /**

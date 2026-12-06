@@ -638,8 +638,17 @@ button.link.danger { background: none; color: var(--danger); }
 }
 /* The grey is for the wait: behind a picture that is there it would show through a
    sticker's clear parts. */
+.picture.has-problem, .bubble.bare .picture.unsized.has-problem { min-width: min(100%, 12rem); height: auto; aspect-ratio: auto; }
+/* Reserve the photo's shape and let longer status text or wrapped actions enlarge the same grid cell. */
+.picture.has-problem::before { content: ""; grid-area: 1 / 1; width: 100%; aspect-ratio: var(--ratio, 4 / 3); max-height: 360px; }
+.picture.has-problem .picture-retry { grid-area: 1 / 1; }
+.bubble.bare .picture-retry { padding-block-end: var(--space-xxl); }
+.picture-retry { display: grid; justify-items: center; gap: var(--space-xxs); padding-inline: var(--space-s); text-align: center; }
+.picture-retry-actions { display: flex; flex-wrap: wrap; justify-content: center; column-gap: var(--space-s); }
 .picture.shown { background: none; }
-.picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* Its touch target stays at least 48 px high even for a very wide screenshot. Fit
+   the whole image inside that target so neither the start nor the end gets cut off. */
+.picture img { display: block; width: 100%; height: 100%; object-fit: contain; }
 /* One that does not say how large it is gets a box of the most room a picture takes
    (see previewSize), 4:3, from the start, and is shown in it at its own shape and at most
    its own size: the conversation does not move when it comes. */
@@ -731,6 +740,8 @@ dialog:has(.source) { width: min(48rem, calc(100vw - 2rem)); }
 .viewer-tools svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
 .viewer-stage { display: grid; place-items: center; min-height: 0; overflow: hidden; padding: 0 var(--space-l) var(--space-l); }
 /* As large as fits, and no larger than it is. The window less the bar above and the edges. */
+.viewer-stage:has(.picture-retry) { position: relative; }
+.viewer-stage .picture-retry { position: absolute; bottom: var(--space-l); max-width: 100%; padding: var(--space-s) var(--space-m); border-radius: var(--radius-s); background: var(--md-sys-color-surface-container); color: var(--fg); }
 .viewer-stage img { max-width: calc(100vw - 2rem); max-height: calc(100vh - 5rem); border-radius: var(--radius-xs); user-select: none; touch-action: none; }
 .viewer-stage img.sideways { max-width: calc(100vh - 5rem); max-height: calc(100vw - 2rem); }
 .viewer-stage img.zoomed { cursor: grab; }
@@ -777,7 +788,9 @@ button.readers { padding: 0 2px; border: 0; background: none; border-radius: var
 button.readers:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
 /* In the readers' place until there are any: whether one's own message has reached the server. */
 .receipt { display: flex; align-items: center; height: 1.25rem; color: var(--muted); }
-.receipt svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+.receipt:has(.receipt-words) { height: auto; min-height: 1.25rem; gap: var(--space-xs); font: var(--md-sys-typescale-label-small); }
+.receipt svg { flex: none; width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+.pending-picture { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 0 var(--space-s); }
 .avatar.tiny { width: 1rem; height: 1rem; font-size: 0.55rem; }
 
 /* (Who is typing: at the end of "the conversation and the box it is written in", below.) */

@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { basename, resolve } from "node:path";
 import { promisify } from "node:util";
 import { inflateSync } from "node:zlib";
-import { type Browser, type BrowserContextOptions, chromium, expect, type Locator, type Page, type Route, test } from "@playwright/test";
+import { type Browser, type BrowserContextOptions, chromium, type ConsoleMessage, expect, type Locator, type Page, type Route, test } from "@playwright/test";
 import { ACCENTS, THEMES } from "../src/themes";
 import {
   accountData,
@@ -59,6 +59,13 @@ const TONE = resolve("../tests/fixtures/tone.ogg");
 const opened: Page[] = [];
 const pageErrors: string[] = [];
 
+// Something blocked by the published site's policy can fail without anything on the screen
+// saying so. Watch too for a room list whose data did not match what the core said changed.
+function checkConsole(message: ConsoleMessage) {
+  const text = message.text();
+  if (text.includes("Content Security Policy") || text.includes("did not fit what changed")) pageErrors.push(text);
+}
+
 /** A page in a browser profile of its own, or a further tab of the profile of `sibling`. */
 async function openPage(browser: Browser, sibling?: Page, options?: BrowserContextOptions): Promise<Page> {
   // Without the small movements the app makes where the user has not asked to be spared
@@ -69,14 +76,7 @@ async function openPage(browser: Browser, sibling?: Page, options?: BrowserConte
   if (!sibling) await context.route(/openstreetmap\.org/, (route) => route.abort());
   const page = await context.newPage();
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  // Something blocked by the published site's policy (`vite preview` sends it, `vite` does not)
-  // can fail without anything on the screen saying so. Nor does a conversation whose list did
-  // not fit what the core said changed in it, which the page mends by asking for it whole
-  // (core/index.ts): the core and the page do not agree on what the list is.
-  page.on("console", (message) => {
-    const text = message.text();
-    if (text.includes("Content Security Policy") || text.includes("did not fit what changed")) pageErrors.push(text);
-  });
+  page.on("console", checkConsole);
   opened.push(page);
   return page;
 }
@@ -91,15 +91,17 @@ async function allowClipboard(page: Page): Promise<void> {
 }
 
 test.afterEach(async ({}, testInfo) => {
-  const errors = pageErrors.splice(0);
   const pages = opened.splice(0);
   for (const page of pages) {
     if (!page.isClosed()) await expect(page.getByRole("heading", { name: "Something went wrong" })).toHaveCount(0);
   }
-  expect(errors).toEqual([]);
+  expect(pageErrors.splice(0)).toEqual([]);
   // A test that passed is done with its browsers; a failed one keeps them for the
   // screenshots and the trace that are taken afterwards.
   if (testInfo.status === testInfo.expectedStatus) {
+    // On closing, Playwright takes a temporary WebKit screenshot using its own inline style.
+    // All app assertions are complete. Keep that teardown out of the next test's console.
+    for (const page of pages) page.off("console", checkConsole);
     for (const page of pages) if (!page.isClosed()) await page.context().close();
   }
 });
@@ -1083,6 +1085,224 @@ test("a new device is verified by comparing emoji with a trusted one", async ({ 
   // And it reads what was written before it existed.
   await row(a2, roomName).click();
   await expect(messages(a2).getByText("note to self")).toBeVisible();
+});
+
+async function pictureNames(token: string, room: string) {
+  const events = await rawEvents(token, room);
+  return events.filter((event) => event.content.msgtype === "m.image").map((event) => event.content.body);
+}
+
+test("a slow second attachment is retried on its own and a pending upload can be stopped", async ({ browser }, testInfo) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const name = "Two attachments";
+  const room = await createPlainRoom(token, name);
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  await openRow(page, name);
+  const attached = () => pictureNames(token, room);
+  // Both files are small enough to go without separate thumbnails. Hold the second
+  // upload while the first goes all the way through to the room, then reject it.
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  let stop!: () => void;
+  const cancel = new Promise<void>((done) => { stop = done; });
+  let uploads = 0;
+  await page.context().route(/\/media\/v3\/upload(?:\?|$)/, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const attempt = ++uploads;
+    if (attempt === 2) {
+      await held;
+      return route.fulfill({ status: 413, json: { errcode: "M_TOO_LARGE", error: "Attachment refused by the server" } });
+    }
+    if (attempt === 4) {
+      await cancel;
+      return route.abort().catch(() => undefined); // the app may already have aborted the request
+    }
+    return route.continue();
+  });
+  const picture = (name: string) => ({ name, mimeType: "image/png", buffer: readFileSync(PICTURE) });
+  const input = page.locator('.composer input[type="file"]');
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const message = (name: string) => messages(page).locator("li.message").filter({ has: page.getByRole("button", { name: `Show picture: ${name}` }) });
+  try {
+    await expect(composer(page)).toBeEnabled();
+    await input.setInputFiles([picture("first.png"), picture("second.png")]);
+    await expect(page.getByRole("list", { name: "Files to send" }).getByRole("listitem")).toHaveCount(2);
+    await send.click();
+    await expect.poll(attached).toEqual(["first.png"]);
+    const second = message("second.png");
+    await expect(second.getByText("Sending…", { exact: true })).toBeVisible();
+    await expect(second.getByText("Still sending. Check your connection.")).toBeVisible();
+    // Capture examples in Chromium. Playwright's WebKit screenshot inserts an inline stylesheet.
+    if (browser.browserType().name() === "chromium") await second.screenshot({ path: testInfo.outputPath("pending-second-upload.png") });
+    await second.getByRole("button", { name: "Stop sending" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "Stop sending this attachment?" });
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    release();
+    const failed = second.getByRole("group", { name: "This message was not sent" });
+    await expect(failed).toBeVisible();
+    await failed.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(attached).toEqual(["second.png", "first.png"]);
+    await expect(second.getByText("Sent", { exact: true })).toBeVisible();
+
+    await input.setInputFiles(picture("third.png"));
+    await send.click();
+    await expect.poll(() => uploads).toBe(4);
+    await message("third.png").getByRole("button", { name: "Stop sending" }).click();
+    await dialog.getByRole("button", { name: "Stop sending" }).click();
+    stop();
+    await expect(message("third.png")).toHaveCount(0);
+    await say(page, "after stopping the upload");
+    await expect.poll(async () => (await rawEvents(token, room)).some((e) => e.content.body === "after stopping the upload")).toBe(true);
+    expect(await attached()).toEqual(["second.png", "first.png"]);
+  } finally {
+    release();
+    stop();
+  }
+});
+
+async function uploadPng(token: string, bytes: Buffer): Promise<string> {
+  const upload = await fetch(`${LAB}/_matrix/media/v3/upload`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "image/png" }, body: new Uint8Array(bytes),
+  });
+  expect(upload.ok).toBe(true);
+  return ((await upload.json()) as { content_uri: string }).content_uri;
+}
+
+test("a sent picture can be loaded again without sending either attachment again", async ({ browser }, testInfo) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const name = "Two pictures";
+  const room = await createPlainRoom(token, name);
+  const page = await openPage(browser);
+  await countCoreTraffic(page);
+  // A wide, shallow screenshot with a line painted into the original pixels.
+  const screenshot = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 400;
+    canvas.height = 44;
+    const pen = canvas.getContext("2d")!;
+    pen.fillStyle = "white";
+    pen.fillRect(0, 0, 400, 44);
+    pen.fillStyle = "black";
+    pen.fillRect(0, 38, 268, 4);
+    return canvas.toDataURL();
+  });
+  const putPicture = async (label: string, bytes: Buffer, w: number, h: number) => {
+    const url = await uploadPng(token, bytes);
+    const id = await sendRaw(token, room, { msgtype: "m.image", body: label, url, info: { mimetype: "image/png", size: bytes.length, w, h } });
+    return { id, mediaId: url.split("/").pop()! };
+  };
+  const first = await putPicture("first.png", readFileSync(PICTURE), 64, 48);
+  const second = await putPicture("second.png", Buffer.from(screenshot.split(",")[1]!, "base64"), 400, 44);
+  let release!: () => void;
+  const delayed = new Promise<void>((done) => { release = done; });
+  let attempts = 0;
+  await page.context().route(
+    (url) => url.pathname.includes("/download/") && url.pathname.endsWith(`/${second.mediaId}`),
+    async (route) => {
+      const attempt = ++attempts;
+      if (attempt === 1) {
+        await delayed;
+        await route.fulfill({ contentType: "image/png", body: "old, incomplete PNG" });
+      } else if (attempt === 2) {
+        await route.fulfill({ status: 404, json: { errcode: "M_NOT_FOUND", error: "Picture unavailable" } });
+      } else if (attempt === 3) {
+        await route.fulfill({ contentType: "image/png", body: "damaged PNG" });
+      } else {
+        await route.continue();
+      }
+    },
+  );
+  try {
+    await signIn(page, ann);
+    await openRow(page, name);
+    const event = (id: string) => messages(page).locator(`[data-event-id="${id}"]`);
+    const secondRow = event(second.id);
+    await expect(event(first.id).locator("img")).toHaveJSProperty("naturalWidth", 64);
+    const receipt = secondRow.getByRole("img", { name: "Sent", exact: true });
+    await expect(receipt).toContainText("Sent");
+    await expect(secondRow.getByText("Sent", { exact: true })).toBeVisible();
+    await expect(secondRow.getByText("Loading picture…", { exact: true })).toBeVisible();
+    await expect(secondRow.getByText("This picture is taking longer to load.")).toBeVisible();
+    const again = secondRow.getByRole("button", { name: "Try again", exact: true });
+    const tile = secondRow.locator(".picture.has-problem");
+    const fits = await tile.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      return [...element.querySelectorAll('button, [role="status"]')].every((control) => {
+        const rect = control.getBoundingClientRect();
+        return rect.top >= bounds.top && rect.bottom <= bounds.bottom && rect.left >= bounds.left && rect.right <= bounds.right;
+      });
+    });
+    expect(fits).toBe(true);
+    if (browser.browserType().name() === "chromium") await secondRow.screenshot({ path: testInfo.outputPath("sent-waiting-for-picture.png") });
+    await again.click();
+    const failed = secondRow.getByText("This picture could not be loaded.");
+    await expect(failed).toBeVisible(); // HTTP error
+    await again.click();
+    await expect.poll(() => attempts).toBe(3);
+    await expect(failed).toBeVisible(); // a successful HTTP response with unreadable bytes
+    await again.click();
+    const shown = secondRow.getByRole("button", { name: "Show picture: second.png" }).locator("img");
+    await expect(shown).toHaveJSProperty("naturalWidth", 400);
+    await expect(shown).toHaveCSS("object-fit", "contain");
+    const pending = () => page.evaluate(() => (window as unknown as CoreWindow).core?.traffic.pendingMedia.size);
+    await expect.poll(pending).toBe(1);
+    release(); // The old response contains corrupt bytes and must not replace the picture, even on disk.
+    await expect.poll(pending).toBe(0);
+    const matchesOriginal = await shown.evaluate((img: HTMLImageElement) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const pen = canvas.getContext("2d")!;
+      pen.drawImage(img, 0, 0);
+      const pixels = pen.getImageData(0, 0, 400, 44).data;
+      return pixels.every((value, i) => {
+        const pixel = Math.floor(i / 4);
+        const inLine = Math.floor(pixel / 400) >= 38 && Math.floor(pixel / 400) < 42 && pixel % 400 < 268;
+        return value === (i % 4 === 3 || !inLine ? 255 : 0);
+      });
+    });
+    expect(matchesOriginal).toBe(true);
+    if (browser.browserType().name() === "chromium") await secondRow.screenshot({ path: testInfo.outputPath("sent-picture-restored.png") });
+    await expect(receipt).toContainText("Sent");
+    await expect(again).toHaveCount(0);
+    // A reload drops the browser's blob URLs. The SDK's stored copy must now be usable too.
+    await page.reload();
+    await openRow(page, name);
+    await expect(shown).toHaveJSProperty("naturalWidth", 400);
+    expect(attempts).toBe(4);
+    expect(await pictureNames(token, room)).toEqual(["second.png", "first.png"]);
+  } finally {
+    release();
+  }
+});
+
+test("a missing thumbnail still lets the reader open the original picture", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const name = "Missing thumbnail";
+  const room = await createPlainRoom(token, name);
+  const bytes = readFileSync(PICTURE);
+  const url = await uploadPng(token, bytes);
+  const thumbnail = `${url}-missing-thumbnail`;
+  const id = await sendRaw(token, room, {
+    msgtype: "m.image", body: "drawing.png", url,
+    info: { mimetype: "image/png", size: bytes.length, w: 64, h: 48, thumbnail_url: thumbnail },
+  });
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  await openRow(page, name);
+  const tile = messages(page).locator(`[data-event-id="${id}"]`);
+  await expect(tile.getByText("This picture could not be loaded.")).toBeVisible();
+  await tile.getByRole("button", { name: "Open original" }).click();
+  const viewer = page.getByRole("dialog", { name: "drawing.png" });
+  const shown = viewer.getByRole("img", { name: "drawing.png" });
+  await expect(shown).toHaveJSProperty("naturalWidth", 64);
+  await viewer.getByRole("button", { name: `Back to ${name}` }).click();
+  await expect(tile.getByRole("button", { name: "Try again" })).toBeVisible();
+  expect(await pictureNames(token, room)).toEqual(["drawing.png"]);
 });
 
 // A name and a picture for oneself, seen by someone else; a picture and a file sent in an
@@ -15335,6 +15555,8 @@ interface CoreTraffic {
   afterEnd: number[];
   /** The requests answered, by number. */
   answered: Set<number>;
+  /** Media calls whose downloads and writes to the persistent cache have not finished. */
+  pendingMedia: Set<number>;
 }
 type CoreWindow = { core?: { worker: Worker; traffic: CoreTraffic } };
 
@@ -15346,7 +15568,7 @@ type CoreWindow = { core?: { worker: Worker; traffic: CoreTraffic } };
  */
 async function countCoreTraffic(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const traffic: CoreTraffic = { asked: {}, ending: new Map(), ended: new Set(), afterEnd: [], answered: new Set() };
+    const traffic: CoreTraffic = { asked: {}, ending: new Map(), ended: new Set(), afterEnd: [], answered: new Set(), pendingMedia: new Set() };
     const Original = window.Worker;
     window.Worker = class extends Original {
       constructor(url: string | URL, options?: WorkerOptions) {
@@ -15360,6 +15582,7 @@ async function countCoreTraffic(page: Page): Promise<void> {
             if (traffic.ended.has(data.event)) traffic.afterEnd.push(data.event);
           } else if (data.id !== undefined) {
             traffic.answered.add(data.id);
+            traffic.pendingMedia.delete(data.id);
             const stream = traffic.ending.get(data.id);
             if (stream !== undefined) traffic.ended.add(stream);
           }
@@ -15370,6 +15593,7 @@ async function countCoreTraffic(page: Page): Promise<void> {
         if (request.op && (window as unknown as CoreWindow).core?.worker === this) {
           const kind = request.method && ["client", "subscribe", "timeline"].includes(request.op) ? `${request.op}:${request.method}` : request.op;
           traffic.asked[kind] = (traffic.asked[kind] ?? 0) + 1;
+          if (kind === "client:media") traffic.pendingMedia.add(request.id);
           if (request.op === "unsubscribe") traffic.ending.set(request.id, request.listener!);
           if (request.op === "closeTimeline") traffic.ending.set(request.id, request.handle!);
         }
