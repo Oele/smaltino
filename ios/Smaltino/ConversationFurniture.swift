@@ -547,10 +547,12 @@ struct AsksForOlder: ViewModifier {
     let conversation: Conversation
     /// A thread can return the replies it has cached in many small pages, so it asks sooner.
     let inThread: Bool
+    let looking: Bool
     @Environment(Furniture.self) private var furniture: Furniture?
 
     func body(content: Content) -> some View {
-        content.task(id: inThread) {
+        content.task(id: looking) {
+            guard !looking else { return }
             var againAfter = 0.0
             while !Task.isCancelled && !conversation.atStart {
                 if furniture?.goes == true {

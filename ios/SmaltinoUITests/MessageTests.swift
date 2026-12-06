@@ -4,6 +4,35 @@ import XCTest
 /// someone else does to it, as the app shows it. As the web's "replies, edits, reactions
 /// and deleting".
 final class MessageTests: AppTest {
+    func testTappingAQuoteOpensTheOriginalInHistory() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let name = "potter\(run)"
+        let me = try await lab.register(name, "potter-secret-1", signedIn: true)
+        let room = "Clay \(run)"
+        let roomId = try await me.createRoom(named: room, invite: [])
+        let original = "the first firing"
+        let eventId = try await me.send(original, to: roomId)
+        for n in 1...200 { try await me.send("kiln note \(n)", to: roomId) }
+        try await me.send("which firing?", to: roomId, replyingTo: eventId)
+
+        signIn(lab, name, "potter-secret-1")
+        let quote = app.buttons["reply-original"]
+        let roomButton = app.buttons["room \(room)"]
+        XCTAssertTrue(roomButton.waitForExistence(timeout: 60))
+        tap(roomButton, until: quote, "the reply at the end of the room")
+        XCTAssertFalse(app.buttons["to-latest"].exists)
+        quote.tap()
+        let marked = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message' AND label CONTAINS %@ AND label CONTAINS %@", "Linked message", original
+        )).firstMatch
+        XCTAssertTrue(marked.waitForExistence(timeout: 60), "the quoted original marked in the older history")
+        XCTAssertTrue(marked.isHittable)
+        XCTAssertFalse(marked.label.contains("which firing?"))
+        app.buttons["to-latest"].tap()
+        XCTAssertTrue(quote.waitForExistence(timeout: 30), "back at the reply")
+    }
+
     func testRepliesEditsReactionsAndDeleting() async throws {
         let lab = try Lab()
         let run = Lab.run

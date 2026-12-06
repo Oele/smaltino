@@ -8,8 +8,7 @@ import SwiftUI
 // thread is opened with it marked, over the conversation, which goes to the message the
 // thread hangs under.
 
-/// How many times older messages are loaded at most to reach a message in a part of the
-/// room that was opened at it.
+/// How many times to look around a focused event, or wait for progress in a thread.
 private let seekLoads = 40
 
 /// How many loads of older messages are tried before a room is opened at the message instead.
@@ -95,8 +94,8 @@ struct FoundRoom: View {
 /// happening. A message that is not found is `missing`. `fits` is whether all of the
 /// conversation is in sight (`AllInSight`). Not `marking`, it is a place (a day) that is gone to.
 @MainActor
-func goTo(_ wanted: String, in conversation: Conversation, around: Bool, _ scroller: ScrollViewProxy, fits: Binding<Bool>,
-          looking: Binding<Bool>, marked: Binding<String?>, marking: Bool = true, missing: () -> Void) async {
+func goTo(_ wanted: String, in conversation: Conversation, around: Bool, inThread: Bool = false, _ scroller: ScrollViewProxy, fits: Binding<Bool>,
+          looking: Binding<Bool>, marked: Binding<String?>, marking: Bool = true, furniture: Furniture? = nil, missing: () -> Void) async {
     func item() -> String? { conversation.items.first { $0.message?.eventId == wanted }?.id }
     func pause() async { try? await Task.sleep(for: .milliseconds(100)) }
     // The room could not be opened: that is said, and there is nothing to look through.
@@ -106,11 +105,15 @@ func goTo(_ wanted: String, in conversation: Conversation, around: Bool, _ scrol
     }
     // What a load brought shows a moment later, as does what the room was opened with.
     for _ in 0..<3 where item() == nil { await pause() }
-    var loads = 0
-    while item() == nil && !conversation.atStart && loads < (around ? seekLoads : seekLoadsAtHand) && !Task.isCancelled {
+    let neededOlder = item() == nil
+    var remaining = around || inThread ? seekLoads : seekLoadsAtHand
+    while item() == nil && !conversation.atStart && remaining > 0 && !Task.isCancelled {
+        let count = conversation.items.count
         await conversation.older()
-        loads += 1
         await pause()
+        if inThread && conversation.olderFailed { break }
+        // A known member of this thread can be many pages back. Continue while pages arrive.
+        remaining = inThread && conversation.items.count > count ? seekLoads : remaining - 1
     }
     // The start of a room can be told a moment before the messages up to it are there.
     var waited = 0
@@ -130,13 +133,31 @@ func goTo(_ wanted: String, in conversation: Conversation, around: Bool, _ scrol
     // above it, and a scroll to a message there counted that inset twice: the conversation
     // went down out of sight, a thread's three messages below the box: `AllInSight`.)
     await pause()
-    if !fits.wrappedValue { scroller.scrollTo(found, anchor: UnitPoint(x: 0.5, y: 0.67)) }
+    // Drop the previous reading position once we explicitly jump to a new one. The
+    // correction for a prepended page must not move this destination off screen.
+    conversation.grewAbove = nil
+    let anchor = UnitPoint(x: 0.5, y: 0.67)
+    if !fits.wrappedValue { scroller.scrollTo(found, anchor: anchor) }
     // Found only once it is in view, as on Android: until then, in a part of the room, its
     // foot is in sight, and newer messages fetched there (`NewerMessages`) would keep the
     // reader at the foot, away from the message. (A moment for iOS to tell that the foot is
     // out of sight now.)
     try? await Task.sleep(for: .milliseconds(300))
     looking.wrappedValue = false
+    if #available(iOS 18.0, *), inThread, neededOlder, let furniture {
+        // A lazy stack adjusts its estimates as it lays out the newly loaded rows.
+        // Correct the first scroll if it landed beside the original, then mark the settled row.
+        var settled = 0
+        for check in 1...20 {
+            guard !Task.isCancelled else { return }
+            await pause()
+            let visible = furniture.inSight.contains(found)
+            settled = visible && !furniture.goes ? settled + 1 : 0
+            if settled == 3 { break }
+            if !visible && !furniture.goes && check.isMultiple(of: 5) { scroller.scrollTo(found, anchor: anchor) }
+        }
+    }
+    guard !Task.isCancelled else { return }
     guard marking else { return }
     marked.wrappedValue = wanted
     // (Said, as the web's and Android's say it: the message itself says so too, MessageView.)

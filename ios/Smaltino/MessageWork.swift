@@ -309,6 +309,7 @@ private struct MessageWorking: ViewModifier {
     @Binding var looking: Bool
     @Binding var marked: String?
     let close: () -> Void
+    @Environment(Furniture.self) private var furniture: Furniture?
     @Environment(\.showPerson) private var showPerson
     /// The way into a thread: none in a thread, which leads into none.
     @Environment(\.openThread) private var openThread
@@ -317,6 +318,7 @@ private struct MessageWorking: ViewModifier {
         @Bindable var work = work
         content
             .environment(\.followLink) { url in work.follow(url, person: showPerson) }
+            .environment(\.showInConversation) { work.go(to: $0) }
             .environment(\.showReactions) { work.reactions = $0 }
             // (What a button in a message says it did: a block of code copied, MessageWords.swift.)
             .environment(\.tell) { words in work.tell(words) }
@@ -353,13 +355,15 @@ private struct MessageWorking: ViewModifier {
                 // conversation goes to the message the thread hangs under, and then the thread
                 // comes in over it with the message marked. (Not both at once: the room's
                 // timeline and the thread's would be fetching at the same time.) From a
-                // thread, which leads into none, the room is opened at it: `FoundRoom` asks
-                // the same.
+                // thread, an older message in the same thread is reached there. For another
+                // thread or the room itself, `FoundRoom` resolves the destination.
                 // (Asked while the conversation opens, below: the server may have to be asked.)
                 let client = session.client
-                let asking = openThread == nil ? nil : Task { [roomId] in
+                let currentThread = conversation.threadRoot
+                let needsThread = openThread != nil || (currentThread != nil && !conversation.items.contains { $0.message?.eventId == going.eventId })
+                let asking = needsThread ? Task { [roomId] in
                     try? await client.threadOf(roomId: roomId, eventId: going.eventId)
-                }
+                } : nil
                 // (Not before the conversation is open: nothing is at hand until then. And as
                 // it opens, not before what it opens with has come: it is still coming
                 // while the number of its messages changes.)
@@ -373,9 +377,14 @@ private struct MessageWorking: ViewModifier {
                     count = conversation.items.count
                 }
                 var thread: OpenThread?
+                var inCurrentThread = currentThread == going.eventId
                 if let asking {
                     let under = await withTaskCancellationHandler { await asking.value } onCancel: { asking.cancel() }
-                    if let under, under != going.eventId { thread = OpenThread(under: under, sought: going.eventId) }
+                    if let currentThread {
+                        inCurrentThread = inCurrentThread || currentThread == under
+                    } else if let under, openThread != nil, under != going.eventId {
+                        thread = OpenThread(under: under, sought: going.eventId)
+                    }
                 }
                 guard !Task.isCancelled else { return }
                 // Among what is at hand, it is brought into view and marked; else a part
@@ -403,10 +412,14 @@ private struct MessageWorking: ViewModifier {
                     }
                 }
                 var missing = false
-                await goTo(thread?.under ?? going.eventId, in: conversation, around: false, scroller, fits: $fits,
-                           looking: $looking, marked: $marked) {
+                await goTo(thread?.under ?? going.eventId, in: conversation, around: false, inThread: inCurrentThread, scroller, fits: $fits,
+                           looking: $looking, marked: $marked, furniture: furniture) {
                     missing = true
-                    work.part = Looked(id: going.eventId)
+                    if inCurrentThread {
+                        work.tell(t("That message cannot be shown."))
+                    } else {
+                        work.part = Looked(id: going.eventId)
+                    }
                 }
                 // Found, the thread comes in over it once the conversation is still, as the
                 // opener waits for (goTo no longer waits out a mark of a moment, which gave it

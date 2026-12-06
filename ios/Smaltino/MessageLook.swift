@@ -141,6 +141,15 @@ struct ThreadUnderPlace: PreferenceKey {
     }
 }
 
+/// Where the quoted original can be opened from a reply.
+struct ReplyQuotePlace: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
 /// Where the line that says where a forwarded message was first written stands on the
 /// message's ground (MessageView), laid over from outside the message as the thread's
 /// summary is (`ThreadUnderPlace`): a thing of its own to touch, and to hear.

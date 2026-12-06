@@ -159,6 +159,7 @@ final class Conversation {
 
     /// Where the conversation was opened (`open`): for trying again.
     @ObservationIgnored private var opened: (at: String?, thread: String?) = (nil, nil)
+    var threadRoot: String? { opened.thread }
 
     /// Tries again to open a conversation that could not be opened.
     func again() async {
@@ -613,7 +614,7 @@ struct RoomView: View {
                         .padding()
                         // (Not beside the spinner of a conversation that is opening: one loader.)
                         .opacity(conversation.opening && conversation.isEmpty ? 0 : 1)
-                        .modifier(AsksForOlder(conversation: conversation, inThread: thread != nil))
+                        .modifier(AsksForOlder(conversation: conversation, inThread: thread != nil, looking: looking))
                 }
                 ConversationRows(session: session, conversation: conversation, reading: reading, suspended: suspended,
                                  work: work, marked: $marked) { acting = $0 }
@@ -762,7 +763,7 @@ struct RoomView: View {
             // looked through as far as it goes: it is the place the message was said in.)
             // Once: back on screen, the reader is where they were, not taken to it again.
             guard let sought, !wentToSought else { return }
-            await goTo(sought, in: conversation, around: at != nil || thread != nil, scroller, fits: $allInSight,
+            await goTo(sought, in: conversation, around: at != nil, inThread: thread != nil, scroller, fits: $allInSight,
                        looking: $looking, marked: $marked, marking: marking) {
                 if at == nil && thread == nil { onAt(sought) } else { conversation.tell(t("That message cannot be shown.")) }
             }
@@ -1527,6 +1528,7 @@ struct MessageView: View {
     @Environment(\.showPerson) private var showPerson
     @Environment(\.followLink) private var followLink
     @Environment(\.openThread) private var openThread
+    @Environment(\.showInConversation) private var showInConversation
     @Environment(\.messageShields) private var shields
     @Environment(\.roomIsPublic) private var roomIsPublic
     /// Whether a link, a search or what is pinned led to it (Found.swift): its ground is
@@ -1580,6 +1582,26 @@ struct MessageView: View {
             .accessibilityIdentifier("message")
             .accessibilityAction(named: t("Message actions")) { if offers(message) { act(message) } }
             .accessibilityAction(named: t("About {sender}", ["sender": message.who])) { showPerson(message.sender) }
+            // Keep the quotation in the row's spoken text and give it its own activation target.
+            .overlayPreferenceValue(ReplyQuotePlace.self) { place in
+                if let place, let reply = message.replyTo, let showInConversation {
+                    GeometryReader { space in
+                        let frame = space[place]
+                        Color.clear
+                            .frame(width: frame.width, height: frame.height)
+                            .contentShape(Rectangle())
+                            .onTapGesture { showInConversation(reply.eventId) }
+                            .onLongPressGesture(minimumDuration: 0.4, perform: held)
+                            .accessibilityElement()
+                            .accessibilityLabel(t("Show in conversation"))
+                            .accessibilityValue(reply.text ?? t("An earlier message"))
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { showInConversation(reply.eventId) }
+                            .accessibilityIdentifier("reply-original")
+                            .offset(x: frame.minX, y: frame.minY)
+                    }
+                }
+            }
             // The thread's summary on the message's ground, where room was kept for it, and
             // read out as a thing of its own: its answers are not the message's words.
             .overlayPreferenceValue(ThreadUnderPlace.self) { place in
@@ -1719,6 +1741,7 @@ struct MessageView: View {
             }
             if let answered = message.replyTo {
                 Quote(sender: answered.sender, text: answered.text)
+                    .anchorPreference(key: ReplyQuotePlace.self, value: .bounds) { $0 }
             }
             // A long press on its file offers what can be done with the message, as anywhere on it.
             Attached(session: session, of: message.body, own: message.isOwn, held: held, from: message)

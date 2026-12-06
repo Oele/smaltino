@@ -5,6 +5,39 @@ import XCTest
 /// in a list in its info; and a find that was said in a thread, which opens that thread.
 /// As Android's ChatTest and the web's "a thread is started under a message…".
 final class ThreadTests: RoomTest {
+    func testOlderQuotedAnswerOpensInTheSameThread() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let name = "weaver\(run)"
+        let me = try await lab.register(name, "weaver-secret-1", signedIn: true)
+        let room = "Linen \(run)"
+        let roomId = try await me.createRoom(named: room, invite: [])
+        let root = try await me.send("a thread about linen", to: roomId)
+        let original = "the first skein"
+        let target = try await me.sayInThread(original, under: root, in: roomId)
+        for n in 1...200 { try await me.sayInThread("thread note \(n)", under: root, in: roomId) }
+        try await me.sayInThread("is this the first one?", under: root, in: roomId, replyingTo: target)
+
+        signIn(lab, name, "weaver-secret-1")
+        let roomButton = app.buttons["room \(room)"]
+        XCTAssertTrue(roomButton.waitForExistence(timeout: 60))
+        let thread = app.buttons["thread-under"]
+        tap(roomButton, until: thread, "the thread under the room message")
+        let quote = app.buttons["reply-original"]
+        tap(thread, until: quote, "the quoted answer at the end of the thread")
+        quote.tap()
+        let marked = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message' AND label CONTAINS %@ AND label CONTAINS %@", "Linked message", original
+        )).firstMatch
+        XCTAssertTrue(marked.waitForExistence(timeout: 60))
+        try await eventually("the marked original in reach after the earlier pages arrive", seconds: 10) { marked.isHittable }
+        shot("reply-original-in-thread")
+        XCTAssertFalse(marked.label.contains("is this the first one?"))
+        inThread(of: room)
+        back()
+        XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30), "a single back returns to the room")
+    }
+
     func testAThreadIsBegunReadAndAnsweredApartFromTheConversation() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -59,6 +92,13 @@ final class ThreadTests: RoomTest {
         let rye = message("rye, if there is any")
         XCTAssertTrue(rye.waitForExistence(timeout: 30), "the answer to Ulf's")
         XCTAssertTrue(rye.label.contains("bread too"), "which quotes his: \(rye.label)")
+        let quote = app.buttons.matching(NSPredicate(format: "identifier == 'reply-original' AND value CONTAINS %@", "bread too")).firstMatch
+        quote.tap()
+        let linked = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message' AND label CONTAINS 'Linked message' AND label CONTAINS 'bread too'"
+        )).firstMatch
+        XCTAssertTrue(linked.waitForExistence(timeout: 30), "the quoted message marked in the thread")
+        XCTAssertFalse(linked.label.contains("rye, if there is any"))
         try await eventually("the answer at Ulf: to his message, in the thread") {
             guard let found = try await ulf.events(in: roomId).first(where: { body($0)?.contains("rye, if there is any") == true }) else { return false }
             XCTAssertEqual(relation(found)["rel_type"] as? String, "m.thread")
@@ -424,11 +464,11 @@ private extension Someone {
     /// Says something in the thread under the message `root`, as a client that knows
     /// threads does: and gives the answer's event ID.
     @discardableResult
-    func sayInThread(_ text: String, under root: String, in roomId: String) async throws -> String {
+    func sayInThread(_ text: String, under root: String, in roomId: String, replyingTo: String? = nil) async throws -> String {
         let room = roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
         let answer = try await lab.call("PUT", "/_matrix/client/v3/rooms/\(room)/send/m.room.message/\(UUID().uuidString)", [
             "msgtype": "m.text", "body": text,
-            "m.relates_to": ["rel_type": "m.thread", "event_id": root, "is_falling_back": true, "m.in_reply_to": ["event_id": root]],
+            "m.relates_to": ["rel_type": "m.thread", "event_id": root, "is_falling_back": replyingTo == nil, "m.in_reply_to": ["event_id": replyingTo ?? root]],
         ], token: token)
         return answer["event_id"] as! String
     }

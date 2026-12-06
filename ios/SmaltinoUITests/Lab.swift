@@ -136,8 +136,10 @@ struct Someone {
 
     /// Sends a message, and gives its event ID.
     @discardableResult
-    func send(_ text: String, to roomId: String) async throws -> String {
-        try await send("m.room.message", ["msgtype": "m.text", "body": text], to: roomId)
+    func send(_ text: String, to roomId: String, replyingTo eventId: String? = nil) async throws -> String {
+        var content: [String: Any] = ["msgtype": "m.text", "body": text]
+        if let eventId { content["m.relates_to"] = ["m.in_reply_to": ["event_id": eventId]] }
+        return try await send("m.room.message", content, to: roomId)
     }
 
     /// Sends a message with formatting, pointing at the people `mentioning` names.

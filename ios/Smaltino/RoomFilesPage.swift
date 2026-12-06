@@ -36,9 +36,7 @@ private struct ShowInConversationKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// Goes to a message of the conversation that the room's info was opened from, by its
-    /// event ID, leaving the info: there however far back it lies, or in its thread. Set
-    /// where the info is opened over a conversation; none elsewhere.
+    /// Opens an event in its conversation. Room info dismisses itself before following it.
     var showInConversation: ((String) -> Void)? {
         get { self[ShowInConversationKey.self] }
         set { self[ShowInConversationKey.self] = newValue }
