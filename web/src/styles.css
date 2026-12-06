@@ -481,9 +481,11 @@ img.avatar { object-fit: cover; }
 /* (What can be done with a message: with the icon buttons, in the Material block below.) */
 /* What a reply answers: a quoted block above it, the way Element shows a reply. */
 .quote {
-  display: block; margin: var(--space-xxs) 0 var(--space-s); padding-left: var(--space-s); border-left: 2px solid var(--muted);
-  font: var(--md-sys-typescale-body-small); color: var(--muted); max-width: 36rem;
+  display: block; margin: var(--space-xxs) 0 var(--space-s); padding: 0; padding-inline-start: var(--space-s);
+  border: 0; border-inline-start: 2px solid var(--muted); background: transparent; text-align: start; cursor: pointer;
+  font: var(--md-sys-typescale-body-small); color: var(--muted); width: 100%; max-width: 36rem;
 }
+.quote:hover, .quote:focus-visible { border-inline-start-color: var(--accent); }
 .quote strong { display: block; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quote-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 /* Where a forwarded message was first written: a quiet line over what it says, in the colour

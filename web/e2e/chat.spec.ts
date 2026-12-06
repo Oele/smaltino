@@ -1421,6 +1421,8 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   await say(b, "too hot for the blue");
   await expect(b.getByRole("group", { name: /^Replying to/ })).toHaveCount(0);
   await expect(message(a, "too hot for the blue").locator(".quote")).toHaveText(`${alice.name}the kiln is at 800 degrees`);
+  await message(a, "too hot for the blue").getByRole("button", { name: /the kiln is at 800 degrees/ }).press("Enter");
+  await expect(message(a, "the kiln is at 800 degrees")).toHaveClass(/found/);
 
   // Alice corrects her message; Bob sees the new words, marked as edited.
   await message(a, "the kiln is at 800 degrees").hover();
@@ -7090,6 +7092,40 @@ test("a thread is started under a message, read beside the conversation and answ
   await expect(said(thread(d)).getByText("I can, from nine")).toBeVisible();
 });
 
+test("a quoted thread reply brings the original into view each time", async ({ browser }) => {
+  const run = runId();
+  const user = await register(`thur${run}`);
+  const token = await apiToken(user);
+  const name = `Thread quotes ${run}`;
+  const roomId = await createPublicRoom(token, name, `thread-quotes-${run}`, "The firing schedule");
+  const root = await sendRaw(token, roomId, { msgtype: "m.text", body: "Who fires on Friday?" });
+  const replyTo = await sendRaw(token, roomId, {
+    msgtype: "m.text", body: "I can, from nine",
+    "m.relates_to": { rel_type: "m.thread", event_id: root, is_falling_back: true, "m.in_reply_to": { event_id: root } },
+  });
+  await sendRaw(token, roomId, {
+    msgtype: "m.text", body: "Nine works for me too",
+    "m.relates_to": { rel_type: "m.thread", event_id: root, "m.in_reply_to": { event_id: replyTo } },
+  });
+  const page = await openPage(browser);
+  await signIn(page, user);
+  await row(page, name).click();
+  await messages(page).getByRole("button", { name: /2 replies/ }).click();
+  const thread = page.getByRole("complementary", { name: "Thread" });
+  const original = thread.getByRole("listitem").filter({ has: page.locator(".text", { hasText: "I can, from nine" }) });
+  const quote = thread.getByRole("button", { name: /I can, from nine/ });
+  await quote.click();
+  await expect(original).toHaveClass(/found/);
+  await expect(original).toBeInViewport();
+
+  const box = thread.getByRole("textbox", { name: "Message" });
+  await box.fill("a draft");
+  await expect(original).not.toHaveClass(/found/);
+  await quote.click();
+  await expect(original).toHaveClass(/found/);
+  await expect(box).toHaveValue("a draft");
+});
+
 /**
  * The messages of the conversation that stand on the tertiary container, by what they say:
  * the one a link, a search or what is pinned led to wears it, and no other.
@@ -7867,7 +7903,11 @@ test("a message found far back is answered where it is, and the answer is seen a
   // Words in the box before going far back are not hidden there: the box stays, with them,
   // and the button leads back to the latest, the words still in the box.
   await composer(z).fill("half a thought about the glaze");
-  await goBack();
+  // This time the quote itself opens the original, which is outside the live timeline.
+  await answer.getByRole("button", { name: /the cobalt came in on Tuesday/ }).click();
+  await expect(cobalt).toBeInViewport();
+  await expect(cobalt).toHaveClass(/found/);
+  await expect(messages(z).getByText(last)).toHaveCount(0);
   await expect(older).toHaveCount(0);
   await expect(composer(z)).toHaveValue("half a thought about the glaze");
   await toLatest.click();

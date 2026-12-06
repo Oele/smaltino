@@ -201,7 +201,7 @@ export function RoomView({
   // What is shown beside the conversation: someone, by Matrix ID, or the search. A search
   // across all conversations comes along from the room it was last looked at in, unless
   // the panel would cover the found message it has just led to.
-  const [panel, setSide] = useState<{ person: string; ask?: { what: PersonAsk } } | { thread: string; sought?: string } | "search" | "search-result" | "pinned" | "info" | undefined>(() => {
+  const [panel, setSide] = useState<{ person: string; ask?: { what: PersonAsk } } | { thread: string; sought?: { eventId: string } } | "search" | "search-result" | "pinned" | "info" | undefined>(() => {
     if (!searching?.everywhere) return undefined;
     return found && isNarrow() ? "search-result" : "search";
   });
@@ -245,14 +245,13 @@ export function RoomView({
   // conversation with that message pointed out, and the conversation goes to the
   // message the thread hangs under.
   const inThread = typeof side === "object" && "thread" in side ? side.sought : undefined;
-  const soughtInThread = useMemo(() => (inThread ? { eventId: inThread } : undefined), [inThread]);
   useEffect(() => {
     if (!sought) return;
     let current = true;
     client.threadOf(room.id, sought.eventId).then(
       (root) => {
         if (!current || !root || root === sought.eventId) return;
-        setSide({ thread: root, sought: sought.eventId });
+        setSide({ thread: root, sought });
         setSought({ eventId: root });
       },
       () => undefined,
@@ -263,6 +262,11 @@ export function RoomView({
   }, [client, room.id, sought]);
   // The one that was asked for and turned out to be out of reach.
   const [missing, setMissing] = useState<string>();
+  const goToMessage = useCallback((eventId: string) => {
+    setMissing(undefined);
+    setSought({ eventId });
+    if (isNarrow()) setSide((side) => side === "search" || side === "search-result" ? "search-result" : undefined);
+  }, []);
   // What was done here ("Invited …"), said for a moment: at the foot of the conversation,
   // which keeps the way to say it here; over the panel beside it where that panel covers
   // the conversation (a narrow window). (Not over another room: this is made anew for each.)
@@ -287,7 +291,7 @@ export function RoomView({
   // The page of the room's info that the lock's panel leads to, rather than the info itself.
   const [infoAt, setInfoAt] = useState<{ page: InfoStart }>();
   const backToSearch = searching?.opened?.roomId === room.id &&
-    (panel === "search-result" || (inThread !== undefined && inThread === searching.opened.eventId));
+    (panel === "search-result" || (inThread !== undefined && inThread.eventId === searching.opened.eventId));
 
   return (
     <section className="room" aria-label={name}>
@@ -446,6 +450,7 @@ export function RoomView({
           onCancel={() => setAsking(undefined)}
         />
       )}
+      <OpenRoomMessage.Provider value={goToMessage}>
       <Pinning.Provider value={pinning}>
       <div className={side ? "room-body with-side" : "room-body"}>
         <div className="room-main">
@@ -497,10 +502,7 @@ export function RoomView({
             }}
             onJump={(roomId, eventId) => {
               if (roomId !== room.id) return onFound(roomId, eventId);
-              setMissing(undefined);
-              setSought({ eventId });
-              // Where the panel covers the conversation, it makes way for the message.
-              if (isNarrow()) setSide("search-result");
+              goToMessage(eventId);
             }}
           />
         ) : side === "info" ? (
@@ -517,12 +519,7 @@ export function RoomView({
             // A thread of it takes the info's place beside the conversation.
             onThread={(root) => setSide({ thread: root })}
             onOpenRoom={onOpenRoom}
-            onJump={(eventId) => {
-              setMissing(undefined);
-              setSought({ eventId });
-              // Where the panel covers the conversation, it makes way for the message.
-              if (isNarrow()) setSide(undefined);
-            }}
+            onJump={goToMessage}
           />
         ) : side === "pinned" ? (
           // What the room keeps pinned: a click leads to the message, wherever it is.
@@ -539,12 +536,7 @@ export function RoomView({
                   <button
                     type="button"
                     className="pinned-message"
-                    onClick={() => {
-                      setMissing(undefined);
-                      setSought({ eventId: pinned.event_id });
-                      // Where the panel covers the conversation, it makes way for the message.
-                      if (isNarrow()) setSide(undefined);
-                    }}
+                    onClick={() => goToMessage(pinned.event_id)}
                   >
                     {/* As it reads now, marked beside its sender when it was corrected, as
                         in the conversation (where a long one is cut short, the mark stays). */}
@@ -579,7 +571,7 @@ export function RoomView({
                 client={client}
                 roomId={room.id}
                 thread={side.thread}
-                sought={soughtInThread}
+                sought={inThread}
                 onSought={() => undefined}
                 onPerson={(person, ask) => setSide({ person, ask: ask && { what: ask } })}
                 onCommanded={() => undefined}
@@ -593,6 +585,7 @@ export function RoomView({
         {side && <Toast shown={overSide.shown} />}
       </div>
       </Pinning.Provider>
+      </OpenRoomMessage.Provider>
       {asking === "invite" && (
         <Dialog title={t("Invite to {name}", { name })} onClose={() => setAsking(undefined)}>
           <InviteForm
@@ -1162,6 +1155,7 @@ function Conversation({
             onPerson={onPerson}
             sought={wanted === gone ? undefined : wanted}
             around={at !== undefined}
+            seekLoads={thread || at ? SEEK_LOADS : SEEK_LOADS_AT_HAND}
             onLatest={backToLatest}
             downInstead={at !== undefined && !older}
             answering={draft.kind === "reply" ? draft.to.id : draft.kind === "edit" ? draft.item.id : undefined}
@@ -1439,6 +1433,8 @@ function shortOfEnd(el: HTMLElement) {
  */
 const BY_HAND = 600;
 
+const OpenRoomMessage = createContext<(eventId: string) => void>(() => {});
+
 /** Whether the user may delete what others wrote in the conversation that is open. */
 const Moderating = createContext(false);
 
@@ -1596,6 +1592,7 @@ function Messages({
   sought,
   onSought,
   around,
+  seekLoads,
   onLatest,
   downInstead,
   answering,
@@ -1617,6 +1614,8 @@ function Messages({
   onSought: (found: boolean) => void;
   /** Whether this is a part of the room around an older message, not its latest. */
   around?: boolean;
+  /** Thread history is paged in place. A live room can switch to a timeline around the target. */
+  seekLoads: number;
   /** Called when the reader has moved down to the latest from such a part. */
   onLatest?: () => void;
   /** Whether the box stands under such a part, in the place of the banner that leads back: then the button in the corner does. */
@@ -2037,7 +2036,7 @@ function Messages({
       setShown(seeking.place ? undefined : seeking.eventId);
       setSeeking(undefined);
       onSought(true);
-    } else if (atStart || seeking.loads >= (around ? SEEK_LOADS : SEEK_LOADS_AT_HAND)) {
+    } else if (atStart || seeking.loads >= seekLoads) {
       // Not at once: the start of a room that this device holds in full is announced a
       // moment before the messages that lead up to it are there; and what the last load
       // brought shows a moment after it (and sooner when it does: the items move).
@@ -2667,6 +2666,8 @@ const EventRow = memo(function EventRow({
   onPerson: (userId: string) => void;
 }) {
   const mayDeleteOthers = useContext(Moderating);
+  const goToMessage = useContext(OpenRoomMessage);
+  const quote = item.reply_to;
   // Others' pictures and videos as the user wants them shown; one asked for stays shown.
   const mediaHidden = useMediaHidden(useContext(RoomContext), item.is_own);
   const [mediaAsked, setMediaAsked] = useState(false);
@@ -2988,11 +2989,11 @@ const EventRow = memo(function EventRow({
         }}
       >
         {item.forwarded_from && <Forwarded from={item.forwarded_from} />}
-        {item.reply_to && (
-          <span className="quote">
-            {item.reply_to.sender && <strong>{item.reply_to.sender}</strong>}
-            <span className="quote-text">{item.reply_to.text ?? t("An earlier message")}</span>
-          </span>
+        {quote && (
+          <button type="button" className="quote" title={t("Go to the original message")} onClick={() => goToMessage(quote.event_id)}>
+            {quote.sender && <strong>{quote.sender}</strong>}
+            <span className="quote-text">{quote.text ?? t("An earlier message")}</span>
+          </button>
         )}
         {item.body.type === "media" &&
           (item.body.media === "image" || item.body.media === "video") &&
