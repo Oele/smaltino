@@ -14,8 +14,10 @@ A *smaltino* is a piece of coloured glass used in a mosaic.
 | SDK patches | The vendored crates and their local changes are described in [the vendor notes](vendor/README.md) |
 
 See the [feature comparison](docs/FEATURES.md) for what each app supports and the
-[architecture guide](docs/ARCHITECTURE.md) for how the clients share code. Integration
-tests run against [Asaroton](https://github.com/Oele/asaroton) and Synapse.
+[architecture guide](docs/ARCHITECTURE.md) for how the clients share code.
+The [interface style guide](docs/STYLE.md) describes the design conventions
+shared by the three apps. Integration tests run against
+[Asaroton](https://github.com/Oele/asaroton) and Synapse.
 
 ## Build and run
 
