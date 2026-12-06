@@ -1420,8 +1420,13 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   expect(card.y + card.height).toBeLessThanOrEqual(field.y + 1);
   await say(b, "too hot for the blue");
   await expect(b.getByRole("group", { name: /^Replying to/ })).toHaveCount(0);
-  await expect(message(a, "too hot for the blue").locator(".quote")).toHaveText(`${alice.name}the kiln is at 800 degrees`);
-  await message(a, "too hot for the blue").getByRole("button", { name: /the kiln is at 800 degrees/ }).press("Enter");
+  const quote = message(a, "too hot for the blue").getByRole("button", { name: /the kiln is at 800 degrees/ });
+  await expect(quote).toHaveText(`${alice.name}the kiln is at 800 degrees`);
+  expect(await quote.evaluate((button) => {
+    const style = getComputedStyle(button);
+    return { width: style.borderInlineStartWidth, line: style.borderInlineStartStyle, radius: style.borderRadius };
+  })).toEqual({ width: "2px", line: "solid", radius: "0px" });
+  await quote.press("Enter");
   await expect(message(a, "the kiln is at 800 degrees")).toHaveClass(/found/);
 
   // Alice corrects her message; Bob sees the new words, marked as edited.

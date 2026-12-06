@@ -482,7 +482,7 @@ img.avatar { object-fit: cover; }
 /* What a reply answers: a quoted block above it, the way Element shows a reply. */
 .quote {
   display: block; margin: var(--space-xxs) 0 var(--space-s); padding: 0; padding-inline-start: var(--space-s);
-  border: 0; border-inline-start: 2px solid var(--muted); background: transparent; text-align: start; cursor: pointer;
+  border: 0; border-radius: 0; border-inline-start: 2px solid var(--muted); background: transparent; text-align: start; cursor: pointer;
   font: var(--md-sys-typescale-body-small); color: var(--muted); width: 100%; max-width: 36rem;
 }
 .quote:hover, .quote:focus-visible { border-inline-start-color: var(--accent); }
