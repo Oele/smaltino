@@ -76,6 +76,82 @@ pub enum Membership {
     Banned,
 }
 
+/// A quick filter in the conversation list. A space can narrow each of these views.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomListFilter {
+    All,
+    Unread,
+    Direct,
+    Favourites,
+    Rooms,
+    Mentions,
+}
+
+#[derive(Debug)]
+struct ConversationScope {
+    filter: RoomListFilter,
+    room_ids: Option<BTreeSet<String>>,
+}
+
+impl ConversationScope {
+    fn new(filter: RoomListFilter, room_ids: Option<Vec<String>>) -> Self {
+        Self {
+            filter,
+            room_ids: room_ids.map(|ids| ids.into_iter().collect()),
+        }
+    }
+
+    async fn includes(&self, room: &Room, gaps: &Filling) -> bool {
+        if self
+            .room_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(room.room_id().as_str()))
+        {
+            return false;
+        }
+        // Keep the old room reachable until its successor has actually been joined.
+        if room
+            .successor_room()
+            .and_then(|next| room.client().get_room(&next.room_id))
+            .is_some_and(|next| next.state() == RoomState::Joined)
+        {
+            return false;
+        }
+        if room.state() == RoomState::Invited && !accepted_lately(room) {
+            return self.filter == RoomListFilter::All;
+        }
+        if room.is_space() {
+            return false;
+        }
+        match self.filter {
+            RoomListFilter::All => true,
+            RoomListFilter::Unread => {
+                if room.is_marked_unread() {
+                    return true;
+                }
+                let count = unread(room, gaps).await;
+                count.messages > 0 || count.notifications > 0 || count.mentions > 0
+            }
+            RoomListFilter::Direct => room.is_direct().await.unwrap_or(false),
+            RoomListFilter::Favourites => room.is_favourite(),
+            RoomListFilter::Rooms => !room.is_direct().await.unwrap_or(false),
+            RoomListFilter::Mentions => unread(room, gaps).await.mentions > 0,
+        }
+    }
+}
+
+fn name_filter(query: &str) -> BoxedFilterFn {
+    let mut filters: Vec<BoxedFilterFn> = vec![Box::new(new_filter_non_left())];
+    let query = query.trim();
+    if !query.is_empty() {
+        filters.push(Box::new(new_filter_normalized_match_room_name(query)));
+    }
+    Box::new(new_filter_all(filters))
+}
+
 /// The most recent event worth showing under a room's name.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -1092,6 +1168,33 @@ impl App {
     /// time more are asked for, so that tests need not create hundreds.
     #[doc(hidden)]
     pub fn subscribe_rooms_by(&self, page: usize, on_update: Callback<RoomList>) -> RoomListHandle {
+        self.watch_room_list(page, None, "", on_update)
+    }
+
+    /// Starts with the requested conversation filter, space and search from the first update.
+    pub fn subscribe_filtered_rooms(
+        &self,
+        filter: RoomListFilter,
+        room_ids: Option<Vec<String>>,
+        query: &str,
+        on_update: Callback<RoomList>,
+    ) -> RoomListHandle {
+        self.watch_room_list(
+            PAGE_SIZE,
+            Some(ConversationScope::new(filter, room_ids)),
+            query,
+            on_update,
+        )
+    }
+
+    fn watch_room_list(
+        &self,
+        page: usize,
+        mut scope: Option<ConversationScope>,
+        query: &str,
+        on_update: Callback<RoomList>,
+    ) -> RoomListHandle {
+        let initial_filter = name_filter(query);
         let service = self.sync.room_list_service();
         let gaps = self.gaps.clone();
         // Parental control: while it holds, only what it allows is listed; and the list
@@ -1113,7 +1216,7 @@ impl App {
             // it is shown is kept here.
             let (updates, controller) = room_list.entries_with_dynamic_adapters(WHOLE_LIST);
             pin_mut!(updates);
-            controller.set_filter(Box::new(new_filter_non_left()));
+            controller.set_filter(initial_filter);
 
             let mut rooms: Vector<RoomListItem> = Vector::new();
             let mut pages = 1;
@@ -1136,12 +1239,12 @@ impl App {
                     }
                     wanted = asked.recv() => match wanted {
                         Some(Wanted::Matching(text)) => {
-                            let text = text.trim();
-                            let mut filters: Vec<BoxedFilterFn> = vec![Box::new(new_filter_non_left())];
-                            if !text.is_empty() {
-                                filters.push(Box::new(new_filter_normalized_match_room_name(text)));
-                            }
-                            controller.set_filter(Box::new(new_filter_all(filters)));
+                            controller.set_filter(name_filter(&text));
+                            pages = 1;
+                            continue;
+                        }
+                        Some(Wanted::Filter(next)) => {
+                            scope = Some(next);
                             pages = 1;
                         }
                         Some(Wanted::More) => pages += 1,
@@ -1154,10 +1257,24 @@ impl App {
                     let rules = rules.borrow_and_update();
                     rooms.iter().filter(|room| rules.allows(room)).collect()
                 };
-                // (Watched before they are looked at, so that no change falls in between.)
-                sticky_calls.watch(allowed.iter().take(shown).map(|room| &***room));
-                let mut summaries = Vec::with_capacity(allowed.len().min(shown));
-                for room in allowed.iter().take(shown) {
+                let mut visible = Vec::with_capacity(shown.min(allowed.len()));
+                let mut has_more = false;
+                for room in allowed {
+                    if let Some(scope) = &scope
+                        && !scope.includes(room, &gaps).await
+                    {
+                        continue;
+                    }
+                    if visible.len() == shown {
+                        has_more = true;
+                        break;
+                    }
+                    visible.push(room);
+                }
+                // Watch before summarizing so a change cannot fall in between.
+                sticky_calls.watch(visible.iter().map(|room| &***room));
+                let mut summaries = Vec::with_capacity(visible.len());
+                for room in visible {
                     summaries.push(summarize(room, &gaps).await);
                 }
                 // What was said last comes first, by the time that is shown beside it. The
@@ -1168,7 +1285,7 @@ impl App {
                     std::cmp::Reverse(room.latest.as_ref().map(|latest| latest.timestamp))
                 });
                 let list = RoomList {
-                    has_more: allowed.len() > shown,
+                    has_more,
                     rooms: summaries,
                 };
                 if reported.as_ref() != Some(&list) {
@@ -1188,6 +1305,7 @@ impl App {
 #[derive(Debug)]
 enum Wanted {
     Matching(String),
+    Filter(ConversationScope),
     More,
 }
 
@@ -1216,6 +1334,13 @@ impl RoomListHandle {
     pub fn find(&self, text: &str) {
         // Only fails when the list is no longer kept, and then there is nothing to narrow.
         let _ = self.ask.send(Wanted::Matching(text.to_owned()));
+    }
+
+    /// Changes the category and optional space membership before applying the page limit.
+    pub fn set_filter(&self, filter: RoomListFilter, room_ids: Option<Vec<String>>) {
+        let _ = self
+            .ask
+            .send(Wanted::Filter(ConversationScope::new(filter, room_ids)));
     }
 
     /// Adds the next rooms to the list, if there are any.

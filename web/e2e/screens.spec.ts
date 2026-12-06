@@ -80,6 +80,7 @@ test("screenshots", async ({ browser }) => {
   await a.screenshot({ path: `${SHOTS}/settings.png`, fullPage: true });
   await a.getByRole("button", { name: "Close" }).click();
 
+  await g.getByTitle("Show Invites").click();
   await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
   await g.screenshot({ path: `${SHOTS}/invite-phone-dark.png` });
   await g.getByRole("button", { name: "Accept" }).click();
@@ -347,6 +348,7 @@ test("themes", async ({ browser }) => {
   const g = await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 390, height: 780 } })).newPage();
   await signIn(a, ada.name, ada.password);
   await signIn(g, grace.name, grace.password);
+  await g.getByTitle("Show Invites").click();
   await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
   await g.getByRole("button", { name: "Accept" }).click();
   await g.getByRole("textbox", { name: "Message" }).waitFor();

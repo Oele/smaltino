@@ -122,6 +122,17 @@ impl RoomListSubscription {
         }
     }
 
+    #[wasm_bindgen(js_name = setFilter)]
+    pub fn set_filter(&self, filter: JsValue, room_ids: JsValue) -> Result<(), JsError> {
+        if let Some(list) = &*self.0.borrow() {
+            list.set_filter(
+                serde_wasm_bindgen::from_value(filter).map_err(shape_error)?,
+                serde_wasm_bindgen::from_value(room_ids).map_err(shape_error)?,
+            );
+        }
+        Ok(())
+    }
+
     /// Adds the next rooms to the list, if there are any.
     #[wasm_bindgen(js_name = showMore)]
     pub fn show_more(&self) {
@@ -695,6 +706,23 @@ impl Client {
         RoomListSubscription(RefCell::new(Some(
             self.app.subscribe_rooms(callback(on_update)),
         )))
+    }
+
+    #[wasm_bindgen(js_name = subscribeFilteredRooms)]
+    pub fn subscribe_filtered_rooms(
+        &self,
+        filter: JsValue,
+        room_ids: JsValue,
+        query: &str,
+        on_update: Function,
+    ) -> Result<RoomListSubscription, JsError> {
+        let handle = self.app.subscribe_filtered_rooms(
+            serde_wasm_bindgen::from_value(filter).map_err(shape_error)?,
+            serde_wasm_bindgen::from_value(room_ids).map_err(shape_error)?,
+            query,
+            callback(on_update),
+        );
+        Ok(RoomListSubscription(RefCell::new(Some(handle))))
     }
 
     /// `on_update` receives all loaded items of the room as `TimelineItem[]`.

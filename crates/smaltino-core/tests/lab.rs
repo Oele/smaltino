@@ -20,10 +20,10 @@ use smaltino_core::{
     AccountState, Announcement, App, Attachment, Device, DeviceTrust, Error, EventBody,
     ExportPeriod, ExportProgress, History, IdentityChange, IdentityReset, Joining, MediaKind,
     Member, Membership, Mention, Notifying, PackUse, Person, Presence, Privacy, RecoveryStatus,
-    Role, RoomDetails, RoomList, RoomListHandle, RoomSummary, SearchFilter, SearchKind, SendState,
-    Session, Shield, SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending, ThemeChoice,
-    Thumbnail, TimelineChange, TimelineHandle, TimelineItem, Verification, Woken, announcement_for,
-    pictures_for,
+    Role, RoomDetails, RoomList, RoomListFilter, RoomListHandle, RoomSummary, SearchFilter,
+    SearchKind, SendState, Session, Shield, SignOutRisk, Standing, Status, StoreConfig, SyncState,
+    Tending, ThemeChoice, Thumbnail, TimelineChange, TimelineHandle, TimelineItem, Verification,
+    Woken, announcement_for, pictures_for,
 };
 use tokio::sync::watch;
 
@@ -4685,10 +4685,13 @@ async fn finding_rooms_and_asking_for_more() {
     let (on_rooms, mut list) = channel::<RoomList>();
     let rooms = lars.subscribe_rooms_by(2, on_rooms);
     lars.start_sync().await;
+    let mut created = Vec::new();
     for room in ["Kiln one", "Kiln two", "Glaze", "Grout", "Border"] {
-        lars.create_room(Some(room), &[], false, None)
-            .await
-            .unwrap();
+        created.push(
+            lars.create_room(Some(room), &[], false, None)
+                .await
+                .unwrap(),
+        );
     }
 
     // The latest two, and word that there are more.
@@ -4727,6 +4730,39 @@ async fn finding_rooms_and_asking_for_more() {
     rooms.find("");
     wait_for(&mut list, "the first two rooms again", |list| {
         (names(list) == ["Border", "Grout"] && list.has_more).then_some(())
+    })
+    .await;
+
+    // A manually unread room outside the first page still matches. Its space and
+    // favourite status can overlap the quick filter.
+    lars.mark_room_unread(&created[0], true).await.unwrap();
+    lars.set_favourite(&created[0], true).await.unwrap();
+    rooms.set_filter(RoomListFilter::Unread, Some(vec![created[0].clone()]));
+    wait_for(&mut list, "the older unread room", |list| {
+        (names(list) == ["Kiln one"] && list.rooms[0].marked_unread && !list.has_more).then_some(())
+    })
+    .await;
+    rooms.set_filter(RoomListFilter::Favourites, None);
+    rooms.find("kiln");
+    wait_for(&mut list, "the matching favourite", |list| {
+        (names(list) == ["Kiln one"] && list.rooms[0].is_favourite && !list.has_more).then_some(())
+    })
+    .await;
+    rooms.set_filter(RoomListFilter::All, Some(vec![]));
+    wait_for(&mut list, "an empty space", |list| {
+        (list.rooms.is_empty() && !list.has_more).then_some(())
+    })
+    .await;
+    let (notify, mut scoped) = channel::<RoomList>();
+    let _scope = lars.subscribe_filtered_rooms(
+        RoomListFilter::Rooms,
+        Some(vec![created[1].clone(), created[2].clone()]),
+        "kiln",
+        notify,
+    );
+    wait_for(&mut scoped, "initially scoped room-name search", |list| {
+        assert!(list.rooms.iter().all(|room| room.id == created[1]));
+        (names(list) == ["Kiln two"] && !list.has_more).then_some(())
     })
     .await;
 }

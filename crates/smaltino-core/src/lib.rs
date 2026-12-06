@@ -118,7 +118,7 @@ pub use renewals::SessionKeeper;
 pub use restricted::AccountState;
 pub use ring_end::{RingEnd, ring_end};
 pub use rings::Ring;
-pub use rooms::{LatestEvent, Membership, RoomList, RoomListHandle, RoomSummary};
+pub use rooms::{LatestEvent, Membership, RoomList, RoomListFilter, RoomListHandle, RoomSummary};
 pub use search::{SearchAbilities, SearchFilter, SearchHit, SearchKind, SearchResults};
 pub use security::{DeviceTrust, IdentityReset, RecoveryStatus, Security, SignOutRisk};
 pub use session::Session;

@@ -1056,8 +1056,9 @@ button.icon-button.back { display: none; }
 /* A button beside a field stands level with it. */
 .picker .row { align-items: center; }
 
-/* How the list is arranged, in the middle above it. */
-.arranging { margin: var(--space-s) auto; max-width: calc(100% - 2 * var(--space-m)); }
+/* Let the filter controls wrap in a narrow sidebar or with longer translations. */
+.conversation-filters { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs) var(--space-s); padding: var(--space-s) var(--space-m); }
+.conversation-filters .segmented > button { padding-inline: var(--space-s); }
 /* The four of the appearance in the settings share its width. */
 .appearance-choice .segmented { width: 100%; max-width: 20rem; }
 /* A theme's sample in the settings: its ground, edged so that one like the page's own still

@@ -33,6 +33,7 @@ import type { Pins } from "./generated/Pins";
 import type { PublicRoom } from "./generated/PublicRoom";
 import type { Standing } from "./generated/Standing";
 import type { Tending } from "./generated/Tending";
+import type { RoomListFilter } from "./generated/RoomListFilter";
 import type { RoomList } from "./generated/RoomList";
 import type { RoomFiles } from "./generated/RoomFiles";
 import type { RoomSummary } from "./generated/RoomSummary";
@@ -73,6 +74,7 @@ import type { TimelineItem } from "./generated/TimelineItem";
 import type { Verification } from "./generated/Verification";
 import type { Reply, Request, SignedIn } from "./worker";
 
+export type { RoomListFilter } from "./generated/RoomListFilter";
 export type { Effect } from "./generated/Effect";
 export type { IdentityReset } from "./generated/IdentityReset";
 export type { IdentityChange } from "./generated/IdentityChange";
@@ -246,6 +248,7 @@ export interface JoinedCall {
 export interface WatchedRooms {
   /** Only the rooms whose name contains `text`, among all the device knows; "" for all. */
   find(text: string): void;
+  setFilter(filter: RoomListFilter, roomIds?: string[]): void;
   /** Adds the next rooms to the list, if there are any. */
   showMore(): void;
   stop(): void;
@@ -829,13 +832,20 @@ export class Client {
   }
 
   /** The room list, its first rooms and whether there are more, now and on every change. */
-  watchRooms(listener: (list: RoomList) => void): WatchedRooms {
-    const { number, started, stop } = listening("subscribeRooms", listener);
+  watchRooms(listener: (list: RoomList) => void, filter?: RoomListFilter, roomIds?: string[], query = ""): WatchedRooms {
+    const { number, started, stop } = filter === undefined
+      ? listening("subscribeRooms", listener)
+      : listening("subscribeFilteredRooms", listener, [filter, roomIds ?? null, query]);
     const call = (method: string, args: unknown[] = []) =>
       void started
         .then(() => ask({ op: "subscription", listener: number, method, args }))
         .catch((e) => console.warn(`the room list did not take ${method}`, e));
-    return { find: (text) => call("find", [text]), showMore: () => call("showMore"), stop };
+    return {
+      find: (text) => call("find", [text]),
+      setFilter: (filter, roomIds) => call("setFilter", [filter, roomIds ?? null]),
+      showMore: () => call("showMore"),
+      stop,
+    };
   }
 
   /**

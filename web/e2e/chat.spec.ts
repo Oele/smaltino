@@ -143,6 +143,17 @@ function toast(page: Page) {
   return page.getByRole("status").and(page.locator(".toast"));
 }
 
+async function expandSection(page: Page, name: string) {
+  const button = page.getByRole("navigation", { name: "Rooms" }).getByRole("heading", { name: new RegExp(`^${name}\\b`) }).getByRole("button");
+  await expect(button).toBeVisible();
+  if (await button.getAttribute("aria-expanded") === "false") await button.click();
+}
+
+async function listOption(page: Page, name: string) {
+  await page.locator(".conversation-filters [aria-haspopup=menu]").click();
+  await page.getByRole("menu", { name: "Conversation filters" }).getByRole("menuitemradio", { name, exact: true }).click();
+}
+
 /** The entry of a conversation in the room list. */
 function row(page: Page, name: string | RegExp) {
   // The row itself, not the dots beside it that lead to what can be done about the room.
@@ -200,6 +211,7 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
   await expect(a.locator(".room > header").getByRole("button", { name: "Encrypted", exact: true })).toBeVisible();
 
   // Bob sees who is inviting him, and accepts.
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await expect(b.getByText(`${alice.name} invited you to talk.`)).toBeVisible();
   await b.getByRole("button", { name: "Accept" }).click();
@@ -281,6 +293,7 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
   await expect(a.getByRole("heading", { name: roomName })).toBeVisible();
   await expect(composer(a)).toBeEnabled();
 
+  await expandSection(b, "Invites");
   await row(b, roomName).click();
   await expect(b.getByText(`${alice.name} invited you to ${roomName}.`)).toBeVisible();
   await b.getByRole("button", { name: "Decline", exact: true }).click();
@@ -293,6 +306,7 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
   await expect(toast(a)).toContainText(`Invited ${bob.name}.`);
   // Said for a moment, and gone by itself.
   await expect(a.getByRole("status").filter({ hasText: `Invited ${bob.name}.` })).toHaveCount(0, { timeout: 10_000 });
+  await expandSection(b, "Invites");
   await row(b, roomName).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(composer(b)).toBeEnabled();
@@ -326,6 +340,7 @@ test("joining a room that was waiting at sign-in shows every event once", async 
   const g = await openPage(browser);
   await signIn(a, ada);
   await signIn(g, grace);
+  await expandSection(g, "Invites");
   await row(g, "Mosaic workshop").click();
   await g.getByRole("button", { name: "Accept" }).click();
   await expect(composer(g)).toBeEnabled();
@@ -576,6 +591,7 @@ test("reporting someone and a room, and declining an invitation with ignoring", 
   await k.getByLabel("Invite someone (optional)").fill(lou.userId);
   await k.getByRole("button", { name: lou.userId }).click();
   await k.getByRole("button", { name: "Create room" }).click();
+  await expandSection(l, "Invites");
   await row(l, roomName).click();
   await l.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(composer(l)).toBeEnabled();
@@ -607,6 +623,7 @@ test("reporting someone and a room, and declining an invitation with ignoring", 
   await k.getByLabel("Invite someone (optional)").fill(lou.userId);
   await k.getByRole("button", { name: lou.userId }).click();
   await k.getByRole("button", { name: "Create room" }).click();
+  await expandSection(l, "Invites");
   await row(l, louder).click();
   await l.getByRole("button", { name: "Decline and ignore" }).click();
   const asked = l.getByRole("alertdialog", { name: `Decline and ignore ${kim.name}?` });
@@ -903,6 +920,7 @@ test("shields and an identity that changed", async ({ browser }) => {
   const w = await openPage(browser);
   await signIn(v, vera);
   await signIn(w, wout);
+  await expandSection(w, "Invites");
   await row(w, "Glazes").click();
   await w.getByRole("button", { name: "Accept" }).click();
   await expect(composer(w)).toBeEnabled();
@@ -964,6 +982,7 @@ test("the recovery key verifies a new device and brings back the history", async
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(bob.userId);
   await a.getByRole("button", { name: bob.userId }).click();
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText(`${bob.name} joined`)).toBeVisible();
@@ -1100,6 +1119,7 @@ test("names, pictures and files", async ({ browser }) => {
   await expect(found.locator("img")).toBeVisible();
   await found.click();
   await expect(composer(b)).toBeEnabled();
+  await expandSection(a, "Invites");
   await row(a, /Invitation from/).click();
   await a.getByRole("button", { name: "Accept" }).click();
   await expect(composer(a)).toBeEnabled();
@@ -1377,6 +1397,7 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(bob.userId);
   await a.getByRole("button", { name: bob.userId }).click();
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText(`${bob.name} joined`)).toBeVisible();
@@ -1583,6 +1604,7 @@ test("the reactions one touch away are those picked most often, then the usual o
   await sendRaw(solToken, roomId, { msgtype: "m.text", body: "the celadon came out well" });
   const a = await openPage(browser);
   await signIn(a, ria);
+  await expandSection(a, "Invites");
   await row(a, /Invitation from/).click();
   await a.getByRole("button", { name: "Accept" }).click();
   const said = messages(a).locator("li.message").filter({ hasText: "the celadon came out well" });
@@ -1660,6 +1682,7 @@ test("formatted text, links, and HTML that means harm", async ({ browser }) => {
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(bob.userId);
   await a.getByRole("button", { name: bob.userId }).click();
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText(`${bob.name} joined`)).toBeVisible();
@@ -1736,6 +1759,7 @@ test("a message or state named like what every object has is only words", async 
   await sendRaw(solToken, roomId, { msgtype: "m.text", body: "hello" });
   const a = await openPage(browser);
   await signIn(a, ria);
+  await expandSection(a, "Invites");
   await row(a, /Invitation from/).click();
   await a.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).locator("li.message").filter({ hasText: "hello" })).toBeVisible();
@@ -2120,6 +2144,7 @@ test("naming someone: an @ completes their name, and the message stands out for 
   await startNew(p, "Chat with someone");
   await p.getByLabel("Who do you want to talk to?").fill(quinn.userId);
   await p.getByRole("button", { name: quinn.userId }).click();
+  await expandSection(q, "Invites");
   await row(q, /Invitation from/).click();
   await q.getByRole("button", { name: "Accept" }).click();
   await expect(messages(p).getByText(`${quinn.name} joined`)).toBeVisible();
@@ -2523,6 +2548,7 @@ test("verifying another person: asked from the room's people, compared on both s
   await startNew(r, "Chat with someone");
   await r.getByLabel("Who do you want to talk to?").fill(sven.userId);
   await r.getByRole("button", { name: sven.userId }).click();
+  await expandSection(s, "Invites");
   await row(s, /Invitation from/).click();
   await s.getByRole("button", { name: "Accept" }).click();
   await expect(messages(r).getByText(`${sven.name} joined`)).toBeVisible();
@@ -2694,6 +2720,7 @@ test("only one tab uses the session at a time", async ({ browser }) => {
   await startNew(first, "Chat with someone");
   await first.getByLabel("Who do you want to talk to?").fill(bob.userId);
   await first.getByRole("button", { name: bob.userId }).click();
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(first).getByText(`${bob.name} joined`)).toBeVisible();
@@ -3215,6 +3242,7 @@ test("with no tab open, the service worker reads a pushed message, also an encry
     const annToken = await apiToken(ann);
     const room = await createEncryptedRoom(annToken, "Greenhouse", [ben]);
     await b.goto("/");
+    await expandSection(b, "Invites");
     await row(b, "Greenhouse").click();
     await b.getByRole("button", { name: "Accept" }).click();
     await expect(composer(b)).toBeEnabled();
@@ -3458,6 +3486,7 @@ test("with no tab open, a session whose token ran out is renewed by the service 
     await a.getByLabel("Who do you want to talk to?").fill(signedIn.user_id);
     await a.getByRole("button", { name: signedIn.user_id }).click();
     await b.goto("/");
+    await expandSection(b, "Invites");
     await row(b, /Invitation from/).click();
     await b.getByRole("button", { name: "Accept" }).click();
     await expect(messages(a).getByText(`${benName} joined`)).toBeVisible();
@@ -3616,13 +3645,14 @@ test("typing, how far the other has read, and notifications", async ({ browser }
   await a.getByRole("button", { name: ben.userId }).click();
   await expect(composer(a)).toBeEnabled();
   // The list in sections, as in Element: the invitation under its own heading, in bold.
+  await expandSection(b, "Invites");
   const invitation = b.getByRole("region", { name: "Invites" }).getByRole("button", { name: /Invitation from/ });
   await expect(invitation.locator(".list-row-headline")).toHaveCSS("font-weight", "600");
   await invitation.click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(composer(b)).toBeEnabled();
   // Once joined, the conversation is with a person, and nothing in it waits to be read.
-  const conversation = b.getByRole("region", { name: "People" }).locator(".room-row").first();
+  const conversation = b.getByRole("region", { name: "Conversations" }).locator(".room-row").first();
   await expect(conversation).toBeVisible();
   await expect(b.getByRole("region", { name: "Invites" })).toHaveCount(0);
   await expect(conversation.locator(".list-row-headline")).toHaveCSS("font-weight", "400");
@@ -3968,6 +3998,7 @@ test("room details: its name and topic, and the people in it", async ({ browser 
   await h.getByRole("button", { name: igor.userId }).click();
   await h.getByRole("button", { name: "Create room" }).click();
   await expect(h.getByRole("heading", { name: roomName })).toBeVisible();
+  await listOption(h, "Grouped");
   // A room with a name of its own is listed under Rooms, not People.
   await expect(h.getByRole("region", { name: "Rooms" }).getByRole("button", { name: roomName })).toBeVisible();
   await expect(h.getByRole("region", { name: "People" })).toHaveCount(0);
@@ -3983,6 +4014,7 @@ test("room details: its name and topic, and the people in it", async ({ browser 
   await expect(entry(igor)).toContainText("Invited");
 
   // Igor joins, which shows while the details are open.
+  await expandSection(i, "Invites");
   await row(i, roomName).click();
   await i.getByRole("button", { name: "Accept" }).click();
   await expect(composer(i)).toBeEnabled();
@@ -4193,6 +4225,7 @@ test("a message's actions stay inside a conversation narrowed by the room's info
   const g = await openPage(browser);
   await signIn(a, ada);
   await signIn(g, grace);
+  await expandSection(g, "Invites");
   await row(g, "Glaze notes").click();
   await g.getByRole("button", { name: "Accept" }).click();
   await expect(composer(g)).toBeEnabled();
@@ -4446,6 +4479,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
   await u.getByRole("button", { name: vic.userId }).click();
   await u.getByRole("button", { name: "Create room" }).click();
   await expect(u.getByRole("heading", { name: roomName })).toBeVisible();
+  await expandSection(v, "Invites");
   await row(v, roomName).click();
   await v.getByRole("button", { name: "Accept" }).click();
   await expect(composer(v)).toBeEnabled();
@@ -4456,6 +4490,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
     await u.getByRole("button", { name: `More about ${roomName}` }).click();
     await expect(menu.getByRole("menuitem").first()).toBeVisible();
   };
+  await listOption(u, "Grouped");
   // A favourite stands in a section of its own, first; and is taken out again.
   await open();
   await menu.getByRole("menuitem", { name: "Add to favourites" }).click();
@@ -4483,6 +4518,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
   // and back again.
   await open();
   await menu.getByRole("menuitem", { name: "Mark as low priority" }).click();
+  await expandSection(u, "Low priority");
   await expect(u.getByRole("region", { name: "Low priority" }).locator(".room-row")).toContainText(roomName);
   await expect(u.getByRole("region", { name: "Favourites" })).toHaveCount(0);
   const sections = await u.getByRole("navigation", { name: "Rooms" }).locator("section h2").allInnerTexts();
@@ -4760,6 +4796,7 @@ test("a room's info lists its files and gives its link; a room is left from the 
   await w.getByRole("button", { name: xia.userId }).click();
   await w.getByRole("button", { name: "Create room" }).click();
   await expect(w.getByRole("heading", { name: roomName })).toBeVisible();
+  await expandSection(x, "Invites");
   await row(x, roomName).click();
   await x.getByRole("button", { name: "Accept" }).click();
   await expect(composer(x)).toBeEnabled();
@@ -4934,8 +4971,8 @@ test("a space narrows the list down to its rooms, and offers the others to join"
   await expect(row(z, `Elsewhere ${run}`)).toBeVisible();
 
   // Chosen, it leaves its own rooms in the list, and offers the one not joined yet. While the
-  // server is asked which rooms are the space's (its answer held back here), the list stays as
-  // it was, under a loading bar along its top: not emptied, nor rows that stand in for rooms.
+  // server is asked for this hierarchy, a loading bar appears and rooms from outside the
+  // chosen scope are no longer offered.
   let answer = () => {};
   const answered = new Promise<void>((done) => (answer = done));
   let asked = false;
@@ -4953,8 +4990,8 @@ test("a space narrows the list down to its rooms, and offers the others to join"
   }
   const waiting = z.getByRole("progressbar", { name: "Loading your conversations…" });
   await expect(waiting).toBeVisible();
-  await expect(row(z, `Elsewhere ${run}`)).toBeVisible();
-  await expect(row(z, `Wheel room ${run}`)).toBeVisible();
+  await expect(row(z, `Elsewhere ${run}`)).toHaveCount(0);
+  await expect(row(z, `Wheel room ${run}`)).toHaveCount(0);
   await expect(z.locator(".loading-rows")).toHaveCount(0);
   // The answer: the list narrows to the space's rooms, and the bar goes.
   answer();
@@ -4971,7 +5008,7 @@ test("a space narrows the list down to its rooms, and offers the others to join"
   await expect(offered).toHaveCount(0);
 
   // "All" brings the whole list back.
-  await spaces.getByRole("button", { name: "All" }).click();
+  await spaces.getByRole("button", { name: "All", exact: true }).click();
   await expect(row(z, `Elsewhere ${run}`)).toBeVisible();
 
   // The space's rooms that cannot be had: what went wrong, said where its rooms would be,
@@ -5039,6 +5076,7 @@ test("the list's + makes a space, and a room in it that the space's members may 
   // without having been invited to it.
   const b = await openPage(browser);
   await signIn(b, bea);
+  await expandSection(b, "Invites");
   await b.getByRole("region", { name: "Invites" }).getByRole("button", { name: new RegExp(`Pottery club ${run}`) }).click();
   await b.getByRole("button", { name: "Accept" }).click();
   const hers = b.getByRole("group", { name: "Spaces" });
@@ -5529,6 +5567,7 @@ test("a place is shared as it changes, and stopped", async ({ browser }) => {
   const l = await openPage(browser);
   await signIn(k, kai);
   await signIn(l, lou);
+  await expandSection(l, "Invites");
   await row(l, `Walk ${run}`).click();
   await l.getByRole("button", { name: "Accept" }).click();
   await row(k, `Walk ${run}`).click();
@@ -5900,6 +5939,7 @@ test("pictures wait to be asked for, as the settings say", async ({ browser }) =
   const b = await openPage(browser);
   await signIn(a, ada);
   await signIn(b, bea);
+  await expandSection(a, "Invites");
   await row(a, `Kiln photos ${run}`).click();
   await a.getByRole("button", { name: "Accept" }).click();
   await expect(composer(a)).toBeEnabled();
@@ -6011,6 +6051,7 @@ test("read receipts and online status are kept to oneself when switched off", as
   const b = await openPage(browser);
   await signIn(a, ada);
   await signIn(b, bo);
+  await expandSection(b, "Invites");
   await row(b, `Quiet ${run}`).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(composer(b)).toBeEnabled();
@@ -6069,6 +6110,7 @@ test("a status of one's own is set, seen by others and cleared", async ({ browse
   const b = await openPage(browser);
   await signIn(a, ada);
   await signIn(b, bo);
+  await expandSection(b, "Invites");
   await row(b, `Studio ${run}`).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(composer(b)).toBeEnabled();
@@ -6156,6 +6198,7 @@ test("a room is upgraded, and its members follow", async ({ browser }) => {
   const b = await openPage(browser);
   await signIn(a, ada);
   await signIn(b, bo);
+  await expandSection(b, "Invites");
   await row(b, `Kiln room ${run}`).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(composer(b)).toBeEnabled();
@@ -6505,6 +6548,7 @@ test("a picture and a video tell their details", async ({ browser }) => {
 
   const a = await openPage(browser);
   await signIn(a, noa);
+  await expandSection(a, "Invites");
   await row(a, /Invitation from/).click();
   await a.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText("the new celadon")).toBeVisible();
@@ -6592,6 +6636,7 @@ test("developer mode shows what a message and a room are made of", async ({ brow
   const a = await openPage(browser);
   await allowClipboard(a);
   await signIn(a, noa);
+  await expandSection(a, "Invites");
   await row(a, /Invitation from/).click();
   await a.getByRole("button", { name: "Accept" }).click();
   const words = "made of json";
@@ -8263,6 +8308,7 @@ test("commands: /topic, /invite, /kick, /nick, /part, /join and /msg", async ({ 
 
   // Pete is invited, joins, and is taken out again with a reason.
   await command(o, `/invite ${pete.userId}`);
+  await expandSection(p, "Invites");
   await row(p, renamed).click();
   await p.getByRole("button", { name: "Accept" }).click();
   await expect(composer(p)).toBeEnabled();
@@ -8279,6 +8325,7 @@ test("commands: /topic, /invite, /kick, /nick, /part, /join and /msg", async ({ 
   await command(o, `/msg ${pete.userId} sorry about that`);
   await expect(o.locator(".room > header").getByRole("heading", { name: pete.name })).toBeVisible();
   await expect(messages(o).getByText("sorry about that")).toBeVisible();
+  await expandSection(p, "Invites");
   await row(p, "Olga Wheel").click();
   await p.getByRole("button", { name: "Accept" }).click();
   await expect(messages(p).getByText("sorry about that")).toBeVisible();
@@ -8383,6 +8430,69 @@ test("devices: grouped by whether they are verified, a new sign-in vouched for, 
   }
 });
 
+test("conversation filters keep recent chats together and respect the selected space", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`ada${run}`), bo = await register(`bo${run}`);
+  const token = await apiToken(ada), other = await apiToken(bo);
+  const dm = await createPlainRoom(token, "Direct line", [bo]);
+  await joinRoom(other, dm);
+  await setAccountData(token, ada.userId, "m.direct", { [bo.userId]: [dm] });
+  const kiln = await createPlainRoom(token, "Kiln", [bo]);
+  await joinRoom(other, kiln);
+  await createSpace(token, "Studio", `studio-${run}`, [kiln], ada.userId.split(":").slice(1).join(":"));
+  await createPlainRoom(other, "Invitation to glaze", [ada]);
+  await sendRaw(token, dm, { msgtype: "m.text", body: "First" });
+  await sendRaw(token, kiln, { msgtype: "m.text", body: "Second" });
+
+  const page = await openPage(browser);
+  await signIn(page, ada);
+  const filters = page.getByRole("radiogroup", { name: "Conversation filters" });
+  const quick = (name: string) => filters.getByRole("radio", { name, exact: true }).click();
+  const nav = page.getByRole("navigation", { name: "Rooms" });
+  const more = page.locator(".conversation-filters [aria-haspopup=menu]");
+  await expect(filters.getByRole("radio", { name: "All" })).toBeChecked();
+  await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Kiln", "Direct line"]);
+  await expect(nav.getByTitle("Show Invites")).toContainText("Invites (1)");
+  await expandSection(page, "Invites");
+  await expect(row(page, "Invitation to glaze")).toBeVisible();
+
+  await row(page, "Direct line").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Add to favourites" }).click();
+  await listOption(page, "Favourites");
+  await expect(more).toHaveText("Favourites");
+  await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
+  await quick("DMs");
+  await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
+  const spaces = page.getByRole("group", { name: "Spaces" });
+  await spaces.getByRole("button", { name: "Studio" }).click();
+  await expect(nav).toContainText("No conversations match this filter.");
+  await listOption(page, "Rooms");
+  await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Kiln"]);
+  await row(page, "Kiln").click();
+  await expect(composer(page)).toBeEnabled();
+
+  // A manually marked room belongs under Unread, including when it has no badge count.
+  await row(page, "Kiln").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Mark as unread" }).click();
+  await quick("Unread");
+  await expect(row(page, "Kiln").getByRole("img", { name: "Marked as unread" })).toBeVisible();
+  await row(page, "Kiln").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Mark as read" }).click();
+  await expect(nav).toContainText("No conversations match this filter.");
+  await expect(page.locator(".room > header").getByRole("heading", { name: "Kiln" })).toBeVisible();
+
+  // A real mention outside this space is visible after switching back to all spaces.
+  await listOption(page, "Mentions");
+  await sendRaw(other, dm, { msgtype: "m.text", body: ada.userId, "m.mentions": { user_ids: [ada.userId] } });
+  await expect(nav).toContainText("No conversations match this filter.");
+  await spaces.getByRole("button", { name: "All", exact: true }).click();
+  await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
+  await row(page, "Direct line").click();
+  await expect(composer(page)).toBeEnabled();
+  await expect(nav).toContainText("No conversations match this filter.");
+  await expect(page.locator(".room > header").getByRole("heading", { name: "Direct line" })).toBeVisible();
+});
+
 test("finding a room by its name", async ({ browser }) => {
   const run = runId();
   const ada = await register(`ada${run}`);
@@ -8433,27 +8543,16 @@ test("finding a room by its name", async ({ browser }) => {
     await say(page, `the latest words, in ${name}`);
     await expect(first).toContainText(name);
   }
-  // People and rooms under their own headings, or everything in one list: the choice
-  // is kept, also when the page is loaded again. (Two halves of one button, in the middle
-  // above the list, as on Android.)
-  const arranging = page.getByRole("radiogroup", { name: "How the list is arranged" });
-  const arrange = async (how: string) => {
-    await arranging.getByRole("radio", { name: how }).click();
-    await expect(arranging.getByRole("radio", { name: how })).toHaveAttribute("aria-checked", "true");
-  };
-  await expect(page.getByRole("heading", { name: "Rooms", exact: true })).toBeVisible();
-  await expect(arranging.getByRole("radio", { name: "Grouped" })).toHaveAttribute("aria-checked", "true");
-  const sides = (await arranging.boundingBox())!;
-  const side = (await page.locator(".sidebar").boundingBox())!;
-  expect(Math.abs(sides.x + sides.width / 2 - (side.x + side.width / 2))).toBeLessThanOrEqual(2);
-  await arrange("One list");
-  await expect(page.getByRole("heading", { name: "Conversations" })).toBeVisible();
+  // New profiles use one chronological list. Grouping stays an explicit, remembered choice.
+  await expect(page.getByRole("region", { name: "Conversations" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Rooms", exact: true })).toHaveCount(0);
-  await page.reload();
-  await expect(page.getByRole("heading", { name: "Conversations" })).toBeVisible();
-  await expect(first).toContainText("Kiln schedule");
-  await arrange("Grouped");
+  await listOption(page, "Grouped");
   await expect(page.getByRole("heading", { name: "Rooms", exact: true })).toBeVisible();
+  await listOption(page, "One list");
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Conversations" })).toBeVisible();
+  await expect(first).toContainText("Kiln schedule");
+  await listOption(page, "Grouped");
 
   // What was typed is looked for in what was said as well: the other tab, with the words.
   await page.locator(".sidebar").getByRole("button", { name: "Search", exact: true }).click();
@@ -8523,6 +8622,7 @@ test("searching a conversation", async ({ browser }) => {
   await startNew(u, "Chat with someone");
   await u.getByLabel("Who do you want to talk to?").fill(vik.userId);
   await u.getByRole("button", { name: vik.userId }).click();
+  await expandSection(v, "Invites");
   await row(v, /Invitation from/).click();
   await v.getByRole("button", { name: "Accept" }).click();
   await expect(messages(u).getByText(`${vik.name} joined`)).toBeVisible();
@@ -8584,6 +8684,7 @@ test("searching a conversation", async ({ browser }) => {
   await (await roomInfo(u)).getByRole("button", { name: "Invite" }).click();
   await u.getByLabel("Who do you want to invite?").fill(vik.userId);
   await u.getByRole("button", { name: vik.userId }).click();
+  await expandSection(v, "Invites");
   await row(v, roomName).click();
   await v.getByRole("button", { name: "Accept" }).click();
   await expect(composer(v)).toBeEnabled();
@@ -8727,6 +8828,7 @@ test("searching with filters, as the server reads it, and further back", async (
   await startNew(u, "Chat with someone");
   await u.getByLabel("Who do you want to talk to?").fill(vik.userId);
   await u.getByRole("button", { name: vik.userId }).click();
+  await expandSection(v, "Invites");
   await row(v, /Invitation from/).click();
   await v.getByRole("button", { name: "Accept" }).click();
   await expect(messages(u).getByText(`${vik.name} joined`)).toBeVisible();
@@ -8863,6 +8965,7 @@ test("a sync that is never answered is given up, at once when the machine slept"
   await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
   await a.getByRole("button", { name: ben.userId }).click();
   await expect(composer(a)).toBeEnabled();
+  await expandSection(b, "Invites");
   await b.getByRole("region", { name: "Invites" }).getByRole("button", { name: /Invitation from/ }).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(composer(b)).toBeEnabled();
@@ -8921,6 +9024,7 @@ test("offline and catching up are said over the list and the conversation; what 
   await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
   await a.getByRole("button", { name: ben.userId }).click();
   await expect(composer(a)).toBeEnabled();
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(composer(b)).toBeEnabled();
@@ -10030,8 +10134,9 @@ test("what the pointer is on shows its own hover, and what is pressed a layer ov
 
   // The list's segmented buttons (they had no hover of their own), a section's header that
   // folds (Material's layer over it, its words as they were).
-  const oneList = a.getByRole("radiogroup", { name: "How the list is arranged" }).getByRole("radio", { name: "One list" });
+  const oneList = a.getByRole("radiogroup", { name: "Conversation filters" }).getByRole("radio", { name: "Unread" });
   await showsOwnHover(oneList, await resolved("background", "color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent)"));
+  await listOption(a, "Grouped");
   const heading = a.getByRole("navigation", { name: "Rooms" }).locator(".section-header.folds > button").first();
   await showsOwnHover(heading, await resolved("background", "color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent)"));
   expect((await look(heading)).colour).toBe(await resolved("color", "var(--md-sys-color-on-surface-variant)"));
@@ -10134,7 +10239,7 @@ test("on a touch screen, small things take a touch 48 px each way and are drawn 
   // Over the list: the search, the segmented buttons, a section's fold.
   const list = a.getByRole("complementary");
   await takes48(list.getByRole("button", { name: "Search" }), { width: 40, height: 40 });
-  await takes48(a.getByRole("radiogroup", { name: "How the list is arranged" }).getByRole("radio", { name: "One list" }), { height: 40 });
+  await takes48(a.getByRole("radiogroup", { name: "Conversation filters" }).getByRole("radio", { name: "Unread" }), { height: 40 });
   // (The dots on a row stand at the list's edge, which cuts their area off on that side.)
   const dots = a.getByRole("button", { name: `More about Kiln ${run}` });
   const dotsTouched = await touched(dots, 12, 23);
@@ -10563,6 +10668,7 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
     near(seen.words, edge + picture + 16, `${what}'s words`);
   };
 
+  await listOption(a, "Grouped");
   // The list: a room with something waiting, and a call going on in it.
   const nav = a.getByRole("navigation", { name: "Rooms" });
   const kilnRow = row(a, `Kiln ${run}`);
@@ -10627,7 +10733,7 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
   lined(seen, edge, 40, "a room to join");
   await expect(offered.getByRole("button", { name: `Join: Throwing ${run}` })).toHaveClass(/filled/);
   near((await box(nav.getByRole("heading", { name: "More in this space" }).locator(".section-header-title"))).x, edge, "its header");
-  await a.getByRole("group", { name: "Spaces" }).getByRole("button", { name: "All" }).click();
+  await a.getByRole("group", { name: "Spaces" }).getByRole("button", { name: "All", exact: true }).click();
 
   // The search's conversations: the list's own rows, their pictures in line with the field.
   await a.locator(".sidebar").getByRole("button", { name: "Search", exact: true }).click();
@@ -11359,6 +11465,7 @@ test("buttons and dialogs: answers last at the end, red ones in words, drawings 
 
   // An invitation: "Decline", then "Accept", filled, on one line; declining and ignoring its
   // sender in red words under them.
+  await expandSection(a, "Invites");
   await row(a, `Glaze ${run}`).click();
   const decline = a.getByRole("button", { name: "Decline", exact: true });
   const accept = a.getByRole("button", { name: "Accept", exact: true });
@@ -12264,7 +12371,7 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
 
   // ── Choice chips: the spaces above the list ────────────────────────────────────────────
   const spaces = i.getByRole("group", { name: "Spaces" });
-  const all = spaces.getByRole("button", { name: "All" });
+  const all = spaces.getByRole("button", { name: "All", exact: true });
   const studio = spaces.getByRole("button", { name: `Studio ${run}` });
   await expect(studio).toBeVisible({ timeout: 30_000 });
   for (const which of ["light", "dark", "black"] as const) {
@@ -12285,25 +12392,23 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   await i.keyboard.press(" ");
   await expect(all).toHaveAttribute("aria-pressed", "true");
 
-  // ── Segmented: how the list is arranged; the arrows go through it, choosing ───────────────
-  const arranging = i.getByRole("radiogroup", { name: "How the list is arranged" });
+  // Quick conversation filters share the segmented control's keyboard and theme behavior.
+  const quick = i.getByRole("radiogroup", { name: "Conversation filters" });
   for (const which of ["light", "dark", "black"] as const) {
     await theme(i, which);
-    await segmented(i, arranging, "Grouped", `the list's arranging (${which})`);
+    await segmented(i, quick, "All", `conversation filters (${which})`);
   }
   await theme(i, "light");
-  near((await box(arranging.getByRole("radio", { name: "Grouped" }))).width, (await box(arranging.getByRole("radio", { name: "One list" }))).width, "segments as wide as each other");
-  await arranging.getByRole("radio", { name: "Grouped" }).focus();
+  near((await box(quick.getByRole("radio", { name: "All" }))).width, (await box(quick.getByRole("radio", { name: "DMs" }))).width, "segments as wide as each other");
+  await quick.getByRole("radio", { name: "All" }).focus();
   await i.keyboard.press("ArrowRight");
-  await expect(arranging.getByRole("radio", { name: "One list" })).toBeFocused();
-  await segmented(i, arranging, "One list", "arranged as one list by the keys");
-  await i.keyboard.press("ArrowRight");
-  await expect(arranging.getByRole("radio", { name: "Grouped" }), "round again from the last").toBeChecked();
+  await expect(quick.getByRole("radio", { name: "Unread" })).toBeFocused();
+  await segmented(i, quick, "Unread", "filter chosen with arrow keys");
   await i.keyboard.press("End");
-  await expect(arranging.getByRole("radio", { name: "One list" })).toBeChecked();
-  await i.keyboard.press("Home");
-  await expect(arranging.getByRole("radio", { name: "Grouped" })).toBeChecked();
-  await expect(arranging.getByRole("radio", { name: "Grouped" })).toBeFocused();
+  await expect(quick.getByRole("radio", { name: "DMs" })).toBeChecked();
+  await i.keyboard.press("ArrowRight");
+  await expect(quick.getByRole("radio", { name: "All" })).toBeChecked();
+  await expect(quick.getByRole("radio", { name: "All" })).toBeFocused();
 
   // ── Radio rows: who may join, each a sentence; the arrows go through them, choosing ──────
   await row(i, `Choices ${run}`).click();
@@ -12449,7 +12554,7 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   const touchSpaces = t.getByRole("group", { name: "Spaces" });
   await expect(touchSpaces.getByRole("button", { name: `Studio ${run}` })).toBeVisible({ timeout: 30_000 });
   expect(await missed(touchSpaces.getByRole("button", { name: `Studio ${run}` })), "a chip above the list").toEqual([]);
-  expect(await missed(t.getByRole("radiogroup", { name: "How the list is arranged" }).getByRole("radio", { name: "One list" })), "a segment").toEqual([]);
+  expect(await missed(t.getByRole("radiogroup", { name: "Conversation filters" }).getByRole("radio", { name: "Unread" })), "a segment").toEqual([]);
   await t.getByRole("complementary").getByRole("button", { name: "Search" }).first().click();
   await t.getByRole("complementary", { name: "Search" }).getByRole("searchbox").fill("kiln");
   await t.getByRole("radiogroup", { name: "Search" }).getByRole("radio", { name: "Messages" }).click();
@@ -12509,7 +12614,8 @@ test("refreshing a room centers its turning opening indicator while the room and
     }
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, transfer) {
-      const gate = gates.get(message.op === "subscribe" ? message.method : message.op);
+      const stage = message.op === "subscribe" ? message.method : message.op;
+      const gate = gates.get(stage === "subscribeFilteredRooms" ? "subscribeRooms" : stage);
       const send = () => post.call(this, message, transfer as StructuredSerializeOptions);
       if (gate) void gate.then(send);
       else send();
@@ -12776,6 +12882,7 @@ test("each account in one browser has its own emoji picked, and takes them along
   const quick = said.getByRole("group", { name: "Pick a reaction" });
   /** Joins the room, as the account on screen. */
   const join = async () => {
+    await expandSection(a, "Invites");
     await row(a, /Invitation from/).click();
     await a.getByRole("button", { name: "Accept" }).click();
     await expect(said).toBeVisible();
@@ -13737,8 +13844,9 @@ for (const [code, locale] of [
 
     // The list of rooms, grouped or as one list, and back.
     for (const grouped of [false, true, false, true]) {
-      await a.getByRole("radiogroup", { name: L("How the list is arranged") }).getByRole("radio", { name: L(grouped ? "Grouped" : "One list") }).click();
-      await expect(a.getByRole("heading", { name: L(grouped ? "Rooms" : "Conversations"), exact: true })).toBeVisible();
+      await a.locator(".conversation-filters [aria-haspopup=menu]").click();
+      await a.getByRole("menuitemradio", { name: L(grouped ? "Grouped" : "One list") }).click();
+      await expect(a.getByRole(grouped ? "heading" : "region", { name: L(grouped ? "Rooms" : "Conversations"), exact: true })).toBeVisible();
     }
 
     // The account: its four tabs, each with what belongs to it.
@@ -13772,6 +13880,7 @@ test("a call going on in a room shows on the room and in it", async ({ browser }
   const room = await createEncryptedRoom(token, "Firing", [ben]);
   const b = await openPage(browser);
   await signIn(b, ben);
+  await expandSection(b, "Invites");
   await row(b, /Firing/).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(composer(b)).toBeEnabled();
@@ -13830,6 +13939,7 @@ test("the word of a call says how the call stands, and leads into it", async ({ 
   const room = ((await made.json()) as { room_id: string }).room_id;
   const b = await openPage(browser);
   await signIn(b, ben);
+  await expandSection(b, "Invites");
   await row(b, /Bell/).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(composer(b)).toBeEnabled();
@@ -13939,6 +14049,7 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
   await a.getByRole("button", { name: ben.userId }).click();
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
@@ -14126,6 +14237,7 @@ test("a call comes back by itself after the homeserver or the SFU restarts @lab-
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
   await a.getByRole("button", { name: ben.userId }).click();
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
@@ -14197,6 +14309,7 @@ test("a right click brings up a menu for a message, and for a room in the list",
   await startNew(u, "Chat with someone");
   await u.getByLabel("Who do you want to talk to?").fill(vic.userId);
   await u.getByRole("button", { name: vic.userId }).click();
+  await expandSection(v, "Invites");
   await row(v, /Invitation from/).click();
   await v.getByRole("button", { name: "Accept" }).click();
   await expect(messages(u).getByText(`${vic.name} joined`)).toBeVisible();
@@ -14388,7 +14501,8 @@ test("a right click brings up a menu for a message, and for a room in the list",
   await row(u, vic.name).click({ button: "right" });
   await favourite.click();
   await expect(about).toHaveCount(0);
-  await expect(u.getByRole("region", { name: "Favourites" }).locator(".room-row")).toContainText(vic.name);
+  await listOption(u, "Favourites");
+  await expect(row(u, vic.name)).toBeVisible();
 });
 
 // A right click (a long press) on someone's name or picture beside a message brings up what
@@ -14583,6 +14697,7 @@ test("a ring is declined, and one that is given up goes by itself", async ({ bro
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
   await a.getByRole("button", { name: ben.userId }).click();
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
@@ -14964,6 +15079,7 @@ test("the reading view: the conversation as one column of words, chosen per room
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
   await a.getByRole("button", { name: ben.userId }).click();
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
@@ -15067,6 +15183,7 @@ test("an idle page is quiet after a reload: its syncs wait at the server", async
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(jak.userId);
   await a.getByRole("button", { name: jak.userId }).click();
+  await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText(`${jak.name} joined`)).toBeVisible();

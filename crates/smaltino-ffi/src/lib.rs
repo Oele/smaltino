@@ -18,10 +18,10 @@ use smaltino_core::{
     Device, EventSource, Gif, Hearing, History, IdentityChange, IdentityReset, ImagePack,
     JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention, MessageVersion, Notifying,
     PackImage, PackUse, Parental, Person, Pins, Presence, Privacy, PublicRoom, QrStep, Ring, Role,
-    RoomDetails, RoomFiles, RoomList, RoomPreview, RoomSettings, RoomSources, RoomThread,
-    SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper, SignInWays,
-    SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
-    TimelineItem, Verification,
+    RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPreview, RoomSettings, RoomSources,
+    RoomThread, SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper,
+    SignInWays, SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending, TimelineChange,
+    TimelineHandle, TimelineItem, Verification,
 };
 use tokio::runtime::Runtime;
 
@@ -682,6 +682,12 @@ impl RoomListSubscription {
         }
     }
 
+    pub fn set_filter(&self, filter: RoomListFilter, room_ids: Option<Vec<String>>) {
+        if let Some(list) = &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            list.set_filter(filter, room_ids);
+        }
+    }
+
     /// Adds the next rooms to the list, if there are any.
     pub fn show_more(&self) {
         if let Some(list) = &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
@@ -1114,6 +1120,24 @@ impl Client {
         let handle = self
             .app
             .subscribe_rooms(Box::new(move |list| listener.on_update(list)));
+        Arc::new(RoomListSubscription(Mutex::new(Some(handle))))
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn subscribe_filtered_rooms(
+        &self,
+        filter: RoomListFilter,
+        room_ids: Option<Vec<String>>,
+        query: String,
+        listener: Arc<dyn RoomListListener>,
+    ) -> Arc<RoomListSubscription> {
+        let _runtime = RUNTIME.enter();
+        let handle = self.app.subscribe_filtered_rooms(
+            filter,
+            room_ids,
+            &query,
+            Box::new(move |list| listener.on_update(list)),
+        );
         Arc::new(RoomListSubscription(Mutex::new(Some(handle))))
     }
 

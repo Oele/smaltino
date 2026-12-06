@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState, useCallback, type CSSProperties }
 import { Call, type CallState } from "./call";
 import { CallBar, type Calls, CallScreen, CallsContext } from "./CallBar";
 import { rememberName } from "./core";
-import type { AccountState, Client, LeftRoom, Person, PictureRules, PublicRoom, RoomList, RoomSummary, Security, SyncState, Verification, WatchedRooms } from "./core";
+import type { AccountState, Client, LeftRoom, Person, PictureRules, PublicRoom, RoomList, RoomListFilter, RoomSummary, Security, SyncState, Verification, WatchedRooms } from "./core";
 import { AccountLocked, AccountStateContext, SuspendedBanner, suspendedWords, useSuspended } from "./account";
 import { Avatar } from "./Avatar";
 import { MatrixLinks } from "./MessageText";
@@ -74,12 +74,13 @@ export function Chat({
 }) {
   const [list, setList] = useState<RoomList>();
   const rooms = list?.rooms;
-  const watched = useRef<WatchedRooms>(undefined);
-  // What the search looks for among the conversations' names (its Chats); the list is
-  // narrowed down to it in the core, and made whole again when the search closes.
-  const [finding, setFinding] = useState("");
-  // Whether people and rooms have a section each, or share one list.
-  const [grouped, setGrouped] = useState(() => localStorage.getItem(GROUPED_KEY) !== "no");
+  const baseWatch = useRef<WatchedRooms>(undefined);
+  const [search, setSearch] = useState<SearchState>();
+  const finding = search?.tab === "chats" ? search.text : "";
+  const [filter, setFilter] = useState<RoomListFilter>("all");
+  const [filterMenu, setFilterMenu] = useState<MenuPoint>();
+  // Respect an explicitly chosen arrangement from earlier versions.
+  const [grouped, setGrouped] = useState(() => localStorage.getItem(GROUPED_KEY) === "yes");
   const arrange = (apart: boolean) => {
     setGrouped(apart);
     localStorage.setItem(GROUPED_KEY, apart ? "yes" : "no");
@@ -139,9 +140,7 @@ export function Chat({
   // its rooms the user is not in yet are offered under the list, to join.
   const spaces = (rooms ?? []).filter((r) => r.is_space && r.membership === "joined");
   const [space, setSpace] = useState<string>();
-  // The rooms of a space as the server last said, and of which space. While another space's are
-  // asked for, the list stays as it was (the whole list, or the space's before), and narrows
-  // when they come: not emptied for the moment the server takes. As on Android and iOS.
+  // The space ID identifies which hierarchy we have received.
   const [inSpace, setInSpace] = useState<{ space: string; rooms: PublicRoom[] }>();
   const [spaceProblem, setSpaceProblem] = useState<string>();
   // Whether that is why the space's rooms could not be had (and not a room of it joined); and
@@ -172,8 +171,6 @@ export function Chat({
     [rooms],
   );
   useEffect(() => {
-    // (Narrowed down by a name, the list says nothing of what was left; made whole again, it does.)
-    if (narrowed) return;
     let current = true;
     let latest = 0;
     const ask = () => {
@@ -196,7 +193,7 @@ export function Chat({
     };
     // (And as their list is opened: what this device knows of a room left beyond the part of
     // the list shown so far.)
-  }, [client, standings, narrowed, showingLeft]);
+  }, [client, standings, showingLeft]);
   const joinedCount = (rooms ?? []).filter((r) => r.membership === "joined").length;
   // Bumped when a room was made here: the list has it before the space it was made in says
   // that it holds it.
@@ -235,15 +232,30 @@ export function Chat({
   useEffect(() => {
     if (space && rooms && !rooms.some((r) => r.id === space)) setSpace(undefined);
   }, [space, rooms]);
-  // Whether the chosen space's rooms are being asked for, with the list as it was meanwhile.
+  // Until its own hierarchy arrives, another space's rooms must stay out of this scope.
   const askingSpace = !!space && (inSpace?.space !== space || askingAgain);
-  const within = space && inSpace ? new Set(inSpace.rooms.map((r) => r.id)) : undefined;
-  // A room replaced by one the user is in is left out: the new one stands for it.
-  const joinedIds = new Set(rooms?.filter((r) => r.membership === "joined").map((r) => r.id));
-  const inList = rooms?.filter(
-    (r) => (r.membership === "invited" || !r.is_space) && (!within || within.has(r.id)) && !(r.replaced_by && joinedIds.has(r.replaced_by)),
-  );
-  const more = space && inSpace ? inSpace.rooms.filter((r) => !r.joined) : [];
+  const spaceIds = useMemo(() => !space ? undefined : inSpace?.space === space ? inSpace.rooms.map((r) => r.id) : [], [space, inSpace]);
+  // Name search is global. The background subscription keeps the space picker, tab badge
+  // and open conversation up to date while the visible list is filtered.
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(finding.trim()), 150);
+    return () => clearTimeout(timer);
+  }, [finding]);
+  const searching = search?.everywhere && search.tab === "chats";
+  const viewFilter = searching ? "all" : filter;
+  const scope = searching ? undefined : spaceIds;
+  const nameQuery = searching ? query : "";
+  const { list: visible, watch } = useScopedRooms(client, true, viewFilter, scope, nameQuery);
+  const sections = viewFilter !== "all" ? MATCHES : grouped ? SECTIONS : ONE_LIST;
+  const inList = visible?.rooms;
+  // Paging All also discovers older spaces in the background room inventory.
+  const moreBase = viewFilter === "all" && !scope && !nameQuery && list?.has_more;
+  const showMore = () => {
+    if (visible?.has_more) watch.current?.showMore();
+    if (moreBase) baseWatch.current?.showMore();
+  };
+  const more = !searching && filter === "all" && space && inSpace?.space === space ? inSpace.rooms.filter((r) => !r.joined) : [];
   // The rows of the list, and its headings, go to their new places as rooms move up with
   // something new, come, go, or are found by name (motion.ts), as on Android.
   const roomsNav = useRef<HTMLElement>(null);
@@ -251,7 +263,7 @@ export function Chat({
   // The sections that are folded away under their headings, kept in this browser.
   const [folded, setFolded] = useState<string[]>(() => {
     try {
-      const kept: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]");
+      const kept: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '["Invites","Low priority"]');
       return Array.isArray(kept) ? kept.filter((t): t is string => typeof t === "string") : [];
     } catch {
       return [];
@@ -273,16 +285,13 @@ export function Chat({
   const openKey = `smaltino.open-room.${client.userId}`;
   // A click on a notification that opened the page leads to its room.
   const [selected, setSelected] = useState<string | undefined>(() => roomAsked ?? remembered(openKey));
-  // The search that is going on. It is kept here, above the rooms, so that a search across
-  // all conversations is still there when one of its finds is looked at in its own room.
-  const [search, setSearch] = useState<SearchState>();
   /** Opens the search from the room list, across all conversations: as it was left, or anew on its Chats. */
   const searchAll = () => setSearch((now) => (now?.everywhere ? now : { everywhere: true, roomId: selected ?? "", text: "", tab: "chats" }));
   // The keys that work everywhere (Shortcuts.tsx): finding a conversation, the one above or
   // below in the list (unread ones only with Shift), and the list of keys.
   const [showingKeys, setShowingKeys] = useState(false);
-  const keyState = useRef({ selected, inList, grouped });
-  keyState.current = { selected, inList, grouped };
+  const keyState = useRef({ selected, inList, sections });
+  keyState.current = { selected, inList, sections };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -297,9 +306,9 @@ export function Chat({
         return;
       }
       if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-        const { selected: now, inList: shown, grouped: apart } = keyState.current;
+        const { selected: now, inList: shown, sections: groups } = keyState.current;
         // In the order the list shows them.
-        const order = (apart ? SECTIONS : ONE_LIST).flatMap(({ holds }) => (shown ?? []).filter(holds));
+        const order = groups.flatMap(({ holds }) => (shown ?? []).filter(holds));
         const candidates = event.shiftKey ? order.filter((r) => r.id === now || r.unread_messages > 0 || r.unread_notifications > 0 || r.marked_unread || r.membership === "invited") : order;
         if (candidates.length === 0) return;
         event.preventDefault();
@@ -314,7 +323,6 @@ export function Chat({
     return () => document.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  useEffect(() => setFinding(search?.tab === "chats" ? search.text : ""), [search?.tab, search?.text]);
   /** Opens a conversation found among the Chats: the search has done its work. */
   const openChat = (roomId: string) => {
     setSearch(undefined);
@@ -385,7 +393,7 @@ export function Chat({
 
   useEffect(() => {
     const watching = client.watchRooms(setList);
-    watched.current = watching;
+    baseWatch.current = watching;
     const stop = [
       client.onSyncState(setSync),
       client.onAccountState(setAccount),
@@ -472,19 +480,12 @@ export function Chat({
   }, [client]);
   useEffect(() => onNotificationOpen(setSelected), []);
 
-  // Asked of the core a moment after the last key, not at every one.
-  useEffect(() => {
-    const timer = setTimeout(() => watched.current?.find(finding), 150);
-    return () => clearTimeout(timer);
-  }, [finding]);
-
-  // The tab says how much is waiting: messages that ask for attention, and invitations.
-  // While the list is narrowed down it does not say how much that is, so the count rests.
+  // The unfiltered subscription supplies the tab badge.
   const [waiting, setWaiting] = useState(0);
   useEffect(() => {
-    if (narrowed || !rooms) return;
+    if (!rooms) return;
     setWaiting(rooms.reduce((sum, r) => sum + (r.membership === "invited" ? 1 : r.unread_notifications), 0));
-  }, [rooms, narrowed]);
+  }, [rooms]);
   useEffect(() => {
     document.title = waiting > 0 ? `(${waiting > 99 ? "99+" : waiting}) smaltino` : "smaltino";
     void showBadge(waiting);
@@ -499,21 +500,13 @@ export function Chat({
     [],
   );
 
-  // The open room stays open while the list is narrowed down to other rooms: what was
-  // last known of it is kept for that.
+  // A deep link, search result, or filtered list can open a room beyond the first
+  // page. Keep observing it by ID when the global list does not contain it.
   const listed = rooms?.find((r) => r.id === selected);
-  const [kept, setKept] = useState<RoomSummary>();
-  useEffect(() => {
-    if (listed) setKept(listed);
-  }, [listed]);
-  const open = listed ?? (narrowed && kept?.id === selected ? kept : undefined);
-  // A room that is asked for while the list is narrowed down to other names (just made,
-  // just joined, from a notification) would never be among them: the narrowing is dropped,
-  // which is what brings it up.
-  useEffect(() => {
-    if (selected && !listed && narrowed && kept?.id !== selected) setFinding("");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected]);
+  const selectedIds = useMemo(() => selected ? [selected] : undefined, [selected]);
+  const selectedRoom = useScopedRooms(client, !!selected && !listed, "all", selectedIds);
+  const open = listed ?? selectedRoom.list?.rooms.find((r) => r.id === selected)
+    ?? inList?.find((r) => r.id === selected);
   // On a phone the conversation slides away when it is left (see the styles): for as long
   // as that takes it is still drawn, as it was, which is why this is worked out here and
   // not a moment later.
@@ -539,14 +532,14 @@ export function Chat({
   const loaded = rooms !== undefined;
   useEffect(() => {
     if (!returningTo.current || selected !== returningTo.current) return;
-    if (listed) {
+    if (open) {
       returningTo.current = undefined;
       return;
     }
     if (!loaded) return;
     const timer = setTimeout(() => setSelected(undefined), 15_000);
     return () => clearTimeout(timer);
-  }, [selected, listed, loaded]);
+  }, [selected, open, loaded]);
 
   const callRoom = callState && rooms?.find((r) => r.id === callState.roomId);
   // How wide the list is, where the user has moved its edge: kept in this browser.
@@ -664,20 +657,6 @@ export function Chat({
         />
         {security && <SecurityBanner security={security} onOpen={() => setShowingSecurity(true)} />}
         <NotifyBanner />
-        {rooms !== undefined && (rooms.length > 0 || narrowed) && (
-          // How the list is arranged, in the middle above it, as on Android: people and rooms apart, or everything in one list by what was
-          // said last. Chosen once and then left alone.
-          <Segmented
-            className="arranging"
-            label={t("How the list is arranged")}
-            value={grouped}
-            options={[
-              [true, t("Grouped")],
-              [false, t("One list")],
-            ]}
-            onChange={arrange}
-          />
-        )}
         {/* The spaces the user is in: one of them narrows the list down to its rooms. Choice
             chips in one line that scrolls sideways. */}
         {spaces.length > 0 && (
@@ -692,8 +671,39 @@ export function Chat({
             ))}
           </ChipSet>
         )}
-        {/* While a space's rooms are asked for, the list as it was, under a loading bar along
-            its top (after a moment; at once when asked again). */}
+        {rooms !== undefined && (rooms.length > 0 || filter !== "all") && (
+          <div className="conversation-filters">
+            <Segmented<RoomListFilter>
+              label={t("Conversation filters")}
+              value={filter}
+              options={[["all", t("All")], ["unread", t("Unread")], ["direct", t("DMs")]]}
+              onChange={setFilter}
+            />
+            <Chip kind="filter" chosen={!!EXTRA_FILTERS[filter]} expanded={!!filterMenu} aria-haspopup="menu" onClick={(event) => {
+              const from = event.currentTarget;
+              const box = from.getBoundingClientRect();
+              setFilterMenu({ x: box.right, y: box.bottom, end: true, keys: event.detail === 0, from });
+            }}>
+              {EXTRA_FILTERS[filter] ?? t("More")}
+            </Chip>
+          </div>
+        )}
+        {filterMenu && (
+          <ContextMenu
+            at={filterMenu}
+            label={t("Conversation filters")}
+            items={[
+              ...EXTRA_CHOICES.map(([value, label]) => ({ label, chosen: value === filter, onSelect: () => setFilter(value) })),
+              { label: t("One list"), chosen: !grouped, apart: true, onSelect: () => arrange(false) },
+              { label: t("Grouped"), chosen: grouped, onSelect: () => arrange(true) },
+            ]}
+            onClose={() => {
+              filterMenu.from?.focus({ preventScroll: true });
+              setFilterMenu(undefined);
+            }}
+          />
+        )}
+        {/* While the hierarchy is pending, show its loading bar. */}
         {askingSpace && <LoadingBar words={t("Loading your conversations…")} after={askingAgain ? 0 : undefined} />}
         <nav aria-label={t("Rooms")} ref={roomsNav}>
           {/* While the list has not come, rows in its rows' shape (as many as fill it, at
@@ -703,24 +713,25 @@ export function Chat({
           {inList === undefined ? (
             <LoadingRows count={ROOMS_WAITING} words={t("Loading your conversations…")} />
           ) : inList.length === 0 && !(space && (more.length > 0 || askingSpace || spaceFailed)) ? (
-            narrowed || space ? (
-              <EmptyState text={narrowed ? t("No room with that name.") : t("You are in none of this space's rooms yet.")} />
+            narrowed || space || viewFilter !== "all" ? (
+              <EmptyState text={narrowed ? t("No room with that name.") : viewFilter !== "all" ? t("No conversations match this filter.") : t("You are in none of this space's rooms yet.")} />
             ) : (
               <EmptyState size="page" icon="room" text={t("No conversations yet.")} />
             )
           ) : (
-            (grouped ? SECTIONS : ONE_LIST).map(({ title, holds }) => {
+            sections.map(({ title, holds }) => {
               const shown = inList.filter(holds);
               // A section can be folded away under its heading, as in Element; not while
               // a room is being looked for by name, which is then nowhere to be seen.
-              const closed = folded.includes(title) && !narrowed;
+              const plain = title === CONVERSATIONS;
+              const closed = !plain && folded.includes(title) && !narrowed;
               const unread = shown.reduce((sum, r) => sum + (r.membership === "invited" ? 1 : r.unread_notifications || r.unread_messages), 0);
               return shown.length === 0 ? null : (
                 // (An id holds no spaces: a label names its ids with spaces between.)
-                <section key={title} aria-labelledby={`rooms-${title.replace(/\s+/g, "-")}`}>
+                <section key={title} aria-label={plain ? t("Conversations") : undefined} aria-labelledby={plain ? undefined : `rooms-${title.replace(/\s+/g, "-")}`}>
                   {/* Folded away, it says how many rooms it holds, "Rooms (4)", and how much in
                       them waits to be read in a badge at its end, under those of the rows. */}
-                  <SectionHeader
+                  {!plain && <SectionHeader
                     level={2}
                     id={`rooms-${title.replace(/\s+/g, "-")}`}
                     data-flip={`section ${title}`}
@@ -729,13 +740,13 @@ export function Chat({
                     expanded={!closed}
                     onFold={() => fold(title)}
                     badge={
-                      closed && unread > 0 ? (
+                      closed && title !== INVITES && unread > 0 ? (
                         <span className="badge" aria-label={t("{unread} unread", { unread })}>
                           {unread}
                         </span>
                       ) : undefined
                     }
-                  />
+                  />}
                   {!closed && (
                     <ul className="rooms">
                       {shown.map((r) => (
@@ -809,13 +820,13 @@ export function Chat({
               </ul>
             </section>
           )}
-          {list?.has_more && (
-            <button type="button" className="link more" data-flip="show more" onClick={() => watched.current?.showMore()}>
+          {(visible?.has_more || moreBase) && (
+            <button type="button" className="link more" data-flip="show more" onClick={showMore}>
               {t("Show more rooms")}
             </button>
           )}
           {/* The rooms left, apart from the list, as Element keeps them: to join again or forget. */}
-          {left.length > 0 && !narrowed && !space && (
+          {left.length > 0 && !narrowed && !space && filter === "all" && (
             <button type="button" className="link more" data-flip="left" onClick={() => setShowingLeft(true)}>
               {t("Rooms you left ({n})", { n: left.length })}
             </button>
@@ -1165,10 +1176,33 @@ function LeftRooms({
   );
 }
 
+const INVITES = "Invites";
+const CONVERSATIONS = "Conversations";
+const EXTRA_CHOICES = [["favourites", t("Favourites")], ["rooms", t("Rooms")], ["mentions", t("Mentions")]] as const;
+const EXTRA_FILTERS: Partial<Record<RoomListFilter, string>> = Object.fromEntries(EXTRA_CHOICES);
+const MATCHES: typeof SECTIONS = [{ title: CONVERSATIONS, holds: () => true }];
+
+/** The visible subscription and its page control always belong to the same query. */
+function useScopedRooms(client: Client, enabled: boolean, filter: RoomListFilter, ids?: string[], query = "") {
+  const request = useMemo(() => enabled ? { filter, ids, query } : undefined, [enabled, filter, ids, query]);
+  const watch = useRef<WatchedRooms>(undefined);
+  const [result, setResult] = useState<{ request: typeof request; list: RoomList }>();
+  useEffect(() => {
+    if (!request) return;
+    const subscription = client.watchRooms((list) => setResult({ request, list }), request.filter, request.ids, request.query);
+    watch.current = subscription;
+    return () => {
+      watch.current = undefined;
+      subscription.stop();
+    };
+  }, [client, request]);
+  return { watch, list: result && result.request === request ? result.list : undefined };
+}
+
 /** Everything in one list, with only the invitations apart: they wait for an answer. */
 const ONE_LIST: typeof SECTIONS = [
-  { title: "Invites", holds: (r) => r.membership === "invited" },
-  { title: "Conversations", holds: (r) => r.membership !== "invited" && !r.is_low_priority },
+  { title: INVITES, holds: (r) => r.membership === "invited" },
+  { title: CONVERSATIONS, holds: (r) => r.membership !== "invited" && !r.is_low_priority },
   // (Put aside: last, here too.)
   { title: "Low priority", holds: (r) => r.membership !== "invited" && r.is_low_priority },
 ];
@@ -1190,8 +1224,8 @@ const SECTION_NAMES: Record<string, string> = {
 };
 
 const SECTIONS: { title: string; holds: (room: RoomSummary) => boolean }[] = [
-  { title: "Invites", holds: (r) => r.membership === "invited" },
-  { title: "Favourites", holds: (r) => r.membership !== "invited" && r.is_favourite },
+  { title: INVITES, holds: (r) => r.membership === "invited" },
+  { title: "Favourites", holds: (r) => r.membership !== "invited" && !r.is_low_priority && r.is_favourite },
   { title: "People", holds: (r) => r.membership !== "invited" && !r.is_favourite && !r.is_low_priority && r.is_direct },
   { title: "Rooms", holds: (r) => r.membership !== "invited" && !r.is_favourite && !r.is_low_priority && !r.is_direct },
   // What the user put aside, last (as in Element).
