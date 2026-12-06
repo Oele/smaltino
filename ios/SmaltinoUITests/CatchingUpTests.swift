@@ -20,20 +20,21 @@ final class CatchingUpTests: AppTest {
         return proxy
     }
 
-    /// Tells the lab proxy a rule (scripts/lab-proxy.py says what one can say).
-    private func rule(_ proxy: String, _ rule: [String: Any]) async throws {
-        var request = URLRequest(url: URL(string: proxy + "/_proxy/rules")!)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: rule)
-        _ = try await URLSession.shared.data(for: request)
+    /// Installs a rule for Ivo's signed-in session and arranges its cleanup immediately.
+    private func rule(_ proxy: String, for token: String, _ spec: [String: Any]) async throws -> Int {
+        var scoped = spec
+        scoped["token"] = token
+        let created = try await askProxy(proxy, "POST", "/_proxy/rules", scoped) as? [String: Any]
+        let id = try XCTUnwrap(created?["id"] as? Int, "the new proxy rule's ID")
+        addTeardownBlock { Self.removeRule(proxy, id) }
+        return id
     }
 
-    /// Takes the proxy's rules away again, and lets go of what they still hold. (Waited for
+    /// Takes this rule away again, and lets go of what it still holds. (Waited for
     /// without the main actor: also in a teardown block, which XCTest runs on the main
     /// thread after a failed assertion, where waiting for the main actor waits for ever.)
-    private nonisolated static func noMoreRules(_ proxy: String) {
-        var request = URLRequest(url: URL(string: proxy + "/_proxy/rules")!)
+    private nonisolated static func removeRule(_ proxy: String, _ id: Int) {
+        var request = URLRequest(url: URL(string: proxy + "/_proxy/rules/\(id)")!)
         request.httpMethod = "DELETE"
         let done = DispatchSemaphore(value: 0)
         URLSession.shared.dataTask(with: request) { _, _, _ in done.signal() }.resume()
@@ -42,8 +43,8 @@ final class CatchingUpTests: AppTest {
 
     /// Ivo, signed in through the proxy, with notifications on and the room of Pim's thirty
     /// lines announced whenever the app leaves the screen; the conversation was opened, and
-    /// the app is back at the list of rooms. Gives Pim and the room.
-    private func ivoHasReadPimsLog(_ proxy: String) async throws -> (Someone, String) {
+    /// the app is back at the list of rooms. Gives Pim, the room and Ivo's app session.
+    private func ivoHasReadPimsLog(_ proxy: String) async throws -> (Someone, String, String) {
         let lab = try Lab()
         let run = Lab.run
         let me = "ivo\(run)"
@@ -79,7 +80,15 @@ final class CatchingUpTests: AppTest {
         tap(accept, until: message("line 30 of the log"), "Pim's log")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["room \(room)"].waitForExistence(timeout: 30), "the list of rooms")
-        return (pim, roomId)
+        // Only Ivo joined this fresh room through the proxy. Its join response names the
+        // room even when the SDK percent-encodes the room ID in the request path.
+        let joins = try await askProxy(proxy, "POST", "/_proxy/log", [
+            "method": "POST", "path": #"/(?:rooms/[^/?]+/join|join/[^/?]+)(?:\?.*)?$"#,
+            "response": #""room_id"\s*:\s*"# + NSRegularExpression.escapedPattern(for: "\"\(roomId)\""),
+        ]) as? [[String: Any]]
+        let tokens = Set((joins ?? []).compactMap { $0["token"] as? String }.filter { !$0.isEmpty })
+        let token = try XCTUnwrap(tokens.count == 1 ? tokens.first : nil, "one session joined the test room")
+        return (pim, roomId, token)
     }
 
     /// The app leaves the screen and pauses; Pim writes five lines meanwhile, and the room is
@@ -147,16 +156,17 @@ final class CatchingUpTests: AppTest {
     /// it held of the room but that one, which was out of sight.
     func testAConversationFromItsNotificationShowsWhatWasKeptAndCatchesUp() async throws {
         let proxy = try catchingUpProxy()
-        let (pim, roomId) = try await ivoHasReadPimsLog(proxy)
+        let (pim, roomId, token) = try await ivoHasReadPimsLog(proxy)
         let announced = try await awayWhilePimWrites(pim, in: roomId)
-        addTeardownBlock { Self.noMoreRules(proxy) }
 
         // The server no longer knows where the app's sync of the rooms stood; and its answers
         // to the sync take six seconds.
-        try await rule(proxy, ["action": "answer", "path": "simplified_msc3575/sync", "body": #""conn_id":"room-list""#,
-                               "status": 400, "times": 1,
-                               "json": ["errcode": "M_UNKNOWN_POS", "error": "Unknown or expired sliding sync position."]])
-        try await rule(proxy, ["action": "delay", "path": "/sync", "seconds": 6, "times": 6])
+        let forget = try await rule(proxy, for: token, [
+            "action": "answer", "path": "simplified_msc3575/sync", "body": #""conn_id":"room-list""#,
+            "status": 400, "times": 1,
+            "json": ["errcode": "M_UNKNOWN_POS", "error": "Unknown or expired sliding sync position."],
+        ])
+        let delay = try await rule(proxy, for: token, ["action": "delay", "path": "/sync", "seconds": 6, "times": 6])
         let touched = open(announced)
 
         // What the device kept, at once; and the line that says more is on its way.
@@ -174,7 +184,8 @@ final class CatchingUpTests: AppTest {
         shot("catching-up-done")
 
         // And it goes on: what Pim writes now comes in, below the rest.
-        Self.noMoreRules(proxy)
+        Self.removeRule(proxy, forget)
+        Self.removeRule(proxy, delay)
         for line in 1...3 { try await pim.send("back again \(line)", to: roomId) }
         XCTAssertTrue(message("back again 3").waitForExistence(timeout: 30), "what Pim writes next")
         XCTAssertTrue(message("back again 1").exists, "all of it")
@@ -182,17 +193,16 @@ final class CatchingUpTests: AppTest {
     }
 
     /// Started anew from the notification (iOS ended the app overnight), with a server that
-    /// takes fifteen seconds over every answer: the conversation shows what was kept before
+    /// takes fifteen seconds to answer Ivo's signed-in requests: the conversation shows what was kept before
     /// any answer could have come, and says that it catches up.
     func testAStartFromANotificationShowsWhatWasKeptBeforeTheServerAnswers() async throws {
         let proxy = try catchingUpProxy()
-        let (pim, roomId) = try await ivoHasReadPimsLog(proxy)
+        let (pim, roomId, token) = try await ivoHasReadPimsLog(proxy)
         let announced = try await awayWhilePimWrites(pim, in: roomId)
-        addTeardownBlock { Self.noMoreRules(proxy) }
         app.terminate()
         XCTAssertEqual(app.state, .notRunning, "the app, ended")
 
-        try await rule(proxy, ["action": "delay", "seconds": 15, "times": 1000])
+        let delay = try await rule(proxy, for: token, ["action": "delay", "seconds": 15, "times": 1000])
         let touched = open(announced)
         XCTAssertTrue(message("line 30 of the log").waitForExistence(timeout: 12), "what was kept, before the server answered")
         let shownAfter = Date().timeIntervalSince(touched)
@@ -201,7 +211,7 @@ final class CatchingUpTests: AppTest {
         NSLog("smaltino-test: kept shown %.1f s after the touch", shownAfter)
         XCTAssertLessThan(shownAfter, 14, "shown before any answer of the server")
 
-        Self.noMoreRules(proxy)
+        Self.removeRule(proxy, delay)
         XCTAssertTrue(message("while away 5").waitForExistence(timeout: 60), "what came while the app was away")
         XCTAssertTrue(element("catching-up").waitForNonExistence(timeout: 30), "caught up")
     }
