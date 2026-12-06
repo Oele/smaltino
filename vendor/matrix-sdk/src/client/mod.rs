@@ -485,6 +485,8 @@ pub(crate) struct ClientInner {
         broadcast::Sender<Option<DuplicateOneTimeKeyErrorMessage>>,
 
     pub(crate) media_fetcher: RwLock<Arc<dyn MediaFetcher>>,
+    #[cfg(target_family = "wasm")]
+    pub(crate) media_downloads: crate::media::download_order::Downloads,
 
     /// When `Some`, `m.call` auto-sync is enabled and the held
     /// [`AutomaticCallStatus`] owns the event handler registration. Dropping
@@ -579,6 +581,8 @@ impl ClientInner {
             #[cfg(feature = "e2e-encryption")]
             duplicate_key_upload_error_sender: broadcast::channel(1).0,
             media_fetcher: RwLock::new(media_fetcher),
+            #[cfg(target_family = "wasm")]
+            media_downloads: Default::default(),
             #[cfg(feature = "unstable-msc4426")]
             automatic_call_status: StdMutex::new(None),
         };

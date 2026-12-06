@@ -72,6 +72,61 @@ pub struct Media {
     client: Client,
 }
 
+/// Order concurrent downloads of the same cache entry in a browser. Keep an entry
+/// only while at least one request can still return; thumbnails have their own key.
+#[cfg(target_family = "wasm")]
+pub(crate) mod download_order {
+    use std::{collections::BTreeMap, sync::Mutex};
+
+    #[derive(Debug, Default)]
+    pub(crate) struct Downloads(Mutex<BTreeMap<String, Entry>>);
+
+    #[derive(Debug, Default)]
+    struct Entry {
+        generation: usize,
+        requests: usize,
+    }
+
+    pub(super) struct Download<'a> {
+        downloads: &'a Downloads,
+        key: String,
+        generation: usize,
+    }
+
+    impl Downloads {
+        pub(super) fn begin(&self, key: String, refresh: bool) -> Download<'_> {
+            let mut active = self.0.lock().unwrap();
+            let entry = active.entry(key.clone()).or_default();
+            entry.requests += 1;
+            let generation = if refresh {
+                entry.generation += 1;
+                entry.generation
+            } else {
+                // A concurrent cache miss must also yield to an explicit refresh.
+                0
+            };
+            Download { downloads: self, key, generation }
+        }
+    }
+
+    impl Download<'_> {
+        pub(super) fn is_current(&self) -> bool {
+            self.downloads.0.lock().unwrap()[&self.key].generation == self.generation
+        }
+    }
+
+    impl Drop for Download<'_> {
+        fn drop(&mut self) {
+            let mut active = self.downloads.0.lock().unwrap();
+            let entry = active.get_mut(&self.key).unwrap();
+            entry.requests -= 1;
+            if entry.requests == 0 {
+                active.remove(&self.key);
+            }
+        }
+    }
+}
+
 /// A file handle that takes ownership of a media file on disk. When the handle
 /// is dropped, the file will be removed from the disk.
 #[derive(Debug)]
@@ -449,6 +504,21 @@ impl Media {
         request: &MediaRequestParameters,
         use_cache: bool,
     ) -> Result<Vec<u8>> {
+        self.read_media_content(request, use_cache, false).await
+    }
+
+    /// Fetch fresh bytes for a retry and replace the cached copy after a successful download.
+    /// Files still in the outgoing queue are available exclusively in the local store.
+    pub async fn refresh_media_content(&self, request: &MediaRequestParameters) -> Result<Vec<u8>> {
+        self.read_media_content(request, true, true).await
+    }
+
+    async fn read_media_content(
+        &self,
+        request: &MediaRequestParameters,
+        use_cache: bool,
+        refresh: bool,
+    ) -> Result<Vec<u8>> {
         // This is a local media. Force to read the media's content from the
         // store: it cannot exist somewhere else!
         if Self::is_local_uri(&request.source) {
@@ -471,32 +541,20 @@ impl Media {
             }
         }
 
+        #[cfg(target_family = "wasm")]
+        let download =
+            use_cache.then(|| self.client.inner.media_downloads.begin(request.unique_key(), refresh));
+
         // Read from the cache: if it doesn't exist, the execution continues by
         // reading the media from the network.
         if use_cache
+            && !refresh
             && let Some(content) =
                 self.client.media_store().lock().await?.get_media_content(request).await?
         {
             return Ok(content);
         }
 
-        self.fetch_media_content(request, use_cache).await
-    }
-
-    /// Fetch fresh bytes for a retry and replace the cached copy after a successful download.
-    /// Files still in the outgoing queue are available exclusively in the local store.
-    pub async fn refresh_media_content(&self, request: &MediaRequestParameters) -> Result<Vec<u8>> {
-        if Self::is_local_uri(&request.source) {
-            return self.get_media_content(request, true).await;
-        }
-        self.fetch_media_content(request, true).await
-    }
-
-    async fn fetch_media_content(
-        &self,
-        request: &MediaRequestParameters,
-        store_result: bool,
-    ) -> Result<Vec<u8>> {
         let content = self
             .client
             .inner
@@ -506,11 +564,15 @@ impl Media {
             .fetch_media_content(&self.client, request)
             .await?;
 
-        if store_result {
-            self.client
-                .media_store()
-                .lock()
-                .await?
+        if use_cache {
+            let store = self.client.media_store().lock().await?;
+            // Check after taking the store lock, just before opening the IndexedDB write
+            // transaction. The old caller can still finish using its own response.
+            #[cfg(target_family = "wasm")]
+            if download.as_ref().is_some_and(|request| !request.is_current()) {
+                return Ok(content);
+            }
+            store
                 .add_media_content(request, content.clone(), IgnoreMediaRetentionPolicy::No)
                 .await?;
         }

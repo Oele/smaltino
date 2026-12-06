@@ -37,7 +37,10 @@ an upstream commit taken over as it is does not.
 
 `matrix-sdk/src/media.rs` adds `refresh_media_content` for a picture the browser
 cannot decode. A retry fetches fresh bytes and updates the same cache entry on
-success. Media awaiting upload keeps its local copy. This change can go when
+success. An older in-flight response for the same cache key cannot overwrite
+the retry, even if it arrives after the new image is displayed. The browser
+tracks this order only while downloads are active. Media awaiting upload
+keeps its local copy. This change can go when
 the upstream media API supports refreshing a single cached file.
 
 ## MatrixRTC membership on Lattice

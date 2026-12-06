@@ -86,7 +86,16 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Default presence state to send with generated sync requests.
      ///
      /// This is process-local. Consumers that create clients in multiple
-@@ -513,6 +542,8 @@
+@@ -456,6 +485,8 @@
+         broadcast::Sender<Option<DuplicateOneTimeKeyErrorMessage>>,
+ 
+     pub(crate) media_fetcher: RwLock<Arc<dyn MediaFetcher>>,
++    #[cfg(target_family = "wasm")]
++    pub(crate) media_downloads: crate::media::download_order::Downloads,
+ 
+     /// When `Some`, `m.call` auto-sync is enabled and the held
+     /// [`AutomaticCallStatus`] owns the event handler registration. Dropping
+@@ -513,6 +544,8 @@
              homeserver: StdRwLock::new(homeserver),
              auth_ctx,
              sliding_sync_version: StdRwLock::new(sliding_sync_version),
@@ -95,7 +104,16 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              sync_presence,
              http_client,
              base_client,
-@@ -827,6 +858,21 @@
+@@ -548,6 +581,8 @@
+             #[cfg(feature = "e2e-encryption")]
+             duplicate_key_upload_error_sender: broadcast::channel(1).0,
+             media_fetcher: RwLock::new(media_fetcher),
++            #[cfg(target_family = "wasm")]
++            media_downloads: Default::default(),
+             #[cfg(feature = "unstable-msc4426")]
+             automatic_call_status: StdMutex::new(None),
+         };
+@@ -827,6 +862,21 @@
          *lock = version;
      }
  
@@ -117,7 +135,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Get the default presence state used by generated sync requests.
      pub(crate) fn sync_presence(&self) -> PresenceState {
          self.inner.sync_presence.read().unwrap().clone()
-@@ -2425,6 +2471,19 @@
+@@ -2425,6 +2475,19 @@
              self.auth_ctx().set_access_token_expired(access_token);
          }
  
@@ -137,7 +155,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          result
      }
  
-@@ -4351,6 +4410,24 @@
+@@ -4351,6 +4414,24 @@
          // Disable send queues so no new sends hit the stores.
          self.send_queue().set_enabled(false).await;
  
@@ -2154,39 +2172,124 @@ diff -ruN a/src/media.rs b/src/media.rs
  
  #[cfg(feature = "e2e-encryption")]
  use std::io::Read;
-@@ -479,6 +480,23 @@
-             return Ok(content);
-         }
+@@ -71,6 +72,61 @@
+     client: Client,
+ }
  
-+        self.fetch_media_content(request, use_cache).await
++/// Order concurrent downloads of the same cache entry in a browser. Keep an entry
++/// only while at least one request can still return; thumbnails have their own key.
++#[cfg(target_family = "wasm")]
++pub(crate) mod download_order {
++    use std::{collections::BTreeMap, sync::Mutex};
++
++    #[derive(Debug, Default)]
++    pub(crate) struct Downloads(Mutex<BTreeMap<String, Entry>>);
++
++    #[derive(Debug, Default)]
++    struct Entry {
++        generation: usize,
++        requests: usize,
++    }
++
++    pub(super) struct Download<'a> {
++        downloads: &'a Downloads,
++        key: String,
++        generation: usize,
++    }
++
++    impl Downloads {
++        pub(super) fn begin(&self, key: String, refresh: bool) -> Download<'_> {
++            let mut active = self.0.lock().unwrap();
++            let entry = active.entry(key.clone()).or_default();
++            entry.requests += 1;
++            let generation = if refresh {
++                entry.generation += 1;
++                entry.generation
++            } else {
++                // A concurrent cache miss must also yield to an explicit refresh.
++                0
++            };
++            Download { downloads: self, key, generation }
++        }
++    }
++
++    impl Download<'_> {
++        pub(super) fn is_current(&self) -> bool {
++            self.downloads.0.lock().unwrap()[&self.key].generation == self.generation
++        }
++    }
++
++    impl Drop for Download<'_> {
++        fn drop(&mut self) {
++            let mut active = self.downloads.0.lock().unwrap();
++            let entry = active.get_mut(&self.key).unwrap();
++            entry.requests -= 1;
++            if entry.requests == 0 {
++                active.remove(&self.key);
++            }
++        }
++    }
++}
++
+ /// A file handle that takes ownership of a media file on disk. When the handle
+ /// is dropped, the file will be removed from the disk.
+ #[derive(Debug)]
+@@ -448,6 +504,21 @@
+         request: &MediaRequestParameters,
+         use_cache: bool,
+     ) -> Result<Vec<u8>> {
++        self.read_media_content(request, use_cache, false).await
 +    }
 +
 +    /// Fetch fresh bytes for a retry and replace the cached copy after a successful download.
 +    /// Files still in the outgoing queue are available exclusively in the local store.
 +    pub async fn refresh_media_content(&self, request: &MediaRequestParameters) -> Result<Vec<u8>> {
-+        if Self::is_local_uri(&request.source) {
-+            return self.get_media_content(request, true).await;
-+        }
-+        self.fetch_media_content(request, true).await
++        self.read_media_content(request, true, true).await
 +    }
 +
-+    async fn fetch_media_content(
++    async fn read_media_content(
 +        &self,
 +        request: &MediaRequestParameters,
-+        store_result: bool,
++        use_cache: bool,
++        refresh: bool,
 +    ) -> Result<Vec<u8>> {
-         let content = self
-             .client
-             .inner
-@@ -488,7 +506,7 @@
-             .fetch_media_content(&self.client, request)
+         // This is a local media. Force to read the media's content from the
+         // store: it cannot exist somewhere else!
+         if Self::is_local_uri(&request.source) {
+@@ -470,9 +541,14 @@
+             }
+         }
+ 
++        #[cfg(target_family = "wasm")]
++        let download =
++            use_cache.then(|| self.client.inner.media_downloads.begin(request.unique_key(), refresh));
++
+         // Read from the cache: if it doesn't exist, the execution continues by
+         // reading the media from the network.
+         if use_cache
++            && !refresh
+             && let Some(content) =
+                 self.client.media_store().lock().await?.get_media_content(request).await?
+         {
+@@ -489,10 +565,14 @@
              .await?;
  
--        if use_cache {
-+        if store_result {
-             self.client
-                 .media_store()
-                 .lock()
+         if use_cache {
+-            self.client
+-                .media_store()
+-                .lock()
+-                .await?
++            let store = self.client.media_store().lock().await?;
++            // Check after taking the store lock, just before opening the IndexedDB write
++            // transaction. The old caller can still finish using its own response.
++            #[cfg(target_family = "wasm")]
++            if download.as_ref().is_some_and(|request| !request.is_current()) {
++                return Ok(content);
++            }
++            store
+                 .add_media_content(request, content.clone(), IgnoreMediaRetentionPolicy::No)
+                 .await?;
+         }
 diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
 --- a/src/send_queue/mod.rs
 +++ b/src/send_queue/mod.rs
