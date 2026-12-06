@@ -55,7 +55,7 @@ final class RoomsLookTests: RoomListTest {
         try await ada.send("See you at the wheel?", to: direct)
 
         signIn(lab, "pia\(run)", "pia-secret-1")
-        roomListMore("Grouped")
+        chooseRoomLayout("Grouped")
         let width = app.windows.firstMatch.frame.width
         // Left, and banned from, once the app has the rooms: so that it has them as left (a
         // new device is not told of the rooms its account left before it).
@@ -159,16 +159,15 @@ final class RoomsLookTests: RoomListTest {
         redWords(app.buttons["forget Noisy corner"], "forgetting a room one was banned from")
         app.buttons["close"].tap()
         XCTAssertTrue(studio.waitForNonExistence(timeout: 30), "the rooms left, closed")
-        let oneList = element("filter-More")
-        for _ in 0..<4 where !(oneList.exists && oneList.isHittable) { app.swipeDown() }
+        for _ in 0..<4 where !(kilns.exists && kilns.isHittable) { app.swipeDown() }
 
         // The list as one.
-        roomListMore("One list")
+        chooseRoomLayout("One list")
         XCTAssertTrue(favourites.waitForNonExistence(timeout: 30), "one list")
         settle()
         shot("rooms-one-list")
         row(kilns, high: 72, "a room in the one list")
-        roomListMore("Grouped")
+        chooseRoomLayout("Grouped")
         XCTAssertTrue(favourites.waitForExistence(timeout: 30), "the sections again")
 
         // The search's conversations, as the list has them; among them one in which nothing
@@ -218,7 +217,10 @@ final class RoomsLookTests: RoomListTest {
         }
 
         // Last, a space chosen: its rooms, and the one still to join.
-        tap(app.buttons["space Pottery club"], until: app.buttons["join Throwing"], "the space's room to join")
+        let pottery = app.buttons["space Pottery club"]
+        for _ in 0..<4 where !pottery.exists || !pottery.isHittable { app.swipeDown() }
+        XCTAssertTrue(pottery.isHittable, "the space picker is visible")
+        tap(pottery, until: app.buttons["join Throwing"], "the space's room to join")
         XCTAssertTrue(app.buttons["room Raku"].waitForExistence(timeout: 30), "the space's room she is in")
         settle()
         shot("rooms-space")

@@ -30,7 +30,7 @@ counts the status cells and includes these notes in the Matrix report.
 | A suspended or locked account is told so, and what still works keeps working: locked, in place of everything else, with the server's words where they say more and a way to sign out, the session kept, and back to normal by itself once unlocked; suspended, a banner over the list and in the composer's place in every conversation, with what would be refused (sending, reacting, joining, inviting, the profile) not offered, and reading, leaving and verifying as before | yes | yes | yes |
 | One place at a time for one session | yes: one tab | does not apply | does not apply: an app runs once on a device |
 | **Rooms and people** | | | |
-| Conversation list: recent chats first, with unread counts. Choose All, Unread or DMs. More offers Favourites, Rooms, Mentions and the grouped layout. Filters also work inside a Space. | yes | yes | yes |
+| Conversation list: recent chats first, with unread counts. All, Unread, DMs, Favourites, Rooms and Mentions share a single filter row. List layout switches between One list and Grouped for the current results. Filters also work inside a Space. | yes | yes | yes |
 | Find a room by name; show more rooms | yes | yes: in the one search, its Chats tab | yes: in the one search, its Chats tab |
 | Accept or decline an invitation | yes | yes | yes |
 | Start a conversation with someone; create a room, inviting people as it is made | yes | yes | yes |

@@ -49,22 +49,27 @@ final class RoomListTests: RoomListTest {
         wait(person, says: "the newest message", "the direct chat updated")
         try await eventually("the newest message first") { person.frame.minY < room.frame.minY }
         shot("recent-conversations")
-        app.buttons["filter-DMs"].tap()
+        chooseRoomFilter("DMs")
         XCTAssertTrue(room.waitForNonExistence(timeout: 30))
         XCTAssertTrue(person.waitForExistence(timeout: 30))
         XCTAssertFalse(element("section-Invites").exists)
         person.press(forDuration: 1)
         app.buttons["room-favourite"].tap()
         XCTAssertTrue(person.waitForExistence(timeout: 30), "a favourite DM stays among the DMs")
-        roomListMore("filter-Favourites")
+        chooseRoomLayout("Grouped")
+        XCTAssertTrue(app.buttons["filter-DMs"].isSelected, "changing layout preserves the filter")
+        try await eventually("matching favourite DM in its grouped section") { self.heading(over: person) == "Favourites" }
+        chooseRoomFilter("Mentions")
+        XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
+        XCTAssertEqual(element("room-list-layout").value as? String, "Grouped", "changing filter preserves layout")
+        chooseRoomFilter("Favourites")
         XCTAssertTrue(person.waitForExistence(timeout: 30))
         XCTAssertFalse(room.exists)
         person.press(forDuration: 1)
         app.buttons["room-favourite"].tap()
         XCTAssertTrue(person.waitForNonExistence(timeout: 30))
         XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
-        app.buttons["filter-All"].tap()
-        roomListMore("Grouped")
+        chooseRoomFilter("All")
         try await eventually("the room under Rooms") { self.heading(over: room) == "Rooms" }
         try await eventually("the conversation of two under People") { self.heading(over: person) == "People" }
         XCTAssertEqual(heading(over: app.buttons["accept \(kiln)"]), "Invites", "the invitation left, under Invites")
@@ -98,13 +103,13 @@ final class RoomListTests: RoomListTest {
         XCTAssertTrue(room.waitForExistence(timeout: 30), "the room, unfolded")
 
         // One list instead: everything under one heading, the invitation still apart.
-        roomListMore("One list")
+        chooseRoomLayout("One list")
         XCTAssertTrue(element("section-Rooms").waitForNonExistence(timeout: 30), "one list")
         XCTAssertFalse(element("section-People").exists, "no people apart")
         XCTAssertTrue(room.exists && person.exists)
         XCTAssertEqual(heading(over: app.buttons["accept \(kiln)"]), "Invites")
         shot("one-list")
-        roomListMore("Grouped")
+        chooseRoomLayout("Grouped")
         XCTAssertTrue(element("section-People").waitForExistence(timeout: 30), "apart again")
     }
 
@@ -122,7 +127,7 @@ final class RoomListTests: RoomListTest {
         try await dee.send("the top shelf is yours", to: roomId)
 
         signIn(lab, me, "cas-secret-1")
-        roomListMore("Grouped")
+        chooseRoomLayout("Grouped")
         let row = app.buttons["room \(name)"]
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the room in the list")
         // Read once, so that nothing waits in it.
@@ -157,12 +162,12 @@ final class RoomListTests: RoomListTest {
         tend(name, "room-unread", says: "Mark as unread")
         wait(row, says: "1 unread", "unread, said on the row")
         try await eventually("marked unread, as the server has it") { try await mine.markedUnread(roomId) }
-        app.buttons["filter-Unread"].tap()
+        chooseRoomFilter("Unread")
         XCTAssertTrue(row.waitForExistence(timeout: 30), "manually unread matches the filter")
         shot("marked-unread")
         tend(name, "room-unread", says: "Mark as read")
         XCTAssertTrue(row.waitForNonExistence(timeout: 30), "marking read takes it out of Unread")
-        app.buttons["filter-All"].tap()
+        chooseRoomFilter("All")
         wait(row, says: "unread", not: true, "read again")
         try await eventually("marked read, as the server has it") { try await !mine.markedUnread(roomId) }
     }

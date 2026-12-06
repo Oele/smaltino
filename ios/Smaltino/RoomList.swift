@@ -70,16 +70,9 @@ enum OpenRoom {
     static func forget(_ userId: String) { UserDefaults.standard.removeObject(forKey: key(userId)) }
 }
 
-/// How the list is arranged, and which of its sections are folded away: kept on this
-/// device, as on Android (ui/Rooms.kt).
+/// The sections folded in All, kept on this device. Filtered results stay expanded.
 private enum Arranged {
-    private static let groupedKey = "rooms-grouped"
     private static let foldedKey = "rooms-folded"
-
-    static var grouped: Bool {
-        get { UserDefaults.standard.object(forKey: groupedKey) as? Bool ?? false }
-        set { UserDefaults.standard.set(newValue, forKey: groupedKey) }
-    }
 
     static var folded: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: foldedKey) ?? ["Invites", "Low priority"]) }
@@ -130,7 +123,7 @@ private extension RoomListFilter {
         }
     }
 
-    var inMore: Bool { self == .favourites || self == .rooms || self == .mentions }
+    static let choices: [Self] = [.all, .unread, .direct, .favourites, .rooms, .mentions]
 }
 
 /// The rooms of a space, as the server last said.
@@ -186,9 +179,9 @@ struct RoomListView<Notices: View>: View {
     @Binding var path: [String]
     /// The room lit as the one that is open: where the conversation stands beside the list.
     var chosen: String?
+    let grouped: Bool
     @ViewBuilder let notices: () -> Notices
 
-    @State private var grouped = Arranged.grouped
     @State private var folded = Arranged.folded
     /// The room that leaving was chosen for, and whether that is being asked once more.
     @State private var asked: RoomSummary?
@@ -263,9 +256,12 @@ struct RoomListView<Notices: View>: View {
         return !joinedSpaces.contains { $0.id == space }
     }
 
+    private var flatMatches: Bool { !grouped && state.filter != .all }
+    private var canFold: Bool { state.filter == .all && !narrowed }
+
     var body: some View {
         let shown = scopedResult?.rooms ?? []
-        let shelves = (state.filter != .all ? [] : grouped ? apart : oneList)
+        let shelves = (flatMatches ? [] : grouped ? apart : oneList)
             .map { (shelf: $0, rooms: shown.filter($0.holds)) }
             .filter { !$0.rooms.isEmpty }
         List {
@@ -293,20 +289,23 @@ struct RoomListView<Notices: View>: View {
                 if let hint = hint(nothing: shown.isEmpty), hint != t("No conversations yet.") {
                     EmptyState(text: hint).stateRow()
                 }
-                if state.filter != .all {
+                if flatMatches {
                     ForEach(shown) { room in row(room) }
                 }
                 ForEach(shelves, id: \.shelf.title) { shelf, rooms in
-                    // A section can be folded away under its heading; not while a room is
-                    // looked for by name, which is then not seen.
-                    let closed = shelf.hasHeading && folded.contains(shelf.title) && !narrowed
+                    // Keep the folds chosen in All. Matching results are visible in every filtered section.
+                    let closed = shelf.hasHeading && folded.contains(shelf.title) && canFold
                     Section {
                         if !closed {
                             ForEach(rooms) { room in row(room) }
                         }
                     } header: {
                         if shelf.hasHeading {
-                            heading(shelf.title, closed: closed, holds: rooms.count, unread: rooms.reduce(0) { $0 + waiting(in: $1) })
+                            if canFold {
+                                heading(shelf.title, closed: closed, holds: rooms.count, unread: rooms.reduce(0) { $0 + waiting(in: $1) })
+                            } else {
+                                SectionHeader(t(shelf.title)).accessibilityIdentifier("section-\(shelf.title)")
+                            }
                         }
                     }
                 }
@@ -343,7 +342,7 @@ struct RoomListView<Notices: View>: View {
         .surfaces()
         // A room that something new was said in moves up to its place; rooms come, go and
         // fold away as rows do (`listMotion`).
-        .listMotion(state.filter == .all ? rows(shelves) : shown.map(\.id))
+        .listMotion(flatMatches ? shown.map(\.id) : rows(shelves))
         // A new account's list, or one the user has left every room of: a page that says so.
         .emptyPage(hint(nothing: shown.isEmpty) == t("No conversations yet."), t("No conversations yet."),
                    symbol: "bubble.left.and.bubble.right", id: "rooms-none")
@@ -423,7 +422,7 @@ struct RoomListView<Notices: View>: View {
         var rows: [String] = []
         for (shelf, rooms) in shelves {
             rows.append(shelf.title)
-            if !shelf.hasHeading || !folded.contains(shelf.title) || narrowed { rows += rooms.map(\.id) }
+            if !shelf.hasHeading || !folded.contains(shelf.title) || !canFold { rows += rooms.map(\.id) }
         }
         return rows + more.map(\.id)
     }
@@ -620,34 +619,24 @@ struct RoomListView<Notices: View>: View {
     }
 
     private var filters: some View {
-        SidewaysRow {
-            HStack(spacing: Space.s) {
-                ForEach([RoomListFilter.all, .unread, .direct], id: \.self) { filter in
-                    Chip(t(filter.name), chosen: state.filter == filter) { state.filter = filter }
-                        .accessibilityIdentifier("filter-\(filter.name)")
-                }
-                Chip(filter: t(state.filter.inMore ? state.filter.name : "More"), chosen: state.filter.inMore) {
-                    ForEach([RoomListFilter.favourites, .rooms, .mentions], id: \.self) { filter in
-                        Button { state.filter = filter } label: {
-                            if state.filter == filter { Label(t(filter.name), systemImage: "checkmark") }
-                            else { Text(t(filter.name)) }
-                        }
-                        .accessibilityIdentifier("filter-\(filter.name)")
+        ScrollViewReader { scroll in
+            SidewaysRow {
+                HStack(spacing: Space.s) {
+                    ForEach(RoomListFilter.choices, id: \.self) { filter in
+                        Chip(t(filter.name), chosen: state.filter == filter) { state.filter = filter }
+                            .accessibilityIdentifier("filter-\(filter.name)")
+                            .id(filter)
                     }
-                    Divider()
-                    Picker(t("How the list is arranged"), selection: $grouped) {
-                        Text(t("Grouped")).tag(true)
-                        Text(t("One list")).tag(false)
-                    }
-                    .pickerStyle(.inline)
                 }
-                .accessibilityIdentifier("filter-More")
+                .padding(.horizontal, Space.l)
             }
-            .padding(.horizontal, Space.l)
+            .onChange(of: state.filter, initial: true) { scroll.scrollTo(state.filter, anchor: .center) }
         }
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
         .listRowSeparator(.hidden)
-        .onChange(of: grouped) { Arranged.grouped = grouped }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(t("Conversation filters"))
+        .accessibilityIdentifier("conversation-filters")
     }
 
     private func fold(_ title: String) {

@@ -68,13 +68,36 @@ class AppTest: XCTestCase {
         if !(heading.value as? String ?? "").isEmpty { heading.tap() }
     }
 
-    /// The secondary room filters and list arrangements live under More.
-    func roomListMore(_ item: String) {
-        let more = element("filter-More")
-        XCTAssertTrue(more.waitForExistence(timeout: 30))
-        more.tap()
-        let choice = app.buttons[item]
-        XCTAssertTrue(choice.waitForExistence(timeout: 10), item)
+    /// Chooses a room filter, scrolling its strip when the device is too narrow for all six.
+    func chooseRoomFilter(_ name: String) {
+        let strip = element("conversation-filters")
+        XCTAssertTrue(strip.waitForExistence(timeout: 30))
+        let chip = app.buttons["filter-\(name)"]
+        let viewport = strip.frame.intersection(app.frame)
+        for _ in 0..<3 {
+            if chip.exists && !chip.frame.isEmpty {
+                let center = CGPoint(x: chip.frame.midX, y: chip.frame.midY)
+                if viewport.contains(center) { break }
+                if center.x < viewport.minX { strip.swipeRight() } else { strip.swipeLeft() }
+            } else if ["All", "Unread", "DMs"].contains(name) {
+                strip.swipeRight()
+            } else {
+                strip.swipeLeft()
+            }
+        }
+        XCTAssertTrue(viewport.contains(CGPoint(x: chip.frame.midX, y: chip.frame.midY)), "the \(name) filter is visible")
+        chip.tap()
+        let selected = NSPredicate(format: "isSelected == true")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: selected, evaluatedWith: chip)], timeout: 10), .completed)
+    }
+
+    /// The list layout is a separate choice in the room list's navigation bar.
+    func chooseRoomLayout(_ name: String) {
+        let layout = element("room-list-layout")
+        XCTAssertTrue(layout.waitForExistence(timeout: 30))
+        layout.tap()
+        let choice = app.buttons[name]
+        XCTAssertTrue(choice.waitForExistence(timeout: 10), name)
         choice.tap()
     }
 

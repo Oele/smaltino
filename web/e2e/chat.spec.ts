@@ -149,9 +149,11 @@ async function expandSection(page: Page, name: string) {
   if (await button.getAttribute("aria-expanded") === "false") await button.click();
 }
 
-async function listOption(page: Page, name: string) {
-  await page.locator(".conversation-filters [aria-haspopup=menu]").click();
-  await page.getByRole("menu", { name: "Conversation filters" }).getByRole("menuitemradio", { name, exact: true }).click();
+async function listLayout(page: Page, name: "Grouped" | "One list") {
+  await page.getByRole("button", { name: "List layout" }).click();
+  const menu = page.getByRole("menu", { name: "List layout" });
+  await expect(menu.getByRole("menuitemradio")).toHaveCount(2);
+  await menu.getByRole("menuitemradio", { name, exact: true }).click();
 }
 
 /** The entry of a conversation in the room list. */
@@ -3998,7 +4000,7 @@ test("room details: its name and topic, and the people in it", async ({ browser 
   await h.getByRole("button", { name: igor.userId }).click();
   await h.getByRole("button", { name: "Create room" }).click();
   await expect(h.getByRole("heading", { name: roomName })).toBeVisible();
-  await listOption(h, "Grouped");
+  await listLayout(h, "Grouped");
   // A room with a name of its own is listed under Rooms, not People.
   await expect(h.getByRole("region", { name: "Rooms" }).getByRole("button", { name: roomName })).toBeVisible();
   await expect(h.getByRole("region", { name: "People" })).toHaveCount(0);
@@ -4490,7 +4492,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
     await u.getByRole("button", { name: `More about ${roomName}` }).click();
     await expect(menu.getByRole("menuitem").first()).toBeVisible();
   };
-  await listOption(u, "Grouped");
+  await listLayout(u, "Grouped");
   // A favourite stands in a section of its own, first; and is taken out again.
   await open();
   await menu.getByRole("menuitem", { name: "Add to favourites" }).click();
@@ -5008,7 +5010,7 @@ test("a space narrows the list down to its rooms, and offers the others to join"
   await expect(offered).toHaveCount(0);
 
   // "All" brings the whole list back.
-  await spaces.getByRole("button", { name: "All", exact: true }).click();
+  await spaces.getByRole("button", { name: "All spaces", exact: true }).click();
   await expect(row(z, `Elsewhere ${run}`)).toBeVisible();
 
   // The space's rooms that cannot be had: what went wrong, said where its rooms would be,
@@ -8449,7 +8451,7 @@ test("conversation filters keep recent chats together and respect the selected s
   const filters = page.getByRole("radiogroup", { name: "Conversation filters" });
   const quick = (name: string) => filters.getByRole("radio", { name, exact: true }).click();
   const nav = page.getByRole("navigation", { name: "Rooms" });
-  const more = page.locator(".conversation-filters [aria-haspopup=menu]");
+  await expect(filters.getByRole("radio")).toHaveText(["All", "Unread", "DMs", "Favourites", "Rooms", "Mentions"]);
   await expect(filters.getByRole("radio", { name: "All" })).toBeChecked();
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Kiln", "Direct line"]);
   await expect(nav.getByTitle("Show Invites")).toContainText("Invites (1)");
@@ -8458,15 +8460,27 @@ test("conversation filters keep recent chats together and respect the selected s
 
   await row(page, "Direct line").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Add to favourites" }).click();
-  await listOption(page, "Favourites");
-  await expect(more).toHaveText("Favourites");
+  await quick("Favourites");
+  await expect(filters.getByRole("radio", { name: "Favourites" })).toBeChecked();
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
   await quick("DMs");
-  await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
+  await listLayout(page, "Grouped");
+  await expect(filters.getByRole("radio", { name: "DMs" })).toBeChecked();
+  const favourites = nav.getByRole("region", { name: "Favourites" });
+  await expect(favourites.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
+  await quick("All");
+  await nav.getByTitle("Hide Favourites").click();
+  await quick("DMs");
+  await expect(favourites.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
+  await quick("All");
+  await expect(nav.getByTitle("Show Favourites")).toBeVisible();
+  await quick("DMs");
+  await listLayout(page, "One list");
+  await expect(filters.getByRole("radio", { name: "DMs" })).toBeChecked();
   const spaces = page.getByRole("group", { name: "Spaces" });
   await spaces.getByRole("button", { name: "Studio" }).click();
   await expect(nav).toContainText("No conversations match this filter.");
-  await listOption(page, "Rooms");
+  await quick("Rooms");
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Kiln"]);
   await row(page, "Kiln").click();
   await expect(composer(page)).toBeEnabled();
@@ -8482,15 +8496,70 @@ test("conversation filters keep recent chats together and respect the selected s
   await expect(page.locator(".room > header").getByRole("heading", { name: "Kiln" })).toBeVisible();
 
   // A real mention outside this space is visible after switching back to all spaces.
-  await listOption(page, "Mentions");
+  await quick("Mentions");
   await sendRaw(other, dm, { msgtype: "m.text", body: ada.userId, "m.mentions": { user_ids: [ada.userId] } });
   await expect(nav).toContainText("No conversations match this filter.");
-  await spaces.getByRole("button", { name: "All", exact: true }).click();
+  await spaces.getByRole("button", { name: "All spaces", exact: true }).click();
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
   await row(page, "Direct line").click();
   await expect(composer(page)).toBeEnabled();
   await expect(nav).toContainText("No conversations match this filter.");
   await expect(page.locator(".room > header").getByRole("heading", { name: "Direct line" })).toBeVisible();
+});
+
+test("all six room filters are reachable by pointer and keyboard in a narrow sidebar", async ({ browser }) => {
+  const ada = await register(`ada${runId()}`);
+  const token = await apiToken(ada);
+  await createPlainRoom(token, "Weekend plans");
+  await createPlainRoom(token, "Design studio");
+  const page = await openPage(browser);
+  await signIn(page, ada);
+  const filters = page.getByRole("radiogroup", { name: "Conversation filters" });
+  const sidebar = page.locator(".sidebar");
+  const viewport = page.locator(".filter-viewport");
+  const back = page.getByRole("button", { name: "Scroll filters left" });
+  const onward = page.getByRole("button", { name: "Scroll filters right" });
+  const selected = filters.getByRole("radio", { checked: true });
+  const edge = sidebar.getByRole("separator", { name: "Width of the list" });
+  await expect(row(page, "Design studio")).toBeVisible();
+  if (process.env.SMALTINO_FILTER_SCREENSHOTS) await page.screenshot({ path: `${process.env.SMALTINO_FILTER_SCREENSHOTS}/desktop-list.png` });
+  await edge.press("Home");
+  await expect(edge).toHaveAttribute("aria-valuenow", "224");
+  const inView = async (target: Locator) => {
+    const [frame, box] = await Promise.all([viewport.boundingBox(), target.boundingBox()]);
+    return !!frame && !!box && box.x >= frame.x - 1 && box.x + box.width <= frame.x + frame.width + 1;
+  };
+  await expect(back).toBeDisabled();
+  await expect(onward).toBeEnabled();
+  if (process.env.SMALTINO_FILTER_SCREENSHOTS) await page.screenshot({ path: `${process.env.SMALTINO_FILTER_SCREENSHOTS}/narrow-list.png` });
+
+  // Reveal the off-screen choices without selecting them. Click their actual on-screen
+  // coordinates so that Playwright cannot make a missing scroll affordance pass for us.
+  const mentions = filters.getByRole("radio", { name: "Mentions" });
+  for (let i = 0; i < 6 && !await inView(mentions); i++) await onward.click();
+  expect(await inView(mentions)).toBe(true);
+  await expect(selected).toHaveText("All");
+  const at = (await mentions.boundingBox())!;
+  await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+  await expect(selected).toHaveText("Mentions");
+  await expect(onward).toBeDisabled();
+  await mentions.focus();
+  await page.keyboard.press("Home");
+  await expect(selected).toHaveText("All");
+  await expect.poll(() => inView(selected)).toBe(true);
+  await page.keyboard.press("End");
+  await expect(selected).toHaveText("Mentions");
+  await expect.poll(() => inView(selected)).toBe(true);
+  await listLayout(page, "Grouped");
+  await expect(selected).toHaveText("Mentions");
+
+  // Once there is room, neither the controls nor the contents require horizontal paging.
+  await edge.press("End");
+  await expect(onward).toHaveCount(0);
+  await expect(back).toHaveCount(0);
+  for (const button of await filters.getByRole("radio").all()) expect(await inView(button)).toBe(true);
+  await filters.getByRole("radio", { name: "All", exact: true }).click();
+  if (process.env.SMALTINO_FILTER_SCREENSHOTS) await page.screenshot({ path: `${process.env.SMALTINO_FILTER_SCREENSHOTS}/wide-list.png` });
 });
 
 test("finding a room by its name", async ({ browser }) => {
@@ -8546,13 +8615,13 @@ test("finding a room by its name", async ({ browser }) => {
   // New profiles use one chronological list. Grouping stays an explicit, remembered choice.
   await expect(page.getByRole("region", { name: "Conversations" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Rooms", exact: true })).toHaveCount(0);
-  await listOption(page, "Grouped");
+  await listLayout(page, "Grouped");
   await expect(page.getByRole("heading", { name: "Rooms", exact: true })).toBeVisible();
-  await listOption(page, "One list");
+  await listLayout(page, "One list");
   await page.reload();
   await expect(page.getByRole("region", { name: "Conversations" })).toBeVisible();
   await expect(first).toContainText("Kiln schedule");
-  await listOption(page, "Grouped");
+  await listLayout(page, "Grouped");
 
   // What was typed is looked for in what was said as well: the other tab, with the words.
   await page.locator(".sidebar").getByRole("button", { name: "Search", exact: true }).click();
@@ -10136,7 +10205,7 @@ test("what the pointer is on shows its own hover, and what is pressed a layer ov
   // folds (Material's layer over it, its words as they were).
   const oneList = a.getByRole("radiogroup", { name: "Conversation filters" }).getByRole("radio", { name: "Unread" });
   await showsOwnHover(oneList, await resolved("background", "color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent)"));
-  await listOption(a, "Grouped");
+  await listLayout(a, "Grouped");
   const heading = a.getByRole("navigation", { name: "Rooms" }).locator(".section-header.folds > button").first();
   await showsOwnHover(heading, await resolved("background", "color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent)"));
   expect((await look(heading)).colour).toBe(await resolved("color", "var(--md-sys-color-on-surface-variant)"));
@@ -10668,7 +10737,7 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
     near(seen.words, edge + picture + 16, `${what}'s words`);
   };
 
-  await listOption(a, "Grouped");
+  await listLayout(a, "Grouped");
   // The list: a room with something waiting, and a call going on in it.
   const nav = a.getByRole("navigation", { name: "Rooms" });
   const kilnRow = row(a, `Kiln ${run}`);
@@ -10733,7 +10802,7 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
   lined(seen, edge, 40, "a room to join");
   await expect(offered.getByRole("button", { name: `Join: Throwing ${run}` })).toHaveClass(/filled/);
   near((await box(nav.getByRole("heading", { name: "More in this space" }).locator(".section-header-title"))).x, edge, "its header");
-  await a.getByRole("group", { name: "Spaces" }).getByRole("button", { name: "All", exact: true }).click();
+  await a.getByRole("group", { name: "Spaces" }).getByRole("button", { name: "All spaces", exact: true }).click();
 
   // The search's conversations: the list's own rows, their pictures in line with the field.
   await a.locator(".sidebar").getByRole("button", { name: "Search", exact: true }).click();
@@ -12371,7 +12440,7 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
 
   // ── Choice chips: the spaces above the list ────────────────────────────────────────────
   const spaces = i.getByRole("group", { name: "Spaces" });
-  const all = spaces.getByRole("button", { name: "All", exact: true });
+  const all = spaces.getByRole("button", { name: "All spaces", exact: true });
   const studio = spaces.getByRole("button", { name: `Studio ${run}` });
   await expect(studio).toBeVisible({ timeout: 30_000 });
   for (const which of ["light", "dark", "black"] as const) {
@@ -12399,13 +12468,13 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
     await segmented(i, quick, "All", `conversation filters (${which})`);
   }
   await theme(i, "light");
-  near((await box(quick.getByRole("radio", { name: "All" }))).width, (await box(quick.getByRole("radio", { name: "DMs" }))).width, "segments as wide as each other");
+  await expect(quick.getByRole("radio")).toHaveCount(6);
   await quick.getByRole("radio", { name: "All" }).focus();
   await i.keyboard.press("ArrowRight");
   await expect(quick.getByRole("radio", { name: "Unread" })).toBeFocused();
   await segmented(i, quick, "Unread", "filter chosen with arrow keys");
   await i.keyboard.press("End");
-  await expect(quick.getByRole("radio", { name: "DMs" })).toBeChecked();
+  await expect(quick.getByRole("radio", { name: "Mentions" })).toBeChecked();
   await i.keyboard.press("ArrowRight");
   await expect(quick.getByRole("radio", { name: "All" })).toBeChecked();
   await expect(quick.getByRole("radio", { name: "All" })).toBeFocused();
@@ -13844,7 +13913,7 @@ for (const [code, locale] of [
 
     // The list of rooms, grouped or as one list, and back.
     for (const grouped of [false, true, false, true]) {
-      await a.locator(".conversation-filters [aria-haspopup=menu]").click();
+      await a.getByRole("button", { name: L("List layout") }).click();
       await a.getByRole("menuitemradio", { name: L(grouped ? "Grouped" : "One list") }).click();
       await expect(a.getByRole(grouped ? "heading" : "region", { name: L(grouped ? "Rooms" : "Conversations"), exact: true })).toBeVisible();
     }
@@ -14501,7 +14570,7 @@ test("a right click brings up a menu for a message, and for a room in the list",
   await row(u, vic.name).click({ button: "right" });
   await favourite.click();
   await expect(about).toHaveCount(0);
-  await listOption(u, "Favourites");
+  await u.getByRole("radiogroup", { name: "Conversation filters" }).getByRole("radio", { name: "Favourites" }).click();
   await expect(row(u, vic.name)).toBeVisible();
 });
 

@@ -285,7 +285,7 @@ class ChatTest : AppTest() {
         // Back in the list the room is among the rooms, with the last message under it.
         app.onNodeWithContentDescription("Back to rooms").performClick()
         waitFor("the room in the list", hasText("You: Poll: Which day?"))
-        app.onNodeWithTag("conversation-filters-more").performClick()
+        app.onNodeWithText("List layout").performClick()
         app.onNodeWithText("Grouped").performClick()
         // A section of the list folds away under its heading, and comes back.
         app.onNodeWithTag("section-Rooms").performClick()

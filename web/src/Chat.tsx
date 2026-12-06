@@ -36,7 +36,8 @@ import { ErrorText } from "./ErrorText";
 import { LoadingBar, LoadingRows, LoadingView } from "./Loading";
 import { useListMotion } from "./motion";
 import { TextInput } from "./TextInput";
-import { Chip, ChipSet, Segmented } from "./Choices";
+import { ConversationFilters } from "./ConversationFilters";
+import { Chip, ChipSet } from "./Choices";
 
 /** Where the panes slide: at a phone's width, for those who have not asked for less motion. */
 const SLIDES = "(max-width: 44rem) and (prefers-reduced-motion: no-preference)";
@@ -78,7 +79,7 @@ export function Chat({
   const [search, setSearch] = useState<SearchState>();
   const finding = search?.tab === "chats" ? search.text : "";
   const [filter, setFilter] = useState<RoomListFilter>("all");
-  const [filterMenu, setFilterMenu] = useState<MenuPoint>();
+  const [layoutMenu, setLayoutMenu] = useState<MenuPoint>();
   // Respect an explicitly chosen arrangement from earlier versions.
   const [grouped, setGrouped] = useState(() => localStorage.getItem(GROUPED_KEY) === "yes");
   const arrange = (apart: boolean) => {
@@ -247,7 +248,7 @@ export function Chat({
   const scope = searching ? undefined : spaceIds;
   const nameQuery = searching ? query : "";
   const { list: visible, watch } = useScopedRooms(client, true, viewFilter, scope, nameQuery);
-  const sections = viewFilter !== "all" ? MATCHES : grouped ? SECTIONS : ONE_LIST;
+  const sections = grouped ? SECTIONS : viewFilter === "all" ? ONE_LIST : MATCHES;
   const inList = visible?.rooms;
   // Paging All also discovers older spaces in the background room inventory.
   const moreBase = viewFilter === "all" && !scope && !nameQuery && list?.has_more;
@@ -637,6 +638,13 @@ export function Chat({
             <span className="me-name">{me?.display_name ?? localpart(client.userId)}</span>
           </button>
           <span className="actions">
+            <button type="button" className="link layout-choice" aria-haspopup="menu" aria-expanded={!!layoutMenu} onClick={(event) => {
+              const from = event.currentTarget;
+              const box = from.getBoundingClientRect();
+              setLayoutMenu({ x: box.right, y: box.bottom, end: true, keys: event.detail === 0, from });
+            }}>
+              {t("List layout")} <Icon name="down" />
+            </button>
             {/* The way into the search, for conversations by name and for messages in all of
                 them. (Signing out is the account's, at the foot of it, as on Android.) */}
             <IconButton icon="search" label={t("Search")} onClick={searchAll} />
@@ -662,7 +670,7 @@ export function Chat({
         {spaces.length > 0 && (
           <ChipSet className="spaces" label={t("Spaces")} scroll>
             <Chip kind="choice" chosen={space === undefined} onClick={() => setSpace(undefined)}>
-              {t("All")}
+              {t("All spaces")}
             </Chip>
             {spaces.map((s) => (
               <Chip key={s.id} kind="choice" chosen={space === s.id} title={s.topic ?? undefined} onClick={() => setSpace(s.id)}>
@@ -672,34 +680,19 @@ export function Chat({
           </ChipSet>
         )}
         {rooms !== undefined && (rooms.length > 0 || filter !== "all") && (
-          <div className="conversation-filters">
-            <Segmented<RoomListFilter>
-              label={t("Conversation filters")}
-              value={filter}
-              options={[["all", t("All")], ["unread", t("Unread")], ["direct", t("DMs")]]}
-              onChange={setFilter}
-            />
-            <Chip kind="filter" chosen={!!EXTRA_FILTERS[filter]} expanded={!!filterMenu} aria-haspopup="menu" onClick={(event) => {
-              const from = event.currentTarget;
-              const box = from.getBoundingClientRect();
-              setFilterMenu({ x: box.right, y: box.bottom, end: true, keys: event.detail === 0, from });
-            }}>
-              {EXTRA_FILTERS[filter] ?? t("More")}
-            </Chip>
-          </div>
+          <ConversationFilters value={filter} onChange={setFilter} />
         )}
-        {filterMenu && (
+        {layoutMenu && (
           <ContextMenu
-            at={filterMenu}
-            label={t("Conversation filters")}
+            at={layoutMenu}
+            label={t("List layout")}
             items={[
-              ...EXTRA_CHOICES.map(([value, label]) => ({ label, chosen: value === filter, onSelect: () => setFilter(value) })),
-              { label: t("One list"), chosen: !grouped, apart: true, onSelect: () => arrange(false) },
+              { label: t("One list"), chosen: !grouped, onSelect: () => arrange(false) },
               { label: t("Grouped"), chosen: grouped, onSelect: () => arrange(true) },
             ]}
             onClose={() => {
-              filterMenu.from?.focus({ preventScroll: true });
-              setFilterMenu(undefined);
+              layoutMenu.from?.focus({ preventScroll: true });
+              setLayoutMenu(undefined);
             }}
           />
         )}
@@ -724,7 +717,8 @@ export function Chat({
               // A section can be folded away under its heading, as in Element; not while
               // a room is being looked for by name, which is then nowhere to be seen.
               const plain = title === CONVERSATIONS;
-              const closed = !plain && folded.includes(title) && !narrowed;
+              const foldable = !plain && viewFilter === "all" && !narrowed;
+              const closed = foldable && folded.includes(title);
               const unread = shown.reduce((sum, r) => sum + (r.membership === "invited" ? 1 : r.unread_notifications || r.unread_messages), 0);
               return shown.length === 0 ? null : (
                 // (An id holds no spaces: a label names its ids with spaces between.)
@@ -738,7 +732,7 @@ export function Chat({
                     title={SECTION_NAMES[title] ?? title}
                     count={closed ? shown.length : undefined}
                     expanded={!closed}
-                    onFold={() => fold(title)}
+                    onFold={foldable ? () => fold(title) : undefined}
                     badge={
                       closed && title !== INVITES && unread > 0 ? (
                         <span className="badge" aria-label={t("{unread} unread", { unread })}>
@@ -1178,8 +1172,6 @@ function LeftRooms({
 
 const INVITES = "Invites";
 const CONVERSATIONS = "Conversations";
-const EXTRA_CHOICES = [["favourites", t("Favourites")], ["rooms", t("Rooms")], ["mentions", t("Mentions")]] as const;
-const EXTRA_FILTERS: Partial<Record<RoomListFilter, string>> = Object.fromEntries(EXTRA_CHOICES);
 const MATCHES: typeof SECTIONS = [{ title: CONVERSATIONS, holds: () => true }];
 
 /** The visible subscription and its page control always belong to the same query. */

@@ -18,6 +18,9 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
@@ -98,8 +101,9 @@ class RoomsLookTest : AppTest() {
      * That the words `text` begin `at` dp from the window's edge, or from the start of what
      * `edge` finds (a field, a dialog's title).
      */
-    private fun words(what: String, text: String, at: Float, edge: SemanticsMatcher? = null) {
-        val begins = app.onAllNodes(hasText(text), useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInWindow.left
+    private fun words(what: String, text: String, at: Float, edge: SemanticsMatcher? = null, within: SemanticsMatcher? = null) {
+        val label = if (within == null) hasText(text) else hasText(text) and hasAnyAncestor(within)
+        val begins = app.onAllNodes(label, useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInWindow.left
         val from = edge?.let { app.onAllNodes(it, useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInWindow.left } ?: 0f
         assertTrue("$what: its words at ${(begins - from) / dp} dp, not $at", abs((begins - from) / dp - at) < 1f)
     }
@@ -215,49 +219,69 @@ class RoomsLookTest : AppTest() {
             peer.createRoom("Invitation only", listOf(user), false, null)
         }
         say(token, channel, "Ready to open")
+        waitFor("the channel's message before sending to the DM", hasText("You: Ready to open"))
         say(token, direct, "On my way")
         runBlocking { mine.markRoomUnread(channel, true) }
         fun gone(label: String) = waitUntil("no $label in the list") {
             app.onAllNodes(hasText(label)).fetchSemanticsNodes().isEmpty()
         }
         fun select(label: String) = app.onNodeWithText(label).performClick()
-        fun secondary(label: String) {
-            app.onNodeWithTag("conversation-filters-more").performClick()
+        fun filter(label: String) = app.onNode(hasText(label) and hasAnyAncestor(hasContentDescription("Conversation filters")))
+        fun choose(label: String) {
+            filter(label).performScrollTo().performClick()
+            filter(label).assertIsSelected().assertIsDisplayed()
+        }
+        fun layout(label: String) {
+            select("List layout")
+            app.onNodeWithText("One list").assertIsDisplayed()
+            app.onNodeWithText("Grouped").assertIsDisplayed()
             select(label)
         }
         waitFor("the favourite DM in the combined list", hasText(chatName))
         waitFor("the DM's recent message", hasText("You: On my way"))
         waitFor("the room's older message", hasText("You: Ready to open"))
-        assertTrue("the latest conversation is on top", app.onNodeWithText(chatName).fetchSemanticsNode().boundsInWindow.top <
-            app.onNodeWithText("Workshop").fetchSemanticsNode().boundsInWindow.top)
+        waitUntil("the more recent DM moves above the channel") {
+            app.onNodeWithText(chatName).fetchSemanticsNode().boundsInWindow.top <
+                app.onNodeWithText("Workshop").fetchSemanticsNode().boundsInWindow.top
+        }
         waitFor("a compact invitation", hasText("Invites (1)"))
         gone("Invitation only")
         app.onNodeWithTag("section-Invites").performClick()
         waitFor("the invitation opens", hasText("Invitation only"))
 
-        select("DMs")
+        choose("DMs")
         waitFor("the favourite in DMs", hasText(chatName))
         gone("Workshop")
         gone("Invitation only")
-        secondary("Favourites")
+        layout("Grouped")
+        filter("DMs").assertIsSelected()
+        waitFor("the favourite DM under Favourites", hasTestTag("section-Favourites"))
+        waitFor("the favourite DM stays visible", hasText(chatName))
+        choose("Favourites")
+        waitFor("changing filter preserves grouping", hasTestTag("section-Favourites"))
         waitFor("the favourite in Favourites", hasText(chatName))
-        select("Unread")
+        layout("One list")
+        filter("Favourites").assertIsSelected()
+        waitUntil("the favourite DM in one flat list") {
+            app.onAllNodes(hasTestTag("section-Favourites")).fetchSemanticsNodes().isEmpty()
+        }
+        choose("Unread")
         waitFor("the manually marked room", hasText("Workshop"))
         gone(chatName)
         runBlocking { mine.setLowPriority(channel, true) }
         waitFor("a low-priority room stays in Unread", hasText("Workshop"))
         select("Studio")
         waitFor("Unread inside the Space", hasText("Workshop"))
-        select("DMs")
+        choose("DMs")
         waitFor("empty DMs inside the Space", hasText("No conversations match this filter."))
         select("All spaces")
         waitFor("the same filter across Spaces", hasText(chatName))
-        secondary("Rooms")
+        choose("Rooms")
         waitFor("the room in Rooms", hasText("Workshop"))
         gone(chatName)
-        secondary("Mentions")
+        choose("Mentions")
         waitFor("no mentions", hasText("No conversations match this filter."))
-        select("All")
+        choose("All")
         waitFor("the whole list again", hasText(chatName))
         waitFor("the folded low-priority section", hasText("Low priority (1)"))
         gone("Workshop")
@@ -363,7 +387,7 @@ class RoomsLookTest : AppTest() {
         waitFor("what waits in the favourite", hasText("Kiln club") and hasContentDescription("2 unread"))
         waitFor("her own last word", hasText("You: Buy more clay"))
         waitFor("where she was named", hasText("Wheel room") and hasContentDescription("1 unread"))
-        app.onNodeWithTag("conversation-filters-more").performClick()
+        app.onNodeWithText("List layout").performClick()
         app.onNodeWithText("Grouped").performClick()
         waitFor("the conversation with ada", hasTestTag("section-People"))
         hopeFor(hasText("Ada Vermeer: See you at the wheel?"))
@@ -377,7 +401,7 @@ class RoomsLookTest : AppTest() {
         words("a room", "Kiln club", 72f)
         words("an invitation", "Invitation from Ada Vermeer", 72f)
         row("a header that folds its section", hasTestTag("section-Favourites"), 48)
-        words("a header", "Favourites", 44f)
+        words("a header", "Favourites", 44f, within = hasTestTag("section-Favourites"))
 
         // A conversation read, then marked as unread with nothing new in it: a dot where a
         // count would be, 10 dp, in the badge's colour (the primary), its end where a count's
@@ -495,12 +519,12 @@ class RoomsLookTest : AppTest() {
         waitFor("the rooms again", hasText("You: Buy more clay"))
 
         // The list as one.
-        app.onNodeWithTag("conversation-filters-more").performClick()
+        app.onNodeWithText("List layout").performClick()
         app.onNodeWithText("One list").performClick()
         waitUntil("the conversations in one list") { app.onAllNodes(hasTestTag("section-Favourites")).fetchSemanticsNodes().isEmpty() }
         still("one-list")
         row("a room in the one list", hasText("Kiln club"), 72)
-        app.onNodeWithTag("conversation-filters-more").performClick()
+        app.onNodeWithText("List layout").performClick()
         app.onNodeWithText("Grouped").performClick()
         waitFor("the sections again", hasTestTag("section-Favourites"))
 
