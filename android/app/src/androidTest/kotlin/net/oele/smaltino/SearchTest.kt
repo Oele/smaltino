@@ -483,6 +483,14 @@ class SearchTest : AppTest() {
         }
         keyboardSettled()
 
+        // A tap on the quote opens the old original in context and marks it.
+        app.onNode(cobalt).performClick()
+        waitFor("the marked original after tapping its quote", cobalt and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Linked message"))
+        waitUntil("the original in sight") { cobaltInSight() }
+        waitFor("the way back from the original", hasTestTag("to-latest"))
+        app.onNodeWithTag("to-latest").performClick()
+        waitFor("the reply at the latest again", hasText("it was the wrong blue"))
+
         // Words in the box before going far back are not hidden there: the box stays, with
         // them, and the button leads back to the latest, the words still in the box.
         app.onNodeWithTag("composer").performTextReplacement("half a thought about the glaze")

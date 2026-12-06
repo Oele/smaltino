@@ -2,9 +2,12 @@ package net.oele.smaltino
 
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -47,6 +50,43 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LinkedMessageTest : AppTest() {
     private val linked = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Linked message")
+
+    @Test
+    fun aQuoteOfAnOldThreadReplyOpensThatReplyInItsThread() {
+        val name = "lia$run"
+        register(name, "lia-secret-1")
+        val token = token(name, "lia-secret-1")
+        val roomName = "Firing times $run"
+        val room = JSONObject(
+            send("POST", "/_matrix/client/v3/createRoom", JSONObject().put("name", roomName), token),
+        ).getString("room_id")
+        fun say(words: String, relation: JSONObject? = null): String {
+            val body = JSONObject().put("msgtype", "m.text").put("body", words)
+            if (relation != null) body.put("m.relates_to", relation)
+            return JSONObject(
+                send("PUT", "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/${UUID.randomUUID()}", body, token),
+            ).getString("event_id")
+        }
+        fun replyTo(id: String) = JSONObject().put("m.in_reply_to", JSONObject().put("event_id", id))
+        val root = say("Tuesday firing")
+        val inThread = replyTo(root).put("rel_type", "m.thread").put("event_id", root).put("is_falling_back", true)
+        val old = say("Start the kiln at nine", inThread)
+        // Beyond the first 50 thread events and the two pages an ordinary room tries locally.
+        repeat(130) { say("Firing update $it", inThread) }
+        say("Has the time changed?", replyTo(old))
+
+        signIn(name, "lia-secret-1")
+        waitFor("the kiln room", hasText(roomName))
+        app.onNodeWithText(roomName).performClick()
+        waitFor("the reply in the room", hasText("Has the time changed?"))
+        val quote = SemanticsMatcher("the quote's navigation action") {
+            it.config.getOrNull(SemanticsActions.OnClick)?.label == "Go to the message"
+        }
+        waitFor("the quote button", quote)
+        app.onNode(quote).performTouchInput { click() }
+        waitFor("the thread", hasText("Thread"))
+        waitFor("the marked original in the thread", hasText("Start the kiln at nine") and linked)
+    }
 
     @Test
     fun aMessageALinkLedToIsMarkedUntilTheReaderMovesOn() {

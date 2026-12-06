@@ -223,6 +223,7 @@ import net.oele.smaltino.core.Mention
 import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.Reaction
 import net.oele.smaltino.core.Reader
+import net.oele.smaltino.core.ReplyPreview
 import net.oele.smaltino.core.Pins
 import net.oele.smaltino.core.CommandHelp
 import net.oele.smaltino.core.Commanded
@@ -319,23 +320,20 @@ fun RoomScreen(
             onThreadOpened()
         }
     }
-    // A message that is asked for and was said in a thread is read there: the thread is
-    // opened with it pointed out, and the conversation goes to the message the thread
-    // hangs under. Which of the two it is, is asked first.
-    // What the room keeps pinned, asked again when something happens in the room; the
-    // list of it, while that is shown; and the pinned message that was chosen there to
-    // go to, which goes before what a search or a link asked for until another is asked for.
+    // Pins are refreshed when something happens in the room, or when their list opens.
     var pins by remember(room.id) { mutableStateOf<Pins?>(null) }
     var showPinned by remember(room.id) { mutableStateOf(false) }
     // Who has read a message, listed: asked for by a touch on their pictures under it.
     var readers by remember(room.id) { mutableStateOf<List<Reader>?>(null) }
     // And who gave which reaction to one: asked for by a long press on a reaction.
     var reactions by remember(room.id) { mutableStateOf<List<Reaction>?>(null) }
-    var pinnedSought by remember(room.id) { mutableStateOf<String?>(null) }
-    var pinSeeks by remember(room.id) { mutableStateOf(0) }
-    // How many messages had been asked for from outside when it was chosen: one asked for
-    // since (a link, a file's) goes before it, as the latest asked for.
-    var pinnedAt by remember(room.id) { mutableStateOf(0) }
+    // A pin or a reply quote can be opened repeatedly. A new search or link supersedes it.
+    var selectedEvent by remember(room.id, seeks) { mutableStateOf<String?>(null) }
+    var roomSeeks by remember(room.id) { mutableStateOf(0) }
+    val goToMessage: (String) -> Unit = { eventId ->
+        selectedEvent = eventId
+        roomSeeks++
+    }
     val pinning = rememberCoroutineScope()
     var pinChanges by remember(room.id) { mutableStateOf(0) }
     LaunchedEffect(room.id, room.latest?.timestamp, showPinned, room.membership, pinChanges) {
@@ -346,11 +344,12 @@ fun RoomScreen(
             pins
         }
     }
-    val wanted = pinnedSought?.takeIf { pinnedAt == seeks } ?: sought
+    val wanted = selectedEvent ?: sought
     // (Each time it is asked for, also the same one again.)
-    val asks = seeks + pinSeeks
+    val asks = seeks + roomSeeks
     var soughtHere by remember(room.id, wanted, asks) { mutableStateOf<String?>(null) }
     var soughtInThread by remember(room.id, wanted, asks) { mutableStateOf<String?>(null) }
+    // A message in a thread is marked there, and the conversation goes to its root.
     LaunchedEffect(room.id, wanted, asks) {
         if (wanted == null) return@LaunchedEffect
         val under = try {
@@ -364,6 +363,7 @@ fun RoomScreen(
             thread = under
         } else {
             soughtHere = wanted
+            if (selectedEvent != null) thread = null
         }
     }
     val name = room.name.ifEmpty { t("Unnamed room") }
@@ -536,6 +536,7 @@ fun RoomScreen(
                 val people = roomPeople(client, room.id)
                 CompositionLocalProvider(
                     LocalRoomId provides room.id,
+                    LocalGoToMessage provides goToMessage,
                     // The way into the room's call from the word of one that goes on, as the
                     // bar over the conversation has it: not while this app is in it.
                     LocalCallJoin provides if (joined && thread == null && call?.roomId != room.id) {
@@ -634,10 +635,7 @@ fun RoomScreen(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(Radius.s))
                                     .clickable(onClickLabel = t("Go to the message")) {
-                                        // Counted each time, so that the same message can be gone to again.
-                                        pinnedSought = pinned.eventId
-                                        pinnedAt = seeks
-                                        pinSeeks++
+                                        goToMessage(pinned.eventId)
                                         showPinned = false
                                     }
                                     .padding(horizontal = Space.s, vertical = Space.s)
@@ -1154,7 +1152,7 @@ private fun ConversationAt(
                 // Where the reader left the room the last time; it need not be loaded.
                 leftAt = if (thread == null) timeline?.leftAt() else null,
                 onJumpTo = onJumpTo,
-                toDates = thread == null,
+                inThread = thread != null,
                 onMissing = {
                     // Not among what is at hand: the room is opened at it. Not there either:
                     // it cannot be shown.
@@ -1412,8 +1410,7 @@ private fun Messages(
     onUnsent: (TimelineItem.Event, Boolean) -> Unit,
     onReact: (TimelineItem.Event, String) -> Unit,
     onPoll: (TimelineItem.Event, List<String>?) -> Unit,
-    /** Whether a day's line leads to other days (in the room's own conversation, not a thread). */
-    toDates: Boolean = false,
+    inThread: Boolean,
     /** How many times the box has asked for the latest message, by sending one: each time, the reader is brought to it. */
     latestAsked: Int = 0,
     /**
@@ -1602,7 +1599,9 @@ private fun Messages(
         fun where() = latest.indexOfFirst { it is TimelineItem.Event && it.eventId == wanted }
         var loads = 0
         var atStart = false
-        while (where() < 0 && !atStart && loads < (if (around) SEEK_LOADS else SEEK_LOADS_AT_HAND)) {
+        // A room can reopen at the target. A thread has to page back to it in this timeline.
+        val maxLoads = if (around) SEEK_LOADS else SEEK_LOADS_AT_HAND
+        while (where() < 0 && !atStart && (inThread || loads < maxLoads)) {
             atStart = try {
                 open.paginateBackwards(OLDER.toUShort())
             } catch (_: ClientException) {
@@ -1878,7 +1877,7 @@ private fun Messages(
                             onPoll = { answers -> onPoll(item, answers) },
                         )
                     }
-                    is TimelineItem.DateDivider -> if (toDates) {
+                    is TimelineItem.DateDivider -> if (!inThread) {
                         DayLine(dayLabel(LocalContext.current, item.timestamp.toLong())) { dates = true }
                     } else {
                         Divider(dayLabel(LocalContext.current, item.timestamp.toLong()))
@@ -2208,6 +2207,8 @@ private fun mentionColour(): Color = themeColours().inChat.mention
 
 /** Whether the room's conversation is shown as the reading view (see [ReaderRow]). */
 val LocalReading = compositionLocalOf { false }
+
+private val LocalGoToMessage = compositionLocalOf<(String) -> Unit> { error("No room open") }
 
 /** The way into the room's call, from the word of a call that goes on; none while not offered. */
 private val LocalCallJoin = compositionLocalOf<(() -> Unit)?> { null }
@@ -2560,7 +2561,7 @@ private fun EventRow(
                         .padding(vertical = if (bare) 0.dp else WORDS_DOWN),
                 ) {
                     item.forwardedFrom?.let { Forwarded(it) }
-                    item.replyTo?.let { Quote(it.sender, it.text) }
+                    item.replyTo?.let { Quote(it) }
                     // Others' pictures and videos as the user wants them shown (PictureRules.kt):
                     // this one when asked; one asked for stays shown.
                     var asked by remember(item.id) { mutableStateOf(false) }
@@ -2816,15 +2817,19 @@ private fun Stamped(
 }
 
 @Composable
-private fun Quote(sender: String?, text: String?) {
-    Row(Modifier.padding(vertical = Space.xxs).height(IntrinsicSize.Min)) {
+private fun Quote(reply: ReplyPreview) {
+    val goToMessage = LocalGoToMessage.current
+    Row(
+        Modifier
+            .height(IntrinsicSize.Min)
+            .clickable(role = Role.Button, onClickLabel = t("Go to the message")) { goToMessage(reply.eventId) }
+            .padding(vertical = Space.xxs),
+    ) {
         Box(Modifier.width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.onSurfaceVariant))
         Column(Modifier.padding(start = Space.s)) {
-            if (sender != null) {
-                Text(sender, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-            }
+            reply.sender?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) }
             Text(
-                text ?: t("An earlier message"),
+                reply.text ?: t("An earlier message"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
