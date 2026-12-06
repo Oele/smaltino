@@ -141,7 +141,8 @@ final class ParentalTests: RoomTest {
         // An invitation from someone else does not show; it stands at the server all the same.
         let other = try await odd.createRoom(named: "Other \(run)", invite: [kid.userId])
         let invitation = app.buttons["accept Other \(run)"]
-        XCTAssertFalse(invitation.waitForExistence(timeout: 6), "no invitation")
+        XCTAssertFalse(element("section-Invites").waitForExistence(timeout: 6), "no invitations to expand")
+        XCTAssertFalse(invitation.exists, "no invitation")
         // In the room that is allowed: no search of its messages; its info offers no
         // inviting, no settings, no exporting, no reporting and no leaving.
         touch(classRow, until: message("welcome to class"), "the class")

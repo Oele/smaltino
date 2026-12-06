@@ -377,6 +377,7 @@ final class ThreadTests: RoomTest {
         signIn(lab, me, "zef-secret-1")
         XCTAssertTrue(showing("No conversations yet.").waitForExistence(timeout: 60), "an empty room list")
         let roomId = try await abe.client.createRoom(name: room, invite: ["@\(me):\(server)"], encrypted: true, space: nil)
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: element("composer"), "the conversation of \(room)")

@@ -121,6 +121,7 @@ final class SettingsTests: AppTest {
         try await sol.send("the bisque is out", to: roomId)
 
         signIn(lab, me, "rae-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         // Off, before anything is read.
@@ -293,6 +294,7 @@ final class SettingsTests: AppTest {
         _ = try await zeno.createRoom(named: room, picture: plain(.magenta), invite: [yuki.userId])
 
         signIn(lab, me, "yuki-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         // Where the room's picture is: at the start of the invitation's row, 16 points in and

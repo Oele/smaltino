@@ -34,6 +34,7 @@ final class RestrictedTests: AppTest {
         let roomId = try await bob.createRoom(named: room, invite: [ann.userId])
         try await bob.send("the kiln is warm", to: roomId)
         signIn(lab, me, "ann-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message("the kiln is warm"), "Bob's message")

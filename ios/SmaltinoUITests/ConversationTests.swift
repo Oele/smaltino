@@ -138,6 +138,7 @@ final class ConversationTests: FurnitureTest {
         back()
         let locked = "Locked shelf \(run)"
         _ = try await sem.createSealedRoom(named: locked, invite: [myId])
+        expandSection("Invites")
         let accept = app.buttons["accept \(locked)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(locked)")
         tap(accept, until: element("composer"), "the conversation of \(locked)")

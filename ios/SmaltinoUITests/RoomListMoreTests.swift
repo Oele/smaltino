@@ -63,6 +63,15 @@ final class RoomListMoreTests: RoomListTest {
         XCTAssertEqual(join.label, "Join: \(glaze)")
         XCTAssertTrue(element("section-More in this space").exists, "under a heading of its own")
         shot("space-chosen")
+        roomListMore("filter-Rooms")
+        XCTAssertTrue(inWheel.waitForExistence(timeout: 30), "a room matches both the Space and the Rooms filter")
+        XCTAssertFalse(inElsewhere.exists)
+        XCTAssertTrue(join.waitForNonExistence(timeout: 30), "an unjoined room appears only under All")
+        app.buttons["filter-DMs"].tap()
+        XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
+        XCTAssertTrue(chip.isSelected, "choosing a quick filter preserves the Space")
+        app.buttons["filter-All"].tap()
+        XCTAssertTrue(join.waitForExistence(timeout: 30))
         tap(join, until: message("dipped twice"), "the room, joined")
         try await eventually("in the room, as the server has it") { try await yke.joined(in: glazeId).contains(mine.userId) }
         back()
@@ -104,6 +113,7 @@ final class RoomListMoreTests: RoomListTest {
         // chosen above the list, with its room to join.
         let shedId = try await yke.createPublicRoom(named: shed, alias: "shed-\(run)")
         _ = try await yke.createSpace(named: annex, invite: [mine.userId], children: [shedId])
+        expandSection("Invites")
         let accept = app.buttons["accept \(annex)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 30), "the invitation to the other space")
         let other = app.buttons["space \(annex)"]

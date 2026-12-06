@@ -30,7 +30,7 @@ counts the status cells and includes these notes in the Matrix report.
 | A suspended or locked account is told so, and what still works keeps working: locked, in place of everything else, with the server's words where they say more and a way to sign out, the session kept, and back to normal by itself once unlocked; suspended, a banner over the list and in the composer's place in every conversation, with what would be refused (sending, reacting, joining, inviting, the profile) not offered, and reading, leaving and verifying as before | yes | yes | yes |
 | One place at a time for one session | yes: one tab | does not apply | does not apply: an app runs once on a device |
 | **Rooms and people** | | | |
-| Room list: invitations, people, rooms; unread in bold, with counts | yes | yes | yes: in sections, or as one list with the invitations apart (chosen above the list, kept on the device) |
+| Conversation list: recent chats first, with unread counts. Choose All, Unread or DMs. More offers Favourites, Rooms, Mentions and the grouped layout. Filters also work inside a Space. | yes | yes | yes |
 | Find a room by name; show more rooms | yes | yes: in the one search, its Chats tab | yes: in the one search, its Chats tab |
 | Accept or decline an invitation | yes | yes | yes |
 | Start a conversation with someone; create a room, inviting people as it is made | yes | yes | yes |
@@ -51,9 +51,9 @@ counts the status cells and includes these notes in the Matrix report.
 | Slap someone (the trout, as mIRC had it), from their details and from their menu in a conversation | yes | yes | yes |
 | The people of a room in groups by role, searched by name; ban and unban | yes | yes: on a screen of their own | yes: on a page of their own |
 | Sections of the list fold away | yes | yes | yes |
-| Favourites, in a section of their own | yes: from the dots on a room's row | yes: after a long press on the room | yes: after a long press on the room |
+| Favourites, available as a quick filter and as a separate section in the grouped layout | yes: from the dots on a room's row | yes: after a long press on the room | yes: after a long press on the room |
 | Rooms one left (or was banned from), at the end of the list: joined again where the room lets one, or forgotten (the server lets go of it, history and all) | yes | yes | yes |
-| Rooms of low priority (`m.lowpriority`): put aside, in a section of their own at the end (in the one list too); never a favourite at the same time | yes: from the dots on a room's row | yes: after a long press on the room | yes: after a long press on the room |
+| Rooms of low priority (`m.lowpriority`): in a collapsible section at the end of All, and included when they match a quick filter; never a favourite at the same time | yes: from the dots on a room's row | yes: after a long press on the room | yes: after a long press on the room |
 | Mark a room as unread or read | yes | yes | yes |
 | How much to hear of a room: all, mentions only, nothing | yes | yes | yes: in the room's info |
 | How much to hear of a room (all messages, mentions only, mute), chosen from its menu in the list | yes: from the dots on a room's row, or a right click on it | yes: after a long press on the room | yes: after a long press on the room, under "Notifications" in a menu of its own, the one that holds ticked; a choice there or in the room's info shows in both |

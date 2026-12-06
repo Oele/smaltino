@@ -322,6 +322,7 @@ final class QrTests: AppTest {
         // Wim writes to her, in a room the app has open.
         let room = "Kiln \(run)"
         let roomId = try await wim.createRoom(named: room, invite: [eve.client.userId()])
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: element("composer"), "the conversation")

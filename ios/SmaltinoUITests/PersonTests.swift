@@ -195,6 +195,7 @@ final class PersonTests: RoomTest {
 
         let room = "Kiln \(run)"
         _ = try await jan.client.createRoom(name: room, invite: [myId], encrypted: true, space: nil)
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         touch(accept, until: element("composer"), "the conversation")

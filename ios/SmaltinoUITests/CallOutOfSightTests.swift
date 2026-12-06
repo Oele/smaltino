@@ -36,6 +36,7 @@ final class CallOutOfSightTests: RoomTest {
         app.launchArguments += ["--no-microphone"] + extra
         try await signInWithNotifications(lab, me, "ann-secret-1", mine)
         let start = element("call-start")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
         tap(accept, until: start, "the conversation, with the way into a call")

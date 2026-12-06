@@ -7,6 +7,7 @@ final class ShieldTests: RoomTest {
     /// Joins the encrypted room `room` that the app's user was invited to, and says
     /// something there: which has the app look up the devices of who else is in it.
     private func joinAndSpeak(_ room: String, _ words: String) {
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         touch(accept, until: element("composer"), "the conversation")

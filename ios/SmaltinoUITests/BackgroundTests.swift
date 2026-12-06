@@ -22,6 +22,7 @@ final class BackgroundTests: AppTest {
         try await pim.send("the ferry leaves at eight", to: roomId)
 
         signIn(lab, me, "noa-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message("the ferry leaves at eight"), "Pim's message")

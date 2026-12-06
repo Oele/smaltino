@@ -55,6 +55,9 @@ final class Session {
     /// The rooms as last heard, for `watch` to read without being heard: called from a view's
     /// body, `rooms` would have the view evaluated again at every change of the list.
     @ObservationIgnored private var roomsUnheard: [RoomSummary] = []
+    @ObservationIgnored private var moreUnheard = false
+    @ObservationIgnored private var offPage = Set<String>()
+    @ObservationIgnored private var watchedOffPage: RoomListSubscription?
     #if DEBUG
     /// What the core announces, for the tests that stand in for Apple (`Push.arrived`).
     @ObservationIgnored private var arrivals: Subscription?
@@ -84,11 +87,12 @@ final class Session {
         })
         roomList = client.subscribeRooms(listener: RoomListHeard { [weak self] list in
             onMain {
-                self?.rooms = list.rooms
-                self?.hasMore = list.hasMore
-                self?.listed = true
-                self?.noteRooms(list.rooms)
-                self?.tellWatches(list.rooms)
+                guard let self, self.roomList != nil else { return }
+                self.rooms = list.rooms
+                self.hasMore = list.hasMore
+                self.listed = true
+                self.noteRooms(list.rooms)
+                self.tellWatches(list)
             }
         })
         trust = [
@@ -140,6 +144,10 @@ final class Session {
     }
 
     func stop() {
+        listState.stopFiltering()
+        watchedOffPage?.cancel()
+        watchedOffPage = nil
+        offPage = []
         roomList?.cancel()
         syncState?.cancel()
         catchingUpHeard?.cancel()
@@ -178,22 +186,48 @@ final class Session {
     func watch(_ roomId: String) -> RoomWatch {
         if let kept = watches[roomId] { return kept }
         let made = RoomWatch(roomId)
-        made.heard(roomsUnheard.first { $0.id == roomId })
+        let visible = roomsUnheard.first { $0.id == roomId }
+        made.heard(visible)
         watches[roomId] = made
+        if visible == nil && moreUnheard { followOffPage(offPage.union([roomId])) }
         return made
     }
 
     /// Tells each room watched how the list has it now; one that is not in it, that it is not.
-    private func tellWatches(_ rooms: [RoomSummary]) {
-        roomsUnheard = rooms
+    private func tellWatches(_ list: RoomList) {
+        roomsUnheard = list.rooms
+        moreUnheard = list.hasMore
         guard !watches.isEmpty else { return }
         var told = Set<String>()
-        for room in rooms where !told.contains(room.id) {
+        for room in list.rooms where !told.contains(room.id) {
             guard let watch = watches[room.id] else { continue }
             told.insert(room.id)
             watch.heard(room)
         }
-        for (id, watch) in watches where !told.contains(id) { watch.heard(nil) }
+        let missing = Set(watches.keys).subtracting(told)
+        followOffPage(list.hasMore ? missing : [])
+        if !list.hasMore {
+            for id in missing { watches[id]?.heard(nil) }
+        }
+    }
+
+    /// A filtered list can open an older room outside the base subscription's first page.
+    /// Follow those open rooms together so their titles and membership also update live.
+    private func followOffPage(_ ids: Set<String>) {
+        guard ids != offPage else { return }
+        watchedOffPage?.cancel()
+        watchedOffPage = nil
+        offPage = ids
+        guard !ids.isEmpty else { return }
+        watchedOffPage = client.subscribeFilteredRooms(filter: .all, roomIds: ids.sorted(), query: "",
+                                                        listener: RoomListHeard { [weak self] list in
+            onMain {
+                guard let self, self.offPage == ids else { return }
+                let rooms = Dictionary(uniqueKeysWithValues: list.rooms.map { ($0.id, $0) })
+                for id in ids where rooms[id] != nil || !list.hasMore { self.watches[id]?.heard(rooms[id]) }
+                if list.hasMore { self.watchedOffPage?.showMore() }
+            }
+        })
     }
 
     /// Narrows the list to the rooms whose name holds `text`; empty brings all back.

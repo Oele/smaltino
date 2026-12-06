@@ -16,6 +16,7 @@ final class ChatTests: AppTest {
         signIn(lab, me, "ari-secret-1")
 
         // The invitation, among the rooms; accepting it opens the conversation.
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         shot("invited")
@@ -91,6 +92,7 @@ final class ChatTests: AppTest {
         try await lou.send("the glaze came out blue", to: roomId)
 
         signIn(lab, me, "kit-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message("the glaze came out blue"), "Lou's message")
@@ -139,6 +141,7 @@ final class ChatTests: AppTest {
         for n in 1...40 { try await otto.send("shelf \(n) of forty is full", to: roomId) }
 
         signIn(lab, me, "zia-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         let last = message("shelf 40 of forty is full")

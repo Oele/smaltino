@@ -8,6 +8,34 @@ final class ListState {
     /// The space chosen above the list, if one is: the list then holds its rooms only, and
     /// a room made from the "+" goes into it unless that is changed.
     var space: String?
+    var filter: RoomListFilter = .all
+
+    fileprivate private(set) var scope: RoomScope?
+    fileprivate private(set) var result: RoomList?
+    @ObservationIgnored private var subscription: RoomListSubscription?
+
+    fileprivate func show(_ scope: RoomScope, for client: Client) {
+        guard self.scope != scope else { return }
+        stopFiltering()
+        self.scope = scope
+        subscription = client.subscribeFilteredRooms(filter: scope.filter, roomIds: scope.roomIds, query: "",
+                                                       listener: RoomListHeard { [weak self] list in
+            onMain {
+                guard self?.scope == scope else { return }
+                self?.result = list
+            }
+        })
+    }
+
+    fileprivate func showMore() { subscription?.showMore() }
+
+    func stopFiltering() {
+        subscription?.cancel()
+        subscription = nil
+        scope = nil
+        result = nil
+    }
+
     /// A space that was made or joined here: chosen above the list once the list has it.
     var awaited: String?
     /// How many rooms were made from here: the chosen space's rooms are asked again after
@@ -49,12 +77,12 @@ private enum Arranged {
     private static let foldedKey = "rooms-folded"
 
     static var grouped: Bool {
-        get { UserDefaults.standard.object(forKey: groupedKey) as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: groupedKey) as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: groupedKey) }
     }
 
     static var folded: Set<String> {
-        get { Set(UserDefaults.standard.stringArray(forKey: foldedKey) ?? []) }
+        get { Set(UserDefaults.standard.stringArray(forKey: foldedKey) ?? ["Invites", "Low priority"]) }
         set { UserDefaults.standard.set(newValue.sorted(), forKey: foldedKey) }
     }
 }
@@ -63,13 +91,14 @@ private enum Arranged {
 /// by this name when it is folded away), and which rooms it holds.
 private struct Shelf {
     let title: String
+    var hasHeading = true
     let holds: (RoomSummary) -> Bool
 }
 
 /// The sections of the list, in the order they are shown, as on the web and Android.
 private let apart: [Shelf] = [
     Shelf(title: "Invites") { $0.membership == .invited },
-    Shelf(title: "Favourites") { $0.membership != .invited && $0.isFavourite },
+    Shelf(title: "Favourites") { $0.membership != .invited && !$0.isLowPriority && $0.isFavourite },
     Shelf(title: "People") { $0.membership != .invited && !$0.isFavourite && !$0.isLowPriority && $0.isDirect },
     Shelf(title: "Rooms") { $0.membership != .invited && !$0.isFavourite && !$0.isLowPriority && !$0.isDirect },
     // What the user put aside, last.
@@ -80,14 +109,41 @@ private let apart: [Shelf] = [
 /// what was put aside last, here too.
 private let oneList: [Shelf] = [
     Shelf(title: "Invites") { $0.membership == .invited },
-    Shelf(title: "Conversations") { $0.membership != .invited && !$0.isLowPriority },
+    Shelf(title: "Conversations", hasHeading: false) { $0.membership != .invited && !$0.isLowPriority },
     Shelf(title: "Low priority") { $0.membership != .invited && $0.isLowPriority },
 ]
+
+private struct RoomScope: Equatable {
+    let filter: RoomListFilter
+    let roomIds: [String]?
+}
+
+private extension RoomListFilter {
+    var name: String {
+        switch self {
+        case .all: "All"
+        case .unread: "Unread"
+        case .direct: "DMs"
+        case .favourites: "Favourites"
+        case .rooms: "Rooms"
+        case .mentions: "Mentions"
+        }
+    }
+
+    var inMore: Bool { self == .favourites || self == .rooms || self == .mentions }
+}
 
 /// The rooms of a space, as the server last said.
 private struct SpaceRooms {
     let space: String
     let rooms: [PublicRoom]
+    let ids: [String]
+
+    init(space: String, rooms: [PublicRoom]) {
+        self.space = space
+        self.rooms = rooms
+        ids = rooms.map(\.id).sorted()
+    }
 }
 
 /// What decides when a space's rooms are asked for again: another space chosen, a room
@@ -114,8 +170,8 @@ private struct Whole: Equatable {
 
 /// How much waits to be read in a room, as its row counts it.
 private func waiting(in room: RoomSummary) -> UInt64 {
-    if room.membership == .invited { return 1 }
-    return room.unreadNotifications > 0 ? room.unreadNotifications : room.unreadMessages
+    if room.membership == .invited { return 0 }
+    return max(room.markedUnread ? 1 : 0, room.unreadNotifications > 0 ? room.unreadNotifications : room.unreadMessages)
 }
 
 /// The body of the rooms' screen: everything the user is in or invited to, in sections that
@@ -181,20 +237,25 @@ struct RoomListView<Notices: View>: View {
         return inSpace?.space != space || askingAgain
     }
 
-    /// The rooms the list shows: no spaces but those one is invited to, only the chosen
-    /// space's, and not a room replaced by one the user is in (the new one stands for it).
-    private var listed: [RoomSummary] {
-        let joined = Set(session.rooms.filter { $0.membership == .joined }.map(\.id))
-        let ids = within.map { Set($0.map(\.id)) }
-        return session.rooms.filter { room in
-            (room.membership == .invited || !room.isSpace)
-                && (ids?.contains(room.id) ?? true)
-                && !(room.replacedBy.map(joined.contains) ?? false)
-        }
+    /// The base subscription also feeds notifications, the Space picker and open rooms.
+    /// A separate subscription applies the selected scope before paginating the room list.
+    private var scope: RoomScope {
+        RoomScope(filter: state.filter, roomIds: state.space == nil ? nil : inSpace?.ids)
     }
 
-    /// Those of the chosen space's rooms the user is not in yet, offered below the list.
-    private var more: [PublicRoom] { narrowed ? [] : (within ?? []).filter { !$0.joined } }
+    private var scopedResult: RoomList? { state.scope == scope ? state.result : nil }
+    private var loaded: Bool { scopedResult != nil }
+    private var growsBaseList: Bool { state.filter == .all && state.space == nil && session.hasMore }
+    private var hasMore: Bool { (scopedResult?.hasMore ?? false) || growsBaseList }
+
+    private func showMore() {
+        if scopedResult?.hasMore == true { state.showMore() }
+        if growsBaseList { session.showMore() }
+    }
+
+    private var more: [PublicRoom] {
+        narrowed || state.filter != .all ? [] : (within ?? []).filter { !$0.joined }
+    }
 
     /// Whether the chosen space is no longer one the user is in.
     private var gone: Bool {
@@ -203,15 +264,15 @@ struct RoomListView<Notices: View>: View {
     }
 
     var body: some View {
-        let shown = listed
-        let shelves = (grouped ? apart : oneList)
+        let shown = scopedResult?.rooms ?? []
+        let shelves = (state.filter != .all ? [] : grouped ? apart : oneList)
             .map { (shelf: $0, rooms: shown.filter($0.holds)) }
             .filter { !$0.rooms.isEmpty }
         List {
             Group {
                 notices()
                 if !spaces.isEmpty { spacesBar }
-                if !session.rooms.isEmpty { arrangement }
+                if !session.rooms.isEmpty || !shown.isEmpty || state.filter != .all { filters }
                 if let problem {
                     ErrorText(problem, id: "list-problem").listRowSeparator(.hidden)
                 }
@@ -224,7 +285,7 @@ struct RoomListView<Notices: View>: View {
                 // While the rooms come (the core has not handed over its list yet): rows in
                 // their shape, as many as a screen holds. (While a space's rooms are asked for,
                 // the list as it was, under the spaces' loading bar.)
-                if !session.listed {
+                if !loaded {
                     LoadingRows(shape: .twoLine, count: 8, words: t("Loading your conversations…")).stateRow()
                 }
                 // Nothing to show: said at the list's top, where rooms would be (the empty list
@@ -232,16 +293,21 @@ struct RoomListView<Notices: View>: View {
                 if let hint = hint(nothing: shown.isEmpty), hint != t("No conversations yet.") {
                     EmptyState(text: hint).stateRow()
                 }
+                if state.filter != .all {
+                    ForEach(shown) { room in row(room) }
+                }
                 ForEach(shelves, id: \.shelf.title) { shelf, rooms in
                     // A section can be folded away under its heading; not while a room is
                     // looked for by name, which is then not seen.
-                    let closed = folded.contains(shelf.title) && !narrowed
+                    let closed = shelf.hasHeading && folded.contains(shelf.title) && !narrowed
                     Section {
                         if !closed {
                             ForEach(rooms) { room in row(room) }
                         }
                     } header: {
-                        heading(shelf.title, closed: closed, holds: rooms.count, unread: rooms.reduce(0) { $0 + waiting(in: $1) })
+                        if shelf.hasHeading {
+                            heading(shelf.title, closed: closed, holds: rooms.count, unread: rooms.reduce(0) { $0 + waiting(in: $1) })
+                        }
                     }
                 }
                 if !more.isEmpty {
@@ -253,13 +319,13 @@ struct RoomListView<Notices: View>: View {
                             .accessibilityIdentifier("section-More in this space")
                     }
                 }
-                if session.hasMore {
+                if hasMore {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .onAppear { session.showMore() }
+                        .task(id: [shown.count, growsBaseList ? session.rooms.count : 0]) { showMore() }
                 }
                 // The rooms left, apart from the list.
-                if !left.isEmpty && !narrowed && state.space == nil {
+                if !left.isEmpty && !narrowed && state.space == nil && state.filter == .all {
                     Button(t("Rooms you left ({n})", ["n": left.count])) { showingLeft = true }
                         .buttonStyle(.borderless)
                         .font(.labelLarge)
@@ -277,7 +343,7 @@ struct RoomListView<Notices: View>: View {
         .surfaces()
         // A room that something new was said in moves up to its place; rooms come, go and
         // fold away as rows do (`listMotion`).
-        .listMotion(rows(shelves))
+        .listMotion(state.filter == .all ? rows(shelves) : shown.map(\.id))
         // A new account's list, or one the user has left every room of: a page that says so.
         .emptyPage(hint(nothing: shown.isEmpty) == t("No conversations yet."), t("No conversations yet."),
                    symbol: "bubble.left.and.bubble.right", id: "rooms-none")
@@ -315,6 +381,7 @@ struct RoomListView<Notices: View>: View {
         .task(id: SpaceAsked(space: state.space, joined: whole.joined, made: state.made)) { await askSpace() }
         .task { await followHearing(session.client) { rules += 1 } }
         .onChange(of: session.rooms, initial: true) { settle() }
+        .onChange(of: scope, initial: true) { state.show(scope, for: session.client) }
         .onChange(of: sought) { settle() }
         .onChange(of: state.awaited) { settle() }
         // A space that was left is no longer chosen. (Once that has stood for a moment:
@@ -356,7 +423,7 @@ struct RoomListView<Notices: View>: View {
         var rows: [String] = []
         for (shelf, rooms) in shelves {
             rows.append(shelf.title)
-            if !folded.contains(shelf.title) || narrowed { rows += rooms.map(\.id) }
+            if !shelf.hasHeading || !folded.contains(shelf.title) || narrowed { rows += rooms.map(\.id) }
         }
         return rows + more.map(\.id)
     }
@@ -368,7 +435,8 @@ struct RoomListView<Notices: View>: View {
 
     /// What to say in place of a list that holds nothing.
     private func hint(nothing: Bool) -> String? {
-        guard nothing, more.isEmpty, !asking, !spaceFailed, !session.hasMore, session.listed else { return nil }
+        guard nothing, more.isEmpty, !asking, !spaceFailed, !hasMore, loaded else { return nil }
+        if state.filter != .all { return t("No conversations match this filter.") }
         if narrowed { return t("No room with that name.") }
         return state.space != nil ? t("You are in none of this space's rooms yet.") : t("No conversations yet.")
     }
@@ -528,7 +596,7 @@ struct RoomListView<Notices: View>: View {
         // (Each touched over 44 points, without moving: `SidewaysRow`.)
         SidewaysRow {
             HStack(spacing: Space.s) {
-                Chip(t("All"), chosen: state.space == nil) { state.space = nil }
+                Chip(t("All spaces"), chosen: state.space == nil) { state.space = nil }
                     .accessibilityIdentifier("space-all")
                 ForEach(spaces) { one in
                     let name = one.name.isEmpty ? t("Unnamed space") : one.name
@@ -551,16 +619,34 @@ struct RoomListView<Notices: View>: View {
         .accessibilityLabel(t("Spaces"))
     }
 
-    /// How the list is arranged: people and rooms apart, or everything in one list by what
-    /// was said last. Kept on this device.
-    private var arrangement: some View {
-        Picker(t("How the list is arranged"), selection: $grouped) {
-            Text(t("Grouped")).tag(true)
-            Text(t("One list")).tag(false)
+    private var filters: some View {
+        SidewaysRow {
+            HStack(spacing: Space.s) {
+                ForEach([RoomListFilter.all, .unread, .direct], id: \.self) { filter in
+                    Chip(t(filter.name), chosen: state.filter == filter) { state.filter = filter }
+                        .accessibilityIdentifier("filter-\(filter.name)")
+                }
+                Chip(filter: t(state.filter.inMore ? state.filter.name : "More"), chosen: state.filter.inMore) {
+                    ForEach([RoomListFilter.favourites, .rooms, .mentions], id: \.self) { filter in
+                        Button { state.filter = filter } label: {
+                            if state.filter == filter { Label(t(filter.name), systemImage: "checkmark") }
+                            else { Text(t(filter.name)) }
+                        }
+                        .accessibilityIdentifier("filter-\(filter.name)")
+                    }
+                    Divider()
+                    Picker(t("How the list is arranged"), selection: $grouped) {
+                        Text(t("Grouped")).tag(true)
+                        Text(t("One list")).tag(false)
+                    }
+                    .pickerStyle(.inline)
+                }
+                .accessibilityIdentifier("filter-More")
+            }
+            .padding(.horizontal, Space.l)
         }
-        .pickerStyle(.segmented)
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
         .listRowSeparator(.hidden)
-        .accessibilityIdentifier("arrangement")
         .onChange(of: grouped) { Arranged.grouped = grouped }
     }
 

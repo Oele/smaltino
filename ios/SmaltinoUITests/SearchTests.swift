@@ -462,6 +462,7 @@ final class SearchTests: AppTest {
 
     /// Accepts the invitation to `room` in the list of rooms, until `then` is there.
     private func accept(_ room: String, until then: XCUIElement) {
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: then, "the conversation of \(room)")

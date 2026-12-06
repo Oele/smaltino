@@ -27,6 +27,9 @@ final class RoomListTests: RoomListTest {
 
         // Three invitations, under a heading of their own. Two are accepted: a
         // conversation of two, and a room.
+        XCTAssertTrue(element("section-Invites").waitForExistence(timeout: 60))
+        XCTAssertFalse(app.buttons["accept \(wheel)"].exists, "invitations start compact")
+        expandSection("Invites")
         XCTAssertTrue(app.buttons["accept \(wheel)"].waitForExistence(timeout: 60), "the invitation to \(wheel)")
         XCTAssertTrue(element("section-Invites").waitForExistence(timeout: 30), "the invitations' heading")
         shot("invites")
@@ -41,6 +44,27 @@ final class RoomListTests: RoomListTest {
         let person = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'room ' AND identifier CONTAINS %@", "bo\(run)")).firstMatch
         XCTAssertTrue(room.waitForExistence(timeout: 30), "the room in the list")
         XCTAssertTrue(person.waitForExistence(timeout: 30), "the conversation of two in the list")
+        XCTAssertFalse(element("section-People").exists, "people and rooms start together")
+        try await bo.send("the newest message", to: talkId)
+        wait(person, says: "the newest message", "the direct chat updated")
+        try await eventually("the newest message first") { person.frame.minY < room.frame.minY }
+        shot("recent-conversations")
+        app.buttons["filter-DMs"].tap()
+        XCTAssertTrue(room.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(person.waitForExistence(timeout: 30))
+        XCTAssertFalse(element("section-Invites").exists)
+        person.press(forDuration: 1)
+        app.buttons["room-favourite"].tap()
+        XCTAssertTrue(person.waitForExistence(timeout: 30), "a favourite DM stays among the DMs")
+        roomListMore("filter-Favourites")
+        XCTAssertTrue(person.waitForExistence(timeout: 30))
+        XCTAssertFalse(room.exists)
+        person.press(forDuration: 1)
+        app.buttons["room-favourite"].tap()
+        XCTAssertTrue(person.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
+        app.buttons["filter-All"].tap()
+        roomListMore("Grouped")
         try await eventually("the room under Rooms") { self.heading(over: room) == "Rooms" }
         try await eventually("the conversation of two under People") { self.heading(over: person) == "People" }
         XCTAssertEqual(heading(over: app.buttons["accept \(kiln)"]), "Invites", "the invitation left, under Invites")
@@ -74,14 +98,13 @@ final class RoomListTests: RoomListTest {
         XCTAssertTrue(room.waitForExistence(timeout: 30), "the room, unfolded")
 
         // One list instead: everything under one heading, the invitation still apart.
-        app.buttons["One list"].tap()
-        XCTAssertTrue(element("section-Conversations").waitForExistence(timeout: 30), "one list")
+        roomListMore("One list")
+        XCTAssertTrue(element("section-Rooms").waitForNonExistence(timeout: 30), "one list")
         XCTAssertFalse(element("section-People").exists, "no people apart")
-        XCTAssertEqual(heading(over: room), "Conversations")
-        XCTAssertEqual(heading(over: person), "Conversations")
+        XCTAssertTrue(room.exists && person.exists)
         XCTAssertEqual(heading(over: app.buttons["accept \(kiln)"]), "Invites")
         shot("one-list")
-        app.buttons["Grouped"].tap()
+        roomListMore("Grouped")
         XCTAssertTrue(element("section-People").waitForExistence(timeout: 30), "apart again")
     }
 
@@ -99,6 +122,7 @@ final class RoomListTests: RoomListTest {
         try await dee.send("the top shelf is yours", to: roomId)
 
         signIn(lab, me, "cas-secret-1")
+        roomListMore("Grouped")
         let row = app.buttons["room \(name)"]
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the room in the list")
         // Read once, so that nothing waits in it.
@@ -116,6 +140,7 @@ final class RoomListTests: RoomListTest {
 
         // Put aside as of low priority: last, and a favourite no more; and back again.
         tend(name, "room-low-priority", says: "Mark as low priority")
+        expandSection("Low priority")
         try await eventually("the room under Low priority") { self.heading(over: row) == "Low priority" }
         XCTAssertFalse(element("section-Favourites").exists, "no favourite any more")
         try await eventually("of low priority only, as the server has it") { try await mine.tags(of: roomId) == ["m.lowpriority"] }
@@ -132,8 +157,12 @@ final class RoomListTests: RoomListTest {
         tend(name, "room-unread", says: "Mark as unread")
         wait(row, says: "1 unread", "unread, said on the row")
         try await eventually("marked unread, as the server has it") { try await mine.markedUnread(roomId) }
+        app.buttons["filter-Unread"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "manually unread matches the filter")
         shot("marked-unread")
         tend(name, "room-unread", says: "Mark as read")
+        XCTAssertTrue(row.waitForNonExistence(timeout: 30), "marking read takes it out of Unread")
+        app.buttons["filter-All"].tap()
         wait(row, says: "unread", not: true, "read again")
         try await eventually("marked read, as the server has it") { try await !mine.markedUnread(roomId) }
     }
@@ -337,6 +366,7 @@ final class RoomListTests: RoomListTest {
         let roomId = try await hal.createRoom(named: name, invite: [mine.userId])
 
         signIn(lab, me, "gus-secret-1")
+        expandSection("Invites")
         let decline = app.buttons["decline-ignore \(name)"]
         XCTAssertTrue(decline.waitForExistence(timeout: 60), "the way to decline and ignore")
         XCTAssertEqual(decline.label, "Decline and ignore")

@@ -45,6 +45,7 @@ final class MessageTests: AppTest {
         let kiln = try await fay.send("the kiln is at 800 degrees", to: roomId)
 
         signIn(lab, me, "eli-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message("the kiln is at 800 degrees"), "Fay's message")
@@ -147,6 +148,7 @@ final class MessageTests: AppTest {
                            mentioning: [myId], to: roomId)
 
         signIn(lab, me, "gus-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message("Firing notes"), "Hal's message")

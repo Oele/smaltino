@@ -254,6 +254,7 @@ final class PushTests: AppTest {
         // An encrypted room, joined in the app; Vic writes first, so that Pim's device
         // knows hers before it has anything to say.
         let roomId = try await pim.client.createRoom(name: room, invite: [vic.userId], encrypted: true, space: nil)
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: element("composer"), "the conversation")

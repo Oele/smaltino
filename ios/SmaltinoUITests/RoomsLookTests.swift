@@ -55,6 +55,7 @@ final class RoomsLookTests: RoomListTest {
         try await ada.send("See you at the wheel?", to: direct)
 
         signIn(lab, "pia\(run)", "pia-secret-1")
+        roomListMore("Grouped")
         let width = app.windows.firstMatch.frame.width
         // Left, and banned from, once the app has the rooms: so that it has them as left (a
         // new device is not told of the rooms its account left before it).
@@ -67,6 +68,7 @@ final class RoomsLookTests: RoomListTest {
         // rows it shows.)
         let kilns = app.buttons["room Kiln club"]
         let wheels = app.buttons["room Wheel room"]
+        expandSection("Invites")
         let invitation = element("invitation Glaze swap")
         XCTAssertTrue(app.buttons["accept Glaze swap"].waitForExistence(timeout: 60), "the invitation")
         // (How much is unread is the server's count: Synapse and asaroton count apart.)
@@ -135,6 +137,7 @@ final class RoomsLookTests: RoomListTest {
         XCTAssertTrue(away.waitForExistence(timeout: 30), "the way to the rooms left")
         settle()
         shot("rooms-list-end")
+        expandSection("Low priority")
         row(app.buttons["room Old news"], high: 72, "a room put aside")
         row(app.buttons["room Notes"], high: 72, "a room of her own, read")
         let studio = element("left-room Old studio")
@@ -156,17 +159,16 @@ final class RoomsLookTests: RoomListTest {
         redWords(app.buttons["forget Noisy corner"], "forgetting a room one was banned from")
         app.buttons["close"].tap()
         XCTAssertTrue(studio.waitForNonExistence(timeout: 30), "the rooms left, closed")
-        let oneList = app.buttons["One list"]
+        let oneList = element("filter-More")
         for _ in 0..<4 where !(oneList.exists && oneList.isHittable) { app.swipeDown() }
 
         // The list as one.
-        oneList.tap()
-        XCTAssertTrue(element("section-Conversations").waitForExistence(timeout: 30), "the conversations in one")
+        roomListMore("One list")
+        XCTAssertTrue(favourites.waitForNonExistence(timeout: 30), "one list")
         settle()
         shot("rooms-one-list")
         row(kilns, high: 72, "a room in the one list")
-        header("Conversations", element("section-Conversations"), at: 44)
-        app.buttons["Grouped"].tap()
+        roomListMore("Grouped")
         XCTAssertTrue(favourites.waitForExistence(timeout: 30), "the sections again")
 
         // The search's conversations, as the list has them; among them one in which nothing
@@ -326,6 +328,7 @@ final class RoomsLookTests: RoomListTest {
             // The list: its sections, a badge that names her, an invitation, the room asked
             // to join, the space over it.
             XCTAssertTrue(kilns.waitForExistence(timeout: 60), "\(look): the list")
+            expandSection("Invites")
             XCTAssertTrue(app.buttons["accept Glaze swap"].waitForExistence(timeout: 60), "\(look): the invitation")
             XCTAssertTrue(app.buttons["space Pottery club"].waitForExistence(timeout: 30), "\(look): the space over the list")
             wait(kilns, says: "the kiln is yours", "\(look): what was said last", seconds: 60)

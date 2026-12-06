@@ -21,6 +21,7 @@ final class SourcesTests: FurnitureTest {
                                ["set": "before"], token: ivy.token)
 
         signIn(lab, me, "ivy-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: element("composer"), "the conversation of \(room)")

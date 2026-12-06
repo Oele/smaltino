@@ -25,6 +25,7 @@ final class KeptTests: AppTest {
         // An encrypted room, and a message in it that is read with this device's keys:
         // sent once the device is there to be given the key.
         let roomId = try await pim.client.createRoom(name: room, invite: [ora.userId], encrypted: true, space: nil)
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: element("composer"), "the conversation")

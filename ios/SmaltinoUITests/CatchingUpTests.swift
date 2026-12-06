@@ -75,6 +75,7 @@ final class CatchingUpTests: AppTest {
             notNowToSavingThePassword(seconds: 0)
             Thread.sleep(forTimeInterval: 0.5)
         }
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message("line 30 of the log"), "Pim's log")

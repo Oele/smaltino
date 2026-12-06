@@ -61,6 +61,23 @@ class AppTest: XCTestCase {
         notNowToSavingThePassword()
     }
 
+    /// Opens a folded room-list section once its rooms arrive.
+    func expandSection(_ name: String) {
+        let heading = element("section-\(name)")
+        XCTAssertTrue(heading.waitForExistence(timeout: 60), "the \(name) section")
+        if !(heading.value as? String ?? "").isEmpty { heading.tap() }
+    }
+
+    /// The secondary room filters and list arrangements live under More.
+    func roomListMore(_ item: String) {
+        let more = element("filter-More")
+        XCTAssertTrue(more.waitForExistence(timeout: 30))
+        more.tap()
+        let choice = app.buttons[item]
+        XCTAssertTrue(choice.waitForExistence(timeout: 10), item)
+        choice.tap()
+    }
+
     /// iOS offers to keep the password in Passwords once the form is gone, in a sheet over
     /// the app that takes every touch until it is answered. It can come a while later (seen
     /// after more than 8 s on Synapse), so `tap(_:until:_:)` looks for it again; this waits

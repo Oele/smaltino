@@ -16,6 +16,7 @@ final class MediaTests: AppTest {
         try await ivy.send("show me the kiln", to: roomId)
 
         signIn(lab, me, "jon-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message("show me the kiln"), "Ivy's message")
@@ -104,6 +105,7 @@ final class MediaTests: AppTest {
         let tileSent = try sent(tileId, try await vos.events(in: roomId))
 
         signIn(lab, me, "una-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message("the new tile"), "Vos's message")
@@ -233,6 +235,7 @@ final class MediaTests: AppTest {
         let pictureSent = try sent(pictureId, events), videoSent = try sent(videoId, events)
 
         signIn(lab, me, "noa-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message("the new celadon"), "Kai's message")
@@ -324,6 +327,7 @@ final class MediaTests: AppTest {
         let pictureSent = try sent(pictureId, events), videoSent = try sent(videoId, events)
 
         signIn(lab, me, "ivo-secret-1")
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message("that is all"), "Kai's messages")

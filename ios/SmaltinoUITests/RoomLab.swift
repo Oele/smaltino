@@ -150,6 +150,7 @@ extension Someone {
 class RoomTest: AppTest {
     /// Accepts the invitation to `room` in the list, and waits for `text` in its conversation.
     func accept(_ room: String, saying text: String) {
+        expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         tap(accept, until: message(text), "the conversation of \(room)")

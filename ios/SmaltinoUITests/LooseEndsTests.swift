@@ -267,6 +267,7 @@ final class LooseEndsTests: FurnitureTest {
 
         signIn(lab, me, "ona-secret-1")
         // (The conversation of two goes by her name, as her server gives it.)
+        expandSection("Invites")
         let invitation = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'accept ' AND identifier CONTAINS %@", "pia\(run)")).firstMatch
         XCTAssertTrue(invitation.waitForExistence(timeout: 60), "Pia's invitation to talk")
         tap(invitation, until: message("back on the 23rd"), "the conversation of two")
@@ -374,6 +375,7 @@ final class LooseEndsTests: FurnitureTest {
             try await ole.membership(of: myId, in: roomId) == ("knock", "Tuesdays, still")
         }
         try await ole.invite(myId, to: roomId)
+        expandSection("Invites")
         let taken = app.buttons["accept \(room)"]
         XCTAssertTrue(taken.waitForExistence(timeout: 60), "let in: the invitation, in its place")
         shot("let-in")
