@@ -17,11 +17,45 @@ export function draftOf(userId: string, roomId: string): string {
 }
 
 export function keepDraft(userId: string, roomId: string, words: string) {
+  const name = key(userId, roomId);
   try {
-    if (words.trim() === "") localStorage.removeItem(key(userId, roomId));
-    else localStorage.setItem(key(userId, roomId), words);
+    if (words.trim() === "") {
+      localStorage.removeItem(name);
+      localStorage.removeItem(`${name} selection`);
+    } else localStorage.setItem(name, words);
   } catch {
     // A browser that keeps nothing: the draft lasts as long as the conversation is open.
+  }
+}
+
+type DraftSelection = [start: number, end: number, direction: HTMLTextAreaElement["selectionDirection"]];
+
+/** Older drafts, and drafts left at the end, need only their words. */
+export function selectionOf(userId: string, roomId: string, length: number): DraftSelection {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(`${key(userId, roomId)} selection`) ?? "null");
+    if (Array.isArray(saved)) {
+      const [start, end, direction] = saved;
+      if (
+        Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start <= end && end <= length &&
+        (direction === "none" || direction === "forward" || direction === "backward")
+      ) return [start, end, direction];
+    }
+  } catch {
+    // Nothing usable was kept.
+  }
+  return [length, length, "none"];
+}
+
+export function keepSelection(userId: string, roomId: string, field: HTMLTextAreaElement) {
+  const name = key(userId, roomId);
+  try {
+    // Another tab may have changed the words since this field was last edited.
+    if (localStorage.getItem(name) !== field.value) return;
+    if (field.selectionStart === field.value.length) localStorage.removeItem(`${name} selection`);
+    else localStorage.setItem(`${name} selection`, JSON.stringify([field.selectionStart, field.selectionEnd, field.selectionDirection]));
+  } catch {
+    // The selection lasts as long as the field is open.
   }
 }
 

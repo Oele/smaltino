@@ -149,8 +149,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 .avatar .initial { display: block; text-box: trim-both cap alphabetic; }
 
 .room { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
-/* With no conversation open: an empty state's page, or a spinner while one opens, each 48 below
-   the top, across the middle (EmptyState.tsx, Loading.tsx). */
+/* Keep the way back in the corner while the selected room is being found. */
 .room.empty { position: relative; }
 .room.empty > .back { position: absolute; top: 0.75rem; left: 0.5rem; }
 .room.search-alone { display: flex; justify-content: center; }
@@ -190,7 +189,10 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 }
 .spinner { flex: none; width: 1rem; height: 1rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: turn 0.8s linear infinite; }
 @keyframes turn { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation-duration: 3s; }
+  .loading > .spinner { animation: none; }
+}
 /* The day of what is at the top of the view, over the conversation while the reader goes
    through days gone by, as in WhatsApp; under the button to what is new when that is there. */
 .day-chip {
@@ -1254,8 +1256,9 @@ button.link.with-icon { padding-inline: var(--space-m) var(--space-l); }
 .placeholder-bars > span { display: block; height: 0.75rem; border-radius: var(--radius-xs); background: var(--placeholder); }
 .placeholder-bars > span + span { height: 0.625rem; }
 .loading.view { display: grid; justify-items: center; align-content: start; gap: var(--space-l); margin-top: var(--space-xxxl); padding: 0 var(--space-l); text-align: center; }
-/* A conversation that opens: the spinner where the messages will be, the box under it in its place. */
-.conversation-frame > .loading.view { flex: 1; }
+/* Center the opening status in the room pane while its summary loads, then between the
+   room header and the composer while its messages load. */
+.room.empty > .loading.view, .conversation-frame > .loading.view { flex: 1; align-content: center; margin-top: 0; }
 .loading.view > p { font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); }
 .loading.view.light, .loading.view.light > p { color: #ffffff; }
 .spinner.large { width: 2.5rem; height: 2.5rem; border-width: 4px; color: var(--md-sys-color-primary); }
@@ -2135,9 +2138,10 @@ body { font: var(--md-sys-typescale-body-large); }
      `medium`, Banner.tsx). */
   .banner, .banner-icon, .banner button.link { transition: background-color var(--motion-short) var(--ease-standard), color var(--motion-short) var(--ease-standard); }
   .banner-text { animation: fade-in var(--motion-short) var(--ease-standard); }
-  /* Loading comes in at `short` once it shows; placeholder rows pulse together, 1 to 0.6 and
-     back, each way twice `long`, with nothing that sweeps. */
-  .loading > *, .loading-rows > .list-row { animation: fade-in var(--motion-short) var(--ease-enter); }
+  /* The entry fade changes opacity so the spinner keeps turning once it is visible. */
+  .loading > * { transition: opacity var(--motion-short) var(--ease-enter); }
+  @starting-style { .loading > * { opacity: 0; } }
+  /* Placeholder rows pulse together, 1 to 0.6 and back, each way twice `long`. */
   .loading-rows > .list-row.placeholder { animation: fade-in var(--motion-short) var(--ease-enter), placeholder-pulse calc(2 * var(--motion-long)) var(--ease-standard) var(--motion-short) infinite alternate; }
   /* The loading bar's stretch goes across, from out of sight at the start to out of sight at
      the end, and again. */

@@ -71,9 +71,9 @@ export function LoadingRows({ shape = "two-line", count = 3, words, className }:
 
 /**
  * A view whose content has not come (the app starting, a conversation opening, a room's
- * settings, the QR code): a spinner of 40 in the primary colour, across the middle and 48 below
- * the top, as an EmptyState's page, with `words` under it where they say more than "Loading"
- * ("Opening…"). `light`: white, on the picture viewer's black. `after`: how long nothing shows,
+ * settings, the QR code): a spinner of 40 in the primary colour, with `words` under it where
+ * they say more than "Loading" ("Opening…"). The conversation centers it in the message area.
+ * `light`: white, on the picture viewer's black. `after`: how long nothing shows,
  * 0 where the user just asked for it again ("Try again" brings the spinner back at once).
  */
 export function LoadingView({ words, light = false, after }: { words?: string; light?: boolean; after?: number }) {

@@ -15,7 +15,7 @@ import { ConfirmDialog, Dialog } from "./Dialog";
 import { clockTime, dayAndTime, dayLabel, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
 import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia } from "./media";
 import { codeBlocksIn, MatrixLinks, MessageText, type Named, People, URL_IN_TEXT, withScheme } from "./MessageText";
-import { draftOf, keepDraft, keepLaidReady, keepMentions, type LaidReady, laidReadyIn, mentionsOf, restoredIn } from "./drafts";
+import { draftOf, keepDraft, keepLaidReady, keepMentions, keepSelection, type LaidReady, laidReadyIn, mentionsOf, restoredIn, selectionOf } from "./drafts";
 import { LinkCard, RoomContext } from "./LinkCard";
 import { LiveLocationCard, LocationDialog, PlaceCard, SharingHere, placeTitle } from "./Places";
 import { marked } from "./formatting";
@@ -3980,10 +3980,20 @@ function Composer({
   // A thread keeps what was written in it apart from what was written in its room.
   const kept = thread ? `${roomId} ${thread}` : roomId;
   const [text, setText] = useState(() => draftOf(client.userId, kept));
+  const [restoredSelection, setRestoredSelection] = useState(() => selectionOf(client.userId, kept, text.length));
+  const [caret, setCaret] = useState(restoredSelection[0]);
+  const box = useRef<HTMLTextAreaElement>(null);
+  // Place the selection with the restored words, before the next key or click, keeping
+  // the current focus and the touch keyboard as they are.
+  useLayoutEffect(() => {
+    box.current?.setSelectionRange(...restoredSelection);
+    setCaret(restoredSelection[0]);
+  }, [restoredSelection]);
   useEffect(() => {
-    if (draft.kind !== "edit") keepDraft(client.userId, kept, text);
+    if (draft.kind === "edit") return;
+    keepDraft(client.userId, kept, text);
+    if (box.current) keepSelection(client.userId, kept, box.current);
   }, [client, kept, text, draft.kind]);
-  const [caret, setCaret] = useState(0);
   // Those named, kept with the words (drafts.ts): a name chosen is still a pill, and still
   // a mention when it goes, after the box was away and came back. Not those chosen while a
   // message is changed: those are that message's.
@@ -4003,7 +4013,6 @@ function Composer({
   const [problem, setProblem] = useState<string>();
   // Files being read to send: a large video takes a while to be made smaller.
   const [preparing, setPreparing] = useState(0);
-  const box = useRef<HTMLTextAreaElement>(null);
   // The people named in what is written, drawn as pills on a layer behind the field (see below).
   const pills = useRef<HTMLDivElement>(null);
   // Those chosen, and the names typed out in full that the core will make mentions of when
@@ -4330,13 +4339,15 @@ function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.kind, subject?.id]);
 
+  function restoreDraft() {
+    const words = draftOf(client.userId, kept);
+    setText(words);
+    setMentions(mentionsOf(client.userId, kept));
+    setRestoredSelection(selectionOf(client.userId, kept, words.length));
+  }
+
   function cancel() {
-    // The change is given up; what was being written before it is back, with the people
-    // named in it.
-    if (draft.kind === "edit") {
-      setText(draftOf(client.userId, kept));
-      setMentions(mentionsOf(client.userId, kept));
-    }
+    if (draft.kind === "edit") restoreDraft();
     onDone();
   }
   // What is answered or changed is a message of the conversation as it was opened: opened
@@ -4428,8 +4439,11 @@ function Composer({
     // Only the people still written in the message are pointed at.
     const pointedAt = mentions.filter((m) => message.includes(m.text));
     // After a change, what was being written before it is back, with the people named in it.
-    setText(draft.kind === "edit" ? draftOf(client.userId, kept) : "");
-    setMentions(draft.kind === "edit" ? mentionsOf(client.userId, kept) : []);
+    if (draft.kind === "edit") restoreDraft();
+    else {
+      setText("");
+      setMentions([]);
+    }
     onTyping(false);
     setProblem(undefined);
     // A command such as "/invite" or "/topic" is done and not sent; anything else goes
@@ -4805,7 +4819,10 @@ function Composer({
                 // Changing a message one has sent is not writing a new one.
                 if (draft.kind !== "edit") onTyping(e.target.value.trim() !== "");
               }}
-              onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+              onSelect={(e) => {
+                setCaret(e.currentTarget.selectionStart);
+                if (draft.kind !== "edit") keepSelection(client.userId, kept, e.currentTarget);
+              }}
               // A touch on the box brings the keyboard up in the picker's place under it: one
               // or the other, as in the apps.
               onPointerDown={(e) => {

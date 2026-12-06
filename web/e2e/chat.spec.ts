@@ -12490,6 +12490,105 @@ test("a message of emoji and nothing else is shown large", async ({ browser }) =
   await expect(read).toHaveCount(2);
 });
 
+test("refreshing a room centers its turning opening indicator while the room and messages arrive", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const room = await createPlainRoom(token, "Kiln");
+  await sendRaw(token, room, { msgtype: "m.text", body: "the kiln is warm" });
+  const a = await openPage(browser, undefined, { reducedMotion: "no-preference" });
+  await signIn(a, ann);
+  await openRow(a, "Kiln");
+  await expect(messages(a).getByText("the kiln is warm")).toBeVisible();
+
+  // Both the room list and the timeline may come straight from the device's cache.
+  // Hold their requests to the real worker so each stage stays on screen until measured.
+  await a.addInitScript(() => {
+    const gates = new Map<string, Promise<void>>();
+    for (const stage of ["subscribeRooms", "openTimeline"]) {
+      gates.set(stage, new Promise((resolve) => window.addEventListener(stage, () => resolve(), { once: true })));
+    }
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      const gate = gates.get(message.op === "subscribe" ? message.method : message.op);
+      const send = () => post.call(this, message, transfer as StructuredSerializeOptions);
+      if (gate) void gate.then(send);
+      else send();
+    };
+  });
+  await a.reload();
+
+  const desktop = a.viewportSize()!;
+  for (const [region, request] of [[".room.empty", "subscribeRooms"], [".conversation-frame", "openTimeline"]] as const) {
+    const status = a.locator(region).getByRole("status").filter({ hasText: "Opening…" });
+    const ring = status.locator(".spinner");
+    const label = status.getByText("Opening…", { exact: true });
+    await expect(ring).toBeVisible();
+    await expect(label).toBeVisible();
+    await ring.evaluate(async (el) => {
+      await Promise.all(el.getAnimations().filter((anim) => anim.effect?.getTiming().iterations !== Infinity).map((anim) => anim.finished));
+    });
+    const rotation = () => ring.evaluate((el) => getComputedStyle(el).transform);
+    const first = await rotation();
+    await expect.soft.poll(rotation, { message: `${region}: the ring turns after fading in`, timeout: 2000 }).not.toBe(first);
+
+    await a.emulateMedia({ reducedMotion: "reduce" });
+    await expect.soft.poll(() => ring.evaluate((el) => el.getAnimations().some((anim) => anim.playState === "running" && anim.effect?.getTiming().iterations === Infinity)), {
+      message: `${region}: a still ring under reduced motion`, timeout: 2000,
+    }).toBe(false);
+    for (const viewport of [desktop, { width: 390, height: 720 }]) {
+      await a.setViewportSize(viewport);
+      await expect(label).toBeVisible();
+      const pane = (await a.locator(region).boundingBox())!;
+      const circle = (await ring.boundingBox())!;
+      const caption = (await label.boundingBox())!;
+      const centerX = pane.x + pane.width / 2;
+      const centerY = pane.y + pane.height / 2;
+      expect.soft(Math.abs(circle.x + circle.width / 2 - centerX), `${region}: ring centered horizontally`).toBeLessThan(2);
+      expect.soft(Math.abs(caption.x + caption.width / 2 - centerX), `${region}: caption centered horizontally`).toBeLessThan(2);
+      expect.soft(Math.abs((circle.y + caption.y + caption.height) / 2 - centerY), `${region}: ring and caption centered vertically`).toBeLessThan(2);
+    }
+    await a.setViewportSize(desktop);
+    await a.emulateMedia({ reducedMotion: "no-preference" });
+    await a.evaluate((request) => window.dispatchEvent(new Event(request)), request);
+  }
+  await expect(messages(a).getByText("the kiln is warm")).toBeVisible();
+});
+
+test("typing after refreshing a draft continues at the saved selection", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const room = await createPlainRoom(await apiToken(ann), "Kiln");
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await openRow(a, "Kiln");
+  const box = composer(a);
+  await expect(box).toBeEnabled();
+
+  // A draft from an earlier version only has the words, with no saved caret.
+  const words = "blue glaze";
+  await a.addInitScript(({ key, words }) => {
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, words);
+  }, { key: `smaltino.draft.${ann.userId} ${room}`, words });
+  await a.reload();
+  await expect(box).toHaveValue(words);
+  await expect(box).toBeEnabled();
+  await a.keyboard.type("!");
+  await expect.soft(box).toHaveValue("blue glaze!", { timeout: 2000 });
+
+  const resume = async (keys: string[], typed: string, expected: string) => {
+    await box.fill(words);
+    await box.press("End");
+    for (const key of keys) await box.press(key);
+    await a.reload();
+    await expect(box).toHaveValue(words);
+    await expect(box).toBeEnabled();
+    await a.keyboard.type(typed);
+    await expect.soft(box).toHaveValue(expected, { timeout: 2000 });
+  };
+  await resume([], "!", "blue glaze!");
+  await resume(["Home", "ArrowRight", "ArrowRight"], "XX", "blXXue glaze");
+  await resume(["Shift+ArrowLeft", "Shift+ArrowLeft"], "ss", "blue glass");
+});
+
 test("what is written and not sent stays with its conversation", async ({ browser }) => {
   const run = runId();
   const ann = await register(`ann${run}`);
