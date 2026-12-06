@@ -711,8 +711,8 @@ export class Client {
   }
 
   /** The bytes of an attachment; `source` is the `source` or `thumbnail` of a media item. */
-  media(source: string): Promise<Uint8Array> {
-    return this.call("media", [source]);
+  media(source: string, fresh = false): Promise<Uint8Array> {
+    return this.call("media", [source, fresh]);
   }
 
   /** The bytes of a small square version of an `mxc://` picture, such as an avatar. */

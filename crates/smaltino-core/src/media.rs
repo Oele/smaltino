@@ -20,19 +20,31 @@ impl App {
     /// (`pause.rs`): a picture that was loading when the app left the screen is there when
     /// it comes back.
     pub async fn media(&self, source: &str) -> Result<Vec<u8>> {
+        self.media_with_refresh(source, false).await
+    }
+
+    /// Refresh the cache for this source when the user retries a failed or stalled preview.
+    pub async fn media_with_refresh(&self, source: &str, refresh: bool) -> Result<Vec<u8>> {
         let source: MediaSource =
             serde_json::from_str(source).map_err(|_| Error::BadMediaSource)?;
         let request = MediaRequestParameters {
             source,
             format: MediaFormat::File,
         };
-        self.fetched(&request).await
+        self.fetched(&request, refresh).await
     }
 
     /// What `request` asks for, from the cache or the server: over a pause, if one comes.
-    async fn fetched(&self, request: &MediaRequestParameters) -> Result<Vec<u8>> {
+    async fn fetched(&self, request: &MediaRequestParameters, refresh: bool) -> Result<Vec<u8>> {
         self.pausing
-            .through(|| async { Ok(self.client.media().get_media_content(request, true).await?) })
+            .through(|| async {
+                let media = self.client.media();
+                Ok(if refresh {
+                    media.refresh_media_content(request).await?
+                } else {
+                    media.get_media_content(request, true).await?
+                })
+            })
             .await
     }
 
@@ -48,7 +60,7 @@ impl App {
                 size,
             )),
         };
-        self.fetched(&request).await
+        self.fetched(&request, false).await
     }
 
     /// The user's own name and picture, as the server has them.

@@ -33,6 +33,13 @@ Our changes to a crate are also kept as a diff beside it, `NAME.patch`, to be ap
 `patch -p1` in `NAME/`. A file with a change of our own says so at its top and points here;
 an upstream commit taken over as it is does not.
 
+## Retrying a picture download
+
+`matrix-sdk/src/media.rs` adds `refresh_media_content` for a picture the browser
+cannot decode. A retry fetches fresh bytes and updates the same cache entry on
+success. Media awaiting upload keeps its local copy. This change can go when
+the upstream media API supports refreshing a single cached file.
+
 ## MatrixRTC membership on Lattice
 
 In the room timeline Lattice v0.2.40 marks a retained membership with

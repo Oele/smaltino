@@ -14,6 +14,7 @@
 // limitations under the License.
 
 //! High-level media API.
+//! Smaltino adds an explicit refresh for unreadable media. See vendor/README.md.
 
 #[cfg(feature = "e2e-encryption")]
 use std::io::Read;
@@ -479,6 +480,23 @@ impl Media {
             return Ok(content);
         }
 
+        self.fetch_media_content(request, use_cache).await
+    }
+
+    /// Fetch fresh bytes for a retry and replace the cached copy after a successful download.
+    /// Files still in the outgoing queue are available exclusively in the local store.
+    pub async fn refresh_media_content(&self, request: &MediaRequestParameters) -> Result<Vec<u8>> {
+        if Self::is_local_uri(&request.source) {
+            return self.get_media_content(request, true).await;
+        }
+        self.fetch_media_content(request, true).await
+    }
+
+    async fn fetch_media_content(
+        &self,
+        request: &MediaRequestParameters,
+        store_result: bool,
+    ) -> Result<Vec<u8>> {
         let content = self
             .client
             .inner
@@ -488,7 +506,7 @@ impl Media {
             .fetch_media_content(&self.client, request)
             .await?;
 
-        if use_cache {
+        if store_result {
             self.client
                 .media_store()
                 .lock()

@@ -1054,8 +1054,11 @@ impl Client {
     }
 
     /// Resolves to the bytes of an attachment; `source` comes from a media item.
-    pub async fn media(&self, source: String) -> Result<Vec<u8>, JsError> {
-        self.app.media(&source).await.map_err(js_error)
+    pub async fn media(&self, source: String, fresh: bool) -> Result<Vec<u8>, JsError> {
+        self.app
+            .media_with_refresh(&source, fresh)
+            .await
+            .map_err(js_error)
     }
 
     /// Resolves to the bytes of a small square version of an `mxc://` picture.
