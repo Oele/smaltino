@@ -13428,6 +13428,134 @@ test("signing in the older way through a browser: single sign-on", async ({ brow
   await expect(a.getByLabel("Server")).toBeVisible({ timeout: 30_000 });
 });
 
+test("reloading a short timeline shows when earlier messages are on their way", async ({ browser }, testInfo) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const name = "History after reload";
+  const room = await createPlainRoom(token, name);
+  await sendRaw(token, room, { msgtype: "m.text", body: "Yesterday's notes" });
+  // The initial sync includes just the latest conversation and invisible room updates.
+  for (let n = 0; n < 45; n++) await sendState(token, room, "org.example.change", String(n), { n });
+  const recent = "The latest notes";
+  await sendRaw(token, room, { msgtype: "m.text", body: recent });
+
+  const page = await openPage(browser);
+  const roomPath = `/rooms/${room}/messages`;
+  let reloading = false;
+  let checkingReadMarker = false;
+  let finishOpening = () => {};
+  const opening = new Promise<void>((done) => { finishOpening = done; });
+  await page.context().route((url) => decodeURIComponent(url.pathname).endsWith(`/rooms/${room}/account_data/m.fully_read`), async (route) => {
+    if (reloading) {
+      checkingReadMarker = true;
+      await opening;
+    }
+    await route.continue();
+  });
+  let release = () => {};
+  const gate = new Promise<void>((done) => { release = done; });
+  let fetching = 0;
+  await page.context().route((url) => decodeURIComponent(url.pathname).endsWith(roomPath) && url.searchParams.get("dir") === "b", async (route) => {
+    const beforeReload = !reloading;
+    fetching++;
+    await gate;
+    if (beforeReload) { await route.abort().catch(() => undefined); return; }
+    // Let the older events span yesterday and today without waiting overnight.
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const event of json.chunk) {
+      if (event.content.body !== recent) event.origin_server_ts -= 24 * 60 * 60 * 1000;
+    }
+    await route.fulfill({ response, json });
+  });
+  const list = messages(page);
+  const latest = list.getByText(recent, { exact: true });
+  const older = list.getByText("Yesterday's notes", { exact: true });
+  const notice = list.getByRole("status").filter({ hasText: "Loading older messages…" });
+  const start = list.getByText("This is the beginning of the conversation.");
+  try {
+    await signIn(page, ann);
+    await openRow(page, name);
+    await expect(latest).toBeInViewport();
+    await expect.poll(() => fetching).toBeGreaterThan(0);
+    const before = fetching;
+    reloading = true;
+    await page.reload();
+    await expect.poll(() => checkingReadMarker).toBe(true);
+    // A cached snapshot opens in place. If there are no cached rows yet, the room opens
+    // with its usual full view instead. Both can occur before the read marker comes back.
+    const openingNotice = page.getByRole("status").filter({ hasText: "Opening…" });
+    await expect(openingNotice).toBeInViewport();
+    if (await latest.isVisible()) {
+      await expect(list.getByRole("status").filter({ hasText: "Opening…" })).toBeInViewport();
+    }
+    finishOpening();
+    await expect(latest).toBeInViewport();
+    await expect.poll(() => fetching).toBeGreaterThan(before);
+    await expect(notice).toBeInViewport();
+    await expect(openingNotice).toHaveCount(0);
+    const spinner = notice.locator(".spinner");
+    await expect(spinner).toHaveCSS("animation-name", "none");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect(spinner).not.toHaveCSS("animation-name", "none");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const today = list.getByRole("button", { name: "Today", exact: true });
+    await expect(today).toBeVisible();
+    const position = (await notice.boundingBox())!.y;
+    expect(position).toBeLessThan((await today.boundingBox())!.y);
+    expect(position - (await page.locator(".messages").first().boundingBox())!.y).toBeLessThan(45);
+    await expect(start).toHaveCount(0);
+    await expect(older).toHaveCount(0);
+    await composer(page).fill("a draft while reading");
+    const readingAt = (await latest.boundingBox())!.y;
+    if (browser.browserType().name() === "chromium") await list.screenshot({ path: testInfo.outputPath("waiting-for-older-messages.png") });
+    release();
+    await expect(older).toBeVisible();
+    await expect(start).toBeVisible();
+    await expect(notice).toHaveCount(0);
+    await expect(list.getByRole("button", { name: "Yesterday", exact: true })).toBeVisible();
+    await expect(today).toHaveCount(1);
+    await expect(composer(page)).toHaveValue("a draft while reading");
+    await expect.poll(async () => Math.abs((await latest.boundingBox())!.y - readingAt)).toBeLessThan(3);
+  } finally {
+    finishOpening();
+    release();
+  }
+});
+
+test("returning to the known start of an empty or short room leaves the history status quiet", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const names = ["Empty history", "Short history"] as const;
+  await createPlainRoom(token, names[0]);
+  const short = await createPlainRoom(token, names[1]);
+  await sendRaw(token, short, { msgtype: "m.text", body: "A short conversation" });
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  const start = messages(page).getByText("This is the beginning of the conversation.");
+  for (const name of names) {
+    await openRow(page, name);
+    await expect(start).toBeVisible();
+  }
+  // Both starts are known. Check also notices that might appear just for a frame.
+  await page.evaluate(() => {
+    const state = window as unknown as { historyWaits: number };
+    state.historyWaits = 0;
+    new MutationObserver(() => {
+      if ([...document.querySelectorAll('.messages [role="status"]')].some((el) => el.textContent?.includes("Loading older messages…"))) {
+        state.historyWaits++;
+      }
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  for (const name of names) {
+    await openRow(page, name);
+    await expect(start).toBeInViewport();
+    await expect(composer(page)).toBeEnabled();
+  }
+  await expect(messages(page).getByText("A short conversation")).toBeInViewport();
+  expect(await page.evaluate(() => (window as unknown as { historyWaits: number }).historyWaits)).toBe(0);
+});
+
 test("scrolling back goes on past a stretch of history that has nothing to show", async ({ browser }) => {
   test.setTimeout(180_000);
   const ann = await register(`ann${runId()}`);

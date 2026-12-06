@@ -1,7 +1,7 @@
 import { t, tx } from "./i18n";
 import { SuspendedBanner, suspendedWords, useSuspended } from "./account";
 import { KnownRooms } from "./known-rooms";
-import { type CSSProperties, type KeyboardEvent, type ReactNode, createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, useCallback } from "react";
+import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, useCallback } from "react";
 import { Avatar } from "./Avatar";
 import { CallBar, CallsContext, CallStage } from "./CallBar";
 import { EmojiPicker, picked, quickReactions, usePickedMostOften } from "./EmojiPicker";
@@ -1583,6 +1583,52 @@ function DateDialog({ onChosen, onClose }: { onChosen: (dayStart: number) => voi
   );
 }
 
+type HistoryPhase = "idle" | "pending" | "failed";
+
+/** Status updates do not redraw the timeline or trigger its automatic viewport fill. */
+function HistoryStatus({ report, opening, visible, onRetry, row, scroller }: {
+  report: RefObject<((phase: HistoryPhase) => void) | undefined>;
+  opening: boolean;
+  visible: boolean;
+  onRetry: () => void;
+  row: RefObject<HTMLLIElement | null>;
+  scroller: RefObject<HTMLDivElement | null>;
+}) {
+  const [phase, setPhase] = useState<HistoryPhase | "retrying">("idle");
+  const retry = useRef<HTMLButtonElement>(null);
+  const retryButton = useCallback((button: HTMLButtonElement | null) => {
+    if (!button && retry.current && retry.current === document.activeElement) scroller.current?.focus({ preventScroll: true });
+    retry.current = button;
+  }, [scroller]);
+  useLayoutEffect(() => {
+    report.current = (next) => {
+      setPhase((previous) => next === "pending" && previous === "failed" ? "retrying" : next);
+    };
+    return () => { report.current = undefined; };
+  }, [report]);
+  // The cache may deliver real messages before the timeline handle is available.
+  const waiting = useShownAfter(undefined, visible && (opening || phase === "pending" || phase === "retrying"));
+  const canRetry = visible && (phase === "failed" || phase === "retrying");
+  return (
+    <li ref={row} role="presentation" className="history-status">
+      <span role="status" className="loading">
+        {waiting && <>
+          <span className="spinner small" aria-hidden="true" />
+          {opening ? t("Opening…") : t("Loading older messages…")}
+        </>}
+        {!waiting && canRetry && t("Older messages could not be loaded.")}
+      </span>
+      {canRetry && (
+        <button type="button" ref={retryButton} aria-disabled={phase === "retrying" || undefined} onClick={() => {
+          if (phase === "failed") onRetry();
+        }}>
+          {t("Try again")}
+        </button>
+      )}
+    </li>
+  );
+}
+
 function Messages({
   client,
   items,
@@ -1701,7 +1747,9 @@ function Messages({
       for (const kind of kinds) window.removeEventListener(kind, noted, { capture: true });
     };
   }, []);
-  const loading = useRef(false);
+  const loading = useRef<Promise<boolean>>(undefined);
+  const historyStatus = useRef<((phase: HistoryPhase) => void) | undefined>(undefined);
+  const historyRow = useRef<HTMLLIElement>(null);
   /**
    * The place to keep while older messages load (`anchor`): the first message at least partly
    * in sight (not a day's line, which moves up as more of its day comes in above it), and how
@@ -1822,42 +1870,49 @@ function Messages({
   // loaded; where that load failed and nothing else happened in the room, it stayed so, a
   // conversation of one message with nothing above it, until the page was loaded again. (A load that is never answered is given up in the
   // worker, core/patience.ts, and so fails too.)
-  const [olderFailed, setOlderFailed] = useState(false);
   const againAfter = useRef(0);
   const again = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(again.current), []);
   // (When the place is let go of after a load: OLDER_SHOWS_WITHIN.)
   const letGo = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(letGo.current), []);
+  useLayoutEffect(() => () => {
+    loading.current = undefined;
+    clearTimeout(again.current);
+    clearTimeout(letGo.current);
+  }, []);
 
   function loadOlder() {
     const el = scroller.current;
-    if (!el || !timeline || loading.current || atStart) return;
-    loading.current = true;
-    clearTimeout(again.current);
+    if (!el || !timeline || loading.current || atStart || again.current !== undefined) return;
     clearTimeout(letGo.current);
     anchor.current = placeHeld(el);
-    timeline
-      .paginateBackwards()
+    const page = timeline.paginateBackwards();
+    loading.current = page;
+    historyStatus.current?.("pending");
+    page
       .then(
         (reachedStart) => {
+          if (loading.current !== page) return;
           againAfter.current = 0;
-          setOlderFailed(false);
+          historyStatus.current?.("idle");
           return reachedStart;
         },
         (e) => {
+          if (loading.current !== page) return;
           console.warn("could not load older messages", e);
           againAfter.current = Math.min(againAfter.current * 2 || OLDER_AGAIN_AFTER, OLDER_AGAIN_AT_MOST);
           again.current = setTimeout(() => {
+            again.current = undefined;
             const now = scroller.current;
             if (now && now.scrollTop < 300) older.current();
+            else setSeeking((wanted) => wanted && { ...wanted });
           }, againAfter.current);
-          setOlderFailed(true);
+          historyStatus.current?.("failed");
           return undefined;
         },
       )
       .then((reachedStart) => {
-        loading.current = false;
+        if (loading.current !== page) return;
+        loading.current = undefined;
         // What the load brought can come after its answer as well as before it: the place is
         // kept a moment longer. (It was let go of at once, and what came after that, the line
         // of the room's beginning, say, moved what was read down: in Chromium at the very top,
@@ -1883,10 +1938,11 @@ function Messages({
           });
         }
       });
+    return true;
   }
   // The newest version of the above, for when it calls on itself after an update; where not
   // all that is loaded is drawn, more of that is drawn first.
-  const older = useRef(loadOlder);
+  const older = useRef<() => void>(loadOlder);
   older.current = () => {
     if (!drawEarlier()) loadOlder();
   };
@@ -1967,7 +2023,7 @@ function Messages({
     // step, which would then never come to its last. (And the first turn of a part of the
     // room just opened still shows the part before it, whose loads lead nowhere.)
     // (More of what is loaded is drawn first, where not all of it is.)
-    if (el.scrollHeight <= el.clientHeight + 40 && !seeking && !drawEarlier()) loadOlder();
+    if (el.scrollHeight - (historyRow.current?.offsetHeight ?? 0) <= el.clientHeight + 40 && !seeking && !drawEarlier()) loadOlder();
   });
 
   // What is in the conversation also changes height without this being drawn again: a
@@ -2049,8 +2105,7 @@ function Messages({
         atStart || loading.current ? SEEK_GRACE : SEEK_SETTLE,
       );
       return () => clearTimeout(timer);
-    } else if (timeline && !loading.current) {
-      loadOlder();
+    } else if (timeline && !loading.current && loadOlder()) {
       setSeeking({ ...seeking, loads: seeking.loads + 1 });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2281,6 +2336,7 @@ function Messages({
     <div
       className={reading ? "messages reading" : "messages"}
       ref={scroller}
+      tabIndex={-1}
       onWheel={(e) => {
         // Upwards: the reader is leaving the end, from this moment, whatever the view
         // has done about it yet.
@@ -2391,23 +2447,14 @@ function Messages({
           if (at >= 0 && at - first < 3) drawEarlier();
         }}
       >
-        {/* (Not above what is drawn of the conversation: the failure is about its top.) */}
-        {olderFailed && !atStart && first === 0 && (
-          // Where older messages would be: that they did not come, and the way to ask again
-          // at once rather than in a while.
-          <li className="narration older-failed">
-            <span role="status">{t("Older messages could not be loaded.")}</span>{" "}
-            <button
-              type="button"
-              onClick={() => {
-                againAfter.current = 0;
-                loadOlder();
-              }}
-            >
-              {t("Try again")}
-            </button>
-          </li>
-        )}
+        <HistoryStatus report={historyStatus} row={historyRow} scroller={scroller}
+          visible={!atStart && first === 0 && !seeking} opening={!timeline}
+          onRetry={() => {
+            againAfter.current = 0;
+            clearTimeout(again.current);
+            again.current = undefined;
+            loadOlder();
+          }} />
         {first > 0 && (
           // Above what is drawn of a long conversation (WINDOW), for whoever reads it without
           // scrolling it, as a screen reader does: the way to have more of it drawn, and to
