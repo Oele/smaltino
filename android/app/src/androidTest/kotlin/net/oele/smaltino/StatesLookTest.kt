@@ -376,7 +376,7 @@ class StatesLookTest : AppTest() {
 
         // Back to all; then the space's rooms cannot be had: said where they would be, with
         // "Try again", and neither the whole list nor "none of its rooms".
-        app.onNodeWithText("All").performClick()
+        app.onNodeWithText("All spaces").performClick()
         waitFor("the whole list again", inElsewhere)
         val refused = refuse("/hierarchy", 403, "M_FORBIDDEN", "Not now.")
         app.onNode(chip).performClick()

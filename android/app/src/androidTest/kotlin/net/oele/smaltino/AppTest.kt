@@ -178,6 +178,13 @@ abstract class AppTest {
         instrumentation.targetContext.getSharedPreferences("photos", android.content.Context.MODE_PRIVATE).edit().putBoolean("asked", true).commit()
     }
 
+    /** Most scenarios open invitations as setup. They start with that section explicitly unfolded. */
+    @Before
+    fun unfoldedInvites() {
+        instrumentation.targetContext.getSharedPreferences("smaltino", android.content.Context.MODE_PRIVATE)
+            .edit().putStringSet("rooms-folded", setOf("Low priority")).remove("rooms-grouped").commit()
+    }
+
     /** How the sign-in form is known to be there; by its English, unless a test says otherwise. */
     protected open val signedOutBy: SemanticsMatcher = hasText("Sign in")
 

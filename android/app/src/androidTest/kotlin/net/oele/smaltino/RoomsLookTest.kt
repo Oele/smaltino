@@ -194,6 +194,76 @@ class RoomsLookTest : AppTest() {
     }
 
     @Test
+    fun recentConversationsAndIndependentFilters() {
+        // A new installation, including the default folded invitations and low-priority rooms.
+        listAsItCame()
+        val user = register("pia$run", "pia-secret-1")
+        val friend = register("ada$run", "ada-secret-1")
+        val peer = peer("ada$run", "ada-secret-1")
+        runBlocking { peer.setDisplayName("Ada Bisque") }
+        signIn("pia$run", "pia-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val mine = account.everyone().single()
+        val space = runBlocking { mine.createSpace("Studio", emptyList()) }
+        val channel = runBlocking { mine.createRoom("Workshop", emptyList(), false, space) }
+        val direct = runBlocking { mine.startDirectChat(friend) }
+        val chatName = "Ada Bisque"
+        val token = token(mine)
+        runBlocking {
+            peer.joinRoom(direct)
+            mine.setFavourite(direct, true)
+            peer.createRoom("Invitation only", listOf(user), false, null)
+        }
+        say(token, channel, "Ready to open")
+        say(token, direct, "On my way")
+        runBlocking { mine.markRoomUnread(channel, true) }
+        fun gone(label: String) = waitUntil("no $label in the list") {
+            app.onAllNodes(hasText(label)).fetchSemanticsNodes().isEmpty()
+        }
+        fun select(label: String) = app.onNodeWithText(label).performClick()
+        fun secondary(label: String) {
+            app.onNodeWithTag("conversation-filters-more").performClick()
+            select(label)
+        }
+        waitFor("the favourite DM in the combined list", hasText(chatName))
+        waitFor("the DM's recent message", hasText("You: On my way"))
+        waitFor("the room's older message", hasText("You: Ready to open"))
+        assertTrue("the latest conversation is on top", app.onNodeWithText(chatName).fetchSemanticsNode().boundsInWindow.top <
+            app.onNodeWithText("Workshop").fetchSemanticsNode().boundsInWindow.top)
+        waitFor("a compact invitation", hasText("Invites (1)"))
+        gone("Invitation only")
+        app.onNodeWithTag("section-Invites").performClick()
+        waitFor("the invitation opens", hasText("Invitation only"))
+
+        select("DMs")
+        waitFor("the favourite in DMs", hasText(chatName))
+        gone("Workshop")
+        gone("Invitation only")
+        secondary("Favourites")
+        waitFor("the favourite in Favourites", hasText(chatName))
+        select("Unread")
+        waitFor("the manually marked room", hasText("Workshop"))
+        gone(chatName)
+        runBlocking { mine.setLowPriority(channel, true) }
+        waitFor("a low-priority room stays in Unread", hasText("Workshop"))
+        select("Studio")
+        waitFor("Unread inside the Space", hasText("Workshop"))
+        select("DMs")
+        waitFor("empty DMs inside the Space", hasText("No conversations match this filter."))
+        select("All spaces")
+        waitFor("the same filter across Spaces", hasText(chatName))
+        secondary("Rooms")
+        waitFor("the room in Rooms", hasText("Workshop"))
+        gone(chatName)
+        secondary("Mentions")
+        waitFor("no mentions", hasText("No conversations match this filter."))
+        select("All")
+        waitFor("the whole list again", hasText(chatName))
+        waitFor("the folded low-priority section", hasText("Low priority (1)"))
+        gone("Workshop")
+    }
+
+    @Test
     fun everyListOfRooms() {
         val pia = register("pia$run", "pia-secret-1")
         val ada = register("ada$run", "ada-secret-1")
@@ -293,6 +363,8 @@ class RoomsLookTest : AppTest() {
         waitFor("what waits in the favourite", hasText("Kiln club") and hasContentDescription("2 unread"))
         waitFor("her own last word", hasText("You: Buy more clay"))
         waitFor("where she was named", hasText("Wheel room") and hasContentDescription("1 unread"))
+        app.onNodeWithTag("conversation-filters-more").performClick()
+        app.onNodeWithText("Grouped").performClick()
         waitFor("the conversation with ada", hasTestTag("section-People"))
         hopeFor(hasText("Ada Vermeer: See you at the wheel?"))
         waitFor("the space above the list", hasText("Pottery club"))
@@ -386,6 +458,7 @@ class RoomsLookTest : AppTest() {
         // list then shows: what was put aside, and the way to the rooms left.
         app.onNodeWithTag("section-Rooms").performClick()
         waitUntil("the rooms folded away") { app.onAllNodes(hasText("You: Buy more clay")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("section-Low priority").performClick()
         waitFor("what was put aside", hasText("Old news"))
         waitFor("the way to the rooms left", hasTestTag("rooms-left"))
         still("folded")
@@ -422,10 +495,12 @@ class RoomsLookTest : AppTest() {
         waitFor("the rooms again", hasText("You: Buy more clay"))
 
         // The list as one.
+        app.onNodeWithTag("conversation-filters-more").performClick()
         app.onNodeWithText("One list").performClick()
-        waitFor("the conversations in one", hasTestTag("section-Conversations"))
+        waitUntil("the conversations in one list") { app.onAllNodes(hasTestTag("section-Favourites")).fetchSemanticsNodes().isEmpty() }
         still("one-list")
         row("a room in the one list", hasText("Kiln club"), 72)
+        app.onNodeWithTag("conversation-filters-more").performClick()
         app.onNodeWithText("Grouped").performClick()
         waitFor("the sections again", hasTestTag("section-Favourites"))
 
@@ -474,7 +549,7 @@ class RoomsLookTest : AppTest() {
         row("a room of the space to join", hasText("Throwing"), 72)
         words("a room of the space to join", "Throwing", 72f)
         words("the header over them", "More in this space", 16f)
-        app.onNodeWithText("All").performClick()
+        app.onNodeWithText("All spaces").performClick()
         waitFor("the whole list", hasText("Wheel room"))
         talk.close()
         watching.cancel()

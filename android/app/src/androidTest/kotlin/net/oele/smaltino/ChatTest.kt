@@ -285,18 +285,16 @@ class ChatTest : AppTest() {
         // Back in the list the room is among the rooms, with the last message under it.
         app.onNodeWithContentDescription("Back to rooms").performClick()
         waitFor("the room in the list", hasText("You: Poll: Which day?"))
+        app.onNodeWithTag("conversation-filters-more").performClick()
+        app.onNodeWithText("Grouped").performClick()
         // A section of the list folds away under its heading, and comes back.
         app.onNodeWithTag("section-Rooms").performClick()
         waitUntil("the rooms folded away") { app.onAllNodes(hasText("You: Poll: Which day?")).fetchSemanticsNodes().isEmpty() }
         waitFor("how many it holds", hasTestTag("section-Rooms") and hasText("Rooms (1)"))
         app.onNodeWithTag("section-Rooms").performClick()
         waitFor("the room in the list, unfolded", hasText("You: Poll: Which day?"))
-        // How the list is arranged is chosen in the middle, above it.
-        // (Measured against the app's root: after startAgain() the rule's first activity is gone.)
         val screen = app.onRoot().fetchSemanticsNode().boundsInWindow
         val dp = instrumentation.targetContext.resources.displayMetrics.density
-        val arranged = app.onNodeWithContentDescription("How the list is arranged").fetchSemanticsNode().boundsInWindow
-        assertTrue("arranged at ${arranged.center.x} of ${screen.width}", abs(arranged.center.x - screen.center.x) < 4 * dp)
         // A long press on a room leads to what can be done about it: kept among the
         // favourites, which have a section of their own, and heard of less or not at all.
         fun more() {
@@ -324,6 +322,7 @@ class ChatTest : AppTest() {
         more()
         app.onNodeWithText("Mark as low priority").performClick()
         waitFor("the room put aside", hasTestTag("section-Low priority"))
+        app.onNodeWithTag("section-Low priority").performClick()
         more()
         app.onNodeWithText("Remove from low priority").performClick()
         waitUntil("nothing put aside") { app.onAllNodes(hasTestTag("section-Low priority")).fetchSemanticsNodes().isEmpty() }

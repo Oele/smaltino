@@ -62,6 +62,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import net.oele.smaltino.core.AccountState
+import net.oele.smaltino.core.RoomListFilter
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.Access
 import net.oele.smaltino.ui.TextInput
@@ -375,17 +376,22 @@ private fun Chat(signedIn: Account, client: Client) {
     LifecycleEventEffect(Lifecycle.Event.ON_START) { open?.let { notifier.seen(it, client.userId()) } }
 
     val id = open
-    val listed = id?.let { list?.rooms?.find { room -> room.id == it } }
-    // The open room as the list last showed it: a list narrowed down to other names does
-    // not hold it, and it stays open all the same.
+    val onPage = id?.let { list?.rooms?.find { room -> room.id == it } }
+    // A quick filter can show a conversation beyond the global list's first page. Watch
+    // that room by ID while it is open, including after opening it marks it as read.
+    val needsRoom = id != null && onPage == null && (list?.hasMore == true || rooms.sought.isNotBlank())
+    val byId = if (needsRoom && id != null) key(client, id) {
+        rememberRooms(client, RoomListFilter.ALL, listOf(id)).list.collectAsStateWithLifecycle().value
+    } else null
+    val listed = onPage ?: byId?.rooms?.firstOrNull()
+    val waitingForList = list == null || (needsRoom && byId == null)
     val last = remember(client) { LastShown() }
     if (listed != null) last.room = listed
-    val narrowed = rooms.sought.isNotBlank()
-    val room = listed ?: last.room?.takeIf { it.id == id && (narrowed || list == null) }
+    val room = listed ?: last.room?.takeIf { it.id == id && waitingForList }
     // Gone from the whole list: left, or an invitation declined or withdrawn. One that is
     // awaited has not come yet; it is not waited for forever.
-    LaunchedEffect(id, room == null, list == null, awaited) {
-        if (id != null && room == null && list != null && id != awaited) {
+    LaunchedEffect(id, room == null, waitingForList, awaited) {
+        if (id != null && room == null && !waitingForList && id != awaited) {
             open = null
             details = false
         }
