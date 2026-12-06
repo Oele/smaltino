@@ -70,7 +70,7 @@ final class RoomListMoreTests: RoomListTest {
         chooseRoomFilter("DMs")
         XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
         XCTAssertTrue(chip.isSelected, "choosing a quick filter preserves the Space")
-        chooseRoomFilter("All")
+        chooseRoomFilter("All conversations")
         XCTAssertTrue(join.waitForExistence(timeout: 30))
         tap(join, until: message("dipped twice"), "the room, joined")
         try await eventually("in the room, as the server has it") { try await yke.joined(in: glazeId).contains(mine.userId) }

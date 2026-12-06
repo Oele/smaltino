@@ -30,7 +30,7 @@ counts the status cells and includes these notes in the Matrix report.
 | A suspended or locked account is told so, and what still works keeps working: locked, in place of everything else, with the server's words where they say more and a way to sign out, the session kept, and back to normal by itself once unlocked; suspended, a banner over the list and in the composer's place in every conversation, with what would be refused (sending, reacting, joining, inviting, the profile) not offered, and reading, leaving and verifying as before | yes | yes | yes |
 | One place at a time for one session | yes: one tab | does not apply | does not apply: an app runs once on a device |
 | **Rooms and people** | | | |
-| Conversation list: recent chats first, with unread counts. All, Unread, DMs, Favourites, Rooms and Mentions share a single filter row. List layout switches between One list and Grouped for the current results. Filters also work inside a Space. | yes | yes | yes |
+| Conversations appear in order of latest activity, with unread counts. The button above the list shows the active filter. Open it to choose All conversations, Unread, DMs, Favourites, Rooms or Mentions. The same filters work inside a Space. | yes | yes | yes |
 | Find a room by name; show more rooms | yes | yes: in the one search, its Chats tab | yes: in the one search, its Chats tab |
 | Accept or decline an invitation | yes | yes | yes |
 | Start a conversation with someone; create a room, inviting people as it is made | yes | yes | yes |
@@ -50,10 +50,10 @@ counts the status cells and includes these notes in the Matrix report.
 | A person's options from their name or picture in a conversation, as their details have them and in their order: About, Mention, Message, Verify, Slap; Member / Moderator / Admin; Remove from room, Ban from room, Unban, Ignore, Report (removing, banning and reporting asked in the details) | yes: a right click (a long press, the menu key) on the name or picture beside a message; a click still opens the details | yes: a long press on the name or picture beside a message, a drop-down under the name; a touch still opens the details | yes: a long press on the name or picture beside a message, a context menu; a touch still opens the page; Verify opens the page and asks there |
 | Slap someone (the trout, as mIRC had it), from their details and from their menu in a conversation | yes | yes | yes |
 | The people of a room in groups by role, searched by name; ban and unban | yes | yes: on a screen of their own | yes: on a page of their own |
-| Sections of the list fold away | yes | yes | yes |
-| Favourites, available as a quick filter and as a separate section in the grouped layout | yes: from the dots on a room's row | yes: after a long press on the room | yes: after a long press on the room |
+| Invitations and low-priority rooms can be collapsed in All conversations | yes | yes | yes |
+| Mark a conversation as a favourite and find it with the Favourites filter | yes: from the dots on a room's row | yes: after a long press on the room | yes: after a long press on the room |
 | Rooms one left (or was banned from), at the end of the list: joined again where the room lets one, or forgotten (the server lets go of it, history and all) | yes | yes | yes |
-| Rooms of low priority (`m.lowpriority`): in a collapsible section at the end of All, and included when they match a quick filter; never a favourite at the same time | yes: from the dots on a room's row | yes: after a long press on the room | yes: after a long press on the room |
+| Low-priority rooms (`m.lowpriority`) appear at the end of All conversations and in any filter they match. Marking a favourite room as low priority clears its favourite status. | yes: from the dots on a room's row | yes: after a long press on the room | yes: after a long press on the room |
 | Mark a room as unread or read | yes | yes | yes |
 | How much to hear of a room: all, mentions only, nothing | yes | yes | yes: in the room's info |
 | How much to hear of a room (all messages, mentions only, mute), chosen from its menu in the list | yes: from the dots on a room's row, or a right click on it | yes: after a long press on the room | yes: after a long press on the room, under "Notifications" in a menu of its own, the one that holds ticked; a choice there or in the room's info shows in both |

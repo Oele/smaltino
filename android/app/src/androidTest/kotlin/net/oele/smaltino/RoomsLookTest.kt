@@ -18,8 +18,10 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -65,7 +67,7 @@ import org.junit.runner.RunWith
 class RoomsLookTest : AppTest() {
     /**
      * What this test changes is kept for the app, not the account, until its data is cleared,
-     * which is not between tests: the sections folded away, the list as one or grouped, and
+     * which is not between tests: folded sections, the preference from older versions, and
      * "Not now" to notifications. Taken back after it, also when it fails halfway: with the
      * rooms folded away, the tests after it found no room in the list (five of them, one
      * round on asaroton, 27 November).
@@ -106,13 +108,6 @@ class RoomsLookTest : AppTest() {
         val begins = app.onAllNodes(label, useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInWindow.left
         val from = edge?.let { app.onAllNodes(it, useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInWindow.left } ?: 0f
         assertTrue("$what: its words at ${(begins - from) / dp} dp, not $at", abs((begins - from) / dp - at) < 1f)
-    }
-
-    /** That what `one` and `other` find (themselves, not the rows they are in) end in line. */
-    private fun endInLine(what: String, one: SemanticsMatcher, other: SemanticsMatcher) {
-        fun end(matcher: SemanticsMatcher) = app.onAllNodes(matcher, useUnmergedTree = true).onFirst().fetchSemanticsNode().boundsInWindow.right
-        val (a, b) = end(one) to end(other)
-        assertTrue("$what: ends at ${a / dp} and ${b / dp} dp", abs(a - b) / dp < 1f)
     }
 
     private val look by lazy { ButtonLook(app, dp) }
@@ -199,8 +194,10 @@ class RoomsLookTest : AppTest() {
 
     @Test
     fun recentConversationsAndIndependentFilters() {
-        // A new installation, including the default folded invitations and low-priority rooms.
+        // An installation upgrading with its old grouped preference still stored.
         listAsItCame()
+        instrumentation.targetContext.getSharedPreferences("smaltino", Context.MODE_PRIVATE).edit()
+            .putBoolean("rooms-grouped", true).apply()
         val user = register("pia$run", "pia-secret-1")
         val friend = register("ada$run", "ada-secret-1")
         val peer = peer("ada$run", "ada-secret-1")
@@ -226,17 +223,28 @@ class RoomsLookTest : AppTest() {
             app.onAllNodes(hasText(label)).fetchSemanticsNodes().isEmpty()
         }
         fun select(label: String) = app.onNodeWithText(label).performClick()
-        fun filter(label: String) = app.onNode(hasText(label) and hasAnyAncestor(hasContentDescription("Conversation filters")))
-        fun choose(label: String) {
-            filter(label).performScrollTo().performClick()
-            filter(label).assertIsSelected().assertIsDisplayed()
+        val choices = listOf("All conversations", "Unread", "DMs", "Favourites", "Rooms", "Mentions")
+        fun checkMenu(active: String) {
+            app.onNode(hasTestTag("conversation-filter") and hasText(active)).performClick()
+            val options = hasAnyAncestor(hasTestTag("conversation-filter-options"))
+            val items = app.onAllNodes(options and hasClickAction()).fetchSemanticsNodes()
+            assertTrue("exactly six filters", items.size == choices.size)
+            var previousBottom = 0f
+            for (choice in choices) {
+                val item = app.onNode(options and hasText(choice))
+                item.assertIsDisplayed()
+                if (choice == active) item.assertIsSelected() else item.assertIsNotSelected()
+                val bounds = item.fetchSemanticsNode().boundsInWindow
+                assertTrue("$choice follows the previous choice vertically", bounds.top >= previousBottom)
+                previousBottom = bounds.bottom
+            }
+            back()
+            waitUntil("the menu is dismissed") { app.onAllNodes(options).fetchSemanticsNodes().isEmpty() }
         }
-        fun layout(label: String) {
-            select("List layout")
-            app.onNodeWithText("One list").assertIsDisplayed()
-            app.onNodeWithText("Grouped").assertIsDisplayed()
-            select(label)
-        }
+        checkMenu("All conversations")
+        app.onNodeWithText("List layout").assertDoesNotExist()
+        app.onNodeWithText("DMs").assertDoesNotExist()
+        app.onNodeWithTag("section-Favourites").assertDoesNotExist()
         waitFor("the favourite DM in the combined list", hasText(chatName))
         waitFor("the DM's recent message", hasText("You: On my way"))
         waitFor("the room's older message", hasText("You: Ready to open"))
@@ -249,39 +257,31 @@ class RoomsLookTest : AppTest() {
         app.onNodeWithTag("section-Invites").performClick()
         waitFor("the invitation opens", hasText("Invitation only"))
 
-        choose("DMs")
+        chooseConversationFilter("DMs")
         waitFor("the favourite in DMs", hasText(chatName))
         gone("Workshop")
         gone("Invitation only")
-        layout("Grouped")
-        filter("DMs").assertIsSelected()
-        waitFor("the favourite DM under Favourites", hasTestTag("section-Favourites"))
-        waitFor("the favourite DM stays visible", hasText(chatName))
-        choose("Favourites")
-        waitFor("changing filter preserves grouping", hasTestTag("section-Favourites"))
-        waitFor("the favourite in Favourites", hasText(chatName))
-        layout("One list")
-        filter("Favourites").assertIsSelected()
-        waitUntil("the favourite DM in one flat list") {
-            app.onAllNodes(hasTestTag("section-Favourites")).fetchSemanticsNodes().isEmpty()
-        }
-        choose("Unread")
+        checkMenu("DMs")
+        chooseConversationFilter("Favourites")
+        waitFor("the favourite DM in Favourites", hasText(chatName))
+        app.onNodeWithTag("section-Favourites").assertDoesNotExist()
+        chooseConversationFilter("Unread")
         waitFor("the manually marked room", hasText("Workshop"))
         gone(chatName)
         runBlocking { mine.setLowPriority(channel, true) }
         waitFor("a low-priority room stays in Unread", hasText("Workshop"))
         select("Studio")
         waitFor("Unread inside the Space", hasText("Workshop"))
-        choose("DMs")
+        chooseConversationFilter("DMs")
         waitFor("empty DMs inside the Space", hasText("No conversations match this filter."))
         select("All spaces")
         waitFor("the same filter across Spaces", hasText(chatName))
-        choose("Rooms")
+        chooseConversationFilter("Rooms")
         waitFor("the room in Rooms", hasText("Workshop"))
         gone(chatName)
-        choose("Mentions")
+        chooseConversationFilter("Mentions")
         waitFor("no mentions", hasText("No conversations match this filter."))
-        choose("All")
+        chooseConversationFilter("All conversations")
         waitFor("the whole list again", hasText(chatName))
         waitFor("the folded low-priority section", hasText("Low priority (1)"))
         gone("Workshop")
@@ -380,16 +380,14 @@ class RoomsLookTest : AppTest() {
             waitUntil("the offer put away") { app.onAllNodes(hasTestTag("notify-offer")).fetchSemanticsNodes().isEmpty() }
         }
 
-        // The list, grouped: each kind of row, under the headers of its sections. (Each step
+        // The chronological list, with an invitation at its top. (Each step
         // acts on the list only while it is at its top: a row that is scrolled half under the
         // spaces' chips counts to the accessibility checks as lying over them, which is how
         // Compose reports the bounds of a row half out of its list.)
         waitFor("what waits in the favourite", hasText("Kiln club") and hasContentDescription("2 unread"))
         waitFor("her own last word", hasText("You: Buy more clay"))
         waitFor("where she was named", hasText("Wheel room") and hasContentDescription("1 unread"))
-        app.onNodeWithText("List layout").performClick()
-        app.onNodeWithText("Grouped").performClick()
-        waitFor("the conversation with ada", hasTestTag("section-People"))
+        waitFor("the conversation with ada", hasText("Ada Vermeer"))
         hopeFor(hasText("Ada Vermeer: See you at the wheel?"))
         waitFor("the space above the list", hasText("Pottery club"))
         still("list")
@@ -400,8 +398,8 @@ class RoomsLookTest : AppTest() {
         // with the pictures, their titles 8 after a fold of 20.
         words("a room", "Kiln club", 72f)
         words("an invitation", "Invitation from Ada Vermeer", 72f)
-        row("a header that folds its section", hasTestTag("section-Favourites"), 48)
-        words("a header", "Favourites", 44f, within = hasTestTag("section-Favourites"))
+        row("a header that folds its section", hasTestTag("section-Invites"), 48)
+        words("a header", "Invites (1)", 44f, within = hasTestTag("section-Invites"))
 
         // A conversation read, then marked as unread with nothing new in it: a dot where a
         // count would be, 10 dp, in the badge's colour (the primary), its end where a count's
@@ -414,7 +412,7 @@ class RoomsLookTest : AppTest() {
             app.onAllNodes(adaRow).onFirst().performClick()
             waitFor(what, hasTestTag("composer"))
             app.onNodeWithContentDescription("Back to rooms").performClick()
-            waitFor("the list again", hasTestTag("section-Favourites"))
+            waitFor("the list again", hasTestTag("conversation-filter"))
         }
         openAndBack("the conversation with ada, to read it")
         waitUntil("the conversation with ada read") { rooms.get().any { it.id == direct && it.unreadMessages == 0uL && it.unreadNotifications == 0uL } }
@@ -441,6 +439,7 @@ class RoomsLookTest : AppTest() {
         val edge = app.activity.window.decorView.width / dp
         assertTrue("the dot ends at ${look.end(dot)} dp, not 16 from the window's edge at $edge", abs(look.end(dot) - (edge - 16f)) < 1f)
         val count = hasContentDescription("2 unread")
+        val countEnd = look.end(count)
         val ground = ground(count, hasText("Kiln club") and hasClickAction())
         assertTrue("a count's ground is ${ground.height} dp high, not 20", abs(ground.height - 20f) < 1f)
         assertTrue("a count's ground begins ${look.start(count) - ground.left} dp before its figures, not 8", abs(look.start(count) - ground.left - 8f) < 1f)
@@ -476,25 +475,23 @@ class RoomsLookTest : AppTest() {
             red("declining and ignoring", hasTestTag("decline-ignore"))
         }
         app.onNodeWithContentDescription("Back to rooms").performClick()
-        waitFor("the list again", hasTestTag("section-Favourites"))
+        waitFor("the list again", hasTestTag("conversation-filter"))
 
-        // A section folded away: how many it holds, and what waits in them. The rest of the
-        // list then shows: what was put aside, and the way to the rooms left.
-        app.onNodeWithTag("section-Rooms").performClick()
-        waitUntil("the rooms folded away") { app.onAllNodes(hasText("You: Buy more clay")).fetchSemanticsNodes().isEmpty() }
-        app.onNodeWithTag("section-Low priority").performClick()
-        waitFor("what was put aside", hasText("Old news"))
-        waitFor("the way to the rooms left", hasTestTag("rooms-left"))
-        still("folded")
-        row("a folded header", hasTestTag("section-Rooms"), 48)
-        waitFor("how many it holds", hasTestTag("section-Rooms") and hasText("Rooms (4)") and hasContentDescription("1 unread"))
+        // A folded low-priority section shows the total and puts its unread badge at the
+        // same horizontal position as a conversation's. It can expand to show the room.
+        runBlocking { mine.markRoomUnread(oldNews, true) }
+        val list = app.onNodeWithTag("conversation-list")
+        val low = hasTestTag("section-Low priority")
+        list.performScrollToNode(low)
+        waitFor("one unread room put aside", low and hasText("Low priority (1)") and hasContentDescription("1 unread"))
+        row("a folded header", low, 48)
+        assertTrue("the header's unread badge aligns with the row's",
+            abs(look.end(hasContentDescription("1 unread") and hasAnyAncestor(low)) - countEnd) < 1f)
+        app.onNode(low).performClick()
+        list.performScrollToNode(hasText("Old news"))
         row("a room put aside", hasText("Old news"), 72)
-        // What waits to be read, at the end: the folded header's badge under the rows' badges.
-        endInLine(
-            "a folded header's badge and a row's",
-            hasContentDescription("1 unread") and hasAnyAncestor(hasTestTag("section-Rooms")),
-            hasContentDescription("2 unread"),
-        )
+        list.performScrollToNode(hasTestTag("rooms-left"))
+        still("put-aside")
 
         // The rooms left: each with what can be done about it, in a sheet as the other lists
         // are (ListSheet).
@@ -515,18 +512,13 @@ class RoomsLookTest : AppTest() {
         }
         back()
         waitUntil("the rooms left closed") { app.onAllNodes(hasTestTag("left-rooms")).fetchSemanticsNodes().isEmpty() }
-        app.onNodeWithTag("section-Rooms").performClick()
+        list.performScrollToIndex(0)
         waitFor("the rooms again", hasText("You: Buy more clay"))
-
-        // The list as one.
-        app.onNodeWithText("List layout").performClick()
-        app.onNodeWithText("One list").performClick()
-        waitUntil("the conversations in one list") { app.onAllNodes(hasTestTag("section-Favourites")).fetchSemanticsNodes().isEmpty() }
-        still("one-list")
-        row("a room in the one list", hasText("Kiln club"), 72)
-        app.onNodeWithText("List layout").performClick()
-        app.onNodeWithText("Grouped").performClick()
-        waitFor("the sections again", hasTestTag("section-Favourites"))
+        chooseConversationFilter("Favourites")
+        waitFor("the filtered favourite", hasText("Kiln club"))
+        still("favourites")
+        row("a favourite in the filtered list", hasText("Kiln club"), 72)
+        chooseConversationFilter("All conversations")
 
         // The search's conversations, as the list has them; among them one in which nothing
         // was said yet, as tall as the others.
@@ -564,8 +556,7 @@ class RoomsLookTest : AppTest() {
             waitFor("the room list", hasContentDescription("New chat, room or space"))
         }
 
-        // Last, a space chosen: its rooms, and the one still to join. (Back to all of them, the
-        // list keeps the space's first row at its top, which is the Rooms' header.)
+        // Last, a space with a joined room and one the user can still join.
         app.onNodeWithText("Pottery club").performClick()
         waitFor("the room of the space to join", hasText("Throwing"))
         waitFor("the space's room she is in", hasText("Raku"))

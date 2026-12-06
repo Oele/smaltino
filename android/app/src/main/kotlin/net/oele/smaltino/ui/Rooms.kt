@@ -21,11 +21,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.height
 import android.content.Context
@@ -70,7 +68,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -136,32 +135,19 @@ class Rooms(client: Client, filter: RoomListFilter? = null, roomIds: List<String
 private const val INVITES = "Invites"
 private const val CONVERSATIONS = "Conversations"
 
-/** Everything in one list, with only the invitations apart: they wait for an answer. */
-private val ONE_LIST: List<Pair<String, (RoomSummary) -> Boolean>> = listOf(
+/** Invitations at the top, recent conversations, and rooms put aside at the end. */
+private val conversationSections: List<Pair<String, (RoomSummary) -> Boolean>> = listOf(
     INVITES to { it.membership == Membership.INVITED },
     CONVERSATIONS to { it.membership != Membership.INVITED && !it.isLowPriority },
     // (Put aside: last, here too.)
     "Low priority" to { it.membership != Membership.INVITED && it.isLowPriority },
 )
 
-/** Under which name the choice between the two is kept. */
-private const val GROUPED = "rooms-grouped"
-
 /** Where the sections that are folded away are kept. */
 private const val FOLDED = "rooms-folded"
 
-/** The sections of the list, in the order they are shown, as in the web client. */
-private val SECTIONS: List<Pair<String, (RoomSummary) -> Boolean>> = listOf(
-    INVITES to { it.membership == Membership.INVITED },
-    "Favourites" to { it.membership != Membership.INVITED && !it.isLowPriority && it.isFavourite },
-    "People" to { it.membership != Membership.INVITED && !it.isFavourite && !it.isLowPriority && it.isDirect },
-    "Rooms" to { it.membership != Membership.INVITED && !it.isFavourite && !it.isLowPriority && !it.isDirect },
-    // What the user put aside, last (as in Element).
-    "Low priority" to { it.membership != Membership.INVITED && it.isLowPriority },
-)
-
 private val conversationFilters = listOf(
-    RoomListFilter.ALL to "All",
+    RoomListFilter.ALL to "All conversations",
     RoomListFilter.UNREAD to "Unread",
     RoomListFilter.DIRECT to "DMs",
     RoomListFilter.FAVOURITES to "Favourites",
@@ -169,43 +155,29 @@ private val conversationFilters = listOf(
     RoomListFilter.MENTIONS to "Mentions",
 )
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ConversationFilters(filter: RoomListFilter, choose: (RoomListFilter) -> Unit) {
-    val selectedChip = remember { BringIntoViewRequester() }
-    var width by remember { mutableStateOf(0) }
-    ChipSet(
-        Modifier.fillMaxWidth().onSizeChanged { width = it.width }
-            .semantics { contentDescription = t("Conversation filters") },
-        radio = true, scroll = true, inset = Space.m,
-    ) {
-        for ((choice, label) in conversationFilters) {
-            val active = choice == filter
-            Chip(
-                t(label),
-                onClick = { choose(choice) },
-                modifier = (if (active) Modifier.bringIntoViewRequester(selectedChip) else Modifier)
-                    .semantics { selected = active },
-                chosen = active,
-                radio = true,
-            )
-        }
-    }
-    LaunchedEffect(filter, width) { if (width > 0) selectedChip.bringIntoView() }
-}
-
-@Composable
-private fun RoomListLayout(grouped: Boolean, arrange: (Boolean) -> Unit) {
+private fun ConversationFilter(filter: RoomListFilter, choose: (RoomListFilter) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { open = true }) { Text(t("List layout")) }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            for ((apart, label) in listOf(false to "One list", true to "Grouped")) {
+    Box(Modifier.zIndex(1f).padding(horizontal = Space.m)) {
+        TextButton(onClick = { open = true }, modifier = Modifier.testTag("conversation-filter")) {
+            Text(t(conversationFilters.first { it.first == filter }.second))
+            Icon(Drawing.Down.image, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.testTag("conversation-filter-options").semantics { paneTitle = t("Conversation filters") },
+        ) {
+            for ((choice, label) in conversationFilters) {
+                val active = choice == filter
                 DropdownMenuItem(
                     text = { Text(t(label)) },
-                    modifier = Modifier.semantics { selected = grouped == apart },
-                    trailingIcon = if (grouped == apart) { { Icon(Drawing.Save.image, contentDescription = null) } } else null,
-                    onClick = { arrange(apart); open = false },
+                    modifier = Modifier.semantics { role = Role.RadioButton; selected = active },
+                    trailingIcon = if (active) { { Icon(Drawing.Save.image, contentDescription = null) } } else null,
+                    onClick = {
+                        open = false
+                        choose(choice)
+                    },
                 )
             }
         }
@@ -242,7 +214,6 @@ fun RoomsScreen(
 
     val context = LocalContext.current
     val settings = remember(context) { context.getSharedPreferences("smaltino", Context.MODE_PRIVATE) }
-    var grouped by remember { mutableStateOf(settings.getBoolean(GROUPED, false)) }
     val filter = rooms.selectedFilter
 
     var choosing by rememberSaveable { mutableStateOf(false) }
@@ -257,10 +228,6 @@ fun RoomsScreen(
             TopAppBar(
                 title = { Me(client, onAccount) },
                 actions = {
-                    RoomListLayout(grouped) { apart ->
-                        grouped = apart
-                        settings.edit().putBoolean(GROUPED, apart).apply()
-                    }
                     // The one search: conversations by name, and messages (Search.kt).
                     DrawnButton(Drawing.Search, t("Search"), onClick = onSearch, modifier = Modifier.testTag("search-open"))
                 },
@@ -348,9 +315,6 @@ fun RoomsScreen(
             var folded by remember {
                 mutableStateOf(settings.getStringSet(FOLDED, setOf(INVITES, "Low priority")).orEmpty().toSet())
             }
-            // A filtered view starts with every match visible; folding in it is local to that filter.
-            var filteredFolded by remember(client, filter) { mutableStateOf(emptySet<String>()) }
-            val foldedHere = if (filter == RoomListFilter.ALL) folded else filteredFolded
             // Spaces are groups of rooms, not conversations: they are not in the list
             // themselves. One of them can be chosen above it, and the list then holds its
             // rooms only; those of its rooms the user is not in yet are offered below.
@@ -403,9 +367,7 @@ fun RoomsScreen(
                     }
                 }
             }
-            if (list?.rooms?.isNotEmpty() == true || filter != RoomListFilter.ALL || space != null) {
-                ConversationFilters(filter) { rooms.selectedFilter = it }
-            }
+            ConversationFilter(filter) { rooms.selectedFilter = it }
             // Keep the preceding scope visible while the next Space's hierarchy is fetched.
             // Apply the resolved scope in the core so it searches beyond the first page.
             val within = remember(inSpace, space == null) {
@@ -478,19 +440,16 @@ fun RoomsScreen(
                     // A room that moves up the list, comes or goes, does so in sight, and so do
                     // the headings as sections come, go and fold; not as the list first shows.
                     val settled = filled(true)
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = UNDER_FAB)) {
-                        val sections = when {
-                            grouped -> SECTIONS
-                            filter != RoomListFilter.ALL -> listOf(CONVERSATIONS to { _: RoomSummary -> true })
-                            else -> ONE_LIST
-                        }
+                    LazyColumn(Modifier.fillMaxSize().clipToBounds().testTag("conversation-list"), contentPadding = PaddingValues(bottom = UNDER_FAB)) {
+                        val sections = if (filter == RoomListFilter.ALL) conversationSections
+                            else listOf(CONVERSATIONS to { _: RoomSummary -> true })
                         for ((title, holds) in sections) {
                             val section = listed.filter(holds)
                             if (section.isEmpty()) continue
                             // A section can be folded away under its heading, as in Element;
                             // not while a room is looked for by name, which is then not seen.
                             val header = title != CONVERSATIONS
-                            val closed = header && title in foldedHere && sought.isBlank()
+                            val closed = header && title in folded && sought.isBlank()
                             val unread = section.sumOf {
                                 when {
                                     it.membership == Membership.INVITED -> 1L
@@ -510,11 +469,8 @@ fun RoomsScreen(
                                     count = section.size.takeIf { closed || title == INVITES },
                                     expanded = !closed,
                                     onFold = {
-                                        val next = if (closed) foldedHere - title else foldedHere + title
-                                        if (filter == RoomListFilter.ALL) {
-                                            folded = next
-                                            settings.edit().putStringSet(FOLDED, next).apply()
-                                        } else filteredFolded = next
+                                        folded = if (closed) folded - title else folded + title
+                                        settings.edit().putStringSet(FOLDED, folded).apply()
                                     },
                                     badge = if (closed && unread > 0 && title != INVITES) {
                                         { UnreadBadge(unread, mention = false) }

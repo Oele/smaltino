@@ -68,37 +68,16 @@ class AppTest: XCTestCase {
         if !(heading.value as? String ?? "").isEmpty { heading.tap() }
     }
 
-    /// Chooses a room filter, scrolling its strip when the device is too narrow for all six.
+    /// Chooses a conversation filter from the single menu above the room list.
     func chooseRoomFilter(_ name: String) {
-        let strip = element("conversation-filters")
-        XCTAssertTrue(strip.waitForExistence(timeout: 30))
-        let chip = app.buttons["filter-\(name)"]
-        let viewport = strip.frame.intersection(app.frame)
-        for _ in 0..<3 {
-            if chip.exists && !chip.frame.isEmpty {
-                let center = CGPoint(x: chip.frame.midX, y: chip.frame.midY)
-                if viewport.contains(center) { break }
-                if center.x < viewport.minX { strip.swipeRight() } else { strip.swipeLeft() }
-            } else if ["All", "Unread", "DMs"].contains(name) {
-                strip.swipeRight()
-            } else {
-                strip.swipeLeft()
-            }
-        }
-        XCTAssertTrue(viewport.contains(CGPoint(x: chip.frame.midX, y: chip.frame.midY)), "the \(name) filter is visible")
-        chip.tap()
-        let selected = NSPredicate(format: "isSelected == true")
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: selected, evaluatedWith: chip)], timeout: 10), .completed)
-    }
-
-    /// The list layout is a separate choice in the room list's navigation bar.
-    func chooseRoomLayout(_ name: String) {
-        let layout = element("room-list-layout")
-        XCTAssertTrue(layout.waitForExistence(timeout: 30))
-        layout.tap()
+        let menu = app.buttons["conversation-filter"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 30))
+        menu.tap()
         let choice = app.buttons[name]
         XCTAssertTrue(choice.waitForExistence(timeout: 10), name)
         choice.tap()
+        let selected = NSPredicate(format: "value == %@", name)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: selected, evaluatedWith: menu)], timeout: 10), .completed)
     }
 
     /// iOS offers to keep the password in Passwords once the form is gone, in a sheet over

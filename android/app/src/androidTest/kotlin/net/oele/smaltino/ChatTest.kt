@@ -285,18 +285,10 @@ class ChatTest : AppTest() {
         // Back in the list the room is among the rooms, with the last message under it.
         app.onNodeWithContentDescription("Back to rooms").performClick()
         waitFor("the room in the list", hasText("You: Poll: Which day?"))
-        app.onNodeWithText("List layout").performClick()
-        app.onNodeWithText("Grouped").performClick()
-        // A section of the list folds away under its heading, and comes back.
-        app.onNodeWithTag("section-Rooms").performClick()
-        waitUntil("the rooms folded away") { app.onAllNodes(hasText("You: Poll: Which day?")).fetchSemanticsNodes().isEmpty() }
-        waitFor("how many it holds", hasTestTag("section-Rooms") and hasText("Rooms (1)"))
-        app.onNodeWithTag("section-Rooms").performClick()
-        waitFor("the room in the list, unfolded", hasText("You: Poll: Which day?"))
         val screen = app.onRoot().fetchSemanticsNode().boundsInWindow
         val dp = instrumentation.targetContext.resources.displayMetrics.density
         // A long press on a room leads to what can be done about it: kept among the
-        // favourites, which have a section of their own, and heard of less or not at all.
+        // favourites, found with their filter, and heard of less or not at all.
         fun more() {
             app.onNode(hasText("You: Poll: Which day?")).performTouchInput { longClick() }
             waitFor("what can be done about the room", hasText("Notifications"))
@@ -308,7 +300,8 @@ class ChatTest : AppTest() {
         assertTrue("the sheet at the bottom, $under px under its last line", under < 120 * dp)
         shot("room-sheet")
         app.onNodeWithText("Add to favourites").performClick()
-        waitFor("the favourites", hasTestTag("section-Favourites"))
+        chooseConversationFilter("Favourites")
+        waitFor("the room in Favourites", hasText("You: Poll: Which day?"))
         more()
         app.onNodeWithText("Mute").performClick()
         waitUntil("the choices gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
@@ -317,11 +310,14 @@ class ChatTest : AppTest() {
         waitUntil("the choices gone again") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
         more()
         app.onNodeWithText("Remove from favourites").performClick()
-        waitUntil("no favourites left") { app.onAllNodes(hasTestTag("section-Favourites")).fetchSemanticsNodes().isEmpty() }
+        waitFor("no favourites left", hasText("No conversations match this filter."))
+        chooseConversationFilter("All conversations")
+        waitFor("the room in All conversations", hasText("You: Poll: Which day?"))
         // Put aside as of low priority: a section of its own, last; and back again.
         more()
         app.onNodeWithText("Mark as low priority").performClick()
-        waitFor("the room put aside", hasTestTag("section-Low priority"))
+        waitFor("one room put aside", hasTestTag("section-Low priority") and hasText("Low priority (1)"))
+        waitUntil("the room is folded away") { app.onAllNodes(hasText("You: Poll: Which day?")).fetchSemanticsNodes().isEmpty() }
         app.onNodeWithTag("section-Low priority").performClick()
         more()
         app.onNodeWithText("Remove from low priority").performClick()

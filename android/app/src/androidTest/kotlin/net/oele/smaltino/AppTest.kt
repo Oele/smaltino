@@ -14,6 +14,7 @@ import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasText
@@ -52,6 +53,12 @@ abstract class AppTest {
     protected val instrumentation = InstrumentationRegistry.getInstrumentation()
     protected open val lab = InstrumentationRegistry.getArguments().getString("smaltinoLab") ?: "http://localhost:38008"
     protected val account get() = (instrumentation.targetContext.applicationContext as SmaltinoApplication).account
+
+    protected fun chooseConversationFilter(label: String) {
+        app.onNodeWithTag("conversation-filter").performClick()
+        app.onNode(hasText(label) and hasAnyAncestor(hasTestTag("conversation-filter-options"))).performClick()
+        waitFor("the selected conversation filter", hasTestTag("conversation-filter") and hasText(label))
+    }
 
     /** Different for every test that runs: names made with it are new to the server. */
     protected val run: String = java.lang.Long.toString(System.nanoTime() % 2_000_000_000_000, 36)
@@ -182,7 +189,7 @@ abstract class AppTest {
     @Before
     fun unfoldedInvites() {
         instrumentation.targetContext.getSharedPreferences("smaltino", android.content.Context.MODE_PRIVATE)
-            .edit().putStringSet("rooms-folded", setOf("Low priority")).remove("rooms-grouped").commit()
+            .edit().putStringSet("rooms-folded", setOf("Low priority")).commit()
     }
 
     /** How the sign-in form is known to be there; by its English, unless a test says otherwise. */

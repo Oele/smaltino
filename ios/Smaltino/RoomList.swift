@@ -88,19 +88,9 @@ private struct Shelf {
     let holds: (RoomSummary) -> Bool
 }
 
-/// The sections of the list, in the order they are shown, as on the web and Android.
-private let apart: [Shelf] = [
-    Shelf(title: "Invites") { $0.membership == .invited },
-    Shelf(title: "Favourites") { $0.membership != .invited && !$0.isLowPriority && $0.isFavourite },
-    Shelf(title: "People") { $0.membership != .invited && !$0.isFavourite && !$0.isLowPriority && $0.isDirect },
-    Shelf(title: "Rooms") { $0.membership != .invited && !$0.isFavourite && !$0.isLowPriority && !$0.isDirect },
-    // What the user put aside, last.
-    Shelf(title: "Low priority") { $0.membership != .invited && $0.isLowPriority },
-]
-
 /// Everything in one list, with only the invitations apart (they wait for an answer), and
 /// what was put aside last, here too.
-private let oneList: [Shelf] = [
+private let conversationSections: [Shelf] = [
     Shelf(title: "Invites") { $0.membership == .invited },
     Shelf(title: "Conversations", hasHeading: false) { $0.membership != .invited && !$0.isLowPriority },
     Shelf(title: "Low priority") { $0.membership != .invited && $0.isLowPriority },
@@ -114,7 +104,7 @@ private struct RoomScope: Equatable {
 private extension RoomListFilter {
     var name: String {
         switch self {
-        case .all: "All"
+        case .all: "All conversations"
         case .unread: "Unread"
         case .direct: "DMs"
         case .favourites: "Favourites"
@@ -167,8 +157,8 @@ private func waiting(in room: RoomSummary) -> UInt64 {
     return max(room.markedUnread ? 1 : 0, room.unreadNotifications > 0 ? room.unreadNotifications : room.unreadMessages)
 }
 
-/// The body of the rooms' screen: everything the user is in or invited to, in sections that
-/// fold away (invitations, favourites, people, rooms, low priority; or all in one list), a
+/// The rooms screen shows conversations by last activity, with invitations and low-priority
+/// rooms in sections that fold away. It offers filters for the conversations, a
 /// space to narrow it down to, the space's other rooms to join, and the rooms that were
 /// left, at its end. A long press on a room offers what can be done about it. As on Android
 /// (ui/Rooms.kt). `notices` are the lines above everything; `sought` is the name the list
@@ -179,7 +169,6 @@ struct RoomListView<Notices: View>: View {
     @Binding var path: [String]
     /// The room lit as the one that is open: where the conversation stands beside the list.
     var chosen: String?
-    let grouped: Bool
     @ViewBuilder let notices: () -> Notices
 
     @State private var folded = Arranged.folded
@@ -256,19 +245,18 @@ struct RoomListView<Notices: View>: View {
         return !joinedSpaces.contains { $0.id == space }
     }
 
-    private var flatMatches: Bool { !grouped && state.filter != .all }
     private var canFold: Bool { state.filter == .all && !narrowed }
 
     var body: some View {
         let shown = scopedResult?.rooms ?? []
-        let shelves = (flatMatches ? [] : grouped ? apart : oneList)
+        let shelves = (state.filter == .all ? conversationSections : [])
             .map { (shelf: $0, rooms: shown.filter($0.holds)) }
             .filter { !$0.rooms.isEmpty }
         List {
             Group {
                 notices()
                 if !spaces.isEmpty { spacesBar }
-                if !session.rooms.isEmpty || !shown.isEmpty || state.filter != .all { filters }
+                conversationFilter
                 if let problem {
                     ErrorText(problem, id: "list-problem").listRowSeparator(.hidden)
                 }
@@ -289,11 +277,11 @@ struct RoomListView<Notices: View>: View {
                 if let hint = hint(nothing: shown.isEmpty), hint != t("No conversations yet.") {
                     EmptyState(text: hint).stateRow()
                 }
-                if flatMatches {
+                if state.filter != .all {
                     ForEach(shown) { room in row(room) }
                 }
                 ForEach(shelves, id: \.shelf.title) { shelf, rooms in
-                    // Keep the folds chosen in All. Matching results are visible in every filtered section.
+                    // Only invitations and low-priority rooms have a heading to fold.
                     let closed = shelf.hasHeading && folded.contains(shelf.title) && canFold
                     Section {
                         if !closed {
@@ -342,10 +330,15 @@ struct RoomListView<Notices: View>: View {
         .surfaces()
         // A room that something new was said in moves up to its place; rooms come, go and
         // fold away as rows do (`listMotion`).
-        .listMotion(flatMatches ? shown.map(\.id) : rows(shelves))
-        // A new account's list, or one the user has left every room of: a page that says so.
-        .emptyPage(hint(nothing: shown.isEmpty) == t("No conversations yet."), t("No conversations yet."),
-                   symbol: "bubble.left.and.bubble.right", id: "rooms-none")
+        .listMotion(state.filter == .all ? rows(shelves) : shown.map(\.id))
+        // A new account can still open the conversation filter behind the empty state.
+        .overlay {
+            if hint(nothing: shown.isEmpty) == t("No conversations yet.") {
+                EmptyState(text: t("No conversations yet."), size: .page,
+                           symbol: "bubble.left.and.bubble.right", id: "rooms-none")
+                    .allowsHitTesting(false)
+            }
+        }
         .alert(t("Leave {name}?", ["name": named(asked)]), isPresented: $leaving, presenting: asked) { room in
             Button(t("Leave"), role: .destructive) {
                 tend {
@@ -618,25 +611,32 @@ struct RoomListView<Notices: View>: View {
         .accessibilityLabel(t("Spaces"))
     }
 
-    private var filters: some View {
-        ScrollViewReader { scroll in
-            SidewaysRow {
-                HStack(spacing: Space.s) {
-                    ForEach(RoomListFilter.choices, id: \.self) { filter in
-                        Chip(t(filter.name), chosen: state.filter == filter) { state.filter = filter }
-                            .accessibilityIdentifier("filter-\(filter.name)")
-                            .id(filter)
-                    }
+    private var conversationFilter: some View {
+        @Bindable var list = state
+        return Menu {
+            Picker(t("Conversation filters"), selection: $list.filter) {
+                ForEach(RoomListFilter.choices, id: \.self) { filter in
+                    Text(t(filter.name)).tag(filter)
                 }
-                .padding(.horizontal, Space.l)
             }
-            .onChange(of: state.filter, initial: true) { scroll.scrollTo(state.filter, anchor: .center) }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: Space.s) {
+                Text(t(state.filter.name)).font(.titleSmall)
+                Image(systemName: "chevron.down").font(.labelMedium)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: Touch.least, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-        .listRowSeparator(.hidden)
-        .accessibilityElement(children: .contain)
+        .menuOrder(.fixed)
+        .buttonStyle(.borderless)
+        .tint(Theme.onSurface)
         .accessibilityLabel(t("Conversation filters"))
-        .accessibilityIdentifier("conversation-filters")
+        .accessibilityValue(t(state.filter.name))
+        .accessibilityIdentifier("conversation-filter")
+        .listRowInsets(EdgeInsets(top: 0, leading: Space.l, bottom: 0, trailing: Space.l))
+        .listRowSeparator(.hidden)
     }
 
     private func fold(_ title: String) {

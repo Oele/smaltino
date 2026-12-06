@@ -79,13 +79,6 @@ export function Chat({
   const [search, setSearch] = useState<SearchState>();
   const finding = search?.tab === "chats" ? search.text : "";
   const [filter, setFilter] = useState<RoomListFilter>("all");
-  const [layoutMenu, setLayoutMenu] = useState<MenuPoint>();
-  // Respect an explicitly chosen arrangement from earlier versions.
-  const [grouped, setGrouped] = useState(() => localStorage.getItem(GROUPED_KEY) === "yes");
-  const arrange = (apart: boolean) => {
-    setGrouped(apart);
-    localStorage.setItem(GROUPED_KEY, apart ? "yes" : "no");
-  };
   const narrowed = finding.trim() !== "";
   // The one call this page can be in, kept here so that it goes on whatever is looked at.
   const [callState, setCallState] = useState<CallState>();
@@ -248,7 +241,7 @@ export function Chat({
   const scope = searching ? undefined : spaceIds;
   const nameQuery = searching ? query : "";
   const { list: visible, watch } = useScopedRooms(client, true, viewFilter, scope, nameQuery);
-  const sections = grouped ? SECTIONS : viewFilter === "all" ? ONE_LIST : MATCHES;
+  const sections = viewFilter === "all" ? ONE_LIST : MATCHES;
   const inList = visible?.rooms;
   // Paging All also discovers older spaces in the background room inventory.
   const moreBase = viewFilter === "all" && !scope && !nameQuery && list?.has_more;
@@ -638,13 +631,6 @@ export function Chat({
             <span className="me-name">{me?.display_name ?? localpart(client.userId)}</span>
           </button>
           <span className="actions">
-            <button type="button" className="link layout-choice" aria-haspopup="menu" aria-expanded={!!layoutMenu} onClick={(event) => {
-              const from = event.currentTarget;
-              const box = from.getBoundingClientRect();
-              setLayoutMenu({ x: box.right, y: box.bottom, end: true, keys: event.detail === 0, from });
-            }}>
-              {t("List layout")} <Icon name="down" />
-            </button>
             {/* The way into the search, for conversations by name and for messages in all of
                 them. (Signing out is the account's, at the foot of it, as on Android.) */}
             <IconButton icon="search" label={t("Search")} onClick={searchAll} />
@@ -679,22 +665,8 @@ export function Chat({
             ))}
           </ChipSet>
         )}
-        {rooms !== undefined && (rooms.length > 0 || filter !== "all") && (
+        {rooms !== undefined && (
           <ConversationFilters value={filter} onChange={setFilter} />
-        )}
-        {layoutMenu && (
-          <ContextMenu
-            at={layoutMenu}
-            label={t("List layout")}
-            items={[
-              { label: t("One list"), chosen: !grouped, onSelect: () => arrange(false) },
-              { label: t("Grouped"), chosen: grouped, onSelect: () => arrange(true) },
-            ]}
-            onClose={() => {
-              layoutMenu.from?.focus({ preventScroll: true });
-              setLayoutMenu(undefined);
-            }}
-          />
         )}
         {/* While the hierarchy is pending, show its loading bar. */}
         {askingSpace && <LoadingBar words={t("Loading your conversations…")} after={askingAgain ? 0 : undefined} />}
@@ -1172,7 +1144,8 @@ function LeftRooms({
 
 const INVITES = "Invites";
 const CONVERSATIONS = "Conversations";
-const MATCHES: typeof SECTIONS = [{ title: CONVERSATIONS, holds: () => true }];
+type ConversationSection = { title: string; holds: (room: RoomSummary) => boolean };
+const MATCHES: ConversationSection[] = [{ title: CONVERSATIONS, holds: () => true }];
 
 /** The visible subscription and its page control always belong to the same query. */
 function useScopedRooms(client: Client, enabled: boolean, filter: RoomListFilter, ids?: string[], query = "") {
@@ -1191,38 +1164,21 @@ function useScopedRooms(client: Client, enabled: boolean, filter: RoomListFilter
   return { watch, list: result && result.request === request ? result.list : undefined };
 }
 
-/** Everything in one list, with only the invitations apart: they wait for an answer. */
-const ONE_LIST: typeof SECTIONS = [
+/** Invitations await an answer, and rooms put aside stay at the bottom. */
+const ONE_LIST: ConversationSection[] = [
   { title: INVITES, holds: (r) => r.membership === "invited" },
   { title: CONVERSATIONS, holds: (r) => r.membership !== "invited" && !r.is_low_priority },
   // (Put aside: last, here too.)
   { title: "Low priority", holds: (r) => r.membership !== "invited" && r.is_low_priority },
 ];
 
-/** Where the choice between the two is kept, in this browser. */
-const GROUPED_KEY = "smaltino.rooms-grouped";
 /** Where the sections that are folded away are kept, in this browser. */
 const FOLDED_KEY = "smaltino.rooms-folded";
 
-/** The list in sections, as Element has it: invitations first, then favourites, people and rooms, and what was put aside as of low priority. */
-/** What each heading of the list is called in the user's language. */
 const SECTION_NAMES: Record<string, string> = {
   Invites: t("Invites"),
-  Conversations: t("Conversations"),
-  Favourites: t("Favourites"),
-  People: t("People"),
-  Rooms: t("Rooms"),
   "Low priority": t("Low priority"),
 };
-
-const SECTIONS: { title: string; holds: (room: RoomSummary) => boolean }[] = [
-  { title: INVITES, holds: (r) => r.membership === "invited" },
-  { title: "Favourites", holds: (r) => r.membership !== "invited" && !r.is_low_priority && r.is_favourite },
-  { title: "People", holds: (r) => r.membership !== "invited" && !r.is_favourite && !r.is_low_priority && r.is_direct },
-  { title: "Rooms", holds: (r) => r.membership !== "invited" && !r.is_favourite && !r.is_low_priority && !r.is_direct },
-  // What the user put aside, last (as in Element).
-  { title: "Low priority", holds: (r) => r.membership !== "invited" && r.is_low_priority },
-];
 
 /** A room in the list: its row, and the menu behind its dots, which a right click on the row opens too. */
 function RoomEntry({

@@ -1,9 +1,8 @@
 import XCTest
 
 /// The lists of rooms, drawn as the lists of people are (ListRow, SectionHeader), as
-/// Android's RoomsLookTest has them: the room list with its sections (an invitation, a
-/// favourite, a conversation with someone, rooms, one put aside), a section folded away, the
-/// list as one, the rooms left, the search's conversations, the rooms a server lists, and a
+/// Android's RoomsLookTest has them: the conversation timeline with a compact invitation
+/// and a low-priority room, filtered conversations, rooms left, search results and a
 /// space's rooms with one still to join. Each is kept as a picture (`rooms-…`), and measured
 /// (ListLook.swift): each row is as tall as its kind is, its picture and words begin where a
 /// list of its own (or the field, in a form) has them, the headers' words are in line with
@@ -22,7 +21,8 @@ final class RoomsLookTests: RoomListTest {
         // An invitation; her own rooms, one to leave, and one the server lists.
         _ = try await ada.createRoom(named: "Glaze swap", invite: [pia.userId])
         let notes = try await pia.createRoom(named: "Notes", invite: [])
-        let oldNews = try await pia.createRoom(named: "Old news", invite: [])
+        let oldNews = try await pia.createRoom(named: "Old news", invite: [ada.userId])
+        try await ada.join(oldNews)
         let oldStudio = try await pia.createRoom(named: "Old studio", invite: [])
         _ = try await pia.createPublicRoom(named: "Kiln share", alias: "kiln-share-\(run)")
         // Ada's: rooms she invites Pia to, one Pia is then banned from, a space with a room
@@ -45,7 +45,7 @@ final class RoomsLookTests: RoomListTest {
         try await pia.keepDirect(direct, with: ada.userId)
         // A call going on; what was said last in each: by her, by Ada, and Pia named.
         try await ada.joinCall(in: wheel)
-        try await pia.send("The kiln is mended", to: oldNews)
+        try await ada.send("The kiln is mended", to: oldNews)
         try await pia.send("Buy more clay", to: notes)
         try await ada.send("Firing on Friday", to: kiln)
         try await ada.send("Bring your own glaze", to: kiln)
@@ -55,7 +55,6 @@ final class RoomsLookTests: RoomListTest {
         try await ada.send("See you at the wheel?", to: direct)
 
         signIn(lab, "pia\(run)", "pia-secret-1")
-        chooseRoomLayout("Grouped")
         let width = app.windows.firstMatch.frame.width
         // Left, and banned from, once the app has the rooms: so that it has them as left (a
         // new device is not told of the rooms its account left before it).
@@ -63,7 +62,7 @@ final class RoomsLookTests: RoomListTest {
         try await pia.leave(oldStudio)
         try await ada.ban(pia.userId, from: noisy)
 
-        // The list, grouped: each kind of row, under the headers of its sections. (What is
+        // Each kind of row in the timeline and the expanded invitation. (What is
         // further down comes into the list's view as it is reached: a list holds only the
         // rows it shows.)
         let kilns = app.buttons["room Kiln club"]
@@ -105,30 +104,21 @@ final class RoomsLookTests: RoomListTest {
         ends(band(kilns, 0.25...0.42), at: width - 16, "a room's time")
         ends(band(kilns, 0.6...0.72), at: width - 16, "a room's badge")
         ends(band(wheels, 0.6...0.72), at: width - 16, "a room's call and badge")
-        let favourites = element("section-Favourites")
-        row(favourites, high: 44, "a header that folds its section")
-        header("Favourites", favourites, at: 44)
-
-        // A section folded away: how many it holds, and what waits in them, its badge in
-        // line with the rows'. The rest of the list comes up.
-        favourites.tap()
-        XCTAssertTrue(kilns.waitForNonExistence(timeout: 30), "the favourites, folded away")
-        let adas = app.buttons["room Ada Vermeer"]
-        XCTAssertTrue(adas.waitForExistence(timeout: 30), "the conversation with Ada")
-        wait(adas, says: " unread", "what waits in it")
-        let said = favourites.value as? String ?? ""
-        XCTAssertTrue(said.hasPrefix("2, ") && said.hasSuffix(" unread"), "how many it holds, and what waits in them: \(said)")
+        let invites = element("section-Invites")
+        row(invites, high: 44, "the expanded invitations header")
+        header("Invites", invites, at: 44)
+        invites.tap()
+        XCTAssertTrue(invitation.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(showing("Invites (1)").exists)
         settle()
         shot("rooms-folded")
-        row(favourites, high: 44, "a folded header")
-        XCTAssertTrue(showing("Favourites (2)").exists, "how many it holds, in its words")
-        header("Favourites (2)", favourites, at: 44)
+        row(invites, high: 44, "the compact invitations header")
+        header("Invites (1)", invites, at: 44)
+        let adas = app.buttons["room Ada Vermeer"]
+        XCTAssertTrue(adas.waitForExistence(timeout: 30))
+        wait(adas, says: " unread", "what waits in the direct conversation")
         row(adas, high: 72, "a conversation with someone")
-        header("People", element("section-People"), at: 44)
-        ends(band(favourites, 0.4...0.75), at: width - 16, "a folded header's badge")
-        ends(band(adas, 0.6...0.72), at: width - 16, "the badge of the row under it")
-        favourites.tap()
-        XCTAssertTrue(kilns.waitForExistence(timeout: 30), "the favourites again")
+        ends(band(adas, 0.6...0.72), at: width - 16, "the badge of the direct conversation")
 
         // At the list's end: what was put aside, and the way to the rooms left, each with
         // what can be done about it.
@@ -137,9 +127,15 @@ final class RoomsLookTests: RoomListTest {
         XCTAssertTrue(away.waitForExistence(timeout: 30), "the way to the rooms left")
         settle()
         shot("rooms-list-end")
+        let aside = element("section-Low priority")
+        try await eventually("the compact low-priority header counts unread messages") {
+            (aside.value as? String ?? "").hasSuffix(" unread")
+        }
+        ends(band(aside, 0.4...0.75), at: width - 16, "the compact header's badge")
         expandSection("Low priority")
         row(app.buttons["room Old news"], high: 72, "a room put aside")
         row(app.buttons["room Notes"], high: 72, "a room of her own, read")
+        for _ in 0..<4 where !away.exists || !away.isHittable { app.swipeUp() }
         let studio = element("left-room Old studio")
         tap(away, until: app.buttons["forget Old studio"], "the rooms left")
         XCTAssertTrue(app.buttons["forget Noisy corner"].waitForExistence(timeout: 30), "the room she was banned from")
@@ -161,14 +157,15 @@ final class RoomsLookTests: RoomListTest {
         XCTAssertTrue(studio.waitForNonExistence(timeout: 30), "the rooms left, closed")
         for _ in 0..<4 where !(kilns.exists && kilns.isHittable) { app.swipeDown() }
 
-        // The list as one.
-        chooseRoomLayout("One list")
-        XCTAssertTrue(favourites.waitForNonExistence(timeout: 30), "one list")
-        settle()
-        shot("rooms-one-list")
-        row(kilns, high: 72, "a room in the one list")
-        chooseRoomLayout("Grouped")
-        XCTAssertTrue(favourites.waitForExistence(timeout: 30), "the sections again")
+        let filter = app.buttons["conversation-filter"]
+        for _ in 0..<4 where !filter.exists || !filter.isHittable { app.swipeDown() }
+        chooseRoomFilter("Mentions")
+        XCTAssertTrue(wheels.waitForExistence(timeout: 30), "the room whose last message mentions Pia")
+        XCTAssertFalse(kilns.exists || adas.exists)
+        chooseRoomFilter("Favourites")
+        XCTAssertTrue(kilns.waitForExistence(timeout: 30) && wheels.exists)
+        row(kilns, high: 72, "a room in the filtered timeline")
+        chooseRoomFilter("All conversations")
 
         // The search's conversations, as the list has them; among them one in which nothing
         // was said yet, as tall as the others.

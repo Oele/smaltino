@@ -1056,15 +1056,9 @@ button.icon-button.back { display: none; }
 /* A button beside a field stands level with it. */
 .picker .row { align-items: center; }
 
-/* Keep the room filters on one line. The selected radio, touch scrolling and the arrows
-   share the same viewport; at full width the six labels need no scroll controls. */
-.conversation-filters { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; margin: 0 var(--space-s); }
-.conversation-filters .filter-viewport { min-width: 0; flex: 1; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding-block: var(--space-s); }
-.conversation-filters .segmented { width: max-content; max-width: none; grid-auto-columns: max-content; }
-.conversation-filters .segmented > button { padding-inline: var(--space-s); }
-.conversation-filters .icon-button { flex: none; }
-.sidebar .layout-choice { display: inline-flex; align-items: center; gap: var(--space-xxs); }
-.sidebar .layout-choice .icon { width: 1rem; height: 1rem; }
+/* The filter button shows the current choice immediately above the conversations. */
+.conversation-filters { padding: var(--space-s); }
+.conversation-filters .with-icon { max-width: 100%; padding-inline: var(--space-s); gap: var(--space-xs); }
 /* The four of the appearance in the settings share its width. */
 .appearance-choice .segmented { width: 100%; max-width: 20rem; }
 /* A theme's sample in the settings: its ground, edged so that one like the page's own still

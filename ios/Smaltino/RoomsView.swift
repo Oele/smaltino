@@ -19,7 +19,6 @@ struct RoomsView: View {
     /// Wide (regular) or narrow (compact): whether the list and the conversation are side by side.
     @Environment(\.horizontalSizeClass) private var width
     let session: Session
-    @AppStorage("rooms-grouped") private var grouped = false
 
     /// Whether the one search is open: conversations by name, and messages (SearchView.swift).
     @State private var searching = false
@@ -178,7 +177,7 @@ struct RoomsView: View {
         // The list itself, in its sections: RoomList.swift. (Nothing is sought in it
         // here: finding a room by name is the search's, SearchView.swift.) Side by side,
         // the open room lit.
-        RoomListView(session: session, sought: "", path: path, chosen: wide && !searching ? open : nil, grouped: grouped) { notices }
+        RoomListView(session: session, sought: "", path: path, chosen: wide && !searching ? open : nil) { notices }
         .navigationTitle(t("Rooms"))
         // Placed as on Android: the account at the start of the bar, the search at its
         // end, and what can be started from a "+" in the lower corner (where iOS's Mail
@@ -196,20 +195,6 @@ struct RoomsView: View {
                 }
                 .accessibilityLabel(t("Account"))
                 .accessibilityIdentifier("account")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker(t("List layout"), selection: $grouped) {
-                        Text(t("One list")).tag(false)
-                        Text(t("Grouped")).tag(true)
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    Text(t("List layout"))
-                }
-                .tint(Theme.onSurface)
-                .accessibilityValue(grouped ? t("Grouped") : t("One list"))
-                .accessibilityIdentifier("room-list-layout")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 // (In the words' colour, as Android's: RoomBarButtons.swift.)
