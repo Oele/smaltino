@@ -176,7 +176,6 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 }
 .shield-mark.doubt { color: var(--muted); }
 .shield-mark .icon { width: 14px; height: 14px; }
-.bubble.bare > .tail .shield-mark { color: #fff; }
 /* An effect a message asked for (effects.ts): over the messages, for the eye only. */
 .effect { position: fixed; z-index: 4; pointer-events: none; }
 /* While a message that was asked for is looked for: said in the same place, with a wheel
@@ -341,7 +340,13 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   margin: 0; border-radius: var(--ground-corner); width: min(var(--widest), 400px, calc(360px * var(--ratio)));
 }
 .bubble.bare > .tail { right: var(--pill-inset); bottom: var(--pill-inset); padding: 2px 8px; border-radius: var(--radius-full); background: rgb(0 0 0 / 55%); }
-.bubble.bare > .tail .stamp, .bubble.bare > .tail .edited { color: #fff; }
+.bubble.bare:where(:not(:has(> .picture.panoramic))) > .tail :is(.stamp, .edited, .shield-mark) { color: #fff; }
+/* On a shallow screenshot the time can cover words along its edge. Give it its
+   own line beneath the picture, with the conversation's colours even on wallpaper. */
+.bubble.bare > .picture.panoramic ~ .tail {
+  position: static; width: fit-content; max-width: 100%; margin-inline-start: auto; margin-block-start: var(--space-xxs);
+  padding: 0 var(--space-xs); background: var(--bg);
+}
 /* (Where the message's time is on a video, its length is in the other corner.) */
 .bubble.bare .video-tile .length { right: auto; left: var(--pill-inset); }
 /* A video playing here has its player's own controls at its foot, and a way to keep it
@@ -642,7 +647,7 @@ button.link.danger { background: none; color: var(--danger); }
 /* Reserve the photo's shape and let longer status text or wrapped actions enlarge the same grid cell. */
 .picture.has-problem::before { content: ""; grid-area: 1 / 1; width: 100%; aspect-ratio: var(--ratio, 4 / 3); max-height: 360px; }
 .picture.has-problem .picture-retry { grid-area: 1 / 1; }
-.bubble.bare .picture-retry { padding-block-end: var(--space-xxl); }
+.bubble.bare .picture:not(.panoramic) .picture-retry { padding-block-end: var(--space-xxl); }
 .picture-retry { display: grid; justify-items: center; gap: var(--space-xxs); padding-inline: var(--space-s); text-align: center; }
 .picture-retry-actions { display: flex; flex-wrap: wrap; justify-content: center; column-gap: var(--space-s); }
 .picture.shown { background: none; }

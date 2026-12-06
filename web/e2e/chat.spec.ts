@@ -1279,6 +1279,81 @@ test("a sent picture can be loaded again without sending either attachment again
   }
 });
 
+test("wide screenshots keep the text at both edges clear of the message time", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const name = "Wide screenshots";
+  const room = await createPlainRoom(token, name);
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  await openRow(page, name);
+  await expect(composer(page)).toBeEnabled();
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1600;
+    canvas.height = 64;
+    const p = canvas.getContext("2d")!;
+    p.fillStyle = "white";
+    p.fillRect(0, 0, 1600, 64);
+    p.fillStyle = "red";
+    p.fillRect(12, 10, 20, 40);
+    p.fillStyle = "lime";
+    p.fillRect(1568, 10, 20, 40);
+    p.fillStyle = "black";
+    p.font = "bold 44px sans-serif";
+    p.fillText("BEGIN", 42, 48);
+    p.textAlign = "right";
+    p.fillText("EINDE", 1558, 48);
+    return canvas.toDataURL().split(",")[1]!;
+  });
+  const input = page.locator('.composer input[type="file"][multiple]');
+  const wide = { name: "edges.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") };
+  await input.setInputFiles([wide, { name: "normal.png", mimeType: "image/png", buffer: readFileSync(PICTURE) }]);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => pictureNames(token, room)).toEqual(["normal.png", "edges.png"]);
+  // Matrix senders can omit the dimensions. Use the same uploaded file and thumbnail.
+  const source = (await rawEvents(token, room)).find((e) => e.content.body === "edges.png")!.content;
+  const info = { ...(source.info as Record<string, unknown>) };
+  delete info.w;
+  delete info.h;
+  await sendRaw(token, room, { ...source, body: "unsized.png", info });
+  await page.mouse.move(0, 0);
+  const tile = (filename: string) => page.getByRole("button", { name: `Show picture: ${filename}`, exact: true });
+  const stamp = (picture: Locator) => messages(page).getByRole("listitem").filter({ has: picture }).locator(".tail");
+  for (const filename of ["edges.png", "unsized.png"]) {
+    const picture = tile(filename);
+    await expect(picture.locator("img")).toBeVisible();
+    await picture.scrollIntoViewIfNeeded();
+    const r = (await picture.boundingBox())!;
+    // Sample the painted edge markers. WebKit's screenshot tool itself injects inline CSS.
+    if (browser.browserType().name() !== "webkit") {
+      const hue = async (fraction: number) => (await pixelAt(page, r.x + r.width * fraction, r.y + r.height / 2)).match(/\d+/g)!.map(Number);
+      const left = await hue(22 / 1600);
+      const right = await hue(1578 / 1600);
+      expect(left[0]).toBeGreaterThan(180);
+      expect(left[1]).toBeLessThan(75);
+      expect(right[1]).toBeGreaterThan(180);
+      expect(right[0]).toBeLessThan(75);
+    }
+    // The full timestamp, including its background, belongs below the screenshot.
+    const time = (await stamp(picture).boundingBox())!;
+    expect(time.y).toBeGreaterThanOrEqual(r.y + r.height - 1);
+  }
+  const normal = tile("normal.png");
+  await expect(normal.locator("img")).toBeVisible();
+  const photo = (await normal.boundingBox())!;
+  const time = (await stamp(normal).boundingBox())!;
+  expect(time.y).toBeGreaterThan(photo.y);
+  expect(time.y + time.height).toBeLessThanOrEqual(photo.y + photo.height);
+
+  const caption = "The words underneath the screenshot";
+  await composer(page).fill(caption);
+  await input.setInputFiles(wide);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(messages(page).getByText(caption, { exact: true })).toBeVisible();
+  await expect(tile(caption).locator("img")).toBeVisible();
+});
+
 test("a missing thumbnail still lets the reader open the original picture", async ({ browser }) => {
   const ann = await register(`ann${runId()}`);
   const token = await apiToken(ann);

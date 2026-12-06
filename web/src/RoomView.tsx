@@ -2830,7 +2830,8 @@ const EventRow = memo(function EventRow({
   // (A shield takes the room of three characters.)
   const tailText = `${item.shield ? "   " : ""}${item.edited ? `${t("(edited)")} ` : ""}${clockTime(item.timestamp)}`;
   // A picture or a video by itself stands without a ground, as wide as a ground may be and
-  // where one would be, with its time on it, as in Element X. With words, as an answer or a forward, or marked, it is on the ground. One
+  // where one would be. A panorama's time sits below it so the short image is fully visible.
+  // With words, as an answer or a forward, or marked, it is on the ground. One
   // whose sender did not say how large it is stands without one too, as on Android and iOS
   // (.picture.unsized): until 2026-12-01 it stood on a ground, which showed through its
   // clear parts.
@@ -3302,7 +3303,9 @@ function Picture({ client, body, from }: { client: Client; body: MediaBody; from
   const label = body.text || body.filename;
   const ratio = body.width && body.height ? body.width / body.height : undefined;
   const shape = ratio ?? (picture.state === "ready" ? picture.ratio : undefined);
-  const className = `picture ${ratio ? "sized" : "unsized"}`;
+  // A timestamp over a panorama can hide a line of text across the photo.
+  const panoramic = shape !== undefined && shape >= 3;
+  const className = `picture ${ratio ? "sized" : "unsized"}${panoramic ? " panoramic" : ""}`;
   const style = shape ? ({ "--ratio": shape } as CSSProperties) : undefined;
   return (
     <>
