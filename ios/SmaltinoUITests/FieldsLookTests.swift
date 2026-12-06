@@ -292,14 +292,7 @@ final class FieldsLookTests: RoomTest {
             touch(app.navigationBars.buttons.element(boundBy: 0), until: element("composer"), "\(look): the conversation again")
 
             // A place's words.
-            tap(element("attach"), until: element("attach-location"), "\(look): what can be attached")
-            element("attach-location").tap()
-            XCTAssertTrue(element("map").waitForExistence(timeout: 30), "\(look): the map")
-            let asked = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow While Using App"]
-            if asked.waitForExistence(timeout: 5) {
-                asked.tap()
-                _ = asked.waitForNonExistence(timeout: 10)
-            }
+            try await openMap(in: look)
             write("The kiln", in: "location-words")
             settle()
             shot("step8a-location-words-\(look)")
@@ -444,6 +437,12 @@ final class FieldsLookTests: RoomTest {
         let pottery = "Pottery \(run)"
         _ = try await ivy.createSpace(named: pottery, children: [roomId])
         let server = cy.userId.split(separator: ":", maxSplits: 1)[1]
+        #if targetEnvironment(simulator)
+        // Exercise the first-use prompts once. The later looks reuse those permissions.
+        app.terminate()
+        app.resetAuthorizationStatus(for: .photos)
+        app.resetAuthorizationStatus(for: .location)
+        #endif
         XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 52.3702, longitude: 4.8952))
         let base = app.launchArguments
         for look in Self.looks {
@@ -558,18 +557,7 @@ final class FieldsLookTests: RoomTest {
             touch(app.navigationBars.buttons.element(boundBy: 0), until: element("composer"), "\(look): the conversation again")
 
             // How long to share a location: segments, as the role's.
-            tap(element("attach"), until: element("attach-location"), "\(look): what can be attached")
-            element("attach-location").tap()
-            XCTAssertTrue(element("map").waitForExistence(timeout: 30), "\(look): the map")
-            let asked = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow While Using App"]
-            if asked.waitForExistence(timeout: 5) {
-                asked.tap()
-                _ = asked.waitForNonExistence(timeout: 10)
-            }
-            // (Once the device is found: the line that says it is looked for goes then, and
-            // what is under it moves up, from under a touch.)
-            let map = element("map")
-            try await eventually("\(look): the map, where the device is", seconds: 60) { map.value as? String == "52.37020° N, 4.89520° E" }
+            try await openMap(in: look)
             let lasting = app.segmentedControls["share-for"]
             reach(app.buttons["share-live"], "\(look): the way to share a location as it changes")
             holds(lasting.exists && lasting.buttons.count == 3, "\(look): how long, three segments")
@@ -764,6 +752,38 @@ final class FieldsLookTests: RoomTest {
         note("\(what): its words from \(words.map { $0 - frame.minX } ?? -1) in")
         holds(words.map { $0 - frame.minX >= 15 && $0 - frame.minX <= 19 } == true,
               "\(what): its words 16 in, not \(words.map { $0 - frame.minX } ?? -1)", file: file, line: line)
+    }
+
+    /// The attachment panel may ask for Photos while Location asks where the device is.
+    /// Answer whichever SpringBoard is showing, including a prompt that appears after the map.
+    private func openMap(in look: String) async throws {
+        let location = element("attach-location")
+        let map = element("map")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        var permissions = [springboard.buttons["Allow While Using App"]]
+        #if targetEnvironment(simulator)
+        // Restore the simulator's normal full Photos access for the tests that follow.
+        permissions.append(springboard.buttons.matching(identifier: "kTCCServicePhotos-allow-button").element(boundBy: 0))
+        #endif
+
+        func answerPermission() -> Bool {
+            guard let button = permissions.first(where: { $0.exists && $0.isHittable }) else { return false }
+            button.tap()
+            return true
+        }
+
+        tap(element("attach"), until: location, "\(look): what can be attached")
+        try await eventually("\(look): the map", seconds: 30) {
+            if answerPermission() { return false }
+            if map.exists { return true }
+            if location.isHittable { location.tap() }
+            return false
+        }
+        // Once the device is found the progress line disappears and the controls stop moving.
+        try await eventually("\(look): the map, where the device is", seconds: 60) {
+            if answerPermission() { return false }
+            return map.value as? String == "52.37020° N, 4.89520° E"
+        }
     }
 
     /// The screen as it stands, to be looked at: iOS's offer to keep the password answered
