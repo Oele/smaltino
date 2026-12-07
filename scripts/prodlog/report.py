@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The morning check of the production homeservers' request logs: what stands out today.
 
-For each host in .lab/prodlog/hosts.toml it runs the collector there through the restricted
-key (ssh HOST HOURS, a forced command: see collect.py and docs/PRODLOG.md), keeps the
-aggregates it gets under .lab/prodlog/state/NAME/DATE.json, compares them with the last
+For each host in .lab/prodlog/hosts.toml it runs the collector through the restricted key
+(ssh HOST journal HOURS, a forced command) or the configured local command with HOURS, keeps the
+Asaroton journal aggregates under .lab/prodlog/state/NAME/DATE.json, compares them with the last
 earlier day's, and prints a short plain-text digest: new 5xx, a 4xx that grew, a client over
 a loop threshold, a log that was not read. Or "nothing stands out".
 
@@ -12,9 +12,9 @@ a loop threshold, a log that was not read. Or "nothing stands out".
     report.py --host NAME       one host
     report.py --dry-run         compare, but keep nothing
     report.py --from NAME=FILE  use a collector's output from a file instead of ssh
+    report.py --state-dir PATH  read and keep daily aggregates in PATH
 
-It prints aggregates only (what the collector gives contains no addresses, ids or tokens),
-and never ssh's error output as is: host names in it are replaced by the host's label.
+It prints aggregates only. Collector errors identify the host by its local label.
 """
 import argparse
 import datetime as dt
@@ -24,6 +24,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -47,35 +48,62 @@ def load_hosts(path):
     if not isinstance(hosts, list) or not hosts:
         sys.exit(f"{path}: no [[host]] entries")
     for h in hosts:
-        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,30}", str(h.get("name", ""))) or not h.get("ssh"):
-            sys.exit(f"{path}: every [[host]] needs a short lowercase name and ssh = \"root@HOST\"")
+        if not isinstance(h, dict) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,30}", str(h.get("name", ""))):
+            sys.exit(f"{path}: every [[host]] needs a short lowercase name")
+        if ("ssh" in h) == ("command" in h):
+            sys.exit(f"{path}: {h['name']} needs exactly one of ssh or command")
+        if "command" in h:
+            cmd = h["command"]
+            if not (isinstance(cmd, list) and len(cmd) == 1 and isinstance(cmd[0], str)
+                    and pathlib.Path(cmd[0]).is_absolute()):
+                sys.exit(f'{path}: {h["name"]} needs command = ["/absolute/path/to/collector"]')
+        elif not isinstance(h["ssh"], str) or not h["ssh"]:
+            sys.exit(f'{path}: {h["name"]} needs ssh = "root@HOST"')
     return config, hosts
 
 
 def run_collector(host, hours, key):
     """The collector's JSON from one host, or an error message with the host's address hidden."""
-    cmd = ["ssh", "-i", str(key), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-           "-o", "ConnectTimeout=20"]
-    if host.get("port"):
-        cmd += ["-p", str(int(host["port"]))]
-    cmd += ["--", host["ssh"], str(hours)]
+    local = "command" in host
+    if local:
+        cmd = [*host["command"], str(hours)]
+    else:
+        cmd = ["ssh", "-i", str(key), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+               "-o", "ConnectTimeout=20"]
+        if host.get("port"):
+            cmd += ["-p", str(int(host["port"]))]
+        cmd += ["--", host["ssh"], "journal", str(hours)]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=900, errors="replace")
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900, errors="replace")
     except subprocess.TimeoutExpired:
         return None, "the collector took longer than 15 minutes"
-    if p.returncode != 0 or not p.stdout.startswith("{"):
-        return None, hide(host, (p.stderr.strip().splitlines() or [f"exit status {p.returncode}"])[-1])
+    except OSError:
+        return None, "could not start the collector"
+    if p.returncode != 0:
+        return None, (f"Asaroton journal unavailable (collector exit {p.returncode}); "
+                      "check the installed collector and its configuration")
     try:
         return json.loads(p.stdout), None
     except ValueError:
         return None, "the collector's output is not JSON"
 
 
-def hide(host, message):
-    target = host["ssh"].split("@")[-1]
-    message = message.replace(host["ssh"], host["name"]).replace(target, host["name"])
-    message = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){2,7}\b", "<address>", message)
-    return message[:200]
+def journal_problem(data):
+    """Return a short diagnostic unless this snapshot counted requests from Asaroton's journal."""
+    log = data.get("log") if isinstance(data, dict) else None
+    if not isinstance(log, dict) or log.get("source") != "asaroton-journal":
+        source = "nginx" if isinstance(log, dict) and log.get("source") == "nginx" else "an unknown or unmarked source"
+        return f"expected asaroton-journal, received {source}; check the host's collector"
+    if log.get("errors"):
+        return "the Asaroton journal could not be read completely"
+    matrix, other = log.get("matrix_requests"), log.get("other_paths")
+    observed, lines = log.get("in_window"), log.get("lines")
+    if (any(type(n) is not int or n < 0 for n in (matrix, other, observed, lines))
+            or not matrix + other <= observed <= lines):
+        return "Asaroton journal request counts are missing or invalid"
+    if matrix + other == 0:
+        return "no readable Asaroton request records; check the journal and the asaroton::request log filter"
+    return None
 
 
 def previous(folder, today):
@@ -91,12 +119,26 @@ def previous(folder, today):
 
 def keep(folder, today, data):
     folder.mkdir(parents=True, exist_ok=True)
-    tmp = folder / f".{today}.json.new"
-    tmp.write_text(json.dumps(data, separators=(",", ":")) + "\n")
-    os.replace(tmp, folder / f"{today}.json")
+    day = folder / f"{today}.json"
+    if day.exists():
+        old = day.read_bytes()
+        try:
+            preserve = journal_problem(json.loads(old)) is not None
+        except ValueError:
+            preserve = True
+        if preserve:
+            # A same-day change of source must not overwrite the old observations.
+            with tempfile.NamedTemporaryFile(dir=folder, prefix=f"{today}.previous-", suffix=".json", delete=False) as archive:
+                archive.write(old)
+    with tempfile.NamedTemporaryFile(mode="w", dir=folder, prefix=f".{today}-", delete=False) as tmp:
+        json.dump(data, tmp, separators=(",", ":"))
+        tmp.write("\n")
+    os.replace(tmp.name, day)
     days = sorted(p for p in folder.glob("*.json") if re.fullmatch(r"\d{4}-\d\d-\d\d\.json", p.name))
     for old in days[:-KEEP_DAYS]:
         old.unlink()
+        for archive in folder.glob(f"{old.stem}.previous-*.json"):
+            archive.unlink()
 
 
 def per_day(count, data):
@@ -149,8 +191,8 @@ def digest(cur, prev):
     if len(loops) > MAX_LINES_PER_PART or cur.get("loops_omitted"):
         lines.append(f"loop: and {len(loops) - MAX_LINES_PER_PART + cur.get('loops_omitted', 0)} more")
 
-    # With Origin logged the web app has a kind of its own, and browser-noref is someone else.
-    ours = [k for k in SMALTINO_KINDS if k != "browser-noref" or not log.get("fields", {}).get("origin")]
+    # A journal window can contain request events both with and without a usable Origin.
+    ours = [k for k in SMALTINO_KINDS if k != "browser-noref" or journal or not log.get("fields", {}).get("origin")]
     for cls, minimum, kinds in (("5xx", GREW_5XX, None), ("4xx", GREW_4XX, ours)):
         now = errors_by_key(cur, cls)
         before = errors_by_key(prev, cls) if prev else {}
@@ -176,9 +218,7 @@ def digest(cur, prev):
 
     if prev is None and not journal and not log.get("fields", {}).get("request_time"):
         lines.append("note: the log has no $request_time, so no durations (docs/PRODLOG.md)")
-    if prev is None and journal:
-        lines.append("note: Asaroton records no Origin or Referer, so web browsers count as browser-noref")
-    elif prev is None and not log.get("fields", {}).get("origin"):
+    if prev is None and not journal and not log.get("fields", {}).get("origin"):
         lines.append("note: the log has no $http_origin, so smaltino web counts as browser-noref (docs/PRODLOG.md)")
     return lines
 
@@ -189,8 +229,14 @@ def summary(cur):
     log = cur.get("log", {})
     if log.get("unidentified_requests"):
         parts.append(f"{log['unidentified_requests']} without client identity")
-    total = log.get("matrix_requests", 0)
-    return f"{total} Matrix requests" + (f" ({', '.join(parts)})" if parts else "")
+    total = log["matrix_requests"]
+    text = f"{total} Matrix requests" + (f" ({', '.join(parts)})" if parts else "")
+    text += " [asaroton-journal]"
+    if not log.get("fields", {}).get("origin"):
+        text += "; no usable Origin observed in this window"
+    if kinds.get("browser-noref", {}).get("requests"):
+        text += "; browser-noref requests have no usable Origin and cannot be attributed to an app"
+    return text
 
 
 def main():
@@ -200,6 +246,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--from", dest="sources", action="append", default=[], metavar="NAME=FILE")
     ap.add_argument("--config", default=str(LAB / "hosts.toml"))
+    ap.add_argument("--state-dir", type=pathlib.Path, default=LAB / "state")
     args = ap.parse_args()
 
     sources = dict(s.split("=", 1) for s in args.sources)
@@ -213,7 +260,7 @@ def main():
     key = pathlib.Path(str(config.get("key", KEY))).expanduser()
     today = dt.date.today().isoformat()
 
-    out, standing_out = [], False
+    out, standing_out, failed = [], False, False
     for host in hosts:
         name = host["name"]
         if args.host and name not in args.host:
@@ -221,18 +268,19 @@ def main():
         if name in sources:
             try:
                 cur, err = json.loads(pathlib.Path(sources[name]).read_text()), None
-            except (OSError, ValueError) as e:
-                cur, err = None, f"cannot read {sources[name]}: {e}"
+            except (OSError, ValueError):
+                cur, err = None, "cannot read the saved collector output"
         else:
             cur, err = run_collector(host, hours, key)
-        if cur is None:
+        err = err or journal_problem(cur)
+        if err:
             out.append(f"{name}: collector failed: {err}")
-            standing_out = True
+            standing_out = failed = True
             continue
-        folder = LAB / "state" / name
+        folder = args.state_dir / name
         prev_day, prev = previous(folder, today)
         compared = f"against {prev_day}" if prev_day else "first run, nothing to compare with"
-        if prev and prev.get("log", {}).get("source", "nginx") != cur.get("log", {}).get("source", "nginx"):
+        if prev_day and journal_problem(prev):
             prev = None
             compared = "first run with this log source"
         lines = digest(cur, prev)
@@ -248,7 +296,8 @@ def main():
     head = f"prodlog, last {hours} h"
     print(head + ("" if standing_out else ": nothing stands out"))
     print("\n".join(out))
+    return int(failed)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

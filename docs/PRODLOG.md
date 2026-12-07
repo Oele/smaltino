@@ -1,61 +1,47 @@
 # Reading the production homeservers' logs
 
-Maintainers can run this collector on homeservers they administer to count failing endpoints, rising error rates and repeated requests. The collector reads the configured logs locally and returns aggregates.
+The morning report counts requests, errors and repeated calls from the local
+`asaroton.service` journal on each homeserver. Only aggregates leave the host.
+The tools live in `scripts/prodlog/`. Each host runs `collect.py`, and `report.py`
+reads the results and compares them with earlier measurements.
 
-Three parts, all in `scripts/prodlog/`:
+## What the morning report measures
 
-- `collect.py` runs on each host, as root, as the forced command of one ssh key.
-- `install-collector.sh` puts it there, once, run by the owner.
-- `report.py` runs here, calls the collector on each host and prints a digest.
+Configure the collector with `{"source":"asaroton-journal"}` and enable the INFO
+target `asaroton::request` on the homeserver. The collector reads systemd journal
+timestamps and handles both Asaroton text and JSON messages. It counts
+`/_matrix/`, `/_synapse/`, `/_lithostroton/` and `/.well-known/matrix/` by
+endpoint. Other request paths contribute to one count. For a custom OAuth
+mount, set `oauth_path` to its path in the collector configuration.
 
-## What the collector reads
+An HTTP status and duration describe the request through the moment Asaroton has the
+response headers ready. Confirming that a client received a complete media download
+requires evidence from the client. A request rejected by the reverse proxy before
+reaching Asaroton produces no homeserver request event.
 
-Each host selects one source in `/etc/smaltino-log-collect.json`. Both count requests under
-`/_matrix/`, `/_synapse/`, `/_lithostroton/` and `/.well-known/matrix/`. Other paths
-contribute to a single count.
+The default window is 24 hours. The reporter asks an SSH collector for `journal HOURS`,
+where the window is a whole number from 1 to 72. An older installation rejects this
+command before opening any access log. A host whose collector supplies another source, fails
+to read its journal, or returns no usable request records is reported as unavailable.
+Its last successful measurement is preserved.
 
-- **nginx** is the default for existing configurations. The collector reads each access log
-  in `logs` in nginx's `combined` format, including its rotated copies (`NAME.1`,
-  `NAME.2.gz`, `NAME-20261127.gz`) as far back as the window needs.
-- **Asaroton's journal** is selected with `{"source":"asaroton-journal"}`. The collector
-  reads the local `asaroton.service` journal with `journalctl`, using its timestamps and
-  the INFO events from `asaroton::request`. Both Asaroton text and JSON logging work. Keep
-  that target enabled in Asaroton's logging filter. The journal captures the status and
-  duration up to the homeserver sending the response headers. Proxy failures can be
-  visible only in nginx. If journalctl fails, collection fails and the report keeps the
-  previous baseline.
+## How Smaltino requests are recognised
 
-The window is the last 24 hours, or what the caller asks for: the only thing it takes from
-the caller is `SSH_ORIGINAL_COMMAND`, which must be empty or a whole number from 1 to 72.
-Anything else is refused with exit status 2 and no output.
+| Kind | Evidence in Asaroton's request event |
+|---|---|
+| `smaltino-web` | `origin` matches a configured web app origin, such as `https://chat.cluephone.org`. |
+| `smaltino-native` | The user agent contains `smaltino`, case-insensitively. |
+| `sdk` | The user agent starts with `matrix-rust-sdk`. This includes older Smaltino iOS builds. |
+| `browser-noref` | A browser user agent with no usable web origin. The app is unknown. |
+| `browser-other` | A browser user agent with another origin. |
+| `federation` | The request has a signing server or uses a federation or server-key route. |
+| `other` | Remaining requests. |
 
-## How smaltino's requests are recognised
-
-| Kind | Rule | What it is |
-|---|---|---|
-| `smaltino-web` | `Origin` (or `Referer`) is the web app's address (`https://chat.cluephone.org`) | the web app |
-| `smaltino-native` | user agent contains `smaltino` (in any case) | the Android and iOS apps and the iOS app's extension for notifications: every request of their core and their own (below) |
-| `sdk` | user agent starts with `matrix-rust-sdk` | other matrix-rust-sdk clients (smaltino's iOS core was among them until December 2026) |
-| `browser-noref` | a browser, with no `Referer` and no `Origin` | today this is where the web app lands (below), together with any other browser without a referer |
-| `browser-other` | a browser with another site's `Referer` or `Origin` | other web clients |
-| `federation` | `/_matrix/federation/…`, `/_matrix/key/…` | other servers |
-| `other` | the rest | other apps, bots, scripts |
-
-The web app's site sends `Referrer-Policy: no-referrer`, so the browser sends homeservers no
-`Referer` at all. It does send `Origin: https://chat.cluephone.org` (every request it makes
-to a homeserver is cross-origin), but nginx's `combined` format does not log that header.
-Asaroton records neither header, so its journal counts browsers in `browser-noref`.
-On nginx, the owner can use the format below to log the origin and request duration. Timing
-helps distinguish repeated instant answers from long polls.
-
-    # http block
-    log_format matrix '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent '
-                      '"$http_referer" "$http_user_agent" $request_time "$http_origin"';
-    # the Matrix site's server block
-    access_log /var/log/nginx/SITE.access.log matrix;
-
-The collector takes the first bare decimal after the user agent as `$request_time` and the
-first quoted origin (or `null`) as `$http_origin`; old lines without them still count.
+Asaroton records the origin's scheme, host and optional port. It uses the browser's
+`Origin` header and can derive the origin from `Referer` when `Origin` is absent.
+A browser accessing a homeserver cross-origin can therefore be recognised even when the
+web app sets `Referrer-Policy: no-referrer`. Older journal records may lack the
+`origin` field. They cannot establish which site a browser request came from.
 
 ## What the apps send
 
@@ -124,22 +110,12 @@ names, tokens, query strings or raw lines appear in the report.
 
 ## Installation
 
-As root on the host, with a checkout or a copy of the two files, choose the source for that host.
-The Asaroton journal uses the following command.
+For a new installation, run this command as root on the homeserver from the
+directory containing both scripts.
 
     sh install-collector.sh collect.py 'ssh-ed25519 AAAA… smaltino-prodlog' --asaroton-journal
 
-The existing nginx command takes one or more absolute paths.
-
-    sh install-collector.sh collect.py 'ssh-ed25519 AAAA… smaltino-prodlog' /var/log/nginx/SITE.access.log
-
-Run from another machine through ssh, quote the whole command once more: ssh joins its
-arguments into one line for the remote shell, which would otherwise split the key into three
-words (the script then refuses it, before changing anything):
-
-    ssh -t HOST "sudo sh /tmp/install-collector.sh /tmp/collect.py 'ssh-ed25519 AAAA… smaltino-prodlog' /var/log/nginx/SITE.access.log"
-
-It installs the collector as `/usr/local/sbin/smaltino-log-collect` (root, 0755), writes the
+The installer puts the collector at `/usr/local/sbin/smaltino-log-collect` (root, 0755), writes the
 source configuration to `/etc/smaltino-log-collect.json`, puts the key in root's `authorized_keys` as
 
     restrict,command="/usr/bin/python3 /usr/local/sbin/smaltino-log-collect" ssh-ed25519 AAAA… smaltino-prodlog
@@ -147,17 +123,19 @@ source configuration to `/etc/smaltino-log-collect.json`, puts the key in root's
 (replacing an older line with that comment), and runs the collector over the last hour to
 show that the log is found. Run it again to update. The config may also set
 `path_prefixes`, `web_origins` and `thresholds` (keys as in `DEFAULTS` in `collect.py`); it
-must belong to root and be writable only by root, or the collector refuses it.
+must belong to root and be writable only by root. The morning report requires
+the journal source even on hosts that previously ran an nginx collector.
 
 ## Reading the report
 
 `report.py` reads `.lab/prodlog/hosts.toml` (local, not committed; see
-`scripts/prodlog/hosts.example.toml`), runs `ssh -i ~/.config/smaltino-prodlog/id_ed25519
-root@HOST 24` per host, keeps the result in `.lab/prodlog/state/NAME/DATE.json` (30 days)
-and compares it with the last earlier day if both use the same source. Switching sources starts a
-new baseline because Asaroton and nginx observe different stages of a request. Error lines
-show up to three Matrix error codes when available. The summary includes the count of requests
-without a client identity. The digest highlights the following conditions.
+`scripts/prodlog/hosts.example.toml`), invokes each host through its restricted SSH key or a configured
+local command, and saves successful measurements under
+`.lab/prodlog/state/NAME/DATE.json` (30 days). Set `--state-dir` to keep the same
+state directory when running a newer checkout. Switching from nginx to the journal
+starts a new comparison series. Older nginx counts remain historical. The summary
+includes requests without a client identity and up to three Matrix error codes per
+error line when available. The digest highlights the following conditions.
 
 - a log that was not read or ends hours ago;
 - every loop over the threshold;

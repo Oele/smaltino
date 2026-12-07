@@ -277,17 +277,19 @@ def native_event(**kwargs):
     return json.dumps({"target": "asaroton::request", "level": "INFO", "fields": fields})
 
 
-def run_journal(records, exitcode=0):
+def run_journal(records, exitcode=0, *, command="1", scoped=False, **options):
     """Run the collector's forced-command entry point with a synthetic journalctl executable."""
     with tempfile.TemporaryDirectory() as folder:
         root = pathlib.Path(folder)
         config = root / "config.json"
-        config.write_text(json.dumps({"source": "asaroton-journal", "thresholds": {"sync": 2}}))
+        config.write_text(json.dumps({"source": "asaroton-journal", "thresholds": {"sync": 2}, **options}))
         data = root / "entries"
         data.write_text("\n".join(records) + "\n")
         reader = root / "journalctl"
-        expected = ["--no-pager", "--output=json", "--output-fields=MESSAGE", f"--since=@{NOW-3600}",
-                    f"--until=@{NOW}", "_SYSTEMD_UNIT=asaroton.service"]
+        expected = (["-n", "/usr/local/sbin/agents-journal", "asaroton", "--since", f"@{NOW-3600}",
+                     "--until", f"@{NOW}", "-o", "json"] if scoped else
+                    ["--no-pager", "--output=json", "--output-fields=MESSAGE", f"--since=@{NOW-3600}",
+                     f"--until=@{NOW}", "_SYSTEMD_UNIT=asaroton.service"])
         reader.write_text(
             f"#!{sys.executable}\nimport sys\n"
             f"assert sys.argv[1:] == {expected!r}\n"
@@ -296,8 +298,10 @@ def run_journal(records, exitcode=0):
             f"sys.exit({exitcode})\n"
         )
         reader.chmod(0o700)
-        with mock.patch.object(collect, "JOURNALCTL", str(reader)), contextlib.redirect_stdout(io.StringIO()) as out:
-            collect.main(["collect.py", "--config", str(config), "--now", str(NOW)], {"SSH_ORIGINAL_COMMAND": "1"})
+        with mock.patch.object(collect, "SUDO" if scoped else "JOURNALCTL", str(reader)), contextlib.redirect_stdout(io.StringIO()) as out:
+            if scoped:
+                return collect.collect(collect.load_config(config), 1, NOW, scoped_journal=True)
+            collect.main(["collect.py", "--config", str(config), "--now", str(NOW)], {"SSH_ORIGINAL_COMMAND": command})
         return json.loads(out.getvalue())
 
 
@@ -363,6 +367,50 @@ class NativeJournal(unittest.TestCase):
         for secret in SECRETS + ["secret", "private", "M_ALICE", "M_PRIVATE", "PRIVATE"]:
             self.assertNotIn(secret, json.dumps(result))
 
+    def test_journal_web_origin_and_preflight(self):
+        route = "/_matrix/client/v3/sync"
+        preflight = f'INFO asaroton::request: request method=OPTIONS route={route} status=204 ms=12'
+        text = f'{preflight} agent="Mozilla/5.0" client=192.0.2.1'
+        def event(**extra):
+            return envelope(native_event(method="OPTIONS", route=route, status=204, ms=12, agent="Mozilla/5.0", **extra))
+
+        web = "https://chat.example.net:8443"
+        records = [event(origin=web), envelope(f'{text} origin="{web}"'), event(), envelope(text),
+                   event(origin="http://[::1]:8080"), event(origin=web + ".private"),
+                   event(origin="https://chat.example.net.evil.example:8443"),
+                   event(origin=web + "/private?token=secret"), event(origin="https://name:secret@chat.example.net:8443"),
+                   event(origin="null"), envelope(f'{text} origin="{web}" origin="{web}"')]
+        result = run_journal(records, web_origins=["HTTPS://CHAT.EXAMPLE.NET:8443/"])
+        self.assertEqual(result["log"]["matrix_requests"], len(records))
+        self.assertEqual(result["log"]["fields"], {"request_time": True, "origin": True})
+        label = "OPTIONS " + route
+        self.assertEqual(endpoint(result, "smaltino-web", label)["requests"], 2)
+        self.assertEqual(endpoint(result, "browser-other", label)["requests"], 2)
+        self.assertEqual(endpoint(result, "browser-noref", label)["requests"], 6)
+        self.assertEqual(endpoint(result, "other", label)["requests"], 1)
+        for private in [web, "example.net", "evil.example", "private", "secret", "[::1]", "Mozilla/5.0"]:
+            self.assertNotIn(private, json.dumps(result))
+
+    def test_embedded_oauth_routes_use_public_templates(self):
+        regular = "/_lithostroton"
+        private = "/deployment/secret-mount"
+        templates = ["/", "/oauth2/authorize", "/oauth2/token", "/oidc/{provider}/callback",
+                     "/rendezvous/{id}", "/.well-known/openid-configuration"]
+        for mount in [regular, private]:
+            with self.subTest(mount=mount):
+                options = {} if mount == regular else {"oauth_path": mount + "/"}
+                records = [envelope(native_event(route=mount + suffix)) for suffix in templates]
+                unknown = ["/oidc/secret-provider/callback", "/rendezvous/secret-code", "/{*rest}", "/other"]
+                records.extend(envelope(native_event(route=mount + suffix)) for suffix in unknown)
+                records.append(envelope(native_event(route=mount + "-else/oauth2/token")))
+                result = run_journal(records, **options)
+                for suffix in templates:
+                    self.assertEqual(endpoint(result, "smaltino-native", "POST " + regular + suffix)["requests"], 1)
+                self.assertEqual(endpoint(result, "smaltino-native", "POST {other-route}")["requests"], len(unknown))
+                self.assertEqual(result["log"]["other_paths"], 1)
+                for name in [private, "secret-provider", "secret-code"]:
+                    self.assertNotIn(name, json.dumps(result))
+
     def test_opaque_device_with_whitespace(self):
         header = "INFO asaroton::request: request method=POST route=/_matrix/client/v4/sync status=400 ms=50"
         text = f'{header} user={USER} device=my private phone errcode=M_UNKNOWN_POS agent="smaltino"'
@@ -392,6 +440,21 @@ class NativeJournal(unittest.TestCase):
         entry = endpoint(result, "smaltino-native", "POST {other-route}")
         self.assertEqual((entry["requests"], entry["clients"], entry["clients_over"]), (75, 1, 0))
         self.assertEqual(result["loops"], [])
+
+    def test_scoped_desktop_reader_and_source_requirement(self):
+        records = [envelope(native_event(user=USER, device="testdevice"))]
+        direct = run_journal(records, command="journal 1")
+        self.assertEqual(direct["log"]["matrix_requests"], 1)
+        self.assertEqual(run_journal(records, scoped=True), direct)
+        with mock.patch.object(collect, "nginx_requests", side_effect=AssertionError("unexpected nginx read")):
+            with self.assertRaisesRegex(collect.Refused, "^asaroton-journal source required$"):
+                run_journal(records, command="journal 1", source="nginx")
+            with self.assertRaisesRegex(collect.Refused, "^asaroton-journal source required$"):
+                run_journal(records, scoped=True, source="nginx")
+        for command in ["journal", "journal 0", "journal 73", "journal 01", "journal +1", "journal  1",
+                        " journal 1", "journal 1 ", "journal 1\n", "journal 1 2", "journal 1; ls"]:
+            with self.subTest(command=command), self.assertRaisesRegex(collect.Refused, "^usage:"):
+                run_journal(records, command=command)
 
     def test_journal_failure_after_partial_output(self):
         with self.assertRaisesRegex(collect.Refused, r"^journalctl failed.*\(exit 7\)$"):

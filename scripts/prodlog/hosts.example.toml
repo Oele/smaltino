@@ -1,6 +1,6 @@
 # The hosts scripts/prodlog/report.py reads. Copy to .lab/prodlog/hosts.toml (not committed)
-# and fill in. Each host has the collector installed (install-collector.sh) with the public
-# key of ~/.config/smaltino-prodlog/id_ed25519 in root's authorized_keys.
+# and fill in. Install the journal collector on each SSH host with --asaroton-journal.
+# The restricted key of ~/.config/smaltino-prodlog/id_ed25519 can only run that collector.
 
 # hours = 24                                         # the window, 1 to 72
 # key = "~/.config/smaltino-prodlog/id_ed25519"      # the restricted key
@@ -13,3 +13,6 @@ ssh = "root@HOST"         # where ssh connects; the key only works for root ther
 [[host]]
 name = "second"
 ssh = "root@HOST"
+# For a local journal reader, replace ssh with the line below. The reporter passes
+# the requested number of hours as its only argument and reads aggregate JSON from stdout.
+# command = ["/absolute/path/to/local-collector"]

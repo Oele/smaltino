@@ -6,6 +6,7 @@ of test_collect.py.
 """
 import contextlib
 import copy
+import datetime as dt
 import importlib.util
 import io
 import json
@@ -86,10 +87,16 @@ class Digest(unittest.TestCase):
         cur["log"]["matrix_requests"] = 0
         self.assertTrue(report.digest(cur, self.quiet())[0].startswith("no Matrix requests"))
 
-    def test_ssh_errors_hide_the_host(self):
-        host = {"name": "first", "ssh": "root@host.example.org"}
-        message = report.hide(host, "ssh: connect to host host.example.org port 22: Connection refused (192.0.2.4)")
-        self.assertEqual(message, "ssh: connect to host first port 22: Connection refused (<address>)")
+    def test_remote_collector_requires_the_journal_before_any_read(self):
+        private_detail = "root@private.example and private details from the forced command"
+        host = {"name": "first", "ssh": "root@private.example", "port": 2200}
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 2, "", private_detail)) as invoke:
+            data, message = report.run_collector(host, 48, "/key")
+        self.assertIsNone(data)
+        self.assertEqual(invoke.call_args.args[0][-6:], ["-p", "2200", "--", host["ssh"], "journal", "48"])
+        self.assertEqual(invoke.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertIn("Asaroton journal unavailable (collector exit 2)", message)
+        self.assertNotIn(private_detail, message)
 
     def test_journal_digest_and_source_change(self):
         day = tests.run_journal([tests.envelope(tests.native_event())] * 19 + [
@@ -120,17 +127,97 @@ class Digest(unittest.TestCase):
                     report.main()
                 self.assertIn("nothing stands out", out.getvalue())
 
-    def test_from_file(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = pathlib.Path(folder) / "first.json"
-            path.write_text(json.dumps(self.day))
-            out = subprocess.run(
-                [sys.executable, str(HERE / "report.py"), "--dry-run", "--config", str(pathlib.Path(folder) / "none.toml"),
-                 "--from", f"first={path}"],
-                capture_output=True, text=True, timeout=60, check=True,
-            ).stdout
-        self.assertTrue(out.startswith("prodlog, last 24 h\nfirst: 138 Matrix requests (smaltino-web 11, smaltino-native 122,"))
-        self.assertIn("  - loop: smaltino-native", out)
+    def run_report(self, folder, **sources):
+        args = [sys.executable, str(HERE / "report.py"), "--config", str(folder / "none.toml"),
+                "--state-dir", str(folder / "state")]
+        for name, data in sources.items():
+            path = folder / f"{name}.json"
+            path.write_text(json.dumps(data))
+            args.extend(["--from", f"{name}={path}"])
+        return subprocess.run(args, capture_output=True, text=True, timeout=60)
+
+    def test_only_observed_journal_requests_can_replace_todays_report(self):
+        journal = tests.run_journal([tests.envelope(tests.native_event())])
+        old = copy.deepcopy(self.day)
+        old["log"].pop("source", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            days = root / "state" / "first"
+            days.mkdir(parents=True)
+            today = days / f"{dt.date.today()}.json"
+            old_bytes = json.dumps(old, indent=2).encode()
+            today.write_bytes(old_bytes)
+            for name, candidate in [
+                ("nginx", self.day),
+                ("unmarked", old),
+                ("unrecognised", {"log": {"source": "not-a-known-source"}}),
+                ("unreadable", tests.run_journal(["malformed"])),
+                ("no request records", tests.run_journal([tests.envelope("service started")])),
+                ("no count", {"log": {"source": "asaroton-journal"}}),
+                ("count without a read", {**journal, "log": {**journal["log"], "lines": 0}}),
+                ("read error", {**journal, "log": {**journal["log"], "errors": ["read error"]}}),
+            ]:
+                with self.subTest(name=name):
+                    run = self.run_report(root, first=candidate)
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn("first: collector failed:", run.stdout)
+                    self.assertNotIn("Matrix requests", run.stdout)
+                    self.assertNotIn("nothing stands out", run.stdout)
+                    self.assertEqual(list(days.iterdir()), [today])
+                    self.assertEqual(today.read_bytes(), old_bytes)
+            run = self.run_report(root, first=journal, second=old)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("first: 1 Matrix requests", run.stdout)
+            self.assertIn("second: collector failed:", run.stdout)
+            self.assertEqual(json.loads(today.read_bytes()), journal)
+            retained, = days.glob(f"{dt.date.today()}.previous-*.json")
+            self.assertEqual(retained.read_bytes(), old_bytes)
+            self.assertFalse((root / "state" / "second").exists())
+            with mock.patch.object(report, "KEEP_DAYS", 1):
+                report.keep(days, (dt.date.today() + dt.timedelta(days=1)).isoformat(), journal)
+            self.assertFalse(retained.exists())
+
+    def test_only_other_requests_in_a_readable_journal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            day = tests.run_journal([tests.envelope(tests.native_event(route="/health"))])
+            run = self.run_report(root, first=day)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("first: 0 Matrix requests", run.stdout)
+            self.assertIn("[asaroton-journal]", run.stdout)
+            self.assertIn("no usable Origin observed in this window", run.stdout)
+            self.assertEqual(json.loads((root / "state" / "first" / f"{dt.date.today()}.json").read_bytes()), day)
+
+    def test_mixed_origin_windows_label_the_unattributed_browser_traffic(self):
+        day = tests.run_journal([tests.envelope(tests.native_event(agent=tests.FIREFOX, origin=tests.WEB)),
+                                 tests.envelope(tests.native_event(agent=tests.FIREFOX))])
+        text = report.summary(day)
+        self.assertIn("smaltino-web 1", text)
+        self.assertIn("browser-noref 1", text)
+        self.assertIn("cannot be attributed to an app", text)
+        self.assertNotIn("no usable Origin observed in this window", text)
+
+    def test_local_command_receives_only_hours_and_no_input(self):
+        journal = tests.run_journal([tests.envelope(tests.native_event())])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            command = root / "collector ; literal name"
+            command.write_text(f"#!{sys.executable}\nimport sys\n"
+                               "assert sys.argv[1:] == ['7'] and not sys.stdin.read()\n"
+                               f"print({json.dumps(journal)!r})\n")
+            command.chmod(0o700)
+            config = root / "hosts.toml"
+            config.write_text('[[host]]\nname="first"\ncommand = ' + json.dumps([str(command)]) + '\n')
+            args = [sys.executable, str(HERE / "report.py"), "--config", str(config), "--state-dir", str(root / "state"), "--hours", "7"]
+            run = subprocess.run(args, input="not for the collector", capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("first: 1 Matrix requests", run.stdout)
+            for entry in ['command = "echo hello"', 'command = ["relative"]', 'command = []',
+                          'command = ["/path"]\nssh="root@example.org"', '']:
+                with self.subTest(entry=entry):
+                    config.write_text('[[host]]\nname="first"\n' + entry)
+                    with self.assertRaises(SystemExit):
+                        report.load_hosts(config)
 
 
 if __name__ == "__main__":

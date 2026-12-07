@@ -8,9 +8,9 @@ addresses, user agents, user, room or event ids, server names, tokens, query str
 lines. Where the source identifies a client, only counts from a per-run salted hash leave the host.
 
 On a host it is installed as /usr/local/sbin/smaltino-log-collect (install-collector.sh) and
-is the only thing the morning check's ssh key may run (a forced command). The one value the
-caller gives, through SSH_ORIGINAL_COMMAND, is a number of hours (1 to 72, default 24);
-anything else is refused. It never writes. Python 3 standard library only (3.7 and later).
+is the only thing the morning check's ssh key may run (a forced command). Through
+SSH_ORIGINAL_COMMAND a caller can request "journal HOURS" to require the Asaroton journal,
+or just HOURS to read the configured source (1 to 72, default 24). It never writes. Python 3 standard library only (3.7 and later).
 
     smaltino-log-collect                    the last 24 hours (as the forced command)
     collect.py [HOURS] [--config FILE]      by hand; --now EPOCH for tests
@@ -37,8 +37,11 @@ import zlib
 
 CONFIG_FILE = "/etc/smaltino-log-collect.json"
 JOURNALCTL = "/usr/bin/journalctl"
+SUDO = "/usr/bin/sudo"
+DEFAULT_OAUTH_PATH = "/_lithostroton"
 DEFAULTS = {
     "source": "nginx",
+    "oauth_path": DEFAULT_OAUTH_PATH,
     # The access log(s) of the Matrix site; rotated files next to them (NAME.1, NAME.2.gz,
     # NAME-20261127.gz) are read as far back as the window needs.
     "logs": ["/var/log/nginx/access.log"],
@@ -80,6 +83,8 @@ SPEC_TYPE = re.compile(r"^m\.[a-z0-9_.]{1,60}$")
 NAMESPACED = re.compile(r"^[a-z][a-z0-9_-]{0,20}(?:\.[a-z0-9_-]{1,40}){1,6}$")
 HOSTLIKE = re.compile(r"^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.([A-Za-z]{2,24}))(?::\d{1,5})?$")
 FILE_ENDINGS = {"js", "mjs", "css", "map", "json", "html", "txt", "png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "woff", "woff2", "wasm"}
+# Asaroton emits a canonical HTTP(S) origin in the request journal, never a full URL.
+JOURNAL_ORIGIN = re.compile(r"https?://(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])(?::([0-9]{1,5}))?")
 # After these words the next segment is an event (or account data) type, and what follows is
 # a transaction id or a state key: never kept.
 TYPED = {"send", "state", "account_data", "sendToDevice", "receipt"}
@@ -87,6 +92,17 @@ TYPED = {"send", "state", "account_data", "sendToDevice", "receipt"}
 KNOWN_WORDS = {"createRoom", "publicRooms", "sendToDevice", "requestToken", "submitToken", "turnServer", "initialSync", "3pid"}
 PUSHRULE_WORDS = {"global", "override", "content", "room", "sender", "underride", "enabled", "actions"}
 
+
+# Public suffixes emitted by Asaroton's embedded OAuth request logger. Always report a
+# known route under the standard mount; a private deployment path never leaves the host.
+OAUTH_ROUTES = set("""
+    / /.well-known/oauth-authorization-server /.well-known/openid-configuration /oauth2/registration
+    /oauth2/token /oauth2/revoke /oauth2/device /oauth2/authorize /login /logout /register/captcha
+    /recover /account/email /register /register/email /consent /link /assets/style.css /account
+    /account/ /account/profile /account/identities /account/sessions /account/session /account/sign-out
+    /account/password /account/deactivate /account/cross-signing /rendezvous/{id} /oidc/{provider}/start
+    /oidc/{provider}/callback
+""".split())
 
 # Asaroton uses the same field for a matched template and an arbitrary unmatched request URI.
 # Only these public templates (Ruma and Asaroton's own routes) may become journal labels.
@@ -300,6 +316,14 @@ def load_config(path, required=False):
             if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
                 raise Refused("config file %s: %s must be a list of strings" % (path, key))
             config[key] = value
+    if "oauth_path" in given:
+        value = given["oauth_path"]
+        if not isinstance(value, str) or not re.fullmatch(r"/(?:[^/\s?#]+/)*[^/\s?#]+/?", value) or value.startswith("/_matrix"):
+            raise Refused("oauth_path must be an absolute mount path outside /_matrix")
+        config["oauth_path"] = value.rstrip("/")
+        # An explicit mount also enables its endpoints when using the journal source.
+        if config["source"] == "asaroton-journal":
+            config["path_prefixes"].append(config["oauth_path"] + "/")
     if "thresholds" in given:
         if not isinstance(given["thresholds"], dict):
             raise Refused("config file %s: thresholds must be an object" % path)
@@ -517,7 +541,7 @@ TEXT_HEADER = re.compile(r"^\s*(?:[0-9T:.+Z-]+\s+)?INFO\s+asaroton::request: req
 TEXT_CORE = re.compile(r"method=(?P<method>\S+) +route=(?P<route>\S+) +"
                        r"status=(?P<status>[0-9]+) +ms=(?P<ms>[0-9]+)(?: +|$)")
 DUPLICATE_CORE = re.compile(r"(?:^|\s)(?:method|route|status|ms)=")
-OPTIONAL_FIELDS = ["bytes", "user", "device", "server", "errcode", "agent", "client"]
+OPTIONAL_FIELDS = ["bytes", "user", "device", "server", "errcode", "agent", "client", "origin"]
 TEXT_FIELD = re.compile(r'([a-z]+)=("(?:[^"\\]|\\.)*"|[^\s"]+)(?: +|$)')
 
 
@@ -565,11 +589,11 @@ def journal_fields(message):
             if index <= previous or (name == "server" and "user" in fields):
                 trusted = False
             previous = index
-            # Of these fields only the agent is emitted as a quoted Rust string. Quotes
+            # Only agent and origin are emitted as quoted Rust strings. Quotes
             # around a device ID, for instance, are part of its opaque Display value.
-            if name == "agent" and value.startswith('"'):
+            if name in ("agent", "origin") and value.startswith('"'):
                 fields[name] = unescape(value[1:-1])
-            elif name == "agent" or value.startswith('"'):
+            elif name in ("agent", "origin") or value.startswith('"'):
                 trusted = False
             else:
                 fields[name] = value
@@ -579,7 +603,7 @@ def journal_fields(message):
     return fields if trusted else core.groupdict()
 
 
-def journal_request(fields, t, prefixes):
+def journal_request(fields, t, prefixes, web_origins, oauth_path):
     method, route = fields["method"], fields["route"]
     if not isinstance(fields["status"], (int, str)) or not isinstance(fields["ms"], (int, str)):
         raise ValueError
@@ -589,11 +613,16 @@ def journal_request(fields, t, prefixes):
         raise ValueError
     if not route.startswith(prefixes) and route + "/" not in prefixes:
         return None
-    for name in ("agent", "user", "device", "server", "client", "errcode"):
+    for name in ("agent", "user", "device", "server", "client", "errcode", "origin"):
         if fields.get(name) is not None and not isinstance(fields[name], str):
             raise ValueError
     agent = fields.get("agent") or ""
-    kind = kind_of(route, "", agent, None, ())
+    origin = fields.get("origin")
+    if origin is not None:
+        match = JOURNAL_ORIGIN.fullmatch(origin) if len(origin) <= 268 else None
+        if not match or (match[1] and int(match[1]) > 65535):
+            origin = None
+    kind = kind_of(route, "", agent, origin, web_origins)
     identity = None
     if (fields.get("user") or "").startswith("@") and ":" in fields["user"]:
         identity = ("user", fields["user"], fields.get("device") or "")
@@ -609,16 +638,24 @@ def journal_request(fields, t, prefixes):
     errcode = fields.get("errcode")
     if errcode and errcode not in MATRIX_ERRORS:
         errcode = "{other}"
+    if route == oauth_path or route.startswith(oauth_path + "/"):
+        suffix = route[len(oauth_path):] or "/"
+        label = DEFAULT_OAUTH_PATH + suffix if suffix in OAUTH_ROUTES else "{other-route}"
+    else:
+        label = route if route in JOURNAL_ROUTES else "{other-route}"
     return Request(t, identity, method if method in JOURNAL_METHODS else "OTHER",
-                   route if route in JOURNAL_ROUTES else "{other-route}", int(code), kind,
-                   int(ms) / 1000, None, errcode)
+                   label, int(code), kind, int(ms) / 1000, origin, errcode)
 
 
-def journal_requests(config, since, now, log):
+def journal_requests(config, since, now, log, web_origins, scoped_journal):
     """Stream journalctl's JSON envelopes. Its timestamps are microseconds since the epoch."""
     prefixes = tuple(config["path_prefixes"])
-    args = [JOURNALCTL, "--no-pager", "--output=json", "--output-fields=MESSAGE",
-            "--since=@%d" % since, "--until=@%d" % now, "_SYSTEMD_UNIT=asaroton.service"]
+    if scoped_journal:
+        args = [SUDO, "-n", "/usr/local/sbin/agents-journal", "asaroton",
+                "--since", "@%d" % since, "--until", "@%d" % now, "-o", "json"]
+    else:
+        args = [JOURNALCTL, "--no-pager", "--output=json", "--output-fields=MESSAGE",
+                "--since=@%d" % since, "--until=@%d" % now, "_SYSTEMD_UNIT=asaroton.service"]
     try:
         # Diagnostics from the journal may identify the host. Only the exit code leaves it.
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as reader:
@@ -643,7 +680,7 @@ def journal_requests(config, since, now, log):
                     if fields is None:
                         continue
                     log["in_window"] += 1
-                    request = journal_request(fields, t, prefixes)
+                    request = journal_request(fields, t, prefixes, web_origins, config["oauth_path"])
                 except (KeyError, TypeError, ValueError, RecursionError, OverflowError):
                     log["unparsed"] += 1
                     continue
@@ -657,10 +694,9 @@ def journal_requests(config, since, now, log):
         raise Refused("cannot read the Asaroton request journal with journalctl")
 
 
-def nginx_requests(config, since, log):
+def nginx_requests(config, since, log, web_origins):
     """The Matrix requests from the configured access logs and their rotated copies."""
     prefixes = tuple(config["path_prefixes"])
-    web_origins = [o.rstrip("/").lower() for o in config["web_origins"]]
     clock = Clock()
     for configured in config["logs"]:
         files, errors = log_files(configured, since)
@@ -705,7 +741,10 @@ def nginx_requests(config, since, log):
                 log["errors"].append("reading %s stopped: %s" % (os.path.basename(filename), type(e).__name__))
 
 
-def collect(config, hours, now=None):
+def collect(config, hours, now=None, *, scoped_journal=False):
+    """Aggregate on this host. The unprivileged desktop uses a unit-restricted reader."""
+    if scoped_journal and config["source"] != "asaroton-journal":
+        raise Refused("asaroton-journal source required")
     now = int(time.time()) if now is None else int(now)
     since = now - hours * 3600
     salt = secrets.token_bytes(16)
@@ -715,11 +754,12 @@ def collect(config, hours, now=None):
            "first": None, "last": None, "fields": {"request_time": False, "origin": False}, "errors": []}
 
     log["source"] = config.get("source", "nginx")
+    web_origins = {origin.rstrip("/").lower() for origin in config["web_origins"]}
     if log["source"] == "asaroton-journal":
         log["unidentified_requests"] = 0
-        requests = journal_requests(config, since, now, log)
+        requests = journal_requests(config, since, now, log, web_origins, scoped_journal)
     else:
-        requests = nginx_requests(config, since, log)
+        requests = nginx_requests(config, since, log, web_origins)
 
     for t, identity, method, route, code, kind, seconds, origin, errcode in requests:
         log["matrix_requests"] += 1
@@ -854,11 +894,18 @@ def main(argv, environ):
             hours_arg = a
         else:
             raise Refused("usage: collect.py [HOURS] [--config FILE] [--now EPOCH]")
-    # Over ssh the forced command fixes argv; the caller's words are in SSH_ORIGINAL_COMMAND.
+    # Over ssh the forced command fixes argv; no part of the caller's words is executed.
+    require_journal = False
     if "SSH_ORIGINAL_COMMAND" in environ:
         hours_arg = environ["SSH_ORIGINAL_COMMAND"]
+        request = re.fullmatch(r"journal ([1-9][0-9]?)", hours_arg)
+        if request:
+            require_journal = True
+            hours_arg = request[1]
     hours = parse_hours(hours_arg)
     config = load_config(config_path, required=explicit_config)
+    if require_journal and config["source"] != "asaroton-journal":
+        raise Refused("asaroton-journal source required")
     result = collect(config, hours, now)
     json.dump(result, sys.stdout, ensure_ascii=True, separators=(",", ":"))
     sys.stdout.write("\n")
