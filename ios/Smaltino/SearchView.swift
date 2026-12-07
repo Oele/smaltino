@@ -233,11 +233,13 @@ private enum Choosing: String, Identifiable {
 /// As on Android (ui/Search.kt).
 struct SearchView: View {
     let session: Session
+    @Environment(Account.self) private var account
 
     @State private var search: Search
     @State private var looked: LookedAt?
     @State private var lastOpened: LookedAt?
     @State private var choosing: Choosing?
+    @State private var ownProfile: Person?
     @FocusState private var typing: Bool
 
     /// `roomId` is the conversation the search is opened from, whose messages it searches;
@@ -450,11 +452,13 @@ struct SearchView: View {
 
     /// Whose messages: someone found by name or address, or anyone's again.
     private var fromWhom: some View {
-        NavigationStack {
+        let me = ownProfile?.userId == session.userId ? ownProfile : nil
+        let person = me ?? Person(userId: session.userId, displayName: account.names[session.userId], avatarUrl: nil)
+        return NavigationStack {
             Form {
                 Section {
                     Button(t("From me")) {
-                        search.sender = Person(userId: session.userId, displayName: nil, avatarUrl: nil)
+                        search.sender = person
                         choosing = nil
                     }
                     .accessibilityAddTraits(search.sender?.userId == session.userId ? .isSelected : [])
@@ -467,13 +471,18 @@ struct SearchView: View {
                     .accessibilityIdentifier("search-from-anyone")
                 }
                 .raised()
-                PeoplePicker(session: session, label: t("From whom?"), exclude: [session.userId]) { person in
+                PeoplePicker(session: session, label: t("From whom?"), localPerson: person) { person in
                     search.sender = person
                     choosing = nil
                 }
                 .raised()
             }
             .surfaces()
+            .task(id: session.userId) {
+                if ownProfile?.userId != session.userId {
+                    ownProfile = try? await session.client.profile()
+                }
+            }
             .navigationTitle(t("From whom?"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

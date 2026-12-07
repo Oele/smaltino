@@ -72,39 +72,40 @@ fun PeoplePicker(
     exclude: Set<String> = emptySet(),
     /** Whether the field is the one to write in when it comes on screen. */
     focus: Boolean = true,
+    /** The sender filter can also search the account's own profile, which the directory omits. */
+    ownProfile: Person? = null,
     onPick: (Person) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    var people by remember { mutableStateOf<List<Person>>(emptyList()) }
-    // What to say under the field, if anything.
-    var status by remember { mutableStateOf<String?>(null) }
-    var failed by remember { mutableStateOf(false) }
+    val text = query.trim()
+    val enoughText = text.length >= 2
+    val exact = FULL_ID.matches(text)
+    val ownMatch = ownProfile?.takeIf { person ->
+        enoughText && person.userId !in exclude &&
+            (person.userId.contains(text, ignoreCase = true) || person.displayName?.contains(text, ignoreCase = true) == true)
+    }
+    var people by remember(client, text) { mutableStateOf<List<Person>?>(null) }
+    var failed by remember(client, text) { mutableStateOf(false) }
 
     // Asked a moment after the last key; typing on drops the question that was on its way.
-    LaunchedEffect(client, query) {
-        val text = query.trim()
-        failed = false
-        if (text.length < 2) {
-            people = emptyList()
-            status = null
-            return@LaunchedEffect
-        }
-        status = t("Searching…")
+    LaunchedEffect(client, text) {
+        if (!enoughText) return@LaunchedEffect
         delay(PAUSE)
-        val exact = FULL_ID.matches(text)
         try {
-            val found = if (exact) listOfNotNull(client.findPerson(text)) else client.searchPeople(text.removePrefix("@"), FOUND_AT_MOST)
-            people = found
-            status = when {
-                found.isNotEmpty() -> null
-                exact -> t("Nobody has that address.")
-                else -> t("Nobody found. Try their full address, like @name:server.")
-            }
+            people = if (exact) listOfNotNull(client.findPerson(text)) else client.searchPeople(text.removePrefix("@"), FOUND_AT_MOST)
         } catch (_: ClientException) {
             failed = true
-            status = t("The search failed. Try again.")
         }
     }
+    val status = when {
+        !enoughText -> null
+        failed -> t("The search failed. Try again.")
+        people == null -> t("Searching…")
+        !people.isNullOrEmpty() || ownMatch != null -> null
+        exact -> t("Nobody has that address.")
+        else -> t("Nobody found. Try their full address, like @name:server.")
+    }
+    val rows = listOfNotNull(ownMatch) + people.orEmpty().filterNot { it.userId in exclude || it.userId == ownMatch?.userId }
 
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
         // A question with an answer to look up, not a search: a field with a label, and no cross.
@@ -131,7 +132,7 @@ fun PeoplePicker(
         }
         // (In a dialog or on a page of fields: the rows reach out over its padding.)
         Column {
-            for (person in people.filterNot { it.userId in exclude }) {
+            for (person in rows) {
                 PersonRow(client, person, modifier = Modifier.outset()) {
                     onPick(person)
                     query = ""

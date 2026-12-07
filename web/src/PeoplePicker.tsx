@@ -18,28 +18,27 @@ export function PeoplePicker({
   client,
   label,
   exclude = [],
+  includeSelf,
   autoFocus,
   onPick,
 }: {
   client: Client;
   label: string;
   exclude?: string[];
+  /** The sender filter can also search the signed-in account; the directory omits it. */
+  includeSelf?: Person;
   autoFocus?: boolean;
   onPick: (person: Person) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [people, setPeople] = useState<Person[]>([]);
-  const [status, setStatus] = useState<"idle" | "searching" | "none" | "error">("idle");
+  const [result, setResult] = useState<{ client: Client; text: string; people: Person[]; failed?: boolean }>();
+  const text = query.trim();
+  const exactSelf = text === includeSelf?.user_id;
+  const search = text.length >= 2 && !exactSelf;
 
   useEffect(() => {
-    const text = query.trim();
-    if (text.length < 2) {
-      setPeople([]);
-      setStatus("idle");
-      return;
-    }
+    if (!search) return;
     let current = true;
-    setStatus("searching");
     // Wait for a pause in typing before asking the server.
     const timer = setTimeout(async () => {
       try {
@@ -50,20 +49,24 @@ export function PeoplePicker({
         } else {
           found = await client.searchPeople(text.replace(/^@/, ""));
         }
-        if (!current) return;
-        setPeople(found);
-        setStatus(found.length ? "idle" : "none");
+        if (current) setResult({ client, text, people: found });
       } catch {
-        if (current) setStatus("error");
+        if (current) setResult({ client, text, people: [], failed: true });
       }
     }, 250);
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [client, query]);
+  }, [client, text, search]);
 
-  const shown = people.filter((p) => !exclude.includes(p.user_id));
+  const latest = search && result?.client === client && result.text === text ? result : undefined;
+  const needle = text.toLowerCase();
+  const selfMatch = includeSelf && !exclude.includes(includeSelf.user_id) && needle.length >= 2 &&
+    (includeSelf.user_id.toLowerCase().includes(needle) || includeSelf.display_name?.toLowerCase().includes(needle));
+  const shown = (latest?.people ?? []).filter((p) => !exclude.includes(p.user_id) && !(selfMatch && p.user_id === includeSelf.user_id));
+  // The local profile is ready even while the directory is answering.
+  if (selfMatch) shown.unshift(includeSelf);
   return (
     <div className="picker">
       <TextInput
@@ -77,11 +80,11 @@ export function PeoplePicker({
         autoFocus={autoFocus}
       />
       <div aria-live="polite">
-        {status === "searching" && <LoadingInline words={t("Searching…")} />}
-        {status === "none" && (
-          <EmptyState text={FULL_ID.test(query.trim()) ? t("Nobody has that address.") : t("Nobody found. Try their full address, like @name:server.")} />
+        {search && !latest && <LoadingInline words={t("Searching…")} />}
+        {latest && !latest.failed && !latest.people.length && !shown.length && (
+          <EmptyState text={FULL_ID.test(text) ? t("Nobody has that address.") : t("Nobody found. Try their full address, like @name:server.")} />
         )}
-        {status === "error" && <ErrorText text={t("The search failed. Try again.")} />}
+        {latest?.failed && <ErrorText text={t("The search failed. Try again.")} />}
       </div>
       {/* Each found is a row of two lines, its picture in line with the field's edge. */}
       {shown.length > 0 && (

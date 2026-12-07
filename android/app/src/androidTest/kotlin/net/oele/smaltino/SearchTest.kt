@@ -253,10 +253,13 @@ class SearchTest : AppTest() {
         val kim = register("kim$run", "kim-secret-1")
         val jet = peer("jet$run", "jet-secret-1")
         val kimApp = peer("kim$run", "kim-secret-1")
+        val myName = "Oele $run Studio"
         val otherName = "Oel$run"
         runBlocking { kimApp.setDisplayName(otherName) }
         signIn("ivo$run", "ivo-secret-1")
         waitFor("an empty room list", hasText("No conversations yet."))
+
+        runBlocking { account.everyone().single().setDisplayName(myName) }
 
         // An encrypted room, searched on ivo's device: a message of jet's and one of kim's,
         // both about the kiln's glaze, kim's with a link.
@@ -290,14 +293,19 @@ class SearchTest : AppTest() {
         val dialog = hasAnyAncestor(isDialog())
         val shortcut = hasTestTag("search-from-me") and hasText("From me") and dialog
         val directoryPerson = hasText(otherName) and hasText(kim) and dialog
+        val ownRow = hasText(myName) and hasText(ivo) and dialog
         app.onNodeWithTag("search").performTextReplacement("glaze")
         waitFor("three matching messages before filtering", hasText("3 messages"))
         app.onNodeWithTag("search-from").performClick()
         app.onNode(shortcut).assertIsDisplayed()
-        app.onNodeWithTag("people").performTextReplacement("Oel")
+        app.onNodeWithTag("people").performTextReplacement("O")
+        app.onNode(ownRow).assertDoesNotExist()
+        app.onNodeWithTag("people").performTextReplacement("  oEl  ")
+        waitFor("ivo's profile by the start of his display name", ownRow)
         app.onNode(shortcut).assertIsDisplayed()
         app.onNodeWithTag("people").performTextReplacement(otherName)
         waitFor("another matching account alongside the shortcut", directoryPerson)
+        app.onNode(ownRow).assertDoesNotExist()
         app.onNode(shortcut).assertIsDisplayed().performClick()
         waitFor("From me is active", hasTestTag("search-from") and hasText("From me"))
         waitFor("only ivo's message matches", hasText("1 message"))
@@ -307,17 +315,33 @@ class SearchTest : AppTest() {
 
         app.onNodeWithTag("search-from").performClick()
         app.onNode(shortcut).assertIsSelected()
-        app.onNodeWithTag("people").performTextReplacement(otherName)
-        waitFor("a directory result", directoryPerson)
+        app.onNodeWithTag("search-from-anyone").performClick()
+        waitFor("all three senders return", hasText("3 messages"))
+
+        app.onNodeWithTag("search-from").performClick()
+        app.onNodeWithTag("people").performTextReplacement("@IvO${run.take(2)}")
+        waitFor("ivo's profile by part of his Matrix ID", ownRow)
         app.onNodeWithTag("people").performTextReplacement(ivo)
+        waitFor("ivo by exact Matrix ID", ownRow)
         waitUntil("the directory finishes the exact-ID lookup") {
-            app.onAllNodes(directoryPerson).fetchSemanticsNodes().isEmpty()
+            app.onAllNodes(hasText("Searching…") and dialog).fetchSemanticsNodes().isEmpty()
         }
-        app.onNode(hasText("ivo$run") and dialog).assertDoesNotExist()
+        assertEquals("one profile when the direct lookup also returns ivo", 1, app.onAllNodes(ownRow).fetchSemanticsNodes().size)
+        app.onNodeWithTag("people").performTextReplacement("  eLe $run st  ")
+        waitFor("ivo by the middle of his display name", ownRow)
+        waitUntil("the directory finishes searching") {
+            app.onAllNodes(hasText("Searching…") and dialog).fetchSemanticsNodes().isEmpty()
+        }
+        app.onNode(hasText("Nobody found.", substring = true) and dialog).assertDoesNotExist()
         app.onNode(shortcut).assertIsDisplayed()
+        app.onNode(ownRow).performClick()
+        waitFor("selecting the profile applies From me", hasTestTag("search-from") and hasText("From me"))
+        waitFor("selecting the profile finds only ivo's message", hasText("1 message"))
+        app.onNode(hasText(myText) and results).assertIsDisplayed()
+        app.onNodeWithTag("search-from").performClick()
         app.onNodeWithTag("search-from-anyone").performClick()
         waitFor("From anyone is active again", hasTestTag("search-from") and hasText("From anyone"))
-        waitFor("all three senders return", hasText("3 messages"))
+        waitFor("all three messages are visible again", hasText("3 messages"))
         app.onNodeWithTag("search").performTextReplacement("kiln glaze")
         waitFor("both", hasText("2 messages"))
 

@@ -55,6 +55,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.SearchAbilities
 import net.oele.smaltino.core.SearchFilter
@@ -652,6 +653,14 @@ private fun SearchFilters(client: Client, search: Search, can: SearchAbilities?)
             onDismissRequest = { choosing = null },
             title = { Text(t("From whom?")) },
             text = {
+                var ownProfile by remember(client) { mutableStateOf(Person(myId, null, null)) }
+                LaunchedEffect(client) {
+                    try {
+                        ownProfile = client.profile()
+                    } catch (_: ClientException) {
+                        // The ID comes from the signed-in session and stays searchable offline.
+                    }
+                }
                 Column {
                     TextButton(
                         onClick = {
@@ -662,7 +671,7 @@ private fun SearchFilters(client: Client, search: Search, can: SearchAbilities?)
                     ) { Text(t("From me")) }
                     // Keep the shortcut in view when directory results scroll above the keyboard.
                     Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                        PeoplePicker(client, t("From whom?"), exclude = setOf(myId)) { person ->
+                        PeoplePicker(client, t("From whom?"), ownProfile = ownProfile) { person ->
                             search.sender = person.userId to (person.displayName ?: localpart(person.userId))
                             choosing = null
                         }

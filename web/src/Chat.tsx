@@ -891,6 +891,7 @@ export function Chat({
         <RoomView
           key={room.id}
           client={client}
+          ownProfile={me}
           room={room}
           // Over the conversation too, for a phone's width, where the list is out of sight.
           notices={
@@ -927,6 +928,7 @@ export function Chat({
         <section className="room search-alone" aria-label={t("Search messages")}>
           <SearchPanel
             client={client}
+            ownProfile={me}
             state={search}
             chats={inList}
             onChat={openChat}

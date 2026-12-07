@@ -153,6 +153,7 @@ struct PeoplePicker: View {
     let session: Session
     let label: String
     var exclude: Set<String> = []
+    var localPerson: Person? = nil
     let pick: (Person) -> Void
     @State private var query = ""
     @State private var people: [Person] = []
@@ -162,6 +163,14 @@ struct PeoplePicker: View {
     /// Whether the search is under way (`status` says so).
     @State private var searching = false
 
+    private var localMatch: Person? {
+        let text = query.trimmed
+        guard text.count >= 2, let person = localPerson,
+              person.userId.localizedCaseInsensitiveContains(text) || person.displayName?.localizedCaseInsensitiveContains(text) == true
+        else { return nil }
+        return person
+    }
+
     var body: some View {
         Section {
             TextField(label, text: $query, prompt: Text(t("Name or @user:server")))
@@ -170,7 +179,7 @@ struct PeoplePicker: View {
                 .accessibilityIdentifier("people")
             // What came of the search: still asked, nobody, or a failure (whose words say to
             // try again: typing again asks again).
-            if let status {
+            if let status, searching || failed || localMatch == nil {
                 if failed {
                     ErrorText(status, id: "people-problem")
                 } else if searching {
@@ -180,7 +189,8 @@ struct PeoplePicker: View {
                 }
             }
             // (Rows of the form's card: their pictures where the field's words begin.)
-            ForEach(people.filter { !exclude.contains($0.userId) }, id: \.userId) { person in
+            let found = localMatch.map { person in [person] + people.filter { $0.userId != person.userId } } ?? people
+            ForEach(found.filter { !exclude.contains($0.userId) }, id: \.userId) { person in
                 PersonRow(session: session, person: person, highlight: .card) {
                     pick(person)
                     query = ""
@@ -197,10 +207,10 @@ struct PeoplePicker: View {
 
     private func search() async {
         let text = query.trimmed
+        people = []
         failed = false
         searching = false
         guard text.count >= 2 else {
-            people = []
             status = nil
             return
         }

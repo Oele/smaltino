@@ -1,6 +1,6 @@
 import { locale, t } from "./i18n";
 import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Client, RoomSummary, SearchAbilities, SearchFilter, SearchKind, SearchResults } from "./core";
+import type { Client, Person, RoomSummary, SearchAbilities, SearchFilter, SearchKind, SearchResults } from "./core";
 import { clockTime, dayLabel, localpart } from "./format";
 import { IconButton } from "./Icon";
 import { PeoplePicker } from "./PeoplePicker";
@@ -133,6 +133,7 @@ function periodName(period: NonNullable<Filters["period"]>): string {
  */
 export function SearchPanel({
   client,
+  ownProfile,
   room,
   state,
   onState,
@@ -143,6 +144,7 @@ export function SearchPanel({
   onJump,
 }: {
   client: Client;
+  ownProfile?: Person;
   /** The conversation the panel stands beside; none when the search stands by itself. */
   room?: RoomSummary;
   state: SearchState;
@@ -380,7 +382,7 @@ export function SearchPanel({
           <PeoplePicker
             client={client}
             label={t("From whom?")}
-            exclude={[self]}
+            includeSelf={ownProfile?.user_id === self ? ownProfile : { user_id: self, display_name: null, avatar_url: null }}
             autoFocus
             onPick={(person) => setFilters({ sender: { id: person.user_id, name: person.display_name ?? localpart(person.user_id) } })}
           />

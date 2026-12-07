@@ -9181,7 +9181,10 @@ test("searching with filters, as the server reads it, and further back", async (
   test.setTimeout(90_000);
   const run = runId();
   const una = await register(`oeluna${run}`);
-  const vik = await register(`oelvik${run}`);
+  const vik = await register(`vik${run}`);
+  const sharedName = `Pottenbakker${run}`;
+  const ownName = `Oele ${sharedName}`;
+  await Promise.all([nameAs(await apiToken(vik), vik, ownName), nameAs(await apiToken(una), una, `Una ${sharedName}`)]);
   const u = await openPage(browser);
   const v = await openPage(browser);
   await signIn(u, una);
@@ -9195,7 +9198,7 @@ test("searching with filters, as the server reads it, and further back", async (
   await expandSection(v, "Invites");
   await row(v, /Invitation from/).click();
   await v.getByRole("button", { name: "Accept" }).click();
-  await expect(messages(u).getByText(`${vik.name} joined`)).toBeVisible();
+  await expect(messages(u).getByText(`${ownName} joined`)).toBeVisible();
   await say(u, "the kiln glaze is ready");
   await expect(messages(v).getByText("the kiln glaze is ready")).toBeVisible();
   await say(v, "kiln glaze notes at https://example.org/glaze");
@@ -9213,23 +9216,59 @@ test("searching with filters, as the server reads it, and further back", async (
   const senders = search.getByRole("group", { name: "Sender", exact: true });
   const me = senders.getByRole("button", { name: "From me", exact: true });
   const who = search.getByLabel("From whom?");
-  await expect(me).toBeVisible();
-  await who.fill("Oel");
-  await expect(me).toBeVisible();
-  await who.fill(una.name);
+  const own = search.getByRole("button", { name: vik.userId });
   const other = search.getByRole("button", { name: una.userId });
-  await expect(other).toBeVisible();
   await expect(me).toBeVisible();
+  await expect(own).toHaveCount(0);
+  await who.fill("@");
+  await expect(own).toHaveCount(0);
+  await who.fill("oEl");
+  await expect(own).toContainText(ownName);
+  await expect(me).toBeVisible();
+  // Both display names match; the signed-in person is first, with their actual profile.
+  await who.fill(sharedName);
+  await expect(other).toBeVisible();
+  await expect(search.locator(".people").getByRole("button").first()).toContainText(ownName);
+  // Hold a real directory request while the input changes. Old rows disappear at once,
+  // and a late answer cannot replace the results for the current text.
+  const missing = `missing${run}`;
+  let release = () => {};
+  const held = new Promise<void>((done) => { release = done; });
+  let waiting = false;
+  await v.context().route(/\/user_directory\/search$/, async (route) => {
+    if (route.request().method() === "POST" && route.request().postDataJSON().search_term === missing) {
+      waiting = true;
+      await held;
+    }
+    await route.continue();
+  });
+  await who.fill(missing);
+  try {
+    await expect.poll(() => waiting).toBe(true);
+    await expect(own).toHaveCount(0);
+    await expect(other).toHaveCount(0);
+    await expect(me).toBeVisible();
+    await who.fill(una.name);
+    await expect(other).toBeVisible();
+    await expect(own).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await who.fill(`IK${run.slice(0, 4).toUpperCase()}`);
+  await expect(own).toContainText(ownName);
   await who.fill(vik.userId);
   await expect(other).toHaveCount(0);
-  await expect(search.getByRole("button", { name: vik.userId })).toHaveCount(0);
-  await me.press("Enter");
+  await expect(own).toHaveCount(1);
+  await own.press("Enter");
   const myFilter = filters.getByRole("button", { name: "From me", exact: true });
   await expect(myFilter).toHaveAttribute("aria-pressed", "true");
   await expect(hits).toHaveCount(1);
   await expect(hits).toContainText("kiln glaze notes at");
   await myFilter.click();
   await expect(me).toHaveAttribute("aria-pressed", "true");
+  await me.press("Enter");
+  await expect(hits).toHaveCount(1);
+  await myFilter.click();
   await senders.getByRole("button", { name: "From anyone" }).click();
   await expect(hits).toHaveCount(2);
 

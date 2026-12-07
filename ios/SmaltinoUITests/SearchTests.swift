@@ -181,6 +181,8 @@ final class SearchTests: AppTest {
         let lab = try Lab()
         let name = "oelmine" + Lab.run
         let me = try await lab.register(name, "mine-secret-1", signedIn: true)
+        let displayName = "Azurite " + Lab.run
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(me.userId)/displayname", ["displayname": displayName], token: me.token)
         let other = try await lab.register("oelother" + Lab.run, "other-secret-1", signedIn: true)
         let room = "Pigments " + Lab.run
         let roomId = try await me.createRoom(named: room, invite: [other.userId])
@@ -200,10 +202,12 @@ final class SearchTests: AppTest {
         let fromMe = app.buttons["search-from-me"]
         tap(from, until: fromMe, "the current account is offered immediately")
         XCTAssertEqual(fromMe.label, "From me")
-        write("Oel", in: "people")
+        XCTAssertFalse(element("pick \(displayName)").exists, "no search results before typing")
+        write("zUrIt", in: "people")
         XCTAssertTrue(fromMe.isHittable, "the shortcut is still available while typing a name")
+        let meByName = found(displayName)
         shot("search-from-me-choice")
-        fromMe.tap()
+        meByName.tap()
         says("1 message", "only my message")
         XCTAssertTrue(chip("search-from", says: "From me").exists)
         XCTAssertTrue(hit("My pigment is ochre").exists)
@@ -211,9 +215,17 @@ final class SearchTests: AppTest {
         shot("search-from-me")
 
         tap(from, until: fromMe, "reopen the sender filter")
+        write("@OeLmInE", in: "people")
+        XCTAssertTrue(found(displayName).exists, "a partial Matrix ID also finds the profile")
+        fromMe.tap()
+        says("1 message", "the shortcut applies the same sender")
+        tap(from, until: fromMe, "look up the full address")
         write(me.userId + "\n", in: "people")
+        XCTAssertTrue(found(displayName).exists)
+        XCTAssertTrue(showing("Searching…").waitForNonExistence(timeout: 30))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "pick \(displayName)").count, 1,
+                       "the exact server result and the local profile share a row")
         XCTAssertTrue(fromMe.isSelected)
-        XCTAssertFalse(element("pick \(name)").exists, "the current account has a single choice")
         app.buttons["search-from-anyone"].tap()
         says("2 messages", "clearing the sender restores both results")
         XCTAssertTrue(chip("search-from", says: "From anyone").exists)

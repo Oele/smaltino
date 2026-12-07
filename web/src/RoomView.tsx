@@ -157,6 +157,7 @@ function QuickReactions({ client, onReact, onMore }: { client: Client; onReact: 
 
 export function RoomView({
   client,
+  ownProfile,
   room,
   search,
   onSearch,
@@ -170,6 +171,7 @@ export function RoomView({
   notices,
 }: {
   client: Client;
+  ownProfile?: Person;
   room: RoomSummary;
   /**
    * What the list says over itself about the whole app (no connection, a call elsewhere):
@@ -491,6 +493,7 @@ export function RoomView({
         {side === "search" && searching ? (
           <SearchPanel
             client={client}
+            ownProfile={ownProfile}
             room={room}
             state={searching}
             onState={(change) => onSearch((now) => now && change(now))}
