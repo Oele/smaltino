@@ -50,7 +50,8 @@ case "$command" in
     *'xcresulttool get test-results summary '*)
         # A previous attempt's bundle may still be on the Mac.
         touch "$step/$server.queried"
-        cat "plan/$server.result" 2>/dev/null || echo '{}' ;;
+        if [ -f "$step/$server.summary" ]; then sed "s/@now@/$(date +%s)/" "$step/$server.summary"
+        else cat "plan/$server.result" 2>/dev/null || echo '{}'; fi ;;
 esac
 SSH
 for name in scp rsync; do printf '#!/bin/sh\nexit 0\n' > "$bin/$name"; done
@@ -95,6 +96,43 @@ cmp plan/first/asaroton.log "$day-asaroton.log"
 cmp plan/first/synapse.log "$day-synapse.log"
 cmp "$day-asaroton.log" .lab/ios/test-asaroton.log
 grep -Fq ': clean' "$out/latest.txt"
+
+# Xcode can keep an action with an unknown result and no test nodes. Its current
+# log has individual outcomes; the list of failing tests can repeat assertions.
+cat > plan/first/asaroton.log <<'LOG'
+Failing tests:
+	FieldsLookTests.testLock()
+	FieldsLookTests.testLock()
+
+** TEST EXECUTE FAILED **
+Test case 'RoomListTests.testRoom()' passed on 'Clone 1'
+Test case 'FieldsLookTests.testLock()' failed on 'Clone 2'
+Test case 'AppleTests.testSignIn()' skipped on 'Clone 3'
+LOG
+touch plan/first/asaroton.failed
+echo '{"finishTime":@now@,"result":"unknown","totalTestCount":0}' > plan/first/asaroton.summary
+run
+grep -Fxq 'asaroton: incomplete XCResult (unknown)' "$out/latest.txt"
+grep -Fxq '  test log recorded 1 passed, 1 failed, 1 skipped' "$out/latest.txt"
+[ "$(grep -Fxc '  failed: FieldsLookTests.testLock()' "$out/latest.txt")" -eq 1 ]
+grep -Fxq 'synapse: 1 passed, 0 failed, 0 skipped' "$out/latest.txt"
+grep -Fq 'FAILED (exit 1)' "$out/latest.txt"
+
+# Even a zero exit from the test driver cannot make an unknown report clean.
+# No console outcomes can be inferred from a count in an incomplete bundle.
+rm plan/first/asaroton.failed
+printf 'Failing tests:\n\tRoomListTests.testRoom()\n' > plan/first/asaroton.log
+echo '{"finishTime":@now@,"result":"unknown","totalTestCount":1}' > plan/first/asaroton.summary
+run
+grep -Fq 'FAILED (incomplete test results)' "$out/latest.txt"
+grep -Fxq "  no per-test outcomes recorded in this attempt's log" "$out/latest.txt"
+grep -Fxq '  failed: RoomListTests.testRoom()' "$out/latest.txt"
+
+# A stale unknown summary cannot use this attempt's log to report a result.
+echo '{"finishTime":1,"result":"unknown","totalTestCount":0}' > plan/first/asaroton.summary
+run
+grep -Fxq 'asaroton: no results from tonight' "$out/latest.txt"
+rm plan/first/asaroton.summary
 
 # A same-day repeat reaches only Synapse. Its failing xcodebuild still has a useful log.
 rm plan/first/asaroton.log

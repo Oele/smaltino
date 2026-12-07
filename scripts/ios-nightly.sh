@@ -48,21 +48,39 @@ ended=$(date +%H:%M)
 
 # One line for a server's run, from the results Xcode kept on the Mac: none when they are
 # older than this run (it stopped before that server's tests began).
-summary='
-import json, sys
-server, since = sys.argv[1], float(sys.argv[2])
+summary=$(cat <<'PY'
+import collections, json, re, sys
+server, since, log = sys.argv[1:]
 try:
     d = json.load(sys.stdin)
 except ValueError:
     d = {}
-if d.get("finishTime", 0) < since:
+if d.get("finishTime", 0) < float(since):
     print(server + ": no results from tonight")
     sys.exit()
+if d.get("result") == "unknown":
+    print(server + ": incomplete XCResult (unknown)")
+    with open(log, errors="replace") as stream:
+        output = stream.read()
+    cases = re.findall(r"^Test [Cc]ase '([^'\n]+)' (passed|failed|skipped)\b", output, re.M)
+    if cases:
+        counts = collections.Counter(outcome for _, outcome in cases)
+        print("  test log recorded {passed} passed, {failed} failed, {skipped} skipped".format_map(counts))
+    else:
+        print("  no per-test outcomes recorded in this attempt's log")
+    failures = [name for name, outcome in cases if outcome == "failed"]
+    for block in re.findall(r"^Failing tests:\n((?:[ \t]+[^\n]+\n?)+)", output, re.M):
+        failures.extend(line.strip() for line in block.splitlines() if line.strip())
+    for name in dict.fromkeys(failures):
+        print("  failed: " + name)
+    sys.exit(1)
 failed = "".join("\n  failed: " + f.get("testIdentifierString", "?") for f in d.get("testFailures", []))
 print("%s: %d passed, %d failed, %d skipped%s" % (server, d.get("passedTests", 0),
       d.get("failedTests", 0), d.get("skippedTests", 0), failed))
-'
+PY
+)
 lines=()
+incomplete=0
 for server in asaroton synapse; do
     if [ ! -f "$attempt-$server.log" ]; then
         # A previous invocation on the same day may have reached this server. Even the
@@ -72,13 +90,16 @@ for server in asaroton synapse; do
         continue
     fi
     mv "$attempt-$server.log" "$out/$day-$server.log" || exit 1
-    lines+=("$(scripts/ios.sh mac xcrun xcresulttool get test-results summary \
-        --path "ios/build/results-$server.xcresult" 2> /dev/null \
-        | python3 -c "$summary" "$server" "$since")")
+    line=$(python3 -c "$summary" "$server" "$since" "$out/$day-$server.log" \
+        < <(scripts/ios.sh mac xcrun xcresulttool get test-results summary \
+        --path "ios/build/results-$server.xcresult" 2> /dev/null)) || incomplete=1
+    lines+=("$line")
 done
 
 {
-    if [ "$status" -eq 0 ]; then verdict=clean; else verdict="FAILED (exit $status)"; fi
+    if [ "$status" -ne 0 ]; then verdict="FAILED (exit $status)"
+    elif [ "$incomplete" -ne 0 ]; then verdict="FAILED (incomplete test results)"
+    else verdict=clean; fi
     echo "iOS nightly $day $began-$ended, $commit: $verdict"
     printf '%s\n' "${lines[@]}"
     [ "$status" -eq 0 ] || { echo "last lines of $log:"; tail -5 "$log" | sed 's/^/  /'; }
