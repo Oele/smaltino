@@ -578,11 +578,16 @@ fun SemanticsPropertyReceiver.foundMessage() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SearchFilters(client: Client, search: Search, can: SearchAbilities?) {
+    val myId = remember(client) { client.userId() }
     var choosing by remember { mutableStateOf<String?>(null) }
     ChipSet(Modifier.fillMaxWidth().testTag("search-filters"), scroll = true) {
         val sender = search.sender
         Chip(
-            if (sender != null) t("From {name}", "name" to sender.second) else t("From anyone"),
+            when (sender?.first) {
+                null -> t("From anyone")
+                myId -> t("From me")
+                else -> t("From {name}", "name" to sender.second)
+            },
             onClick = { choosing = "sender" },
             Modifier.testTag("search-from"),
             kind = ChipKind.Filter,
@@ -647,11 +652,20 @@ private fun SearchFilters(client: Client, search: Search, can: SearchAbilities?)
             onDismissRequest = { choosing = null },
             title = { Text(t("From whom?")) },
             text = {
-                // (Scrolled where those found do not all fit over the keyboard.)
-                Box(Modifier.verticalScroll(rememberScrollState())) {
-                    PeoplePicker(client, t("From whom?")) { person ->
-                        search.sender = person.userId to (person.displayName ?: localpart(person.userId))
-                        choosing = null
+                Column {
+                    TextButton(
+                        onClick = {
+                            search.sender = myId to localpart(myId)
+                            choosing = null
+                        },
+                        modifier = Modifier.testTag("search-from-me").semantics { selected = search.sender?.first == myId },
+                    ) { Text(t("From me")) }
+                    // Keep the shortcut in view when directory results scroll above the keyboard.
+                    Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        PeoplePicker(client, t("From whom?"), exclude = setOf(myId)) { person ->
+                            search.sender = person.userId to (person.displayName ?: localpart(person.userId))
+                            choosing = null
+                        }
                     }
                 }
             },

@@ -183,6 +183,8 @@ export function SearchPanel({
   }, [client, scope]);
   const can = abilities && abilities.scope === scope ? abilities.abilities : undefined;
   const filters = possible(state.filters, can);
+  const self = client.userId;
+  const fromMe = filters.sender?.id === self;
   const key = keyOf({ ...state, everywhere }, wanted, filters);
   // Enough to search for: some words, or a filter alone where that can be searched for
   // (the device always; a server that says it takes it).
@@ -316,7 +318,7 @@ export function SearchPanel({
               setChoosing((c) => (c === "sender" ? undefined : "sender"));
             }}
           >
-            {filters.sender ? t("From {name}", { name: filters.sender.name }) : t("From anyone")}
+            {fromMe ? t("From me") : filters.sender ? t("From {name}", { name: filters.sender.name }) : t("From anyone")}
           </Chip>
           {/* Only what can be asked here: in a room the server searches, what the server applies. */}
           {can?.period && (
@@ -367,12 +369,18 @@ export function SearchPanel({
       )}
       {onMessages && choosing === "sender" && (
         <div className="search-choices">
-          <button type="button" className="link" onClick={() => setFilters({ sender: undefined })}>
-            {t("From anyone")}
-          </button>
+          <ChipSet label={t("Sender")}>
+            <Chip kind="choice" chosen={!filters.sender} onClick={() => setFilters({ sender: undefined })}>
+              {t("From anyone")}
+            </Chip>
+            <Chip kind="choice" chosen={fromMe} onClick={() => setFilters({ sender: { id: self, name: localpart(self) } })}>
+              {t("From me")}
+            </Chip>
+          </ChipSet>
           <PeoplePicker
             client={client}
             label={t("From whom?")}
+            exclude={[self]}
             autoFocus
             onPick={(person) => setFilters({ sender: { id: person.user_id, name: person.display_name ?? localpart(person.user_id) } })}
           />

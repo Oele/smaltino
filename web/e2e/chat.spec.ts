@@ -9180,8 +9180,8 @@ test("returning to the last opened search result", async ({ browser }) => {
 test("searching with filters, as the server reads it, and further back", async ({ browser }) => {
   test.setTimeout(90_000);
   const run = runId();
-  const una = await register(`una${run}`);
-  const vik = await register(`vik${run}`);
+  const una = await register(`oeluna${run}`);
+  const vik = await register(`oelvik${run}`);
   const u = await openPage(browser);
   const v = await openPage(browser);
   await signIn(u, una);
@@ -9206,6 +9206,31 @@ test("searching with filters, as the server reads it, and further back", async (
   const hits = search.getByRole("list", { name: "Results" }).getByRole("listitem");
   const filters = search.getByRole("group", { name: "Filters" });
   await search.getByRole("searchbox").fill("kiln glaze");
+  await expect(hits).toHaveCount(2);
+
+  // The signed-in account is a local choice, both before typing and alongside directory results.
+  await filters.getByRole("button", { name: "From anyone" }).click();
+  const senders = search.getByRole("group", { name: "Sender", exact: true });
+  const me = senders.getByRole("button", { name: "From me", exact: true });
+  const who = search.getByLabel("From whom?");
+  await expect(me).toBeVisible();
+  await who.fill("Oel");
+  await expect(me).toBeVisible();
+  await who.fill(una.name);
+  const other = search.getByRole("button", { name: una.userId });
+  await expect(other).toBeVisible();
+  await expect(me).toBeVisible();
+  await who.fill(vik.userId);
+  await expect(other).toHaveCount(0);
+  await expect(search.getByRole("button", { name: vik.userId })).toHaveCount(0);
+  await me.press("Enter");
+  const myFilter = filters.getByRole("button", { name: "From me", exact: true });
+  await expect(myFilter).toHaveAttribute("aria-pressed", "true");
+  await expect(hits).toHaveCount(1);
+  await expect(hits).toContainText("kiln glaze notes at");
+  await myFilter.click();
+  await expect(me).toHaveAttribute("aria-pressed", "true");
+  await senders.getByRole("button", { name: "From anyone" }).click();
   await expect(hits).toHaveCount(2);
 
   // From whom: Una.

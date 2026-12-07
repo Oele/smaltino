@@ -305,7 +305,7 @@ struct SearchView: View {
                 .accessibilityIdentifier("search-tabs")
             }
             if search.tab == .messages {
-                SearchFilters(search: search) { choosing = $0 }
+                SearchFilters(search: search, ownId: session.userId) { choosing = $0 }
                 // How it stands, in a line that is heard as it changes: with a small spinner
                 // while the server is asked (an inline loader), in the words of an empty state
                 // where nothing says that.
@@ -452,17 +452,24 @@ struct SearchView: View {
     private var fromWhom: some View {
         NavigationStack {
             Form {
-                PeoplePicker(session: session, label: t("From whom?")) { person in
-                    search.sender = person
-                    choosing = nil
-                }
-                .raised()
                 Section {
+                    Button(t("From me")) {
+                        search.sender = Person(userId: session.userId, displayName: nil, avatarUrl: nil)
+                        choosing = nil
+                    }
+                    .accessibilityAddTraits(search.sender?.userId == session.userId ? .isSelected : [])
+                    .accessibilityIdentifier("search-from-me")
                     Button(t("From anyone")) {
                         search.sender = nil
                         choosing = nil
                     }
+                    .accessibilityAddTraits(search.sender == nil ? .isSelected : [])
                     .accessibilityIdentifier("search-from-anyone")
+                }
+                .raised()
+                PeoplePicker(session: session, label: t("From whom?"), exclude: [session.userId]) { person in
+                    search.sender = person
+                    choosing = nil
                 }
                 .raised()
             }
@@ -483,14 +490,20 @@ struct SearchView: View {
 /// time" and "any kind" are among them. Chosen while it narrows the search down.
 private struct SearchFilters: View {
     let search: Search
+    let ownId: String
     let choose: (Choosing) -> Void
+
+    private var senderName: String {
+        guard let sender = search.sender else { return t("From anyone") }
+        if sender.userId == ownId { return t("From me") }
+        return t("From {name}", ["name": sender.displayName ?? localpart(sender.userId)])
+    }
 
     var body: some View {
         // (Each touched over 44 points, without moving: `SidewaysRow`.)
         SidewaysRow {
             HStack(spacing: Space.s) {
-                Chip(search.sender.map { t("From {name}", ["name": $0.displayName ?? localpart($0.userId)]) } ?? t("From anyone"),
-                     kind: .filter, chosen: search.sender != nil) { choose(.sender) }
+                Chip(senderName, kind: .filter, chosen: search.sender != nil) { choose(.sender) }
                     .accessibilityIdentifier("search-from")
                 // Only what can be asked here: in a room the server searches, what the server applies.
                 if search.can?.period == true {

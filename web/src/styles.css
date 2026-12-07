@@ -1093,7 +1093,6 @@ button.icon-button.back { display: none; }
 .search-choices { display: grid; gap: var(--space-s); padding: var(--space-s) var(--space-m); border-radius: var(--radius-m); background: var(--md-sys-color-surface-container); }
 .search-choices .between { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-s); }
 .search-choices .between > button { margin-bottom: var(--space-s); }
-.search-choices > .link { justify-self: start; padding: 0; }
 
 
 /* (The emoji picker: under "Pickers", below.) */

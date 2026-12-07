@@ -177,6 +177,50 @@ final class SearchTests: AppTest {
         XCTAssertTrue(app.buttons["room \(studio)"].exists, "the room list, whole")
     }
 
+    func testFromMeFiltersMessagesWhileLookingForAPerson() async throws {
+        let lab = try Lab()
+        let name = "oelmine" + Lab.run
+        let me = try await lab.register(name, "mine-secret-1", signedIn: true)
+        let other = try await lab.register("oelother" + Lab.run, "other-secret-1", signedIn: true)
+        let room = "Pigments " + Lab.run
+        let roomId = try await me.createRoom(named: room, invite: [other.userId])
+        try await other.join(roomId)
+        try await me.send("My pigment is ochre", to: roomId)
+        try await other.send("The other pigment is cobalt", to: roomId)
+
+        signIn(lab, name, "mine-secret-1")
+        let roomRow = app.buttons["room \(room)"]
+        XCTAssertTrue(roomRow.waitForExistence(timeout: 60))
+        tap(roomRow, until: app.buttons["room-search"], "open the conversation")
+        tap(app.buttons["room-search"], until: element("search"), "open message search")
+        seek("pigment")
+        says("2 messages", "both senders")
+
+        let from = element("search-from")
+        let fromMe = app.buttons["search-from-me"]
+        tap(from, until: fromMe, "the current account is offered immediately")
+        XCTAssertEqual(fromMe.label, "From me")
+        write("Oel", in: "people")
+        XCTAssertTrue(fromMe.isHittable, "the shortcut is still available while typing a name")
+        shot("search-from-me-choice")
+        fromMe.tap()
+        says("1 message", "only my message")
+        XCTAssertTrue(chip("search-from", says: "From me").exists)
+        XCTAssertTrue(hit("My pigment is ochre").exists)
+        XCTAssertFalse(hit("The other pigment is cobalt").exists)
+        shot("search-from-me")
+
+        tap(from, until: fromMe, "reopen the sender filter")
+        write(me.userId + "\n", in: "people")
+        XCTAssertTrue(fromMe.isSelected)
+        XCTAssertFalse(element("pick \(name)").exists, "the current account has a single choice")
+        app.buttons["search-from-anyone"].tap()
+        says("2 messages", "clearing the sender restores both results")
+        XCTAssertTrue(chip("search-from", says: "From anyone").exists)
+        XCTAssertTrue(hit("My pigment is ochre").exists)
+        XCTAssertTrue(hit("The other pigment is cobalt").exists)
+    }
+
     func testReturningToSearchMarksOnlyTheLastOpenedMessage() async throws {
         let lab = try Lab()
         let me = "clay" + Lab.run

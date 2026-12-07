@@ -253,6 +253,8 @@ class SearchTest : AppTest() {
         val kim = register("kim$run", "kim-secret-1")
         val jet = peer("jet$run", "jet-secret-1")
         val kimApp = peer("kim$run", "kim-secret-1")
+        val otherName = "Oel$run"
+        runBlocking { kimApp.setDisplayName(otherName) }
         signIn("ivo$run", "ivo-secret-1")
         waitFor("an empty room list", hasText("No conversations yet."))
 
@@ -278,8 +280,44 @@ class SearchTest : AppTest() {
         }
         waitFor("kim's message", hasText("kiln glaze notes at https://example.org/glaze"))
 
+        val myText = "my next glaze sample"
+        app.onNodeWithTag("composer").performTextReplacement(myText)
+        send()
+        waitFor("ivo's own message", hasText(myText))
         app.onNodeWithContentDescription("Search").performClick()
         waitFor("the search", hasTestTag("search"))
+        val results = hasAnyAncestor(hasTestTag("results"))
+        val dialog = hasAnyAncestor(isDialog())
+        val shortcut = hasTestTag("search-from-me") and hasText("From me") and dialog
+        val directoryPerson = hasText(otherName) and hasText(kim) and dialog
+        app.onNodeWithTag("search").performTextReplacement("glaze")
+        waitFor("three matching messages before filtering", hasText("3 messages"))
+        app.onNodeWithTag("search-from").performClick()
+        app.onNode(shortcut).assertIsDisplayed()
+        app.onNodeWithTag("people").performTextReplacement("Oel")
+        app.onNode(shortcut).assertIsDisplayed()
+        app.onNodeWithTag("people").performTextReplacement(otherName)
+        waitFor("another matching account alongside the shortcut", directoryPerson)
+        app.onNode(shortcut).assertIsDisplayed().performClick()
+        waitFor("From me is active", hasTestTag("search-from") and hasText("From me"))
+        waitFor("only ivo's message matches", hasText("1 message"))
+        app.onNode(hasText(myText) and results).assertIsDisplayed()
+        app.onNode(hasText("the kiln glaze is ready") and results).assertDoesNotExist()
+        app.onNode(hasText("kiln glaze notes at https://example.org/glaze") and results).assertDoesNotExist()
+
+        app.onNodeWithTag("search-from").performClick()
+        app.onNode(shortcut).assertIsSelected()
+        app.onNodeWithTag("people").performTextReplacement(otherName)
+        waitFor("a directory result", directoryPerson)
+        app.onNodeWithTag("people").performTextReplacement(ivo)
+        waitUntil("the directory finishes the exact-ID lookup") {
+            app.onAllNodes(directoryPerson).fetchSemanticsNodes().isEmpty()
+        }
+        app.onNode(hasText("ivo$run") and dialog).assertDoesNotExist()
+        app.onNode(shortcut).assertIsDisplayed()
+        app.onNodeWithTag("search-from-anyone").performClick()
+        waitFor("From anyone is active again", hasTestTag("search-from") and hasText("From anyone"))
+        waitFor("all three senders return", hasText("3 messages"))
         app.onNodeWithTag("search").performTextReplacement("kiln glaze")
         waitFor("both", hasText("2 messages"))
 
