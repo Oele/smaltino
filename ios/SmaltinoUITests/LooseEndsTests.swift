@@ -375,7 +375,6 @@ final class LooseEndsTests: FurnitureTest {
             try await ole.membership(of: myId, in: roomId) == ("knock", "Tuesdays, still")
         }
         try await ole.invite(myId, to: roomId)
-        expandSection("Invites")
         let taken = app.buttons["accept \(room)"]
         XCTAssertTrue(taken.waitForExistence(timeout: 60), "let in: the invitation, in its place")
         shot("let-in")
