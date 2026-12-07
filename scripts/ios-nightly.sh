@@ -54,12 +54,17 @@ server, since, log = sys.argv[1:]
 try:
     d = json.load(sys.stdin)
 except ValueError:
-    d = {}
-if d.get("finishTime", 0) < float(since):
+    d = None
+finished = d.get("finishTime") if isinstance(d, dict) else None
+if type(finished) not in (int, float):
+    incomplete = "missing or unreadable"
+elif finished < float(since):
     print(server + ": no results from tonight")
-    sys.exit()
-if d.get("result") == "unknown":
-    print(server + ": incomplete XCResult (unknown)")
+    sys.exit(1)
+else:
+    incomplete = "unknown" if d.get("result") == "unknown" else None
+if incomplete:
+    print(f"{server}: incomplete XCResult ({incomplete})")
     with open(log, errors="replace") as stream:
         output = stream.read()
     cases = re.findall(r"^Test [Cc]ase '([^'\n]+)' (passed|failed|skipped)\b", output, re.M)
@@ -87,12 +92,13 @@ for server in asaroton synapse; do
         # first attempt of tonight's retry may have left a recent result bundle on the Mac.
         rm -f "$out/$day-$server.log" || exit 1
         lines+=("$server: no results from tonight")
+        incomplete=1
         continue
     fi
     mv "$attempt-$server.log" "$out/$day-$server.log" || exit 1
-    line=$(python3 -c "$summary" "$server" "$since" "$out/$day-$server.log" \
-        < <(scripts/ios.sh mac xcrun xcresulttool get test-results summary \
-        --path "ios/build/results-$server.xcresult" 2> /dev/null)) || incomplete=1
+    result=$(scripts/ios.sh mac xcrun xcresulttool get test-results summary \
+        --path "ios/build/results-$server.xcresult" 2> /dev/null) || result=
+    line=$(python3 -c "$summary" "$server" "$since" "$out/$day-$server.log" <<< "$result") || incomplete=1
     lines+=("$line")
 done
 

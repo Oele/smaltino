@@ -50,6 +50,7 @@ case "$command" in
     *'xcresulttool get test-results summary '*)
         # A previous attempt's bundle may still be on the Mac.
         touch "$step/$server.queried"
+        if [ -f "$step/$server.summary-error" ]; then cat "$step/$server.summary-error"; exit 64; fi
         if [ -f "$step/$server.summary" ]; then sed "s/@now@/$(date +%s)/" "$step/$server.summary"
         else cat "plan/$server.result" 2>/dev/null || echo '{}'; fi ;;
 esac
@@ -129,9 +130,36 @@ grep -Fxq "  no per-test outcomes recorded in this attempt's log" "$out/latest.t
 grep -Fxq '  failed: RoomListTests.testRoom()' "$out/latest.txt"
 
 # A stale unknown summary cannot use this attempt's log to report a result.
-echo '{"finishTime":1,"result":"unknown","totalTestCount":0}' > plan/first/asaroton.summary
+echo '{"finishTime":1,"result":"unknown","totalTestCount":1}' > plan/first/asaroton.summary
 run
 grep -Fxq 'asaroton: no results from tonight' "$out/latest.txt"
+grep -Fq 'FAILED (incomplete test results)' "$out/latest.txt"
+if grep -Fq 'RoomListTests.testRoom' "$out/latest.txt"; then exit 1; fi
+rm plan/first/asaroton.summary
+
+# xcresulttool exited 64 on a bundle missing its Info.plist. Count only the
+# finished cases in this attempt's log, even if the command produced output.
+echo '{"finishTime":1}' > plan/first/asaroton.summary-error
+cat > plan/first/asaroton.log <<'LOG'
+Test case 'ChatTests.testSend()' passed on 'Clone 1'
+Test case 'ChatTests.testPin()' failed on 'Clone 2'
+Failing tests:
+    ChatTests.testPin()
+LOG
+run
+grep -Fxq 'asaroton: incomplete XCResult (missing or unreadable)' "$out/latest.txt"
+grep -Fxq '  test log recorded 1 passed, 1 failed, 0 skipped' "$out/latest.txt"
+[ "$(grep -Fxc '  failed: ChatTests.testPin()' "$out/latest.txt")" -eq 1 ]
+grep -Fq 'FAILED (exit 1)' "$out/latest.txt"
+rm plan/first/asaroton.summary-error
+
+# A successful query with invalid output and an empty log proves no counts.
+echo 'not JSON' > plan/first/asaroton.summary
+: > plan/first/asaroton.log
+run
+grep -Fxq 'asaroton: incomplete XCResult (missing or unreadable)' "$out/latest.txt"
+grep -Fxq "  no per-test outcomes recorded in this attempt's log" "$out/latest.txt"
+grep -Fq 'FAILED (incomplete test results)' "$out/latest.txt"
 rm plan/first/asaroton.summary
 
 # A same-day repeat reaches only Synapse. Its failing xcodebuild still has a useful log.
