@@ -30,6 +30,9 @@
 #                       they cut nobody else's calls and sign-ins, and so run beside everything
 #                       else instead of after it
 #
+# LAB_ASAROTON_DIR selects the absolute fixture directory (normally the checkout's .lab)
+# for the default asaroton, so another checkout can use the same running server.
+#
 # Both have open registration, no rate limiting and no federation, and neither touches any
 # other homeserver on this machine. Neither reaches anything off this machine either, so
 # that a pusher that names a public push gateway gets nothing sent (Element X falls back to
@@ -38,8 +41,12 @@
 # network that leads nowhere, with a door for the lab's port beside it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-LAB=.lab
+LAB="$PWD/.lab"
 SERVER="${LAB_SERVER:-asaroton}"
+if [[ "$SERVER" == asaroton && -n "${LAB_ASAROTON_DIR:-}" ]]; then
+    [[ "$LAB_ASAROTON_DIR" == /* ]] || { echo "LAB_ASAROTON_DIR must be an absolute path" >&2; exit 2; }
+    LAB="$LAB_ASAROTON_DIR"
+fi
 
 # Bugs of each server that are reported and not fixed yet, comma-separated. A test may skip
 # the one check that such a bug breaks, if it does so by name (`known_issue` in the tests)
@@ -74,8 +81,8 @@ case "$SERVER" in
 esac
 URL="http://localhost:$PORT"
 # Where a lab asaroton puts the mail it sends (codes for adding an address), one file each.
-MAIL="$PWD/$LAB/mail"
-[ "$SERVER" != restarts ] || MAIL="$PWD/$LAB/mail-restarts"
+MAIL="$LAB/mail"
+[ "$SERVER" != restarts ] || MAIL="$LAB/mail-restarts"
 
 # Who Synapse runs as inside its container, so that what it writes into the lab's folders
 # stays the user's own: the user's own ids under Docker run by root; root under rootless
@@ -105,6 +112,7 @@ asaroton_pid() { [ -f "$LAB/$SERVER.pid" ] && kill -0 "$(cat "$LAB/$SERVER.pid")
 # says why it is this and not asaroton's configuration or systemd's IPAddressDeny=):
 # NOEGRESS, noegress_build and noegress_loaded, shared with scripts/lab-oauth.sh.
 . scripts/lab-noegress.sh
+NOEGRESS="$LAB/${NOEGRESS##*/}"
 
 asaroton_stop() {
     if p=$(asaroton_pid); then kill "$p"; while kill -0 "$p" 2>/dev/null; do sleep 0.2; done; fi
@@ -146,7 +154,7 @@ database_url = "$PG/$DB"
 # Few: three lab asarotons share this machine's PostgreSQL (100 connections) with asaroton's
 # own checks and production; a lab server needs no more than this (asaroton, 28 November).
 database_max_connections = ${LAB_DB_CONNECTIONS:-8}
-data_dir = "$PWD/$DATA"
+data_dir = "$DATA"
 public_base_url = "$URL"
 
 [listeners.client]
@@ -190,7 +198,7 @@ external_ip = false
 TOML
     [ -x "$ASAROTON_BIN" ] || { echo "no asaroton binary at $ASAROTON_BIN; set ASAROTON_BIN" >&2; exit 1; }
     noegress_build
-    LD_PRELOAD="$PWD/$NOEGRESS${LD_PRELOAD:+:$LD_PRELOAD}" \
+    LD_PRELOAD="$NOEGRESS${LD_PRELOAD:+:$LD_PRELOAD}" \
         nohup "$ASAROTON_BIN" --config "$LAB/$SERVER.toml" > "$LAB/$SERVER.log" 2>&1 &
     echo $! > "$LAB/$SERVER.pid"
     wait_until_up || { echo "asaroton did not come up; see $LAB/$SERVER.log" >&2; tail -5 "$LAB/$SERVER.log" >&2; exit 1; }
