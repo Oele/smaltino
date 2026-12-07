@@ -112,7 +112,8 @@ final class PlacementTests: RoomTest {
         XCTAssertGreaterThan(start.minX, window.width * 0.75, "the \"+\" on the right: \(start)")
         XCTAssertGreaterThan(start.minY, window.height * 0.8, "in the lower corner: \(start)")
         XCTAssertEqual(teaRow.frame.width, window.width, accuracy: 1, "a row the screen's width: \(teaRow.frame)")
-        XCTAssertGreaterThanOrEqual(teaRow.frame.height, 72, "as high as Android's: \(teaRow.frame)")
+        // The accessibility frame can measure a 72-point row a few floating-point steps short.
+        XCTAssertGreaterThanOrEqual(teaRow.frame.height, 72 - 1e-9, "as high as Android's: \(teaRow.frame)")
         XCTAssertLessThan(teaRow.frame.height, 80, "and no higher: \(teaRow.frame)")
 
         tap(teaRow, until: message("the last word"), "the conversation")
