@@ -2183,9 +2183,10 @@ impl Timeline {
         answers: Vec<String>,
         several: bool,
         hidden: bool,
+        reply_to: Option<String>,
     ) -> Result<(), JsError> {
         self.handle()?
-            .send_poll(&question, &answers, several, hidden)
+            .send_poll_to(&question, &answers, several, hidden, reply_to.as_deref())
             .await
             .map_err(js_error)
     }
@@ -2200,9 +2201,17 @@ impl Timeline {
         uncertainty: Option<f64>,
         description: Option<String>,
         where_i_am: bool,
+        reply_to: Option<String>,
     ) -> Result<(), JsError> {
         self.handle()?
-            .send_location(latitude, longitude, uncertainty, description, where_i_am)
+            .send_location_to(
+                latitude,
+                longitude,
+                uncertainty,
+                description,
+                where_i_am,
+                reply_to.as_deref(),
+            )
             .await
             .map_err(js_error)
     }
@@ -2254,6 +2263,7 @@ impl Timeline {
         thumbnail_width: Option<u32>,
         thumbnail_height: Option<u32>,
         voice: Option<Vec<f32>>,
+        reply_to: Option<String>,
     ) -> Result<(), JsError> {
         let thumbnail = match (
             thumbnail_mime,
@@ -2270,17 +2280,20 @@ impl Timeline {
             _ => None,
         };
         self.handle()?
-            .send_file(Attachment {
-                filename,
-                mime,
-                bytes,
-                width,
-                height,
-                duration: duration.map(u64::from),
-                caption,
-                thumbnail,
-                voice,
-            })
+            .send_file_to(
+                Attachment {
+                    filename,
+                    mime,
+                    bytes,
+                    width,
+                    height,
+                    duration: duration.map(u64::from),
+                    caption,
+                    thumbnail,
+                    voice,
+                },
+                reply_to.as_deref(),
+            )
             .await
             .map_err(js_error)
     }

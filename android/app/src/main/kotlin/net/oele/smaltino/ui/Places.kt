@@ -311,7 +311,7 @@ private val WORLD = Sight(30.0, 10.0, 2.0)
  * that. Words to go with it may be added.
  */
 @Composable
-fun LocationSheet(client: Client, roomId: String, timeline: Timeline, onSent: () -> Unit, onDone: () -> Unit) {
+fun LocationSheet(client: Client, roomId: String, timeline: Timeline, replyTo: String?, onSent: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
     var lasting by rememberSaveable { mutableIntStateOf(LocationSharing.shareFor.first()) }
     val opener = LocalUriHandler.current
@@ -358,7 +358,8 @@ fun LocationSheet(client: Client, roomId: String, timeline: Timeline, onSent: ()
         problem = null
         SendOrder.launch(scope, roomId) {
             try {
-                timeline.sendLocation(latitude, longitude, accuracy, words.trim().ifEmpty { null }, whereIAm)
+                val description = words.trim().ifEmpty { null }
+                timeline.sendLocation(latitude, longitude, accuracy, description, whereIAm, replyTo)
                 onSent()
                 onDone()
             } catch (e: Exception) {
@@ -400,42 +401,44 @@ fun LocationSheet(client: Client, roomId: String, timeline: Timeline, onSent: ()
                         Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     }
                     TextInput(words, { words = it }, Modifier.fillMaxWidth().testTag("location-words"), label = t("What it is (optional)"), limit = 200)
-                    // Or where the device is as it changes, for a while.
-                    Text(t("Share my location as it changes"), style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        t("Everyone in the room sees where you are until the time is up or you stop it."),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // One of three short ones, seen at once: segmented, as on iOS and the web.
-                    Segmented(
-                        lasting,
-                        LocationSharing.shareFor.map { minutes ->
-                            minutes to if (minutes < 60) t("{n} minutes", "n" to minutes) else if (minutes == 60) t("1 hour") else t("{n} hours", "n" to minutes / 60)
-                        },
-                        { lasting = it },
-                        label = t("For how long"),
-                        tag = { "share-for-$it" },
-                    )
-                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            enabled = !busy && here != null,
-                            onClick = {
-                                busy = true
-                                problem = null
-                                scope.launch {
-                                    try {
-                                        LocationSharing.start(context, client, roomId, lasting, here)
-                                        onSent()
-                                        onDone()
-                                    } catch (e: Exception) {
-                                        problem = e.message
-                                        busy = false
-                                    }
-                                }
+                    // Live sharing sets room state. A reply can share a single place.
+                    if (replyTo == null) {
+                        Text(t("Share my location as it changes"), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            t("Everyone in the room sees where you are until the time is up or you stop it."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        // One of three short ones, seen at once: segmented, as on iOS and the web.
+                        Segmented(
+                            lasting,
+                            LocationSharing.shareFor.map { minutes ->
+                                minutes to if (minutes < 60) t("{n} minutes", "n" to minutes) else if (minutes == 60) t("1 hour") else t("{n} hours", "n" to minutes / 60)
                             },
-                            modifier = Modifier.testTag("share-live"),
-                        ) { Text(t("Share live location")) }
+                            { lasting = it },
+                            label = t("For how long"),
+                            tag = { "share-for-$it" },
+                        )
+                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                enabled = !busy && here != null,
+                                onClick = {
+                                    busy = true
+                                    problem = null
+                                    scope.launch {
+                                        try {
+                                            LocationSharing.start(context, client, roomId, lasting, here)
+                                            onSent()
+                                            onDone()
+                                        } catch (e: Exception) {
+                                            problem = e.message
+                                            busy = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("share-live"),
+                            ) { Text(t("Share live location")) }
+                        }
                     }
                     problem?.let { ErrorText(it) }
                     Row(horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End), modifier = Modifier.fillMaxWidth()) {

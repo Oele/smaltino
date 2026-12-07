@@ -1237,7 +1237,7 @@ function Conversation({
         timeline={timeline}
         namer={namer}
         draft={draft}
-        onDone={() => setDraft({ kind: "new" })}
+        onDone={(sent) => setDraft((current) => current === sent ? { kind: "new" } : current)}
         onFilled={setFilled}
         onTyping={tellTyping}
         onWrite={() => unmark.current?.()}
@@ -4052,7 +4052,7 @@ function Composer({
   /** Where the box leaves the way to name someone in it, for their menu among the messages. */
   namer?: { current: ((person: Member, among: Member[]) => void) | undefined };
   draft: Draft;
-  onDone: () => void;
+  onDone: (completed: Draft) => void;
   /** Told whether the box holds something not sent: words, files laid ready, a recording. */
   onFilled?: (filled: boolean) => void;
   onTyping: (typing: boolean) => void;
@@ -4179,7 +4179,9 @@ function Composer({
   // ref: a cleanup on `recording` itself would also run when it is sent.)
   const live = useRef<Recording>(undefined);
   useEffect(() => () => live.current?.cancel(), []);
-  const filled = text.trim() !== "" || picked.length > 0 || recording !== undefined;
+  const hasFiles = draft.kind !== "edit" && picked.length > 0;
+  const replyTo = draft.kind === "reply" ? draft.to.id : undefined;
+  const filled = text.trim() !== "" || hasFiles || recording !== undefined;
   useEffect(() => onFilled?.(filled), [filled, onFilled]);
 
   // Typing goes to the message, wherever the last click was, as in Element: a click on a
@@ -4277,6 +4279,10 @@ function Composer({
   /** Lays files ready above the box, and puts the cursor in it: Enter sends them. */
   function attach(files: File[]) {
     if (!timeline || files.length === 0) return;
+    if (draft.kind === "edit") {
+      setProblem(t("A picture can't be added while editing a message."));
+      return;
+    }
     setProblem(undefined);
     setPicked((were) => [
       ...were,
@@ -4304,7 +4310,7 @@ function Composer({
       place.dataset.drop = t("Drop the files here to attach them");
     };
     const enter = (event: DragEvent) => {
-      if (!files(event)) return;
+      if (!files(event) || draft.kind === "edit") return;
       over += 1;
       mark(true);
     };
@@ -4317,7 +4323,7 @@ function Composer({
       if (!files(event)) return;
       // Without this the browser would open the file in place of the app.
       event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      if (event.dataTransfer) event.dataTransfer.dropEffect = draft.kind === "edit" ? "none" : "copy";
     };
     const drop = (event: DragEvent) => {
       if (!files(event)) return;
@@ -4339,34 +4345,24 @@ function Composer({
       place.removeEventListener("drop", drop);
       mark(false);
     };
-  }, []);
+  }, [draft.kind]);
 
   function unpick(one: Picked) {
     if (one.url) URL.revokeObjectURL(one.url);
     setPicked((were) => were.filter((other) => other.key !== one.key));
   }
 
-  /**
-   * Sends the files that lie ready, one after the other; `caption` goes with the first. Each
-   * takes its place among what is sent in the room now, before anything is read
-   * (sendOrder.ts).
-   */
-  function sendPicked(open: Timeline, files: Picked[], caption: string | undefined) {
-    for (const [index, one] of files.entries()) void inOrder(roomId, () => sendOne(open, one, index, caption));
-  }
-
-  /** Sends one of the files that lay ready; `caption` goes with the first. */
-  async function sendOne(open: Timeline, one: Picked, index: number, caption: string | undefined) {
+  /** Sends one picked attachment. An explicit reply uses the same target for every file. */
+  async function sendOne(open: Timeline, one: Picked, caption: string | undefined, target: string | undefined) {
     try {
-      const words = index === 0 ? caption : undefined;
       if (one.file) {
         setPreparing((now) => now + 1);
         const read = await readFile(one.file).finally(() => setPreparing((now) => now - 1));
-        await open.sendFile({ ...read, caption: words });
-      } else if (one.sticker && !words) {
+        await open.sendFile({ ...read, caption, replyTo: target });
+      } else if (one.sticker && !caption && !target) {
         await open.sendSticker(one.sticker);
       } else if (one.sticker) {
-        // A sticker cannot carry words: with words it goes as the picture it is.
+        // A sticker laid ready before replying can go as a picture with a caption or reply.
         const bytes = await client.media(JSON.stringify({ url: one.sticker.url }));
         await open.sendFile({
           name: one.sticker.body || one.sticker.name,
@@ -4374,16 +4370,18 @@ function Composer({
           bytes,
           width: one.sticker.width ?? undefined,
           height: one.sticker.height ?? undefined,
-          caption: words,
+          caption,
+          replyTo: target,
         });
       }
       if (one.url) URL.revokeObjectURL(one.url);
+      return true;
     } catch (e) {
-      // Not lost: ready again above the box, and its words back in it unless others
-      // were typed since.
+      // Only a file that never reached the queue is laid ready again.
       setProblem(e instanceof Error ? e.message : String(e));
       setPicked((were) => [...were, one]);
-      if (index === 0 && caption) setText((now) => now || caption);
+      if (caption) setText((now) => now || caption);
+      return false;
     }
   }
 
@@ -4439,7 +4437,7 @@ function Composer({
 
   function cancel() {
     if (draft.kind === "edit") restoreDraft();
-    onDone();
+    onDone(draft);
   }
   // What is answered or changed is a message of the conversation as it was opened: opened
   // anew elsewhere (at the latest from an older part of the room, or the other way), it is not
@@ -4507,25 +4505,26 @@ function Composer({
 
   function send() {
     const message = text.trim();
-    if (!timeline || (!message && picked.length === 0)) return;
+    if (!timeline || (!message && !hasFiles)) return;
     // What is sent comes in at the end, and its writer is brought there to see it, from
     // wherever in the conversation they were reading (as in Element). Not for the new
     // words of a message: those stand where the message does.
     if (draft.kind !== "edit") toLatest();
-    if (picked.length > 0) {
-      // What is written goes under the first file, as its caption. While a message is
-      // being answered or changed the words are for that, and the files go by themselves.
-      const caption = draft.kind === "new" ? message || undefined : undefined;
-      const files = picked;
+    if (hasFiles) {
+      // Reserve all send turns now, before the first file is read. The words are the
+      // first file's caption, including when every file answers the same message.
+      const sent = picked.map((one, i) => inOrder(roomId, () => sendOne(timeline, one, i === 0 ? message || undefined : undefined, replyTo)));
       setPicked([]);
       setProblem(undefined);
-      sendPicked(timeline, files, caption);
-      if (draft.kind === "new" || !message) {
-        setText("");
-        setMentions([]);
-        onTyping(false);
-        return;
+      setText("");
+      setMentions([]);
+      onTyping(false);
+      if (draft.kind === "reply") {
+        void Promise.all(sent).then((accepted) => {
+          if (accepted.every(Boolean)) onDone(draft);
+        });
       }
+      return;
     }
     // Only the people still written in the message are pointed at.
     const pointedAt = mentions.filter((m) => message.includes(m.text));
@@ -4551,8 +4550,10 @@ function Composer({
             return writing.kind === "reply" ? timeline.sendReply(writing.to.id, message, pointedAt) : timeline.sendText(message, pointedAt);
           }),
     );
-    onDone();
-    sending.catch((e) => {
+    if (writing.kind !== "reply") onDone(writing);
+    sending.then(() => {
+      if (writing.kind === "reply") onDone(writing);
+    }, (e) => {
       setProblem(e instanceof Error ? e.message : String(e));
       setText(message);
       setMentions(pointedAt);
@@ -4627,8 +4628,11 @@ function Composer({
     }
   }
 
-  // (The poll's dialog stands beside the composer's form, not in it: a form in a form
-  // would send both.)
+  function sentFromPanel() {
+    toLatest();
+    if (draft.kind === "reply") onDone(draft);
+  }
+
   return (
     <>
     <form
@@ -4666,7 +4670,7 @@ function Composer({
           })}
         </ul>
       )}
-      {picked.length > 0 && (
+      {hasFiles && (
         <ul className="picked" aria-label={t("Files to send")}>
           {picked.map((one) => (
             <li key={one.key}>
@@ -4768,40 +4772,37 @@ function Composer({
             <AttachPanel
               from={attachFrom}
               actions={[
-                // The system's picker of photos and videos; files of any kind under File. One
-                // field for both, told each time what it is for (tests and drops find one).
-                {
-                  label: t("Gallery"),
-                  icon: "gallery",
-                  onSelect: () => {
-                    if (!picker.current) return;
-                    picker.current.accept = "image/*,video/*";
-                    picker.current.click();
+                ...(draft.kind === "edit" ? [] : [
+                  // The system's picker of photos and videos; files of any kind under File. One
+                  // field for both, told each time what it is for (tests and drops find one).
+                  {
+                    label: t("Gallery"),
+                    icon: "gallery",
+                    onSelect: () => {
+                      if (!picker.current) return;
+                      picker.current.accept = "image/*,video/*";
+                      picker.current.click();
+                    },
                   },
-                },
-                // (Only where the page is used by touch: elsewhere the browser could not take one.)
-                ...(touching()
-                  ? ([
-                      { label: t("Camera"), icon: "photo", onSelect: () => photo.current?.click() },
-                      { label: t("Video"), icon: "call", onSelect: () => video.current?.click() },
-                    ] satisfies AttachAction[])
-                  : []),
-                {
-                  label: t("File"),
-                  icon: "file",
-                  onSelect: () => {
-                    if (!picker.current) return;
-                    picker.current.accept = "";
-                    picker.current.click();
+                  // (Only where the page is used by touch: elsewhere the browser could not take one.)
+                  ...(touching()
+                    ? ([
+                        { label: t("Camera"), icon: "photo", onSelect: () => photo.current?.click() },
+                        { label: t("Video"), icon: "call", onSelect: () => video.current?.click() },
+                      ] satisfies AttachAction[])
+                    : []),
+                  {
+                    label: t("File"),
+                    icon: "file",
+                    onSelect: () => {
+                      if (!picker.current) return;
+                      picker.current.accept = "";
+                      picker.current.click();
+                    },
                   },
-                },
-                // A poll and a place are messages of their own, not an answer or a correction.
-                ...(draft.kind === "new"
-                  ? ([
-                      { label: t("Poll"), icon: "poll", onSelect: () => setPolling(true) },
-                      { label: t("Location"), icon: "place", onSelect: () => setLocating(true) },
-                    ] satisfies AttachAction[])
-                  : []),
+                  { label: t("Poll"), icon: "poll", onSelect: () => setPolling(true) },
+                  { label: t("Location"), icon: "place", onSelect: () => setLocating(true) },
+                ] satisfies AttachAction[]),
                 // Marks for bold, a list and so on, over the box (as in Element X).
                 { label: t("Formatting"), icon: "format", on: formatting, onSelect: () => setFormatting((on) => !on) },
               ] satisfies AttachAction[]}
@@ -4927,7 +4928,7 @@ function Composer({
                   attach(files);
                 }
               }}
-              placeholder={picked.length > 0 ? t("Add a few words") : t("Message…")}
+              placeholder={hasFiles ? t("Add a few words") : t("Message…")}
               aria-label={t("Message")}
               aria-autocomplete="list"
               aria-controls={choices.length > 0 ? listId : undefined}
@@ -4955,7 +4956,7 @@ function Composer({
                   type: "submit",
                   icon: draft.kind === "edit" ? "save" : "send",
                   label: draft.kind === "edit" ? t("Save") : t("Send"),
-                  disabled: !timeline || (!text.trim() && picked.length === 0),
+                  disabled: !timeline || (!text.trim() && !hasFiles),
                 })}
           />
           </div>
@@ -4965,9 +4966,10 @@ function Composer({
     {/* Where the picker stands on a narrow window: under the box, in the keyboard's place. */}
     <div className="picker-dock" ref={setDock} />
     {/* A poll or a place sent from its dialog is a message sent: it leads to the latest too. */}
-    {polling && timeline && <PollDialog roomId={roomId} timeline={timeline} onSent={toLatest} onDone={() => setPolling(false)} />}
+    {/* Dialogs with forms stand outside the composer's form, so only one gets submitted. */}
+    {polling && timeline && <PollDialog roomId={roomId} timeline={timeline} replyTo={replyTo} onSent={sentFromPanel} onDone={() => setPolling(false)} />}
     {locating && timeline && (
-      <LocationDialog client={client} roomId={roomId} timeline={timeline} onSent={toLatest} onDone={() => setLocating(false)} />
+      <LocationDialog client={client} roomId={roomId} timeline={timeline} replyTo={replyTo} onSent={sentFromPanel} onDone={() => setLocating(false)} />
     )}
     </>
   );
@@ -5013,7 +5015,7 @@ function touching(): boolean {
  * answers (one more field whenever the last is filled in), and whether several may be
  * chosen and whether who chose what is kept until it has ended.
  */
-function PollDialog({ roomId, timeline, onSent, onDone }: { roomId: string; timeline: Timeline; onSent: () => void; onDone: () => void }) {
+function PollDialog({ roomId, timeline, replyTo, onSent, onDone }: { roomId: string; timeline: Timeline; replyTo?: string; onSent: () => void; onDone: () => void }) {
   const [question, setQuestion] = useState("");
   const [answers, setAnswers] = useState(["", ""]);
   const [several, setSeveral] = useState(false);
@@ -5034,7 +5036,7 @@ function PollDialog({ roomId, timeline, onSent, onDone }: { roomId: string; time
           e.preventDefault();
           setBusy(true);
           setProblem(undefined);
-          inOrder(roomId, () => timeline.sendPoll(question, filled, several, hidden)).then(sent, (e) => {
+          inOrder(roomId, () => timeline.sendPoll(question, filled, several, hidden, replyTo)).then(sent, (e) => {
             setProblem(e instanceof Error ? e.message : String(e));
             setBusy(false);
           });

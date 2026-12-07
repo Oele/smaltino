@@ -2370,17 +2370,19 @@ impl Timeline {
 
     /// Asks a poll: a question and two to twenty answers; several may be chosen, or who
     /// chose what kept hidden until it has ended.
+    #[uniffi::method(default(reply_to = None))]
     pub async fn send_poll(
         &self,
         question: String,
         answers: Vec<String>,
         several: bool,
         hidden: bool,
+        reply_to: Option<String>,
     ) -> Result<(), ClientError> {
         in_runtime(async {
             Ok(self
                 .handle
-                .send_poll(&question, &answers, several, hidden)
+                .send_poll_to(&question, &answers, several, hidden, reply_to.as_deref())
                 .await?)
         })
         .await
@@ -2388,6 +2390,7 @@ impl Timeline {
 
     /// Sends a place: where the user is (`where_i_am`), or a pin placed on the map; in
     /// degrees, with how far off it may be in metres, described in words or not.
+    #[uniffi::method(default(reply_to = None))]
     pub async fn send_location(
         &self,
         latitude: f64,
@@ -2395,11 +2398,19 @@ impl Timeline {
         uncertainty: Option<f64>,
         description: Option<String>,
         where_i_am: bool,
+        reply_to: Option<String>,
     ) -> Result<(), ClientError> {
         in_runtime(async {
             Ok(self
                 .handle
-                .send_location(latitude, longitude, uncertainty, description, where_i_am)
+                .send_location_to(
+                    latitude,
+                    longitude,
+                    uncertainty,
+                    description,
+                    where_i_am,
+                    reply_to.as_deref(),
+                )
                 .await?)
         })
         .await
@@ -2426,8 +2437,13 @@ impl Timeline {
     }
 
     /// Sends a picture, a video, sound or any other file.
-    pub async fn send_file(&self, file: Attachment) -> Result<(), ClientError> {
-        in_runtime(async { Ok(self.handle.send_file(file).await?) }).await
+    #[uniffi::method(default(reply_to = None))]
+    pub async fn send_file(
+        &self,
+        file: Attachment,
+        reply_to: Option<String>,
+    ) -> Result<(), ClientError> {
+        in_runtime(async { Ok(self.handle.send_file_to(file, reply_to.as_deref()).await?) }).await
     }
 
     /// Loads up to `count` older events. Returns true once the beginning of the room has

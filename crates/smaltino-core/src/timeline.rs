@@ -27,6 +27,7 @@ use matrix_sdk::{
         events::poll::{
             start::PollKind, unstable_end::UnstablePollEndEventContent,
             unstable_response::UnstablePollResponseEventContent,
+            unstable_start::UnstablePollStartEventContent,
         },
         events::room::{
             MediaSource,
@@ -3324,14 +3325,45 @@ impl TimelineHandle {
         description: Option<String>,
         where_i_am: bool,
     ) -> Result<()> {
+        self.send_location_to(
+            latitude,
+            longitude,
+            uncertainty,
+            description,
+            where_i_am,
+            None,
+        )
+        .await
+    }
+
+    /// Sends a static location, optionally replying to a timeline item.
+    pub async fn send_location_to(
+        &self,
+        latitude: f64,
+        longitude: f64,
+        uncertainty: Option<f64>,
+        description: Option<String>,
+        where_i_am: bool,
+        to: Option<&str>,
+    ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let place = crate::Place::new(latitude, longitude, uncertainty)?;
         let content = crate::places::message(place, description.as_deref(), where_i_am);
         settle(self.timeline().room()).await;
         self.recipients.refresh(self.timeline().room()).await;
-        self.timeline()
-            .send(RoomMessageEventContent::new(content).into())
-            .await?;
+        let timeline = self.timeline();
+        if let Some(to) = to {
+            timeline
+                .send_reply(
+                    RoomMessageEventContentWithoutRelation::new(content),
+                    self.reply_event_id(to).await?,
+                )
+                .await?;
+        } else {
+            timeline
+                .send(RoomMessageEventContent::new(content).into())
+                .await?;
+        }
         Ok(())
     }
 
@@ -3355,6 +3387,18 @@ impl TimelineHandle {
             .ok_or(Error::UnknownMessage)
     }
 
+    async fn reply_event_id(&self, to: &str) -> Result<OwnedEventId> {
+        match self.item(to).await {
+            Ok(answered) => answered
+                .event_id()
+                .map(ToOwned::to_owned)
+                .ok_or(Error::NotSentYet),
+            // The target may have scrolled out of a rebuilt timeline.
+            Err(Error::UnknownMessage) => self.former.event_of(to).ok_or(Error::UnknownMessage),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Sends an answer to the message with the given item `id`, with Markdown and
     /// mentions as in `send_message`.
     pub async fn send_reply(&self, to: &str, text: &str, mentions: &[Mention]) -> Result<()> {
@@ -3362,14 +3406,7 @@ impl TimelineHandle {
         let emoticons = emoticons_for(text, self.timeline().room()).await;
         let people = nameable_for(text, self.timeline().room()).await;
         let content = compose(text, mentions, &emoticons, &people)?;
-        let event_id = match self.item(to).await {
-            Ok(answered) => answered.event_id().ok_or(Error::NotSentYet)?.to_owned(),
-            // Known by an ID from before the timeline was cleared, and not loaded again
-            // since (a cleared timeline holds the latest messages only): the SDK finds the
-            // message by its event.
-            Err(Error::UnknownMessage) => self.former.event_of(to).ok_or(Error::UnknownMessage)?,
-            Err(e) => return Err(e),
-        };
+        let event_id = self.reply_event_id(to).await?;
         settle(self.timeline().room()).await;
         self.recipients.refresh(self.timeline().room()).await;
         self.timeline().send_reply(content, event_id).await?;
@@ -3554,13 +3591,59 @@ impl TimelineHandle {
         several: bool,
         hidden: bool,
     ) -> Result<()> {
+        self.send_poll_to(question, answers, several, hidden, None)
+            .await
+    }
+
+    /// Sends a poll, optionally as a reply in the room or in a thread.
+    pub async fn send_poll_to(
+        &self,
+        question: &str,
+        answers: &[String],
+        several: bool,
+        hidden: bool,
+        to: Option<&str>,
+    ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
-        let start = crate::commands::poll_start(question, &answers, several, hidden)?;
-        settle(self.timeline().room()).await;
-        self.recipients.refresh(self.timeline().room()).await;
-        self.timeline()
-            .send(AnyMessageLikeEventContent::UnstablePollStart(start))
+        let mut start = crate::commands::poll_start(question, &answers, several, hidden)?;
+        let timeline = self.timeline();
+        let room = timeline.room();
+        settle(room).await;
+        self.recipients.refresh(room).await;
+        let mut extra = None;
+        if let Some(to) = to {
+            use matrix_sdk::ruma::events::{
+                relation::{Reply, Thread},
+                room::message::RelationWithoutReplacement,
+            };
+
+            let target = self.reply_event_id(to).await?;
+            let event = room.load_or_fetch_event(&target, None).await?;
+            let thread = matrix_sdk::serde_helpers::extract_thread_root(event.raw())
+                .or_else(|| timeline.is_threaded().then(|| target.clone()));
+            start.relates_to = Some(match thread {
+                Some(thread_id) => {
+                    RelationWithoutReplacement::Thread(Thread::reply(thread_id, target))
+                }
+                None => RelationWithoutReplacement::Reply(Reply::with_event_id(target)),
+            });
+            if let Some(sender) = event.raw().get_field::<OwnedUserId>("sender")?
+                && sender != room.own_user_id()
+            {
+                extra = Some(serde_json::Map::from_iter([(
+                    "m.mentions".to_owned(),
+                    serde_json::to_value(Mentions::with_user_ids([sender]))?,
+                )]));
+            }
+        }
+        timeline
+            .send_with_extra_content(
+                AnyMessageLikeEventContent::UnstablePollStart(UnstablePollStartEventContent::New(
+                    start,
+                )),
+                extra,
+            )
             .await?;
         Ok(())
     }
@@ -3624,6 +3707,11 @@ impl TimelineHandle {
     /// echo, like a text message, and is uploaded, encrypted if the room is, in the
     /// background.
     pub async fn send_file(&self, file: Attachment) -> Result<()> {
+        self.send_file_to(file, None).await
+    }
+
+    /// Queues a file with the same explicit reply and thread semantics as a text reply.
+    pub async fn send_file_to(&self, file: Attachment, to: Option<&str>) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let Attachment {
             filename,
@@ -3686,7 +3774,12 @@ impl TimelineHandle {
         // A name written with an "@" under a picture points at its person too.
         let people = nameable_for(caption, self.timeline().room()).await;
         let (caption, named) = caption_with_names(caption, &people);
+        let in_reply_to = match to {
+            Some(to) => Some(self.reply_event_id(to).await?),
+            None => None,
+        };
         let config = AttachmentConfig {
+            in_reply_to,
             info: Some(info),
             thumbnail,
             caption,

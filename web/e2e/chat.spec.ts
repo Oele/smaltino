@@ -415,7 +415,11 @@ test("the attach panel offers the camera on a phone, in a sheet from below", asy
   await finger("touchEnd", at.y + 210);
   await expect(panel).toHaveCount(0);
 
+  await say(page, "What is in the kiln?");
+  await messages(page).locator(".text", { hasText: "What is in the kiln?" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Reply", exact: true }).click();
   await page.getByRole("button", { name: "Attach" }).click();
+  await expect(panel.getByRole("button")).toHaveText(["Gallery", "Camera", "Video", "File", "Poll", "Location", "Formatting"]);
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), panel.getByRole("button", { name: "Camera" }).click()]);
   expect(await chooser.element().getAttribute("capture")).toBe("environment");
   expect(await chooser.element().getAttribute("accept")).toBe("image/*");
@@ -1085,6 +1089,126 @@ test("a new device is verified by comparing emoji with a trusted one", async ({ 
   // And it reads what was written before it existed.
   await row(a2, roomName).click();
   await expect(messages(a2).getByText("note to self")).toBeVisible();
+});
+
+test("reply attachments retain their target on cancel and retry, and share a single caption", async ({ browser }) => {
+  const user = await register(`iris${runId()}`);
+  const token = await apiToken(user);
+  const name = "Reply attachments";
+  const room = await createPlainRoom(token, name);
+  const target = await sendRaw(token, room, { msgtype: "m.text", body: "Which batch?" });
+  const page = await openPage(browser);
+  await signIn(page, user);
+  await openRow(page, name);
+  const original = messages(page).locator("li.message").filter({ has: page.getByText("Which batch?", { exact: true }) }).first();
+  const attach = page.getByRole("button", { name: "Attach", exact: true });
+  const panel = page.getByRole("dialog", { name: "Attach" });
+  const replying = page.getByRole("group", { name: /^Replying to/ });
+  await original.hover();
+  await original.getByRole("button", { name: "Reply", exact: true }).click();
+  await attach.click();
+  await expect(panel.getByRole("button")).toHaveText(["Gallery", "File", "Poll", "Location", "Formatting"]);
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), panel.getByRole("button", { name: "Gallery" }).click()]);
+  await chooser.setFiles(PICTURE);
+  await page.getByRole("button", { name: "Remove picture.png" }).click();
+  await expect(replying).toBeVisible();
+
+  const picture = { name: "glaze.png", mimeType: "image/png", buffer: readFileSync(PICTURE) };
+  const notes = { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Kiln notes.") };
+  const files = page.locator('.composer input[type="file"][multiple]');
+  await files.setInputFiles([picture, notes]);
+  // Fail the first read once, before the SDK has accepted the file. The other file goes
+  // through, retaining its own reply; retrying only the failed picture keeps its caption.
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function () {
+      if (this.name === "glaze.png") {
+        File.prototype.arrayBuffer = read;
+        return Promise.reject(new Error("Could not read the selected picture"));
+      }
+      return read.call(this);
+    };
+  });
+  const caption = "The glaze that worked";
+  await say(page, caption);
+  await expect(page.getByText("Could not read the selected picture")).toBeVisible();
+  await expect(replying).toBeVisible();
+  await expect(composer(page)).toHaveValue(caption);
+  await expect(page.getByRole("list", { name: "Files to send" }).getByRole("listitem")).toHaveCount(1);
+  const sent = async () => (await rawEvents(token, room)).filter((e) => ["m.file", "m.image"].includes(String(e.content.msgtype)));
+  await expect.poll(async () => (await sent()).map((e) => e.content.body)).toEqual(["notes.txt"]);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(replying).toHaveCount(0);
+  await expect.poll(async () => (await sent()).length).toBe(2);
+  const attached = (await sent()).map((e) => e.content);
+  expect(attached).toContainEqual(expect.objectContaining({ msgtype: "m.image", filename: "glaze.png", body: caption }));
+  for (const event of attached) expect(event["m.relates_to"]).toEqual({ "m.in_reply_to": { event_id: target } });
+  const image = messages(page).locator("li.message").filter({ has: page.getByText(caption, { exact: true }) });
+  await expect(image.getByRole("button", { name: /Which batch/ })).toBeVisible();
+  expect((await rawEvents(token, room)).filter((e) => e.content.msgtype === "m.text" && e.content.body === caption)).toHaveLength(0);
+
+  await original.hover();
+  await original.getByRole("button", { name: "Edit", exact: true }).click();
+  await attach.click();
+  await expect(panel.getByRole("button")).toHaveText(["Formatting"]);
+  await page.keyboard.press("Escape");
+  await files.setInputFiles(notes);
+  await expect(page.getByRole("list", { name: "Files to send" })).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Editing your message" })).toBeVisible();
+});
+
+test("a poll and a static place reply to the chosen message, and files answer within a thread", async ({ browser }) => {
+  const user = await register(`cora${runId()}`);
+  const token = await apiToken(user);
+  const name = "Glaze decisions";
+  const room = await createPlainRoom(token, name);
+  const root = await sendRaw(token, room, { msgtype: "m.text", body: "What do we try?" });
+  const inside = await sendRaw(token, room, {
+    msgtype: "m.text", body: "The blue glaze",
+    "m.relates_to": { rel_type: "m.thread", event_id: root, is_falling_back: true, "m.in_reply_to": { event_id: root } },
+  });
+  const page = await openPage(browser);
+  await signIn(page, user);
+  await openRow(page, name);
+  const original = messages(page).locator("li.message").filter({ has: page.locator(".text", { hasText: "What do we try?" }) });
+  async function pickReplyAction(action: string) {
+    await original.hover();
+    await original.getByRole("button", { name: "Reply", exact: true }).click();
+    await page.getByRole("button", { name: "Attach", exact: true }).click();
+    await page.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: action }).click();
+  }
+  await pickReplyAction("Poll");
+  const poll = page.getByRole("dialog", { name: "Poll" });
+  await poll.getByLabel("Question", { exact: true }).fill("Which colour?");
+  await poll.getByLabel("Answer 1", { exact: true }).fill("Blue");
+  await poll.getByLabel("Answer 2", { exact: true }).fill("White");
+  await poll.getByRole("button", { name: "Ask" }).click();
+  const replying = page.getByRole("group", { name: /^Replying to/ });
+  await expect(replying).toHaveCount(0);
+  const relation = { "m.in_reply_to": { event_id: root } };
+  await expect.poll(async () => (await rawEvents(token, room)).find((e) => e.type.endsWith(".poll.start"))?.content["m.relates_to"]).toEqual(relation);
+
+  await pickReplyAction("Location");
+  const place = page.getByRole("dialog", { name: "Location" });
+  await expect(place.getByRole("button", { name: "Share live location" })).toHaveCount(0);
+  await place.getByRole("button", { name: "Close" }).click();
+  await expect(replying).toBeVisible();
+  await page.getByRole("button", { name: "Attach", exact: true }).click();
+  await page.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Location" }).click();
+  await place.getByRole("button", { name: "Send this place" }).click();
+  await expect(replying).toHaveCount(0);
+  await expect.poll(async () => (await rawEvents(token, room)).find((e) => e.content.msgtype === "m.location")?.content["m.relates_to"]).toEqual(relation);
+
+  await original.getByRole("button", { name: /1 reply/ }).click();
+  const thread = page.getByRole("complementary", { name: "Thread" });
+  const target = thread.getByRole("listitem").filter({ has: page.locator(".text", { hasText: "The blue glaze" }) });
+  await target.hover();
+  await target.getByRole("button", { name: "Reply", exact: true }).click();
+  await thread.locator('input[type="file"][multiple]').setInputFiles(PICTURE);
+  await thread.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(async () => (await rawEvents(token, room)).find((e) => e.content.msgtype === "m.image")?.content["m.relates_to"]).toMatchObject({
+    rel_type: "m.thread", event_id: root, "m.in_reply_to": { event_id: inside },
+  });
 });
 
 async function pictureNames(token: string, room: string) {

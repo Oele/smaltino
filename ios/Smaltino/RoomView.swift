@@ -382,8 +382,9 @@ final class Conversation {
     }
 
     /// Sends a file, with words under it if it has a caption.
-    func send(_ file: Attachment) async {
-        await doing { try await $0.sendFile(file: file) }
+    @discardableResult
+    func send(_ file: Attachment, replyingTo target: String? = nil) async -> Bool {
+        await asking { try await $0.sendFile(file: file, replyTo: target) } != nil
     }
 
     /// Sends a sticker, as the sticker it is.
@@ -463,6 +464,7 @@ struct RoomView: View {
     @State private var picked: [Picked] = []
     /// How many chosen files are being read.
     @State private var preparing = 0
+    @State private var queuingReplyFiles = false
     @State private var choosingPhotos = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var choosingFiles = false
@@ -672,7 +674,10 @@ struct RoomView: View {
         .environment(\.pictureBackTo, room.map { $0.name.isEmpty ? t("Unnamed room") : $0.name })
         // What stands around the messages: the day at the top, the way to what is new, effects.
         .modifier(ConversationFurniture(session: session, roomId: roomId, conversation: conversation, around: at != nil,
-                                        looking: looking, scroller: scroller, making: $making, sent: { toLatest() },
+                                        looking: looking, scroller: scroller, making: $making, replyTo: draft.replyId, sent: { target in
+                                            if let target, draft.replyId == target { write(.new) }
+                                            toLatest()
+                                        },
                                         tell: { work.tell($0) }, onAt: { place in
                                             if let place, let onPlace { onPlace(place) } else { onAt(place) }
                                         }))
@@ -853,28 +858,40 @@ struct RoomView: View {
         if !next.isNew { hand.focus() }
     }
 
+    private var sendableFiles: [Picked] { draft.isEdit ? [] : picked }
+    private var sendableStickers: [PackImage] { draft.isNew ? pickedStickers : [] }
+
     private func send() {
+        guard !queuingReplyFiles, preparing == 0 else { return }
+        let originalWords = words
         let text = words.trimmed
-        let files = draft.isNew ? picked : []
-        let stickers = draft.isNew ? pickedStickers : []
+        let files = sendableFiles
+        let stickers = sendableStickers
         guard !text.isEmpty || !files.isEmpty || !stickers.isEmpty else { return }
         let what = draft
         let named = mentions
+        let replyFiles = what.replyId != nil && !files.isEmpty
         // (This conversation, held for the send: from an older part of the room the view is
         // made anew at the latest, with a conversation of its own.)
         let conversation = self.conversation
-        words = ""
-        mentions = []
-        picked = []
-        pickedStickers = []
-        write(.new)
+        if replyFiles {
+            // Until the core accepts each file, it can still be retried from this reply.
+            queuingReplyFiles = true
+        } else {
+            words = ""
+            mentions = []
+            if !files.isEmpty { picked = [] }
+            if !stickers.isEmpty { pickedStickers = [] }
+            write(.new)
+        }
         // Not for the new words of a message: those stand where the message does. (After its
         // place among what is sent, below: from an older part of the room the latest is opened,
         // and what is sent goes out through this part, which stays open for it.)
-        defer { if !what.isEdit { toLatest() } }
+        defer { if !what.isEdit && !replyFiles { toLatest() } }
         // In its place among what is sent in the room, files and all, whatever is made ready
         // before the core is called (SendOrder.swift).
         SendOrder.run(in: roomId) {
+            defer { if replyFiles { queuingReplyFiles = false } }
             if files.isEmpty && stickers.isEmpty {
                 // A command such as "/invite" or "/topic" is done and not sent; anything else
                 // goes out as a message. A caption and what a message is corrected to are
@@ -896,10 +913,22 @@ struct RoomView: View {
             // The words go under the first file; the others follow it.
             for (index, file) in files.enumerated() {
                 let one = file.attachment
-                await conversation.send(Attachment(
+                let accepted = await conversation.send(Attachment(
                     filename: one.filename, mime: one.mime, bytes: one.bytes, width: one.width, height: one.height,
                     duration: one.duration, caption: index == 0 && !text.isEmpty ? text : nil,
-                    thumbnail: one.thumbnail, voice: one.voice))
+                    thumbnail: one.thumbnail, voice: one.voice), replyingTo: what.replyId)
+                if replyFiles {
+                    guard accepted else { return }
+                    picked.removeAll { $0.id == file.id }
+                    if index == 0, draft.replyId == what.replyId, words == originalWords {
+                        words = ""
+                        mentions = []
+                    }
+                }
+            }
+            if replyFiles, draft.replyId == what.replyId, words.isEmpty, picked.isEmpty, preparing == 0 {
+                write(.new)
+                toLatest()
             }
             for (index, sticker) in stickers.enumerated() {
                 // A sticker cannot carry words: with words it goes as the picture it is.
@@ -1094,8 +1123,8 @@ struct RoomView: View {
                     .padding(.top, Space.xs)
                     .accessibilityIdentifier("preparing")
             }
-            if !picked.isEmpty || !pickedStickers.isEmpty {
-                PickedRow(picked: picked, stickers: pickedStickers, session: session,
+            if !sendableFiles.isEmpty || !sendableStickers.isEmpty {
+                PickedRow(picked: sendableFiles, stickers: sendableStickers, session: session,
                           remove: { gone in picked.removeAll { $0.id == gone.id } },
                           removeSticker: { gone in
                               if let at = pickedStickers.firstIndex(of: gone) { pickedStickers.remove(at: at) }
@@ -1169,8 +1198,7 @@ struct RoomView: View {
     /// What can go with a message besides words, in the panel the plus opens from below
     /// (AttachPanel.swift): for a new message the newest photos and videos of the device, iOS's
     /// picker for the others, a photo or a video taken now, any file, a poll or a place; and
-    /// marks for bold, a list and so on, over the box (for an answer or a correction too, which
-    /// have them alone).
+    /// marks for bold, a list and so on, over the box. A correction offers the formatting bar.
     private var attach: some View {
         Button {
             // (The keyboard would stand over the panel.)
@@ -1188,7 +1216,7 @@ struct RoomView: View {
             afterAttaching = nil
             then?()
         }) {
-            AttachPanel(new: draft.isNew, formatting: formatting) { choice in
+            AttachPanel(editing: draft.isEdit, formatting: formatting) { choice in
                 // What the button does follows once the panel is gone: iOS shows one sheet at
                 // a time.
                 afterAttaching = { attached(choice) }
@@ -1226,8 +1254,6 @@ struct RoomView: View {
                     .padding([.horizontal, .top], Space.s)
             }
         } attach: {
-            // (A file goes with a new message, not with an answer or a correction: the menu
-            // behind the plus then has the formatting bar alone.)
             attach
         } field: {
             // The words: no higher than a line of writing needs, and 12 points over and under
@@ -1240,14 +1266,14 @@ struct RoomView: View {
                     if has { picking = false }
                 },
                 handed: { pictures in
-                    guard draft.isNew else {
-                        return conversation.tell(t("A picture goes with a new message, not with an answer or a correction."))
+                    guard !draft.isEdit else {
+                        return conversation.tell(t("A picture can't be added while editing a message."))
                     }
                     take { var read: [Picked?] = []; for one in pictures { read.append(await readPicked(one)) }; return read }
                 })
                 .overlay(alignment: .topLeading) {
                     if words.isEmpty {
-                        Text(picked.isEmpty && pickedStickers.isEmpty ? t("Message…") : t("Add a few words"))
+                        Text(sendableFiles.isEmpty && sendableStickers.isEmpty ? t("Message…") : t("Add a few words"))
                             .modifier(InChatWords())
                             .foregroundStyle(InChat.onSurfaceVariant)
                             .lineLimit(1)
@@ -1293,7 +1319,7 @@ struct RoomView: View {
                         .accessibilityLabel(draft.isEdit ? t("Save") : t("Send"))
                     }
                     .buttonStyle(.pressed)
-                    .disabled(words.trimmed.isEmpty && ((picked.isEmpty && pickedStickers.isEmpty) || !draft.isNew))
+                    .disabled(preparing > 0 || queuingReplyFiles || (words.trimmed.isEmpty && sendableFiles.isEmpty && sendableStickers.isEmpty))
                     .accessibilityIdentifier("send")
                 }
             }

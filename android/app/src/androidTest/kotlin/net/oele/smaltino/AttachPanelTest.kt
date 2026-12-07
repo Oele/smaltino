@@ -44,14 +44,21 @@ import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Pattern
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.Attachment
+import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.ui.Drafts
 import net.oele.smaltino.ui.Here
+import net.oele.smaltino.ui.LaidReady
 import net.oele.smaltino.ui.PhotoAccess
 import net.oele.smaltino.ui.RecentMedia
 import net.oele.smaltino.ui.Whereabouts
 import org.hamcrest.Matchers.allOf
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -94,15 +101,16 @@ class AttachPanelTest : AppTest() {
     }
 
     /** A new account, signed in, in a new room of its own named [name]. */
-    private fun inARoom(name: String) {
+    private fun inARoom(name: String, invite: List<String> = emptyList()): String {
         register("ana$run", "ana-secret-1")
         signIn("ana$run", "ana-secret-1")
         waitFor("an empty room list", hasText("No conversations yet."))
         val client = account.everyone().single()
-        runBlocking { client.createRoom(name, emptyList(), true, null) }
+        val room = runBlocking { client.createRoom(name, invite, true, null) }
         waitFor("the room", hasText(name))
         app.onNodeWithText(name).performClick()
         waitFor("the conversation", hasTestTag("composer"))
+        return room
     }
 
     /** The plus touched, once it can be: while the conversation is still being read, it cannot. */
@@ -385,25 +393,194 @@ class AttachPanelTest : AppTest() {
         waitUntil("the bar gone") { app.onAllNodes(hasTestTag("format-bar")).fetchSemanticsNodes().isEmpty() }
     }
 
-    /** An answer takes no files, as before: its panel holds the formatting alone, and no photos. */
-    @Test
-    fun dbAnAnswersPanelHoldsTheFormattingAlone() {
-        allPhotos()
-        inARoom("Kiln")
-        app.onNodeWithTag("composer").performTextReplacement("the glaze held")
-        send()
-        waitFor("the message", hasText("the glaze held"))
-        app.onNode(hasText("the glaze held")).performTouchInput { longClick() }
+    private fun answer(words: String, who: String = "ben$run") {
+        app.onNodeWithText(words).performTouchInput { longClick() }
         waitFor("what can be done with the message", hasText("Reply"))
         app.onNodeWithText("Reply").performClick()
-        waitFor("the answer's card", hasContentDescription("Replying to ana$run: the glaze held"))
+        waitFor("the answer's card", hasContentDescription("Replying to $who: $words"))
+    }
+
+    /** Read the original relation on the receiving device, after the encrypted event has synced. */
+    private fun awaitContent(
+        timeline: Timeline,
+        seen: AtomicReference<List<TimelineItem>>,
+        what: String,
+        match: (EventBody) -> Boolean,
+    ): JSONObject {
+        fun find() = seen.get().filterIsInstance<TimelineItem.Event>().firstOrNull { it.eventId != null && match(it.body) }
+        waitUntil(what) { find() != null }
+        val source = runBlocking { timeline.eventSource(find()!!.id) }
+        assertEquals("m.room.encrypted", JSONObject(source.original).getString("type"))
+        return JSONObject(source.decrypted!!)
+    }
+
+    @Test
+    fun dbAnAnswerCanAttachFilesPollsAndPlacesInItsRoomOrThread() {
+        allPhotos()
+        grant(Manifest.permission.ACCESS_FINE_LOCATION)
+        val ben = register("ben$run", "ben-secret-1")
+        val room = inARoom("Kiln", listOf(ben))
+        val peer = peer("ben$run", "ben-secret-1")
+        runBlocking { peer.joinRoom(room) }
+        fun observer(seen: AtomicReference<List<TimelineItem>>) = object : TimelineListener {
+            override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+        }
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        val timeline = runBlocking { peer.openTimeline(room, observer(seen)) }
+        val words = "Was the cone down?"
+        runBlocking { timeline.sendText(words) }
+        waitFor("the question", hasText(words))
+        val root = awaitContent(timeline, seen, "the question reached the server") { (it as? EventBody.Text)?.text == words }.getString("event_id")
+        answer(words)
+        openPanel()
+        for (tag in listOf("gallery", "photo", "video", "files", "poll", "location", "formatting")) {
+            app.onNodeWithTag("attach-$tag").assertExists()
+        }
+        app.onNodeWithTag("recent-camera").assertExists()
+        app.onNodeWithTag("attach-formatting").performClick()
+        waitFor("formatting in the reply", hasTestTag("format-bar"))
+
+        intending(hasAction(Intent.ACTION_GET_CONTENT)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null))
+        openPanel()
+        app.onNodeWithTag("attach-files").performClick()
+        panelGone("after cancelling the file picker")
+        app.onNodeWithTag("draft-card", useUnmergedTree = true).assertExists()
+        intending(hasAction(Intent.ACTION_GET_CONTENT)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK,
+            Intent().setData(Uri.fromFile(File(context.cacheDir, "missing-$run")))))
+        openPanel()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("an unreadable attachment", hasText("A file could not be read."))
+        app.onNodeWithTag("draft-card", useUnmergedTree = true).assertExists()
+
+        val photo = "cone-$run.png"
+        intending(hasAction(MediaStore.ACTION_PICK_IMAGES)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK,
+            Intent().setData(atHand(photo, picture(90, 160, 60)))))
+        openPanel()
+        app.onNodeWithTag("attach-gallery").performClick()
+        waitFor("the reply photo", hasTestTag("picked-picture"))
+        val file = "notes-$run.txt"
+        intending(hasAction(Intent.ACTION_GET_CONTENT)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK,
+            Intent().setData(atHand(file, "cone 10".toByteArray()))))
+        openPanel()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the second attachment", hasText(file, substring = true))
+        val caption = "The cone after firing"
+        app.onNodeWithTag("composer").performTextReplacement(caption)
+        send()
+        val media = awaitContent(timeline, seen, "the captioned reply photo") { (it as? EventBody.Media)?.filename == photo }.getJSONObject("content")
+        assertEquals(caption, media.getString("body"))
+        fun replyTarget(content: JSONObject) = content.getJSONObject("m.relates_to").getJSONObject("m.in_reply_to").getString("event_id")
+        assertEquals(root, replyTarget(media))
+        val document = awaitContent(timeline, seen, "the second file also answers the question") { (it as? EventBody.Media)?.filename == file }.getJSONObject("content")
+        assertEquals(file, document.getString("body"))
+        assertEquals(root, replyTarget(document))
+        waitUntil("reply cleared after queuing") { app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+
+        val pollQuestion = "Try another cone?"
+        val pollTarget = "What should we do?"
+        runBlocking { timeline.sendText(pollTarget) }
+        waitFor("the poll's original", hasText(pollTarget))
+        answer(pollTarget)
+        openPanel()
+        app.onNodeWithTag("attach-poll").performClick()
+        app.onNodeWithTag("poll-question").performTextReplacement(pollQuestion)
+        app.onNodeWithTag("poll-answer-0").performTextReplacement("Yes")
+        app.onNodeWithTag("poll-answer-1").performTextReplacement("No")
+        app.onNodeWithTag("poll-ask").performClick()
+        val poll = awaitContent(timeline, seen, "the reply poll") { (it as? EventBody.Poll)?.question == pollQuestion }
+        val target = seen.get().filterIsInstance<TimelineItem.Event>().first { (it.body as? EventBody.Text)?.text == pollTarget }
+        assertEquals(target.eventId, replyTarget(poll.getJSONObject("content")))
+
+        val placeTarget = "Where was it fired?"
+        runBlocking { timeline.sendText(placeTarget) }
+        waitFor("the location's original", hasText(placeTarget))
+        answer(placeTarget)
+        Whereabouts.forTests = Here(52.3702, 4.8952, 12.0)
+        openPanel()
+        app.onNodeWithTag("attach-location").performClick()
+        waitFor("the reply map", hasTestTag("map"))
+        app.onNodeWithTag("share-live").assertDoesNotExist()
+        app.onNodeWithTag("send-place").performClick()
+        val place = awaitContent(timeline, seen, "the static location reply") { it is EventBody.Location }
+        val original = seen.get().filterIsInstance<TimelineItem.Event>().first { (it.body as? EventBody.Text)?.text == placeTarget }
+        assertEquals(original.eventId, replyTarget(place.getJSONObject("content")))
+
+        val threadQuestion = "Firing temperatures"
+        runBlocking { timeline.sendText(threadQuestion) }
+        waitFor("the thread's root", hasText(threadQuestion))
+        val threadRoot = awaitContent(timeline, seen, "the new root reached the server") { (it as? EventBody.Text)?.text == threadQuestion }
+            .getString("event_id")
+        app.onNodeWithText(threadQuestion).performTouchInput { longClick() }
+        waitFor("the thread action", hasText("Reply in thread"))
+        app.onNodeWithText("Reply in thread").performClick()
+        waitFor("the thread opened", hasContentDescription("Back to the conversation"))
+        val threadSeen = AtomicReference<List<TimelineItem>>(emptyList())
+        val thread = runBlocking { peer.openThread(room, threadRoot, observer(threadSeen)) }
+        val followUp = "And the blue glaze?"
+        runBlocking { thread.sendText(followUp) }
+        waitFor("the message inside the thread", hasText(followUp))
+        answer(followUp)
+        openPanel()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the file in the thread composer", hasText(file, substring = true))
+        send()
+        val inThread = awaitContent(thread, threadSeen, "the reply attachment in the thread") { (it as? EventBody.Media)?.filename == file }.getJSONObject("content")
+        val relation = inThread.getJSONObject("m.relates_to")
+        assertEquals("m.thread", relation.getString("rel_type"))
+        assertEquals(threadRoot, relation.getString("event_id"))
+        val answered = threadSeen.get().filterIsInstance<TimelineItem.Event>().first { (it.body as? EventBody.Text)?.text == followUp }
+        assertEquals(answered.eventId, replyTarget(inThread))
+        assertTrue("explicit reply inside thread", !relation.optBoolean("is_falling_back"))
+        thread.close()
+        timeline.close()
+    }
+
+    @Test
+    fun dcEditingOffersFormattingAlone() {
+        inARoom("Kiln")
+        val words = "the glaze held"
+        app.onNodeWithTag("composer").performTextReplacement(words)
+        send()
+        waitFor("the message", hasText(words))
+        app.onNodeWithText(words).performTouchInput { longClick() }
+        waitFor("editing the message", hasText("Edit"))
+        app.onNodeWithText("Edit").performClick()
+        waitFor("the edit card", hasContentDescription("Editing your message"))
         openPanel()
         app.onNodeWithTag("attach-formatting").assertExists()
-        assertTrue("no other buttons", app.onAllNodes(hasTestTag("attach-gallery")).fetchSemanticsNodes().isEmpty())
-        assertTrue("no photos", app.onAllNodes(hasTestTag("recent-camera")).fetchSemanticsNodes().isEmpty())
-        app.onNodeWithTag("attach-formatting").performClick()
-        panelGone("after Formatting")
-        waitFor("the bar, for the answer too", hasTestTag("format-bar"))
+        for (tag in listOf("attach-gallery", "attach-files", "attach-poll", "attach-location", "recent-camera")) {
+            app.onNodeWithTag(tag).assertDoesNotExist()
+        }
+    }
+
+    /** An unusable saved file fails before it reaches the send queue. The earlier file stays sent. */
+    @Test
+    fun ddAPartlyQueuedReplyKeepsItsTargetAndOnlyTheRemainingFile() {
+        val room = inARoom("Kiln")
+        val original = "Which firing?"
+        app.onNodeWithTag("composer").performTextReplacement(original)
+        send()
+        waitFor("the original", hasText(original))
+        app.onNode(hasContentDescription("Back to rooms")).performClick()
+        waitFor("the room list", hasText("Kiln"))
+        val ready = Attachment("temperature.txt", "text/plain", "1230".toByteArray(), null, null, null, null, null, null)
+        val invalid = ready.copy(filename = "invalid.bin", mime = "broken mime")
+        Drafts(context, account.everyone().single().userId()).keep(room, LaidReady(listOf(ready, invalid)))
+        app.onNodeWithText("Kiln").performClick()
+        waitFor("the saved files in the composer", hasText("invalid.bin", substring = true))
+        answer(original, "ana$run")
+        val caption = "Monday's firing"
+        app.onNodeWithTag("composer").performTextReplacement(caption)
+        send()
+        waitFor("the second file was refused before queuing", hasText("broken mime", substring = true))
+        app.onNode(hasContentDescription("Replying to ana$run: $original")).assertExists()
+        assertEquals("only the unqueued file is left to retry", 1, app.onAllNodes(hasContentDescription("Remove")).fetchSemanticsNodes().size)
+        waitFor("the first file with its caption in the conversation", hasText(caption))
+        app.onNode(hasContentDescription("Remove")).performClick()
+        app.onNodeWithTag("composer").performTextReplacement("I left the other file out")
+        send()
+        waitFor("the follow-up reply", hasText("I left the other file out"))
+        waitUntil("reply cleared after success") { app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
     }
 
     /** The panel goes with the back key, a swipe down, and a touch beside it. */

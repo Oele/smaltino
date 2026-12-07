@@ -12562,6 +12562,134 @@ async fn send_a_picture_words_and_a_sound(app: &App, room: &str) {
     .await;
 }
 
+/// The attach menu targets the chosen message even when it is below the thread root.
+#[tokio::test(flavor = "multi_thread")]
+async fn attachments_polls_and_places_reply_to_the_selected_message() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("replyfiles{}", common::run());
+    register(&lab, &name, "reply-files-1").await;
+    let (app, _rooms, _) = syncing(&store, &lab, &name, "reply-files-1").await;
+    let room = app
+        .create_room(Some("Reply attachments"), &[], false, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel();
+    let timeline = app.open_timeline(&room, on_items).await.unwrap();
+    let question = "Which picture?";
+    timeline.send_text(question).await.unwrap();
+    let question_id = wait_for(&mut items, "the question", |items| {
+        event_id_of(items, question)
+    })
+    .await;
+    check_reply_attachments(&timeline, &mut items, question, &question_id, None).await;
+
+    let (on_thread, mut thread_items) = channel();
+    let thread = app
+        .open_thread(&room, &question_id, on_thread)
+        .await
+        .unwrap();
+    let followup = "And which detail?";
+    thread.send_text(followup).await.unwrap();
+    let target = wait_for(&mut thread_items, "the follow-up", |items| {
+        event_id_of(items, followup)
+    })
+    .await;
+    check_reply_attachments(
+        &thread,
+        &mut thread_items,
+        followup,
+        &target,
+        Some(&question_id),
+    )
+    .await;
+}
+
+async fn check_reply_attachments(
+    timeline: &TimelineHandle,
+    items: &mut watch::Receiver<Vec<TimelineItem>>,
+    question: &str,
+    target: &str,
+    thread: Option<&str>,
+) {
+    let to = wait_for(items, "a selectable reply target", |items| {
+        sent_message(items, question)
+    })
+    .await;
+    let file = Attachment {
+        filename: "detail.png".into(),
+        mime: "image/png".into(),
+        bytes: PICTURE.to_vec(),
+        width: None,
+        height: None,
+        duration: None,
+        caption: Some("Here it is".into()),
+        thumbnail: None,
+        voice: None,
+    };
+    timeline.send_file_to(file, Some(&to)).await.unwrap();
+    timeline
+        .send_poll_to(
+            "Which one?",
+            &["Left".into(), "Right".into()],
+            false,
+            false,
+            Some(&to),
+        )
+        .await
+        .unwrap();
+    timeline
+        .send_location_to(52.0, 5.0, None, Some("Here".into()), false, Some(&to))
+        .await
+        .unwrap();
+
+    for kind in ["picture", "poll", "location"] {
+        let id = wait_for(items, kind, |items| {
+            items.iter().find_map(|item| {
+                let TimelineItem::Event {
+                    id,
+                    event_id: Some(_),
+                    body,
+                    ..
+                } = item
+                else {
+                    return None;
+                };
+                let matches = match body {
+                    EventBody::Media { filename, text, .. } => {
+                        kind == "picture" && filename == "detail.png" && text == "Here it is"
+                    }
+                    EventBody::Poll { question, .. } => kind == "poll" && question == "Which one?",
+                    EventBody::Location { description, .. } => {
+                        kind == "location" && description.as_deref() == Some("Here")
+                    }
+                    _ => false,
+                };
+                matches.then(|| id.clone())
+            })
+        })
+        .await;
+        let source = timeline.event_source(&id).await.unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&source.original).unwrap();
+        let relation = &raw["content"]["m.relates_to"];
+        assert_eq!(
+            relation["m.in_reply_to"]["event_id"], target,
+            "{kind}: {relation}"
+        );
+        assert_eq!(
+            relation["rel_type"].as_str(),
+            thread.map(|_| "m.thread"),
+            "{kind}"
+        );
+        assert_eq!(relation["event_id"].as_str(), thread, "{kind}");
+        assert_ne!(relation["is_falling_back"], true, "{kind}");
+    }
+}
+
 /// How long a process woken for one message is given here. A notification extension on
 /// iOS has some twenty of its thirty seconds to spend; these tests share one process, in
 /// which a call waits for the one before it, and a machine that may be busy.

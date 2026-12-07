@@ -261,8 +261,8 @@ private val TILE = 96.dp
 private val ROUND = 56.dp
 
 /**
- * The panel. [forNew] says the message is a new one: then the photos, the camera and the rest
- * are offered; for an answer or a correction only the formatting, as the menu had it.
+ * The panel offers photos and other attachments for messages and replies. Editing a message
+ * offers text formatting only.
  * [formatting] says whether the formatting bar is open. Each `on…` is one button's; the panel
  * is put away ([onDismiss]) before it is called. [onPhotos] gets what was selected, in the
  * order it was selected.
@@ -270,7 +270,7 @@ private val ROUND = 56.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AttachPanel(
-    forNew: Boolean,
+    canAttach: Boolean,
     formatting: Boolean,
     onDismiss: () -> Unit,
     onPhotos: (List<Uri>) -> Unit,
@@ -298,9 +298,9 @@ fun AttachPanel(
         answering = true
         asking.launch(RecentMedia.permissions())
     }
-    // Asked the first time the panel opens for a new message, never before.
+    // Asked the first time the panel opens for a message or reply, never before.
     LaunchedEffect(Unit) {
-        if (forNew && access == PhotoAccess.NONE && !RecentMedia.asked(context)) ask()
+        if (canAttach && access == PhotoAccess.NONE && !RecentMedia.asked(context)) ask()
     }
     // Back from Android's settings, or from its question: what is allowed now.
     LifecycleResumeEffect(Unit) {
@@ -314,7 +314,7 @@ fun AttachPanel(
     var items by remember { mutableStateOf<List<RecentItem>>(emptyList()) }
     var more by remember { mutableStateOf(true) }
     LaunchedEffect(access, fresh) {
-        if (!forNew || access == PhotoAccess.NONE) {
+        if (!canAttach || access == PhotoAccess.NONE) {
             items = emptyList()
             return@LaunchedEffect
         }
@@ -326,7 +326,7 @@ fun AttachPanel(
     var chosen by remember { mutableStateOf<List<RecentItem>>(emptyList()) }
     LaunchedEffect(items) { chosen = chosen.filter { one -> items.any { it.id == one.id } } }
 
-    val photos = forNew && access != PhotoAccess.NONE
+    val photos = canAttach && access != PhotoAccess.NONE
     val sheet = rememberModalBottomSheetState()
     // With photos the panel reaches to the top of the screen: it opens half way, the strip
     // and the buttons in sight, and drawn up the strip is a grid.
@@ -347,7 +347,7 @@ fun AttachPanel(
                 .fillMaxWidth()
                 .padding(bottom = Space.l),
         ) {
-            if (forNew) {
+            if (canAttach) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = ROUND).padding(start = Space.l, end = Space.l),
                     verticalAlignment = Alignment.CenterVertically,
@@ -455,16 +455,16 @@ fun AttachPanel(
                 }
                 Spacer(Modifier.height(Space.l))
             }
-            RoundButtons(forNew, formatting, onDismiss, onGallery, onCamera, onVideo, onFile, onPoll, onLocation, onFormatting)
+            RoundButtons(canAttach, formatting, onDismiss, onGallery, onCamera, onVideo, onFile, onPoll, onLocation, onFormatting)
             if (photos && !grid) Spacer(Modifier.weight(1f))
         }
     }
 }
 
-/** The round buttons, four to a row, in the order of the spec; for an answer only Formatting. */
+/** The round buttons, four to a row, in the order of the spec; only Formatting when editing. */
 @Composable
 private fun ColumnScope.RoundButtons(
-    forNew: Boolean,
+    canAttach: Boolean,
     formatting: Boolean,
     onDismiss: () -> Unit,
     onGallery: () -> Unit,
@@ -478,7 +478,7 @@ private fun ColumnScope.RoundButtons(
     // (`on` is null for a button that switches nothing.)
     data class Round(val drawing: Drawing, val label: String, val tag: String, val on: Boolean?, val act: () -> Unit)
     val all = buildList {
-        if (forNew) {
+        if (canAttach) {
             add(Round(Drawing.Gallery, t("Gallery"), "attach-gallery", null, onGallery))
             add(Round(Drawing.Photo, t("Camera"), "attach-photo", null, onCamera))
             add(Round(Drawing.Call, t("Video"), "attach-video", null, onVideo))

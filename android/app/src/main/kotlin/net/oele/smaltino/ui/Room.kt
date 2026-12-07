@@ -3466,6 +3466,7 @@ private fun Composer(
     LaunchedEffect(picked, pickedStickers, takenUp) { if (takenUp) drafts.keep(kept, LaidReady(picked, pickedStickers)) }
     // Files being read to send: a large video takes a while to be made smaller.
     var preparing by remember { mutableStateOf(0) }
+    var sendingReply by remember(client, kept) { mutableStateOf(false) }
     suspend fun read(uri: Uri): Attachment {
         preparing++
         try {
@@ -3596,8 +3597,8 @@ private fun Composer(
             (uri != null && file == null).also { if (it) file = uri }
         }
         val uri = file ?: return@ReceiveContentListener handed
-        if (draft !is Draft.New) {
-            problem = t("A picture goes with a new message, not with an answer or a correction.")
+        if (draft is Draft.Edit) {
+            problem = t("A picture can't be added while editing a message.")
             return@ReceiveContentListener rest
         }
         lent[0] = handed
@@ -3689,6 +3690,8 @@ private fun Composer(
                 listOfNotNull(member.displayName, localpart(member.userId)).any { it.contains(naming, ignoreCase = true) }
         }.take(MOST_NAMES)
     }
+    val filesToSend = if (draft is Draft.Edit) emptyList() else picked
+    val stickersToSend = if (draft is Draft.New) pickedStickers else emptyList()
     Column(Modifier.fillMaxWidth()) {
         if (preparing > 0) {
             Text(
@@ -3717,7 +3720,7 @@ private fun Composer(
                 }
             }
         }
-        for (file in picked) {
+        for (file in filesToSend) {
             Row(
                 Modifier.fillMaxWidth().padding(start = Space.l, end = Space.xs),
                 verticalAlignment = Alignment.CenterVertically,
@@ -3746,7 +3749,7 @@ private fun Composer(
                 DrawnButton(Drawing.Close, t("Remove"), onClick = { picked = picked.filter { it !== file } })
             }
         }
-        for (sticker in pickedStickers) {
+        for (sticker in stickersToSend) {
             Row(
                 Modifier.fillMaxWidth().padding(start = Space.l, end = Space.xs).testTag("picked-sticker"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -3853,8 +3856,13 @@ private fun Composer(
             }
         }
         // A poll or a place sent from its dialog is a message sent: it leads to the latest too.
-        if (polling) timeline?.let { PollDialog(roomId, it, onSent = toLatest) { polling = false } }
-        if (locating) timeline?.let { LocationSheet(client, roomId, it, onSent = toLatest) { locating = false } }
+        val reply = draft as? Draft.Reply
+        val sentFromSheet = {
+            if (reply != null && drafting === reply) onDone()
+            toLatest()
+        }
+        if (polling) timeline?.let { PollDialog(roomId, it, reply?.to?.id, onSent = sentFromSheet) { polling = false } }
+        if (locating) timeline?.let { LocationSheet(client, roomId, it, reply?.to?.id, onSent = sentFromSheet) { locating = false } }
         // The people named in what is written as pills, as in the messages (and as Element has
         // them): their words in the colour for that, on a ground drawn behind them.
         val named = pillsIn(text, mentions, people, caret)
@@ -3894,9 +3902,7 @@ private fun Composer(
             attach = {
                 // What goes with a message besides words: a panel from below, recent photos and
                 // videos at its top and round buttons under them, as Signal and WhatsApp have it
-                // (asked for on 2026-12-04; AttachPanel.kt). A file goes with a new message, not
-                // with an answer or a correction: for those it holds only the formatting. A
-                // plus, as it leads to more than files.
+                // (AttachPanel.kt). Editing only offers text formatting.
                 DrawnButton(
                     Drawing.Plus,
                     t("Attach"),
@@ -3905,7 +3911,7 @@ private fun Composer(
                 )
                 if (attaching) {
                     AttachPanel(
-                        forNew = draft is Draft.New,
+                        canAttach = draft !is Draft.Edit,
                         formatting = formatting,
                         onDismiss = { attaching = false },
                         onPhotos = { lay(it) },
@@ -4010,24 +4016,40 @@ private fun Composer(
                         if (shown == MainButton.SAVE) Drawing.Save else Drawing.Send,
                         if (shown == MainButton.SAVE) t("Save") else t("Send"),
                         filled = true,
-                        enabled = timeline != null && (text.isNotBlank() || picked.isNotEmpty() || pickedStickers.isNotEmpty()),
+                        enabled = timeline != null && !sendingReply && (text.isNotBlank() ||
+                            filesToSend.isNotEmpty() || stickersToSend.isNotEmpty()),
                         onClick = {
                             val open = timeline ?: return@DrawnButton
                             val words = text.trim()
                             val writing = draft
-                            val files = picked.takeIf { writing is Draft.New }.orEmpty()
-                            val chosen = pickedStickers.takeIf { writing is Draft.New }.orEmpty()
+                            val files = filesToSend
+                            val answering = writing as? Draft.Reply
+                            val chosen = stickersToSend
                             // Those whose name is still in what was written, each once.
                             val named = mentions.filter { words.contains(it.text) }.distinctBy { it.userId }
                             // After a correction, what was being written before it is back, with
                             // the people named in it.
-                            if (writing is Draft.Edit) box.setTextAndPlaceCursorAtEnd(drafts[kept]) else box.clearText()
-                            mentions = if (writing is Draft.Edit) drafts.mentions(kept) else emptyList()
-                            picked = emptyList()
-                            pickedStickers = emptyList()
+                            if (answering != null) {
+                                // Keep the reply and its files until the core accepts them.
+                                if (sendingReply) return@DrawnButton
+                                sendingReply = true
+                            } else {
+                                if (writing is Draft.Edit) box.setTextAndPlaceCursorAtEnd(drafts[kept]) else box.clearText()
+                                mentions = if (writing is Draft.Edit) drafts.mentions(kept) else emptyList()
+                                if (writing is Draft.New) {
+                                    picked = emptyList()
+                                    pickedStickers = emptyList()
+                                }
+                                onDone()
+                            }
                             problem = null
                             notice.tell(false)
-                            onDone()
+                            fun clearReplyText() {
+                                if (drafting === answering && box.text.toString() == text) {
+                                    box.clearText()
+                                    mentions = emptyList()
+                                }
+                            }
                             // In its place among what is sent in the room, files and all, whatever
                             // is made ready before the core is called (SendOrder.kt).
                             SendOrder.launch(scope, roomId) {
@@ -4042,7 +4064,12 @@ private fun Composer(
                                         // The words go under the first file; the others follow it.
                                         files.isNotEmpty() || chosen.isNotEmpty() -> {
                                             files.forEachIndexed { index, file ->
-                                                open.sendFile(if (index == 0) file.copy(caption = words.ifEmpty { null }) else file)
+                                                val attachment = if (index == 0) file.copy(caption = words.ifEmpty { null }) else file
+                                                open.sendFile(attachment, answering?.to?.id)
+                                                if (answering != null) {
+                                                    picked = picked.filterNot { it === file }
+                                                    if (index == 0) clearReplyText()
+                                                }
                                             }
                                             chosen.forEachIndexed { index, sticker ->
                                                 if (index == 0 && files.isEmpty() && words.isNotEmpty()) {
@@ -4062,8 +4089,14 @@ private fun Composer(
                                             is Draft.Edit -> open.edit(writing.item.id, words)
                                         }
                                     }
+                                    if (answering != null && drafting === answering) {
+                                        if (files.isEmpty()) clearReplyText()
+                                        onDone()
+                                        toLatest()
+                                    }
                                 } catch (e: ClientException) {
                                     problem = e.message
+                                    if (answering != null) return@launch
                                     // Not lost: back in the box, the people named in it with it,
                                     // unless something else was typed since.
                                     if (box.text.isEmpty()) {
@@ -4079,6 +4112,8 @@ private fun Composer(
                                     }
                                     if (picked.isEmpty()) picked = files
                                     if (pickedStickers.isEmpty()) pickedStickers = chosen
+                                } finally {
+                                    if (answering != null) sendingReply = false
                                 }
                             }
                             // What is sent comes in at the end, and its writer is brought there to
@@ -4086,7 +4121,7 @@ private fun Composer(
                             // Element). Not for the new words of a message: those stand where the
                             // message does. (After its place among what is sent: from an older
                             // part of the room the latest is opened behind it.)
-                            if (writing !is Draft.Edit) toLatest()
+                            if (writing is Draft.New) toLatest()
                         },
                     )
                 }
@@ -4200,7 +4235,7 @@ fun OpeningScreen(onBack: () -> Unit, backToRooms: Boolean = true) {
  * several may be chosen and whether who chose what is kept until it has ended.
  */
 @Composable
-private fun PollDialog(roomId: String, timeline: Timeline, onSent: () -> Unit, onDone: () -> Unit) {
+private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onSent: () -> Unit, onDone: () -> Unit) {
     var question by rememberSaveable { mutableStateOf("") }
     var answers by remember { mutableStateOf(listOf("", "")) }
     var several by rememberSaveable { mutableStateOf(false) }
@@ -4269,7 +4304,7 @@ private fun PollDialog(roomId: String, timeline: Timeline, onSent: () -> Unit, o
                     problem = null
                     SendOrder.launch(scope, roomId) {
                         try {
-                            timeline.sendPoll(question, filled, several, hidden)
+                            timeline.sendPoll(question, filled, several, hidden, replyTo)
                             onSent()
                             onDone()
                         } catch (e: ClientException) {

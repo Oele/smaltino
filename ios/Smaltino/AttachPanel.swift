@@ -58,13 +58,12 @@ enum AttachChoice: String, CaseIterable, Identifiable {
     }
 }
 
-/// The panel behind the plus. For a new message: the newest photos and videos (the camera
+/// The panel behind the plus. For a new message or a reply: the newest photos and videos (the camera
 /// first among them), a few of which are chosen and added at once; and the buttons, four to a
-/// row, in this order: Gallery, Camera, Video, File, Poll, Location, Formatting. For an answer
-/// or a correction, which take no files, Formatting alone.
+/// row, in this order: Gallery, Camera, Video, File, Poll, Location, Formatting.
+/// A correction offers Formatting alone.
 struct AttachPanel: View {
-    /// Whether the box writes a new message.
-    let new: Bool
+    let editing: Bool
     /// Whether the formatting bar is up: its button is then lit.
     let formatting: Bool
     /// Called with a button touched; the panel is to go, and what the button does follows.
@@ -76,16 +75,16 @@ struct AttachPanel: View {
     @State private var detent = PresentationDetent.medium
     /// The photos and videos chosen, by their IDs in the library, in the order chosen.
     @State private var picked: [String] = []
-    /// How high the buttons stand, for an answer's panel: that high, and no higher.
+    /// The correction panel fits its one button.
     @State private var high: CGFloat = 160
 
     private var choices: [AttachChoice] {
-        guard new else { return [.formatting] }
+        guard !editing else { return [.formatting] }
         return AttachChoice.allCases.filter { Camera.offered || ($0 != .camera && $0 != .video) }
     }
 
     var body: some View {
-        if new {
+        if !editing {
             panel
                 .presentationDetents([.medium, .large], selection: $detent)
                 .presentationDragIndicator(.visible)

@@ -381,8 +381,8 @@ export class Timeline {
 
   /** Ends a poll: no more votes, and everyone sees what was chosen. */
   /** Asks a poll: a question and two to twenty answers; several may be chosen, or who chose what kept hidden until it has ended. */
-  sendPoll(question: string, answers: string[], several: boolean, hidden: boolean): Promise<void> {
-    return this.call("sendPoll", [question, answers, several, hidden]);
+  sendPoll(question: string, answers: string[], several: boolean, hidden: boolean, replyTo?: string): Promise<void> {
+    return this.call("sendPoll", [question, answers, several, hidden, replyTo]);
   }
 
   endPoll(id: string): Promise<void> {
@@ -390,8 +390,8 @@ export class Timeline {
   }
 
   /** Sends a place: where the user is (`whereIAm`), or a pin placed on the map; in degrees, with how far off it may be in metres, described in words or not. */
-  sendLocation(latitude: number, longitude: number, uncertainty: number | undefined, description: string | undefined, whereIAm: boolean): Promise<void> {
-    return this.call("sendLocation", [latitude, longitude, uncertainty, description, whereIAm]);
+  sendLocation(latitude: number, longitude: number, uncertainty: number | undefined, description: string | undefined, whereIAm: boolean, replyTo?: string): Promise<void> {
+    return this.call("sendLocation", [latitude, longitude, uncertainty, description, whereIAm, replyTo]);
   }
 
   /** Reports a message to those who run the homeserver, with a reason if there is one. */
@@ -417,6 +417,7 @@ export class Timeline {
     height?: number;
     duration?: number;
     caption?: string;
+    replyTo?: string;
     /** A small version of a picture or a video frame, shown before the file is fetched. */
     thumbnail?: Thumbnail;
     /** Makes sound a voice message: its loudness over time, 0 to 1, about a hundred values. */
@@ -436,6 +437,7 @@ export class Timeline {
       small?.width,
       small?.height,
       file.voice,
+      file.replyTo,
     ];
     const transfer = [file.bytes.buffer, ...(small ? [small.bytes.buffer] : [])];
     return this.call("sendFile", args, transfer);

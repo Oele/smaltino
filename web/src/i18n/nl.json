@@ -609,7 +609,7 @@
   "Editing your message": "Je bericht bewerken",
   "A file could not be read.": "Een bestand kon niet worden gelezen.",
   "What was shared could not be read.": "Wat werd gedeeld kon niet worden gelezen.",
-  "A picture goes with a new message, not with an answer or a correction.": "Een afbeelding gaat mee met een nieuw bericht, niet met een antwoord of een correctie.",
+  "A picture can't be added while editing a message.": "Je kunt geen afbeelding toevoegen terwijl je een bericht bewerkt.",
   "The microphone could not be used.": "De microfoon kon niet worden gebruikt.",
   "Without the microphone there is nothing to record. Android's settings for this app can allow it.": "Zonder microfoon valt er niets op te nemen. In de Android-instellingen voor deze app kun je hem toestaan.",
   "People to name": "Personen om te vermelden",

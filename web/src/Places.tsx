@@ -197,12 +197,14 @@ export function LocationDialog({
   client,
   roomId,
   timeline,
+  replyTo,
   onSent,
   onDone,
 }: {
   client: Client;
   roomId: string;
   timeline: Timeline;
+  replyTo?: string;
   /** Called when a place was sent, or sharing one began: the conversation goes to its latest message. */
   onSent: () => void;
   onDone: () => void;
@@ -255,7 +257,7 @@ export function LocationDialog({
   const send = (latitude: number, longitude: number, accuracy: number | undefined, whereIAm: boolean) => {
     setBusy(true);
     setProblem(undefined);
-    inOrder(roomId, () => timeline.sendLocation(latitude, longitude, accuracy, words.trim() || undefined, whereIAm)).then(sent, (e) => {
+    inOrder(roomId, () => timeline.sendLocation(latitude, longitude, accuracy, words.trim() || undefined, whereIAm, replyTo)).then(sent, (e) => {
       setProblem(e instanceof Error ? e.message : String(e));
       setBusy(false);
     });
@@ -288,7 +290,7 @@ export function LocationDialog({
         <TextInput label={t("What it is (optional)")} value={words} onChange={setWords} limit={200} />
         {problem && <ErrorText text={problem} assertive />}
         {/* Or where the device is as it changes, for a while: followed while this page is open. */}
-        <fieldset className="live-share">
+        {!replyTo && <fieldset className="live-share">
           <legend>{t("Share my location as it changes")}</legend>
           <p className="muted small">{t("Everyone in the room sees where you are until the time is up or you stop it, for as long as this page stays open.")}</p>
           <span className="live-share-row">
@@ -317,7 +319,7 @@ export function LocationDialog({
               {t("Share live location")}
             </Button>
           </span>
-        </fieldset>
+        </fieldset>}
         {/* As Android's page: no Cancel (the cross closes it); sending where the device is is the
             main thing, filled, the place under the pin beside it, outlined; at the end. */}
         <span className="dialog-actions">

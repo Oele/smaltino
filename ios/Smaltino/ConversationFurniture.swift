@@ -181,8 +181,9 @@ struct ConversationFurniture: ViewModifier {
     let scroller: ScrollViewProxy
     /// What is being made from the "+" beside the box.
     @Binding var making: Making?
+    let replyTo: String?
     /// Called when a poll or a place was sent: the reader is brought to the latest.
-    let sent: () -> Void
+    let sent: (String?) -> Void
     /// Says something for a moment, as the conversation's toast (Toast.swift).
     let tell: (String) -> Void
     /// Opens the room at a message that is not among those at hand.
@@ -253,8 +254,8 @@ struct ConversationFurniture: ViewModifier {
             }
             .sheet(item: $making) { kind in
                 switch kind {
-                case .poll: PollSheet(conversation: conversation, sent: sent)
-                case .location: PlaceSheet(session: session, roomId: roomId, conversation: conversation, sent: sent)
+                case .poll: PollSheet(conversation: conversation, replyTo: replyTo) { sent(replyTo) }
+                case .location: PlaceSheet(session: session, roomId: roomId, conversation: conversation, replyTo: replyTo) { sent(replyTo) }
                 }
             }
     }

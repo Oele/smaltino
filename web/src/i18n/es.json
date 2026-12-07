@@ -609,7 +609,7 @@
   "Editing your message": "Editando tu mensaje",
   "A file could not be read.": "No se pudo leer un archivo.",
   "What was shared could not be read.": "No se pudo leer lo que se compartió.",
-  "A picture goes with a new message, not with an answer or a correction.": "Una imagen va con un mensaje nuevo, no con una respuesta ni una corrección.",
+  "A picture can't be added while editing a message.": "No puedes añadir una imagen mientras editas un mensaje.",
   "The microphone could not be used.": "No se pudo usar el micrófono.",
   "Without the microphone there is nothing to record. Android's settings for this app can allow it.": "Sin el micrófono no hay nada que grabar. Puedes permitirlo en los ajustes de Android para esta aplicación.",
   "People to name": "Personas a las que mencionar",

@@ -5,6 +5,69 @@ import XCTest
 /// in a list in its info; and a find that was said in a thread, which opens that thread.
 /// As Android's ChatTest and the web's "a thread is started under a message…".
 final class ThreadTests: RoomTest {
+    func testReplyWithPhotoPollAndPlaceKeepsTheThreadAndItsExplicitTarget() async throws {
+        let lab = try Lab()
+        let name = "potter\(Lab.run)"
+        let me = try await lab.register(name, "potter-secret-1", signedIn: true)
+        let room = "Clay \(Lab.run)"
+        let roomId = try await me.createRoom(named: room, invite: [])
+        let root = try await me.send("a thread about the workshop", to: roomId)
+        let prompt = "show the finished bowl"
+        let original = try await me.sayInThread(prompt, under: root, in: roomId)
+
+        app.launchArguments += ["--camera-stand-in"]
+        signIn(lab, name, "potter-secret-1")
+        tap(app.buttons["room \(room)"], until: element("thread-under"), "the workshop conversation")
+        tap(element("thread-under"), until: message(prompt), "the thread about the workshop")
+
+        func choose(_ button: String, answering words: String) {
+            press(message(words), until: element("action-reply"), "answer \(words)")
+            element("action-reply").tap()
+            XCTAssertTrue(element("drafting").waitForExistence(timeout: 10))
+            tap(element("attach"), until: element(button), "the attachment panel in a reply")
+            element(button).tap()
+        }
+        func checkReply(to target: String, kind: String) async throws {
+            try await eventually("the server received \(kind) as an explicit reply inside the thread") {
+                let events = try await me.events(in: roomId)
+                guard let sent = events.first(where: { event in
+                    content(event)["msgtype"] as? String == kind || (event["type"] as? String)?.hasSuffix(kind) == true
+                }) else { return false }
+                let rel = relation(sent)
+                XCTAssertEqual(rel["rel_type"] as? String, "m.thread")
+                XCTAssertEqual(rel["event_id"] as? String, root)
+                XCTAssertEqual((rel["m.in_reply_to"] as? [String: Any])?["event_id"] as? String, target)
+                XCTAssertNotEqual(rel["is_falling_back"] as? Bool, true)
+                return true
+            }
+            XCTAssertTrue(element("drafting").waitForNonExistence(timeout: 10))
+        }
+
+        choose("attach-photo", answering: prompt)
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 30))
+        app.buttons["send"].tap()
+        try await checkReply(to: original, kind: "m.image")
+
+        let pollPrompt = "which glaze should we use?"
+        let pollTarget = try await me.sayInThread(pollPrompt, under: root, in: roomId)
+        choose("attach-poll", answering: pollPrompt)
+        write("Pick a glaze", in: "poll-question")
+        write("green", in: "poll-answer-0")
+        write("blue\n", in: "poll-answer-1")
+        app.buttons["poll-ask"].tap()
+        try await checkReply(to: pollTarget, kind: "poll.start")
+
+        let placePrompt = "where is the kiln?"
+        let placeTarget = try await me.sayInThread(placePrompt, under: root, in: roomId)
+        choose("attach-location", answering: placePrompt)
+        XCTAssertTrue(element("map").waitForExistence(timeout: 30))
+        let asked = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow While Using App"]
+        if asked.waitForExistence(timeout: 5) { asked.tap() }
+        XCTAssertFalse(app.buttons["share-live"].exists)
+        app.buttons["send-place"].tap()
+        try await checkReply(to: placeTarget, kind: "m.location")
+    }
+
     func testOlderQuotedAnswerOpensInTheSameThread() async throws {
         let lab = try Lab()
         let run = Lab.run

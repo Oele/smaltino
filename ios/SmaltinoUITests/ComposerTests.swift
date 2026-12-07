@@ -409,15 +409,25 @@ final class ComposerTests: RoomTest {
             }
         }
 
-        // With an answer or a correction no picture goes: the panel behind the plus has the
-        // formatting bar alone. (The message just sent is answered: Jos's is out of sight above.)
+        // Reply to that image by pasting a second one without a caption.
+        let events = try await jos.events(in: roomId)
+        let target = try XCTUnwrap(events.first { ($0["content"] as? [String: Any])?["body"] as? String == "pasted in" }?["event_id"] as? String)
         XCTAssertTrue(message("pasted in").waitForExistence(timeout: 30), "the pasted picture's words here")
         press(message("pasted in"), until: element("action-reply"), "what can be done with the message")
         element("action-reply").tap()
         XCTAssertTrue(element("drafting").waitForExistence(timeout: 10), "answering")
-        tap(element("attach"), until: element("attach-formatting"), "the panel behind the plus, while answering")
-        XCTAssertFalse(element("attach-photo").exists, "no photo with an answer")
-        XCTAssertFalse(element("attach-pictures").exists, "nor a picture from the library")
+        UIPasteboard.general.setData(turningGif, forPasteboardType: UTType.gif.identifier)
+        paste()
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["send"].isEnabled)
+        app.buttons["send"].tap()
+        try await eventually("the pasted GIF answers the selected image") {
+            try await media("m.image").contains { image in
+                let relation = image["m.relates_to"] as? [String: Any]
+                return (relation?["m.in_reply_to"] as? [String: Any])?["event_id"] as? String == target
+                    && (image["info"] as? [String: Any])?["mimetype"] as? String == "image/gif"
+            }
+        }
     }
 
     /// With "Send pictures smaller" switched off a picture goes as it is, but for a HEIC

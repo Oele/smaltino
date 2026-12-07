@@ -122,7 +122,13 @@ final class AttachPanelTests: RoomTest {
     }
 
     func testTwoRecentPhotosAreAddedAtOnceAndThePanelGoes() async throws {
-        let (vic, _, roomId) = try await conversation("una", with: "vic", "which glaze did you use?")
+        let question = "which glaze did you use?"
+        let caption = "these two glazes"
+        let (vic, _, roomId) = try await conversation("una", with: "vic", question)
+        let events = try await vic.events(in: roomId)
+        let original = try XCTUnwrap(events.first { content($0)["body"] as? String == question }?["event_id"] as? String)
+        press(message(question), until: element("action-reply"), "answer with the two photos")
+        element("action-reply").tap()
 
         // From below, iOS asking for the photos as it first opens: all of them allowed.
         openPanel(answering: "allow", picture: "attach-asked-full")
@@ -199,13 +205,26 @@ final class AttachPanelTests: RoomTest {
             app.descendants(matching: .any).matching(identifier: "picked").count == 2
         }
         shot("attach-picked")
+        write(caption, in: "composer")
         app.buttons["send"].tap()
         try await eventually("both photos at Vic, as they are (1200 by 900)", seconds: 60) {
-            let sent = try await vic.events(in: roomId).filter { content($0)["msgtype"] as? String == "m.image" }
-            return sent.count == 2 && sent.allSatisfy {
-                let info = content($0)["info"] as? [String: Any]
-                return info?["w"] as? Int == 1200 && info?["h"] as? Int == 900 && info?["mimetype"] as? String == "image/jpeg"
+            let contents = try await vic.events(in: roomId).map(content)
+            let images = contents.filter { $0["msgtype"] as? String == "m.image" }
+            guard images.count == 2 else { return false }
+            // /messages?dir=b returns the second image first.
+            XCTAssertEqual(images.last?["body"] as? String, caption)
+            XCTAssertNotEqual(images.first?["body"] as? String, caption)
+            XCTAssertFalse(contents.contains { $0["msgtype"] as? String == "m.text" && $0["body"] as? String == caption })
+            for image in images {
+                let info = image["info"] as? [String: Any]
+                XCTAssertEqual(info?["w"] as? Int, 1200)
+                XCTAssertEqual(info?["h"] as? Int, 900)
+                XCTAssertEqual(info?["mimetype"] as? String, "image/jpeg")
+                let relation = image["m.relates_to"] as? [String: Any]
+                XCTAssertEqual((relation?["m.in_reply_to"] as? [String: Any])?["event_id"] as? String, original)
+                XCTAssertNil(relation?["rel_type"])
             }
+            return true
         }
 
         // Swiped down, it goes; touched beside, too. Nothing is added then.
@@ -221,8 +240,8 @@ final class AttachPanelTests: RoomTest {
 
     /// Each button does what its item in the menu did: the camera (and its tile in the row)
     /// takes a photo, Video records one, Gallery is iOS's picker, File iOS's files, Poll and
-    /// Location their forms, Formatting the bar (lit while it is up). For an answer, Formatting
-    /// alone. (The camera made by the app: a simulator has none.)
+    /// Location their forms, Formatting the bar (lit while it is up). Replies offer the same
+    /// choices, and edits only formatting. The camera is a stand-in on the simulator.
     func testEachButtonDoesWhatItsMenuItemDid() async throws {
         _ = try await conversation("wim", with: "xan", "what will you send?", arguments: ["--camera-stand-in"])
         openPanel(answering: "allow", picture: "buttons-asked-full")
@@ -293,7 +312,7 @@ final class AttachPanelTests: RoomTest {
         element("attach-formatting").tap()
         XCTAssertTrue(element("format-bar").waitForNonExistence(timeout: 10), "the bar gone")
 
-        // For an answer: Formatting alone, and no photos.
+        // A reply keeps its target when the gallery is cancelled.
         let composer = element("composer")
         composer.tap()
         composer.typeText("all sent")
@@ -306,10 +325,23 @@ final class AttachPanelTests: RoomTest {
         openPanel("the panel, while answering")
         XCTAssertTrue(element("attach-formatting").exists, "Formatting")
         for id in ["attach-pictures", "attach-photo", "attach-video", "attach-file", "attach-poll", "attach-location", "recent-camera"] {
-            XCTAssertFalse(element(id).exists, "no \(id) with an answer")
+            XCTAssertTrue(element(id).exists, "\(id) with an answer")
         }
-        XCTAssertFalse(showing("Photos & videos").exists, "no photos with an answer")
         shot("buttons-answering")
+        element("attach-pictures").tap()
+        XCTAssertTrue(photo.waitForExistence(timeout: 30))
+        // The reply itself also has a Cancel button behind the system picker.
+        app.buttons.matching(NSPredicate(format: "identifier == 'Cancel'")).firstMatch.tap()
+        XCTAssertTrue(photo.waitForNonExistence(timeout: 15))
+        XCTAssertTrue(element("drafting").label.contains("all sent"))
+        XCTAssertFalse(app.buttons["send"].isEnabled)
+
+        press(sent, until: element("action-edit"), "edit the message instead")
+        element("action-edit").tap()
+        openPanel("the panel, while editing")
+        XCTAssertTrue(element("attach-formatting").exists)
+        XCTAssertFalse(element("attach-pictures").exists)
+        XCTAssertFalse(element("recent-camera").exists)
     }
 
     /// Where the photos are not allowed, a tile in their place says so; touched, it opens the

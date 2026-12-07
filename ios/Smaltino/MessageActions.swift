@@ -8,6 +8,7 @@ enum Draft {
 
     var isNew: Bool { if case .new = self { true } else { false } }
     var isEdit: Bool { if case .edit = self { true } else { false } }
+    var replyId: String? { if case let .reply(message) = self { message.id } else { nil } }
 
     /// What is answered or corrected, as the card in the box shows it: a heading, and the words.
     var card: (heading: String, words: String?)? {

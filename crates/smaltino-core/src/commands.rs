@@ -26,7 +26,7 @@ pub(crate) fn poll_start(
     answers: &[&str],
     several: bool,
     hidden: bool,
-) -> Result<UnstablePollStartEventContent> {
+) -> Result<NewUnstablePollStartEventContent> {
     let question = question.trim();
     let answers: Vec<&str> = answers
         .iter()
@@ -64,9 +64,7 @@ pub(crate) fn poll_start(
         poll.max_selections =
             matrix_sdk::ruma::UInt::try_from(count).unwrap_or(matrix_sdk::ruma::uint!(1));
     }
-    Ok(UnstablePollStartEventContent::New(
-        NewUnstablePollStartEventContent::plain_text(plain, poll),
-    ))
+    Ok(NewUnstablePollStartEventContent::plain_text(plain, poll))
 }
 
 /// What came of looking for a command in what was written.
@@ -270,7 +268,8 @@ impl App {
                 let room = self.room(room_id)?;
                 let start = poll_start(question, &answers, false, false)?;
                 let _turn = self.take_turn(room.room_id()).await;
-                crate::turns::queue(&room, start.into()).await?;
+                crate::turns::queue(&room, UnstablePollStartEventContent::New(start).into())
+                    .await?;
             }
             "topic" => {
                 self.set_room_topic(room_id, words(&command, rest)?).await?;

@@ -161,6 +161,7 @@ struct PollCard: View {
 /// ended.
 struct PollSheet: View {
     let conversation: Conversation
+    let replyTo: String?
     /// Called when it was asked: the reader is brought to the latest, where it stands.
     let sent: () -> Void
 
@@ -243,7 +244,7 @@ struct PollSheet: View {
         problem = nil
         SendOrder.run(in: conversation.roomId) {
             do {
-                try await timeline.sendPoll(question: question.trimmed, answers: filled, several: several, hidden: hidden)
+                try await timeline.sendPoll(question: question.trimmed, answers: filled, several: several, hidden: hidden, replyTo: replyTo)
                 sent()
                 dismiss()
             } catch {

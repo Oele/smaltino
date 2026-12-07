@@ -21,6 +21,7 @@ struct PlaceSheet: View {
     let session: Session
     let roomId: String
     let conversation: Conversation
+    let replyTo: String?
     /// Called when a place was sent, or a share begun: the reader is brought to the latest.
     let sent: () -> Void
 
@@ -65,22 +66,22 @@ struct PlaceSheet: View {
                         .disabled(busy || here == nil)
                         .accessibilityIdentifier("send-my-location")
                     }
-                    Divider().padding(.vertical, Space.xs)
-                    // Or where the device is as it changes, for a while.
-                    Text(t("Share my location as it changes")).font(.titleSmall)
-                    Quiet(t("Everyone in the room sees where you are until the time is up or you stop it."))
-                    // For how long: one of three, as segments, as on Android and the web.
-                    Picker(t("For how long"), selection: $lasting) {
-                        ForEach(LiveSharing.shareFor, id: \.self) { Text(lasts($0)).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("share-for")
-                    HStack {
-                        Spacer(minLength: 0)
-                        Button(t("Share live location"), action: share)
-                            .buttonStyle(.bordered)
-                            .disabled(busy || here == nil)
-                            .accessibilityIdentifier("share-live")
+                    if replyTo == nil {
+                        Divider().padding(.vertical, Space.xs)
+                        Text(t("Share my location as it changes")).font(.titleSmall)
+                        Quiet(t("Everyone in the room sees where you are until the time is up or you stop it."))
+                        Picker(t("For how long"), selection: $lasting) {
+                            ForEach(LiveSharing.shareFor, id: \.self) { Text(lasts($0)).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("share-for")
+                        HStack {
+                            Spacer(minLength: 0)
+                            Button(t("Share live location"), action: share)
+                                .buttonStyle(.bordered)
+                                .disabled(busy || here == nil)
+                                .accessibilityIdentifier("share-live")
+                        }
                     }
                     if let problem {
                         ErrorText(problem, id: "location-problem")
@@ -174,7 +175,7 @@ struct PlaceSheet: View {
         SendOrder.run(in: roomId) {
             do {
                 try await timeline.sendLocation(latitude: latitude, longitude: longitude, uncertainty: accuracy,
-                                                description: about.isEmpty ? nil : about, whereIAm: whereIAm)
+                                                description: about.isEmpty ? nil : about, whereIAm: whereIAm, replyTo: replyTo)
                 sent()
                 dismiss()
             } catch {
