@@ -15242,6 +15242,235 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
   await expect.poll(() => shownNotifications(b), { timeout: 30_000 }).toContainEqual({ title: "Missed call", body: ann.name });
 });
 
+/**
+ * How many are in the call of "people in a call": SMALTINO_CALL_PEOPLE, three to six; five by
+ * default, with whom each gets more sounds and pictures than LiveKit's browser library makes
+ * room for at first (three of each).
+ */
+const CALL_PEOPLE = Math.min(6, Math.max(3, Number(process.env.SMALTINO_CALL_PEOPLE ?? 5)));
+
+/** What LiveKit's library logs of a connection to the SFU whose negotiation went wrong. */
+const NEGOTIATION_FAILED = /Incompatible|unable to set (answer|offer)|negotiation (timed out|aborted)|NegotiationError|publish.*time ?out/i;
+
+// Calls of more than two, where the SFU has to renegotiate every connection as members come
+// and pictures are added: some in an encrypted room; ann begins, ben joins, both turn their
+// cameras on; the others join later, one after the other, each turning a camera on; then ann
+// turns hers off and on again and ben shows his screen. Each hears all the others and sees
+// what they show, nothing is renegotiated in vain (LiveKit's library would log it), and
+// nobody's connection is lost on the way (it would say "Reconnecting").
+// LiveKit's libraries (livekit-client since 2.24.0, the Swift one since 2.21.0) send and
+// receive over a single peer connection by default. Its later offers were answered wrongly by
+// musivum before 7fe5f7d (8 December 2026): where it had sent a new member's sound in the
+// section of one's own microphone, the answer to the next offer sent on a section that the
+// offer only sent on, which WebRTC refused ("Incompatible receive direction"), and nothing
+// more came through. In the browser it took five in a call, each then receiving more than
+// the library had made room for; the Swift library's broke with two (iOS's CallTests).
+test(`people in a call (${CALL_PEOPLE}): late joiners, cameras and a screen are added, and each hears and sees the others`, async ({
+  browser,
+  browserName,
+}) => {
+  test.setTimeout(120_000 + CALL_PEOPLE * 60_000);
+  test.skip(browserName !== "chromium", "reads what came in from Chromium's statistics of each peer connection");
+  const run = runId();
+  const names = ["ann", "ben", "cal", "dan", "eve", "fay"].slice(0, CALL_PEOPLE);
+  const users = await Promise.all(names.map((name) => register(`group${name}${run}`)));
+  const [ann, ben] = users as [User, User];
+  const room = `Gathering ${run}`;
+  // In a room the app makes, everyone may say that they are in its call.
+  const made = await fetch(`${LAB}/_matrix/client/v3/createRoom`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${await apiToken(ann)}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      name: room,
+      preset: "private_chat",
+      invite: users.slice(1).map((user) => user.userId),
+      initial_state: [{ type: "m.room.encryption", state_key: "", content: { algorithm: "m.megolm.v1.aes-sha2" } }],
+      power_level_content_override: { events: { "org.matrix.msc3401.call.member": 0 } },
+    }),
+  });
+  expect(made.ok, String(made.status)).toBe(true);
+  const roomId = ((await made.json()) as { room_id: string }).room_id;
+  for (const user of users.slice(1)) await joinRoom(await apiToken(user), roomId);
+
+  const said: string[] = [];
+  const pages = await Promise.all(
+    users.map(async () => {
+      const page = await openPage(browser);
+      // Every peer connection the page makes, to read what came in through each.
+      await page.addInitScript(() => {
+        const made: RTCPeerConnection[] = [];
+        (window as unknown as { peerConnections: RTCPeerConnection[] }).peerConnections = made;
+        const Original = window.RTCPeerConnection;
+        window.RTCPeerConnection = class extends Original {
+          constructor(...args: ConstructorParameters<typeof RTCPeerConnection>) {
+            super(...args);
+            made.push(this);
+          }
+        } as typeof RTCPeerConnection;
+      });
+      page.on("console", (message) => {
+        const text = message.text();
+        if (!NEGOTIATION_FAILED.test(text)) return;
+        said.push(text.slice(0, 300));
+        // What WebRTC itself said is among the fields LiveKit's library logs with it.
+        if (/unable to set/.test(text)) {
+          void Promise.all(message.args().map((arg) => arg.jsonValue().catch(() => undefined))).then((args) => {
+            const error = /"error":"([^"]*)"/.exec(JSON.stringify(args))?.[1];
+            if (error) said.push(`(WebRTC: ${error})`);
+          });
+        }
+      });
+      return page;
+    }),
+  );
+  const [a, b] = pages as [Page, Page];
+  await Promise.all(pages.map((page, n) => signIn(page, users[n]!)));
+  await Promise.all(pages.map((page) => openRow(page, room)));
+
+  const bar = (page: Page) => page.locator(".in-call-bar");
+  // In the call with each of these.
+  const withThem = async (page: Page, them: User[]) => {
+    await expect(bar(page)).toContainText("In the call with", { timeout: 30_000 });
+    for (const one of them) await expect(bar(page)).toContainText(one.name, { timeout: 30_000 });
+  };
+  // A picture seen on a page, by its name, in frames that could be decrypted (one that could
+  // not has no size).
+  const sees = async (page: Page, name: string) => {
+    const width = () =>
+      page.locator(".call-stage video").and(page.getByLabel(name)).first().evaluate((video: HTMLVideoElement) => video.videoWidth).catch(() => 0);
+    await expect.poll(width, { message: `${name}, seen`, timeout: 30_000 }).toBeGreaterThan(0);
+  };
+  // Notes everything the call's bar said on a page, from now on.
+  const watchBar = (page: Page) =>
+    page.evaluate(() => {
+      const seen: string[] = [];
+      (window as unknown as { barSaid: string[] }).barSaid = seen;
+      const look = () => {
+        for (const one of document.querySelectorAll(".in-call-bar")) {
+          const text = one.textContent ?? "";
+          if (!seen.includes(text)) seen.push(text);
+        }
+      };
+      look();
+      new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+  const barSaid = (page: Page) => page.evaluate(() => (window as unknown as { barSaid?: string[] }).barSaid ?? []);
+  // What came in through a page's peer connections over a second and a half: how many sounds
+  // were decoded and louder than silence, and how many pictures had frames decoded. (Neither
+  // happens with media that could not be decrypted.)
+  const received = (page: Page) =>
+    page.evaluate(async () => {
+      const open = (window as unknown as { peerConnections: RTCPeerConnection[] }).peerConnections.filter((pc) => pc.connectionState !== "closed");
+      type In = { kind: string; samples: number; concealed: number; energy: number; seconds: number; frames: number };
+      const read = async () => {
+        const found = new Map<string, In>();
+        for (const [n, pc] of open.entries()) {
+          (await pc.getStats()).forEach((s: Record<string, unknown>) => {
+            if (s.type !== "inbound-rtp") return;
+            found.set(`${n} ${String(s.id)}`, {
+              kind: String(s.kind),
+              samples: Number(s.totalSamplesReceived ?? 0),
+              concealed: Number(s.concealedSamples ?? 0),
+              energy: Number(s.totalAudioEnergy ?? 0),
+              seconds: Number(s.totalSamplesDuration ?? 0),
+              frames: Number(s.framesDecoded ?? 0),
+            });
+          });
+        }
+        return found;
+      };
+      const before = await read();
+      await new Promise((done) => setTimeout(done, 1500));
+      const after = await read();
+      let sounds = 0;
+      let pictures = 0;
+      for (const [id, now] of after) {
+        const then = before.get(id);
+        if (!then) continue;
+        if (now.kind === "audio") {
+          const samples = now.samples - then.samples;
+          const decoded = samples - (now.concealed - then.concealed);
+          const seconds = now.seconds - then.seconds;
+          if (samples > 0 && seconds > 0 && decoded > samples / 2 && (now.energy - then.energy) / seconds > 0.01 ** 2) sounds++;
+        } else if (now.kind === "video" && now.frames > then.frames) {
+          pictures++;
+        }
+      }
+      return { peerConnections: open.length, sounds, pictures };
+    });
+
+  try {
+    // Ann begins. A homeserver that has no SFU says so, and then there is nothing to test.
+    await a.getByRole("button", { name: "Start a call" }).click();
+    await expect(bar(a)).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
+    test.skip(await bar(a).getByText(/The call ended/).isVisible(), "this homeserver offers no calls");
+    await watchBar(a);
+
+    // Ben joins; both turn their cameras on.
+    await b.getByRole("button", { name: "Join the call" }).first().click();
+    await withThem(b, [ann]);
+    await withThem(a, [ben]);
+    await watchBar(b);
+    await expect(bar(a)).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
+    await expect(bar(b)).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
+    await bar(a).getByRole("button", { name: "Turn the camera on" }).click();
+    await bar(b).getByRole("button", { name: "Turn the camera on" }).click();
+    await sees(b, `Camera of ${ann.name}`);
+    await sees(a, `Camera of ${ben.name}`);
+
+    // The others come later, one after the other, each turning a camera on.
+    for (let n = 2; n < CALL_PEOPLE; n++) {
+      const page = pages[n]!;
+      await page.getByRole("button", { name: "Join the call" }).first().click();
+      await withThem(page, users.slice(0, n));
+      await watchBar(page);
+      await expect(bar(page)).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
+      await bar(page).getByRole("button", { name: "Turn the camera on" }).click();
+      for (let m = 0; m < n; m++) await sees(pages[m]!, `Camera of ${users[n]!.name}`);
+    }
+    for (const [n, page] of pages.entries()) await withThem(page, users.filter((_, m) => m !== n));
+
+    // Ann turns her camera off and on again, and ben shows his screen, where the browser of
+    // the test can show one: each a new offer, after all the others' sound and pictures came.
+    await bar(a).getByRole("button", { name: "Turn the camera off" }).click();
+    await bar(a).getByRole("button", { name: "Turn the camera on" }).click();
+    await bar(b).getByRole("button", { name: "Show your screen" }).click();
+    await expect(bar(b).getByRole("button", { name: "Stop showing your screen" }).or(bar(b).getByText(/The screen could not be shown/))).toBeVisible({
+      timeout: 30_000,
+    });
+    const screen = await bar(b).getByRole("button", { name: "Stop showing your screen" }).isVisible();
+    if (!screen) console.log("this browser shows no screen in a test: not tried");
+
+    // Each sees every other camera (and the screen), hears all the others and gets their
+    // pictures, through however many peer connections its library made.
+    for (const [n, page] of pages.entries()) {
+      for (const [m, one] of users.entries()) if (m !== n) await sees(page, `Camera of ${one.name}`);
+      if (screen && n !== 1) await sees(page, `Screen of ${ben.name}`);
+      const name = users[n]!.name;
+      const pictures = CALL_PEOPLE - 1 + (screen && n !== 1 ? 1 : 0);
+      await expect.poll(async () => (await received(page)).sounds, { message: `sounds at ${name}`, timeout: 30_000 }).toBeGreaterThanOrEqual(CALL_PEOPLE - 1);
+      await expect.poll(async () => (await received(page)).pictures, { message: `pictures at ${name}`, timeout: 30_000 }).toBeGreaterThanOrEqual(pictures);
+    }
+
+    // Nothing was negotiated in vain, and nobody's connection was lost.
+    expect(said, "what LiveKit's library said of a negotiation that failed").toEqual([]);
+    for (const [n, page] of pages.entries()) {
+      expect((await barSaid(page)).filter((text) => /Reconnecting|lost/.test(text)), `the call's bar at ${users[n]!.name}`).toEqual([]);
+    }
+  } finally {
+    // What there was to see, for when it went wrong.
+    for (const [n, page] of pages.entries()) {
+      const got = await received(page).catch(() => undefined);
+      const bars = await barSaid(page).catch(() => undefined);
+      console.log(`${users[n]!.name}: ${JSON.stringify(got)} bar: ${JSON.stringify(bars)}`);
+    }
+    for (const line of said) console.log(`said: ${line}`);
+  }
+
+  for (const page of [...pages].reverse()) await bar(page).getByRole("button", { name: "Leave the call" }).click();
+  for (const page of pages) await expect(bar(page)).toHaveCount(0, { timeout: 30_000 });
+});
+
 // A camera that comes through the SFU before the core has told whose it is: the core lets
 // its list of who is in the call settle a moment, and a sync may come late, as from a
 // homeserver that restarted. Until the core tells of them it is someone's camera; from then
