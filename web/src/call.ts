@@ -118,8 +118,11 @@ export class Call {
   private joined?: JoinedCall;
   private connections: Connection[] = [];
   private allKeys: CallKey[] = [];
-  /** What is played of each member, by the track it came in on; and through which SFU. */
-  private readonly sounds = new Map<string, { element: HTMLMediaElement; stop: () => void; of: string; room: Room }>();
+  /**
+   * What is played of each member, by the track it came in on: whose it is, by the identity
+   * it came from on the SFU, and through which SFU.
+   */
+  private readonly sounds = new Map<string, { element: HTMLMediaElement; stop: () => void; identity: string; room: Room }>();
   /** Through which SFU each picture of the others came. */
   private readonly seenThrough = new Map<string, Room>();
   private ended = false;
@@ -342,23 +345,37 @@ export class Call {
     // (What is heard is told by the sound itself, below, whether it is played or not.)
     element.muted = !this.state.hearing;
     document.body.append(element);
-    const member = this.memberOf(participant.identity);
-    const of = member?.member_id ?? participant.identity;
+    const identity = participant.identity;
     // Told by what the browser itself counts of the track, after decrypting and decoding:
     // a frame that could not be decrypted never reaches the decoder, which only fills the
     // gap (concealed samples). Heard is samples that were decoded, and not silent. (A
     // WebAudio analyser of the track read silence in a headless Chromium at times, while
     // the very same sound was decoded and played; and it took an audio context per track.)
+    // Whose it is is asked each time: the sound may well come before the core has told of
+    // the member, or while they are away from its list for a moment (as a homeserver that
+    // restarts may have them). Heard then is heard once the core tells of them.
     let before: Received | undefined;
+    let untold = false;
     const listening = setInterval(() => {
-      if (this.state.heard.includes(of)) return;
+      const known = this.memberOf(identity)?.member_id;
+      if (known && this.state.heard.includes(known)) return;
       void received(track).then((now) => {
-        if (now && before && heardBetween(before, now) && !this.state.heard.includes(of)) this.change({ heard: [...this.state.heard, of] });
+        const sounded = Boolean(now && before && heardBetween(before, now));
         before = now ?? before;
+        if (!sounded || this.ended) return;
+        const of = this.memberOf(identity)?.member_id;
+        if (!of) {
+          if (!untold) console.info("smaltino-call: sound of someone the core has not told of yet");
+          untold = true;
+          return;
+        }
+        if (untold) console.info("smaltino-call: heard once the core told of them");
+        untold = false;
+        if (!this.state.heard.includes(of)) this.change({ heard: [...this.state.heard, of] });
       });
     }, 500);
-    this.sounds.set(track.sid ?? participant.identity, {
-      of,
+    this.sounds.set(track.sid ?? identity, {
+      identity,
       room,
       element,
       stop: () => {
@@ -377,8 +394,9 @@ export class Call {
     this.unsee(sid);
     // Heard is what is heard now: once nothing of a member comes in, they are heard again
     // only when their sound comes back, as after a connection that was lost.
-    if (gone && ![...this.sounds.values()].some((s) => s.of === gone.of) && this.state.heard.includes(gone.of)) {
-      this.change({ heard: this.state.heard.filter((id) => id !== gone.of) });
+    const of = gone && this.memberOf(gone.identity)?.member_id;
+    if (of && ![...this.sounds.values()].some((s) => this.memberOf(s.identity)?.member_id === of) && this.state.heard.includes(of)) {
+      this.change({ heard: this.state.heard.filter((id) => id !== of) });
     }
   }
 
