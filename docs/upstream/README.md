@@ -16,5 +16,12 @@ then the medium ones: `msc-search-filters.md`, `sdk-gap-right-before-another-pag
 (a comment on #7168), `sdk-in-room-verification-waits-for-long-poll.md` (a comment on #7424),
 `sdk-limited-answer-that-goes-on-is-taken-for-a-gap.md`, `sdk-send-queue-copy-has-no-transaction-id.md`;
 low: `sdk-add-recent-emoji-without-a-list.md`, `sdk-limited-answer-lets-go-of-the-open-room.md`,
-`sdk-oauth-logout-refuses-http.md`, and `sdk-timeline-newest-event-twice.md` (probably fixed in 0.20.0:
-to be checked, then removed).
+and `sdk-oauth-logout-refuses-http.md`.
+
+`sdk-timeline-newest-event-twice.md` (a timeline holding an event twice for a moment, never reported)
+was removed on 2026-12-08: on 0.20.0 it was not seen again. The core's three export tests and its
+rebuilt-timeline test ran 30 times against each lab server, six processes at a time, with a count of
+the events held twice in every reading of an export's timeline (each page and the settled whole): 1200
+readings, no event twice, no local echo. The core's own check for an event held twice
+(`open_timeline_checked`) did not fire either. On 0.19.1 the first export test had shown it in about
+one run in three, under a heavier load (load average 15 to 19, against 2 to 10 now).

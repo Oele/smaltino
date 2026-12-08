@@ -2686,9 +2686,11 @@ impl App {
                     // bookkeeping is off: events show twice, and a later change removes
                     // the wrong one. An event that is there twice is the sign. The cache
                     // itself is sound, so a timeline built anew from it is right. Both
-                    // causes are mended in vendor/ (#7468 and #7570 in vendor/README.md);
-                    // the check stays for whatever else might do the same, and costs one
-                    // pass over the items.
+                    // causes are mended: #7468 in matrix-sdk 0.20.0, #7570 in vendor/
+                    // until a release has it (vendor/README.md). On 0.20.0 the check did
+                    // not fire in 240 runs of the core's export and rebuilt-timeline tests
+                    // against both lab servers (8 December 2026). It stays for whatever
+                    // else might do the same, and costs one pass over the items.
                     let twice = holds_an_event_twice(&items);
                     if (twice || distrust_next) && rebuilds < MAX_REBUILDS {
                         distrust_next = false;
