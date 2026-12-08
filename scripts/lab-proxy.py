@@ -49,6 +49,10 @@ With a "status" in the rule, drop and fail answer with that HTTP status instead 
 the connection. hold, delay, drop and strip are decided when the homeserver has answered, so
 they also catch a long poll that was under way when the rule was added.
 
+With "wait": true, an answer or a fail keeps the request at the proxy until the rule is
+released (or its "seconds" are up), as a stall does, and only then answers or cuts it off:
+an answer that comes late, such as a broken download that arrives after a retry.
+
     GET    /_proxy/rules      the rules, with how often each was applied ("hits") and how
                               many requests it keeps waiting at the moment ("holding")
     DELETE /_proxy/rules/3    takes a rule out and lets go of what it holds
@@ -269,6 +273,7 @@ class Handler(BaseHTTPRequestHandler):
                         id=next_rule_id, action=spec["action"], times=spec.get("times"),
                         seconds=float(spec.get("seconds", 0)), status=spec.get("status"),
                         member=list(spec.get("member", [])), hits=0, json=spec.get("json"),
+                        wait=bool(spec.get("wait")),
                     )
                     next_rule_id += 1
                     rules.append(rule)
@@ -332,6 +337,8 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             rule = pick(entry, ("fail", "stall", "answer"))
+            if rule and rule["wait"] and rule["action"] in ("answer", "fail"):
+                self.keep_waiting(entry, rule)
             if rule and rule["action"] == "answer":
                 self.answer_json(rule["status"] or 200, rule["json"])
                 finish("done", rule["status"] or 200)
