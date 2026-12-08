@@ -35,7 +35,7 @@ use common::{
     Passed, Proxy, TIMEOUT, accept_until_comparing, api_create_encrypted_room, api_login,
     ask_until_seen, channel, collecting, emoji_shown, find, has_text, is_sent, is_trusted, lab_url,
     register, security, syncing, text_of, token, verification, wait_for, wait_until_client_knows,
-    wait_until_known, wait_until_reachable, wait_while_sending,
+    wait_until_known, wait_until_reachable, wait_while_sending, wait_within,
 };
 use other_app::another_app;
 
@@ -6277,4 +6277,362 @@ async fn every_request_names_the_app() {
             request.path
         );
     }
+}
+
+// A session the server no longer takes (a tester, 7 December 2026: the web app went on asking
+// with it, and showed errors, until the browser's storage was cleared by hand). Signed out,
+// the device gone: `SignedOut`. A "soft logout", the device kept: `SignInAgain`, and the user
+// signs in again as that device (`App::login_again`). Either way nothing more is asked with
+// the refused tokens; a server out of reach, or failing for a while, is neither.
+// (`session_end.rs`; the apps' sides in web/e2e/chat.spec.ts, SignInAgainTest on Android and
+// SignInAgainTests on iOS.)
+
+/// The answer of a server that ended a sign-in but kept the device.
+fn soft_logout() -> serde_json::Value {
+    json!({
+        "action": "answer",
+        "status": 401,
+        "json": { "errcode": "M_UNKNOWN_TOKEN", "error": "Token expired", "soft_logout": true },
+    })
+}
+
+/// How many requests went through the proxy with `token`.
+async fn asked_with(proxy: &Proxy, token: &str) -> usize {
+    proxy.log(&json!({ "token": token })).await.len()
+}
+
+/// Waits a while, and fails if a request with `token` went out in that time: what an app does
+/// once its session ended is to ask nothing more with it.
+async fn asks_nothing_more(proxy: &Proxy, token: &str, what: &str) {
+    // (What was on its way when the answer came has a moment to come back.)
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = asked_with(proxy, token).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let since: Vec<String> = proxy
+        .log(&json!({ "token": token }))
+        .await
+        .iter()
+        .skip(before)
+        .map(|p| format!("{} {}", p.method, p.path))
+        .collect();
+    assert!(
+        since.is_empty(),
+        "{what}: asked with the refused token: {since:#?}"
+    );
+}
+
+/// Deletes `user`'s device `device_id` from another sign-in of theirs, with the password.
+async fn delete_device(lab: &str, name: &str, password: &str, device_id: &str) {
+    let token = api_login(lab, name, password).await;
+    let http = reqwest::Client::new();
+    let url = format!("{lab}/_matrix/client/v3/devices/{device_id}");
+    let first = http
+        .delete(&url)
+        .bearer_auth(&token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    if first.status().is_success() {
+        return;
+    }
+    assert_eq!(first.status(), 401, "deleting the device");
+    let session = first.json::<serde_json::Value>().await.unwrap()["session"].clone();
+    let auth = json!({
+        "auth": {
+            "type": "m.login.password",
+            "identifier": { "type": "m.id.user", "user": name },
+            "password": password,
+            "session": session,
+        }
+    });
+    let done = http
+        .delete(&url)
+        .bearer_auth(&token)
+        .json(&auth)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        done.status().is_success(),
+        "deleting the device: {}",
+        done.status()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn session_end_soft_logout_asks_nothing_more_and_signs_in_again_as_the_device() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("vera{}", common::run());
+    register(&lab, &name, "vera-secret-1").await;
+    let (vera, vera_list, mut vera_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "vera-secret-1").await;
+    let (on_state, mut states) = collecting::<SyncState>();
+    let state_sub = vera.subscribe_sync_state(on_state);
+    let room = vera
+        .create_room(Some("Glaze notes"), &[], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut vera_rooms, "the room, encrypted", |rooms| {
+        find(rooms, &room).filter(|r| r.is_encrypted).map(|_| ())
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = vera.open_timeline(&room, on_items).await.unwrap();
+    timeline.send_text("fired at cone six").await.unwrap();
+    wait_for(&mut items, "the message sent", |i| {
+        is_sent(i, "fired at cone six")
+    })
+    .await;
+    let before = vera.session().clone();
+    let refused = token(&vera);
+    let looker = api_login(&lab, &name, "vera-secret-1").await;
+    let key = device_key(&lab, &looker, &before).await;
+    assert!(key.is_some(), "the device's keys at the server");
+
+    // The server ends the sign-in, and keeps the device.
+    proxy
+        .add(&with(&json!({ "token": refused }), soft_logout()))
+        .await;
+    wait_for(&mut states, "sign in again", |seen| {
+        seen.iter()
+            .any(|s| matches!(s, SyncState::SignInAgain))
+            .then_some(())
+    })
+    .await;
+    assert!(
+        !states
+            .borrow()
+            .iter()
+            .any(|s| matches!(s, SyncState::SignedOut)),
+        "not signed out: {:?}",
+        *states.borrow()
+    );
+    asks_nothing_more(&proxy, &refused, "after the soft logout").await;
+    // Nor when the app is told to sync, or comes back to the foreground, or sends.
+    vera.start_sync().await;
+    timeline.send_text("written after the end").await.unwrap();
+    asks_nothing_more(&proxy, &refused, "told to sync and to send").await;
+    // One that listens from now on hears of it at once (an app that starts after it).
+    let (on_late, mut late) = collecting::<SyncState>();
+    let late_sub = vera.subscribe_sync_state(on_late);
+    assert!(
+        matches!(
+            late.borrow_and_update().as_slice(),
+            [SyncState::SignInAgain]
+        ),
+        "{:?}",
+        *late.borrow()
+    );
+    drop((timeline, state_sub, vera_list, late_sub));
+    drop(vera);
+
+    // Again as the device: a wrong password fails, and changes nothing.
+    assert!(
+        App::login_again(before.clone(), None, "not the password")
+            .await
+            .is_err()
+    );
+    let again = App::login_again(before.clone(), None, "vera-secret-1")
+        .await
+        .unwrap();
+    assert_eq!(
+        again.session().matrix.meta.device_id,
+        before.matrix.meta.device_id
+    );
+    assert_eq!(again.session().store, before.store);
+    assert_ne!(token(&again), refused);
+    let (on_state, mut states) = collecting::<SyncState>();
+    let _state_sub = again.subscribe_sync_state(on_state);
+    let (on_rooms, mut rooms) = channel::<Vec<RoomSummary>>();
+    let _rooms_sub = again.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    again.start_sync().await;
+    wait_for(&mut states, "syncing again", |seen| {
+        seen.iter()
+            .any(|s| matches!(s, SyncState::Running))
+            .then_some(())
+    })
+    .await;
+    wait_for(&mut rooms, "the room, as it was", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    // What the store held, and the keys it held: the message, as it was written.
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = again.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut items, "the message from before", |i| {
+        has_text(i, "fired at cone six")
+    })
+    .await;
+    timeline.send_text("and again at cone five").await.unwrap();
+    wait_for(&mut items, "a message after", |i| {
+        is_sent(i, "and again at cone five")
+    })
+    .await;
+    // The device's keys are what they were, as everyone else is given them.
+    let looker = api_login(&lab, &name, "vera-secret-1").await;
+    assert_eq!(
+        device_key(&lab, &looker, &before).await,
+        key,
+        "the device's signing key"
+    );
+}
+
+/// The signing key of the device of `session`, as the server gives it to `token`'s holder.
+async fn device_key(lab: &str, token: &str, session: &smaltino_core::Session) -> Option<String> {
+    let (user, device) = (&session.matrix.meta.user_id, &session.matrix.meta.device_id);
+    let answer: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/keys/query"))
+        .bearer_auth(token)
+        .json(&json!({ "device_keys": { user.as_str(): [device.as_str()] } }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    answer["device_keys"][user.as_str()][device.as_str()]["keys"][format!("ed25519:{device}")]
+        .as_str()
+        .map(ToOwned::to_owned)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_end_device_deleted_is_signed_out_and_asks_nothing_more() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("wren{}", common::run());
+    register(&lab, &name, "wren-secret-1").await;
+    let (wren, _wren_list, _wren_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "wren-secret-1").await;
+    let (on_state, mut states) = collecting::<SyncState>();
+    let _state_sub = wren.subscribe_sync_state(on_state);
+    wait_for(&mut states, "syncing", |seen| {
+        seen.iter()
+            .any(|s| matches!(s, SyncState::Running))
+            .then_some(())
+    })
+    .await;
+    let refused = token(&wren);
+
+    delete_device(
+        &lab,
+        &name,
+        "wren-secret-1",
+        wren.session().matrix.meta.device_id.as_str(),
+    )
+    .await;
+    wait_for(&mut states, "signed out", |seen| {
+        seen.iter()
+            .any(|s| matches!(s, SyncState::SignedOut))
+            .then_some(())
+    })
+    .await;
+    asks_nothing_more(&proxy, &refused, "after the device was deleted").await;
+    wren.start_sync().await;
+    asks_nothing_more(&proxy, &refused, "told to sync").await;
+    let (on_late, late) = collecting::<SyncState>();
+    let _late_sub = wren.subscribe_sync_state(on_late);
+    assert!(
+        matches!(late.borrow().as_slice(), [SyncState::SignedOut]),
+        "{:?}",
+        *late.borrow()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn session_end_a_server_out_of_reach_or_failing_signs_nobody_out() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("xena{}", common::run());
+    register(&lab, &name, "xena-secret-1").await;
+    let (xena, _xena_list, mut xena_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "xena-secret-1").await;
+    let (on_state, mut states) = collecting::<SyncState>();
+    let _state_sub = xena.subscribe_sync_state(on_state);
+    wait_for(&mut states, "syncing", |seen| {
+        seen.iter()
+            .any(|s| matches!(s, SyncState::Running))
+            .then_some(())
+    })
+    .await;
+    let kept = token(&xena);
+
+    // Her requests answered 503, 502 and 500, then too busy (429), then not at all (out of
+    // reach): one after another, each fault for the next request, as the SDK tries again
+    // and the sync starts again. (Not each for a while: the client waits longer between
+    // tries the longer it fails, half a minute and more by the end.)
+    let since = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    let mut faults = Vec::new();
+    for fault in [
+        json!({ "action": "fail", "status": 503 }),
+        json!({ "action": "fail", "status": 502 }),
+        json!({ "action": "fail", "status": 500 }),
+        json!({
+            "action": "answer",
+            "status": 429,
+            "json": { "errcode": "M_LIMIT_EXCEEDED", "error": "Too many requests", "retry_after_ms": 500 },
+        }),
+        json!({ "action": "fail" }),
+        json!({ "action": "fail" }),
+    ] {
+        faults.push(
+            proxy
+                .add(&with(&fault, json!({ "token": kept, "times": 1 })))
+                .await,
+        );
+    }
+    let started = std::time::Instant::now();
+    loop {
+        let seen = proxy.log(&json!({ "since": since })).await;
+        let met = faults
+            .iter()
+            .filter(|fault| seen.iter().any(|p| p.rule == Some(**fault)))
+            .count();
+        if met == faults.len() {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(150),
+            "only {met} of the {} faults were met",
+            faults.len()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !states
+            .borrow()
+            .iter()
+            .any(|s| matches!(s, SyncState::SignedOut | SyncState::SignInAgain)),
+        "{:?}",
+        *states.borrow()
+    );
+
+    // Back: what happens meanwhile comes in, with the same session.
+    let since = states.borrow().len();
+    let room = xena
+        .create_room(Some("Back online"), &[], false, None)
+        .await
+        .unwrap();
+    // (After the wait the client set itself, which grew with every failure.)
+    wait_within(
+        Duration::from_secs(90),
+        &mut xena_rooms,
+        "a room made after the outage",
+        |rooms| find(rooms, &room).map(|_| ()),
+    )
+    .await;
+    assert_eq!(token(&xena), kept);
+    let after: Vec<SyncState> = states.borrow().iter().skip(since).cloned().collect();
+    assert!(
+        !after
+            .iter()
+            .any(|s| matches!(s, SyncState::SignedOut | SyncState::SignInAgain)),
+        "{after:?}"
+    );
 }

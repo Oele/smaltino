@@ -242,6 +242,34 @@ pub async fn begin_sso(
     Ok(OAuthSignIn(RefCell::new(Some(begun))))
 }
 
+/// Begins signing in again at the server's own page as the device of `session` (the string
+/// `session` returned), whose sign-in the server ended but kept: see `App::begin_oauth_again`.
+#[wasm_bindgen(js_name = beginOauthAgain)]
+pub async fn begin_oauth_again(
+    session: String,
+    comes_back_to: String,
+    home: String,
+) -> Result<OAuthSignIn, JsError> {
+    let session = Session::from_json(&session).map_err(js_error)?;
+    let begun = App::begin_oauth_again(session, None, &comes_back_to, &home, false)
+        .await
+        .map_err(js_error)?;
+    Ok(OAuthSignIn(RefCell::new(Some(begun))))
+}
+
+/// The same the older way (single sign-on): see `App::begin_sso_again`.
+#[wasm_bindgen(js_name = beginSsoAgain)]
+pub async fn begin_sso_again(
+    session: String,
+    comes_back_to: String,
+) -> Result<OAuthSignIn, JsError> {
+    let session = Session::from_json(&session).map_err(js_error)?;
+    let begun = App::begin_sso_again(session, None, &comes_back_to)
+        .await
+        .map_err(js_error)?;
+    Ok(OAuthSignIn(RefCell::new(Some(begun))))
+}
+
 /// A sign-in at the server's own page that has begun.
 #[wasm_bindgen]
 pub struct OAuthSignIn(RefCell<Option<smaltino_core::OAuthSignIn>>);
@@ -371,6 +399,18 @@ impl Client {
             key: None,
         };
         let app = App::login(&store, &homeserver, &username, &password, &device_name)
+            .await
+            .map_err(js_error)?;
+        Ok(Self { app: Rc::new(app) })
+    }
+
+    /// Signs in again with a password as the device of `session` (the string `session`
+    /// returned), whose sign-in the server ended but kept: see `App::login_again`. The
+    /// device keeps its keys and its databases.
+    #[wasm_bindgen(js_name = loginAgain)]
+    pub async fn login_again(session: String, password: String) -> Result<Client, JsError> {
+        let session = Session::from_json(&session).map_err(js_error)?;
+        let app = App::login_again(session, None, &password)
             .await
             .map_err(js_error)?;
         Ok(Self { app: Rc::new(app) })

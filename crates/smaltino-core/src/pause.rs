@@ -562,7 +562,10 @@ impl App {
     /// held.
     async fn awake_again(&self) {
         self.pausing.stage.send_replace(Stage::Awake);
-        if self.pausing.sync_after.swap(false, Ordering::SeqCst) && !self.identity_reset_waits() {
+        if self.pausing.sync_after.swap(false, Ordering::SeqCst)
+            && !self.identity_reset_waits()
+            && !self.session_ended()
+        {
             self.sync.start().await;
             self.pausing.sync_started();
         }

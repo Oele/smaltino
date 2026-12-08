@@ -438,6 +438,53 @@ pub async fn begin_sso(
     .await
 }
 
+/// Begins signing in again at the server's own page as the device of `session` (the string
+/// `session` returned), whose sign-in the server ended but kept: see `App::begin_oauth_again`.
+/// `store_key` and `store_dir` as for `Client.restore`.
+#[uniffi::export]
+pub async fn begin_oauth_again(
+    session: String,
+    store_key: Option<Vec<u8>>,
+    store_dir: Option<String>,
+    comes_back_to: String,
+    home: String,
+) -> Result<Arc<OAuthSignIn>, ClientError> {
+    in_runtime(async {
+        let session = kept_session(&session, store_dir)?;
+        let begun =
+            App::begin_oauth_again(session, store_key.as_deref(), &comes_back_to, &home, true)
+                .await?;
+        Ok(Arc::new(OAuthSignIn(Mutex::new(Some(begun)))))
+    })
+    .await
+}
+
+/// The same the older way (single sign-on): see `App::begin_sso_again`.
+#[uniffi::export]
+pub async fn begin_sso_again(
+    session: String,
+    store_key: Option<Vec<u8>>,
+    store_dir: Option<String>,
+    comes_back_to: String,
+) -> Result<Arc<OAuthSignIn>, ClientError> {
+    in_runtime(async {
+        let session = kept_session(&session, store_dir)?;
+        let begun = App::begin_sso_again(session, store_key.as_deref(), &comes_back_to).await?;
+        Ok(Arc::new(OAuthSignIn(Mutex::new(Some(begun)))))
+    })
+    .await
+}
+
+/// A session as kept, with its store looked for below `store_dir` where that is given (see
+/// `Client.restore`).
+fn kept_session(session: &str, store_dir: Option<String>) -> Result<Session, ClientError> {
+    let session = Session::from_json(session)?;
+    Ok(match store_dir {
+        Some(base) => session.below(&base),
+        None => session,
+    })
+}
+
 /// A sign-in at the server's own page that has begun.
 #[derive(uniffi::Object)]
 pub struct OAuthSignIn(Mutex<Option<smaltino_core::OAuthSignIn>>);
@@ -749,6 +796,25 @@ impl Client {
                 None => session,
             };
             let app = App::restore(session, store_key.as_deref()).await?;
+            Ok(Arc::new(Self { app }))
+        })
+        .await
+    }
+
+    /// Signs in again with a password as the device of `session` (the string `session`
+    /// returned), whose sign-in the server ended but kept (`SyncState.SignInAgain`): see
+    /// `App::login_again`. `store_key` and `store_dir` as for `restore`. The device keeps
+    /// its keys and its store.
+    #[uniffi::constructor(default(store_dir = None))]
+    pub async fn login_again(
+        session: String,
+        store_key: Option<Vec<u8>>,
+        store_dir: Option<String>,
+        password: String,
+    ) -> Result<Arc<Self>, ClientError> {
+        in_runtime(async {
+            let session = kept_session(&session, store_dir)?;
+            let app = App::login_again(session, store_key.as_deref(), &password).await?;
             Ok(Arc::new(Self { app }))
         })
         .await

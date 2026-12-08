@@ -66,6 +66,7 @@ mod rooms;
 mod search;
 mod security;
 mod session;
+mod session_end;
 mod settings;
 mod sources;
 mod status;

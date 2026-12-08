@@ -15,7 +15,7 @@ use matrix_sdk_ui::{
     sync_service::{State, SyncService},
 };
 use serde::Serialize;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, watch};
 
 use crate::{
     Callback, Error, Result, Session, SessionKeeper, Subscription,
@@ -27,6 +27,7 @@ use crate::{
     pause::Pausing,
     renewals::{self, Shared},
     rings::Ringer,
+    session_end::{self, SessionEnd},
     verification::Verifier,
 };
 
@@ -61,6 +62,12 @@ pub enum SyncState {
     /// the server's administrator. Nothing more will come; the session is to be forgotten
     /// and the user asked to sign in again.
     SignedOut,
+    /// The server ended this device's sign-in but kept the device (a "soft logout"). Nothing
+    /// more will come with this session. The user is to sign in again as the same account
+    /// on this device ([`App::login_again`], [`App::begin_oauth_again`],
+    /// [`App::begin_sso_again`]), which keeps its keys and what its store holds: the app
+    /// keeps both, and the session, until then (`session_end.rs`).
+    SignInAgain,
 }
 
 impl From<State> for SyncState {
@@ -83,7 +90,7 @@ const BACKUP_BEFORE_LOGOUT: Duration = Duration::from_secs(20);
 /// One signed-in device: the entry point for a user interface.
 pub struct App {
     pub(crate) client: Client,
-    pub(crate) sync: SyncService,
+    pub(crate) sync: Arc<SyncService>,
     session: Session,
     _key_backup: Subscription,
     _resend: Subscription,
@@ -166,6 +173,9 @@ pub struct App {
     pub(crate) shared: Option<Arc<Shared>>,
     /// The kinds of account data sync has brought, for developer mode (`sources.rs`).
     pub(crate) account_data_seen: Arc<std::sync::Mutex<crate::sources::Seen>>,
+    /// How the server ended this device's sign-in, once it has (`session_end.rs`).
+    pub(crate) ended: watch::Sender<Option<SessionEnd>>,
+    _session_end: Subscription,
 }
 
 /// Puts the key of a message into the backup as soon as the message is sent.
@@ -236,7 +246,11 @@ const SENDING_WENT_WELL_FOR: Duration = Duration::from_secs(600);
 /// the app was started anew. A failure that trying again cannot mend is left alone: that
 /// one is for the user to send again or to delete. Not while the app is paused
 /// (`pause.rs`): a queue started on closed stores only stumbles until they are open.
-fn resume_sending_after_failures(client: &Client, pausing: &Arc<Pausing>) -> Subscription {
+fn resume_sending_after_failures(
+    client: &Client,
+    pausing: &Arc<Pausing>,
+    ended: watch::Receiver<Option<SessionEnd>>,
+) -> Subscription {
     let mut failures = client.send_queue().subscribe_errors();
     let client = client.clone();
     let pausing = pausing.clone();
@@ -263,10 +277,14 @@ fn resume_sending_after_failures(client: &Client, pausing: &Arc<Pausing>) -> Sub
                 "a message could not be sent ({}); trying again in {wait:?}",
                 failure.error
             );
-            let (client, pausing) = (client.clone(), pausing.clone());
+            let (client, pausing, ended) = (client.clone(), pausing.clone(), ended.clone());
             matrix_sdk::executor::spawn(async move {
                 matrix_sdk::sleep::sleep(wait).await;
                 pausing.over().await;
+                // (Not with tokens the server refused: see `session_end.rs`.)
+                if ended.borrow().is_some() {
+                    return;
+                }
                 if let Some(room) = client.get_room(&failure.room_id) {
                     room.send_queue().set_enabled(true);
                 }
@@ -359,6 +377,21 @@ pub(crate) async fn build_client(
     Ok(builder.build().await?)
 }
 
+/// A client on the store of `session`, as its device: to restore it, or to sign in again as
+/// it. Natively, a store that is not there is not made anew (see [`App::restore`]).
+pub(crate) async fn client_again(session: &Session, key: Option<&[u8]>) -> Result<Client> {
+    // (In a browser a store is a database of the page's, which cannot be looked for like
+    // this.)
+    #[cfg(not(target_family = "wasm"))]
+    if !std::path::Path::new(&session.store)
+        .join(matrix_sdk::STATE_STORE_DATABASE_NAME)
+        .is_file()
+    {
+        return Err(Error::StoreGone);
+    }
+    build_client(&session.homeserver, &session.store, key, Server::AsFound).await
+}
+
 impl App {
     /// Signs in with a password as a new device. `homeserver` may be a server name
     /// (`example.org`, resolved through `.well-known`) or a URL.
@@ -391,7 +424,61 @@ impl App {
             oauth_client: None,
             renewals: 0,
         };
-        Self::with_client(client, session).await
+        Self::with_client(client, session, None).await
+    }
+
+    /// Signs in again with a password as the device that `session` describes, after the
+    /// server ended its sign-in but kept the device ([`SyncState::SignInAgain`]): as the
+    /// account of `session` and none other, with its device ID, on the store created at its
+    /// sign-in and the key that was made with ([`StoreConfig::key`]). The device keeps its
+    /// keys and what its store holds. Natively, a store that is not there fails with
+    /// [`Error::StoreGone`], as [`App::restore`] does, and nothing is asked of the server.
+    pub async fn login_again(session: Session, key: Option<&[u8]>, password: &str) -> Result<Self> {
+        let client = client_again(&session, key).await?;
+        client
+            .matrix_auth()
+            .login_username(session.matrix.meta.user_id.as_str(), password)
+            .device_id(session.matrix.meta.device_id.as_str())
+            .send()
+            .await?;
+        let matrix = client.matrix_auth().session().ok_or(Error::NotSignedIn)?;
+        Self::signed_in_again(client, &session, matrix, None, None).await
+    }
+
+    /// The app of a device that signed in again (`login_again` and its siblings in
+    /// `oauth.rs`), once the server has said who signed in: the account and the device of
+    /// `before`, or the sign-in fails.
+    pub(crate) async fn signed_in_again(
+        client: Client,
+        before: &Session,
+        matrix: matrix_sdk::authentication::matrix::MatrixSession,
+        oauth_client: Option<String>,
+        shared: Option<Arc<Shared>>,
+    ) -> Result<Self> {
+        if matrix.meta.user_id != before.matrix.meta.user_id
+            || matrix.meta.device_id != before.matrix.meta.device_id
+        {
+            return Err(Error::SignIn(format!(
+                "signed in as {} ({}), not again as {} ({})",
+                matrix.meta.user_id,
+                matrix.meta.device_id,
+                before.matrix.meta.user_id,
+                before.matrix.meta.device_id
+            )));
+        }
+        let session = Session {
+            homeserver: client.homeserver().to_string(),
+            store: before.store.clone(),
+            matrix,
+            oauth_client,
+            renewals: 0,
+        };
+        if let Some(shared) = &shared {
+            shared.signed_in(&session);
+        }
+        let mut app = Self::with_client(client, session, shared).await?;
+        app.restored_memberships = app.check_restored_memberships();
+        Ok(app)
     }
 
     /// Resumes as the device that `session` describes, using the store created at sign-in,
@@ -424,17 +511,7 @@ impl App {
         key: Option<&[u8]>,
         keeper: Option<Arc<dyn SessionKeeper>>,
     ) -> Result<Self> {
-        // (In a browser a store is a database of the page's, which cannot be looked for
-        // like this.)
-        #[cfg(not(target_family = "wasm"))]
-        if !std::path::Path::new(&session.store)
-            .join(matrix_sdk::STATE_STORE_DATABASE_NAME)
-            .is_file()
-        {
-            return Err(Error::StoreGone);
-        }
-        let client =
-            build_client(&session.homeserver, &session.store, key, Server::AsFound).await?;
+        let client = client_again(&session, key).await?;
         let mut shared = None;
         match &session.oauth_client {
             Some(app_id) => {
@@ -451,13 +528,21 @@ impl App {
             }
             None => client.restore_session(session.matrix.clone()).await?,
         }
-        let mut app = Self::with_client(client, session).await?;
+        let mut app = Self::with_client(client, session, shared).await?;
         app.restored_memberships = app.check_restored_memberships();
-        app.shared = shared;
         Ok(app)
     }
 
-    pub(crate) async fn with_client(client: Client, session: Session) -> Result<Self> {
+    /// The app of `client`, signed in as `session`; `shared` where its renewals are shared
+    /// with another process (`renewals.rs`).
+    pub(crate) async fn with_client(
+        client: Client,
+        session: Session,
+        shared: Option<Arc<Shared>>,
+    ) -> Result<Self> {
+        // Before anything here asks the server anything: a refusal of the session is not to
+        // come before anyone listens for it (`session_end.rs`).
+        let session_changes = client.subscribe_to_session_changes();
         // Every start begins its sliding sync anew, and does not go on from where the last
         // one stood. The SDK keeps that position when a sync is answered, and writes the
         // events the answer brought to its store a moment later, by itself: a page loaded
@@ -465,15 +550,29 @@ impl App {
         // and the server does not send them twice. Seen as a message that was not there
         // after a reload (.lab/findings/room-order-after-reload-2026-11-13). Begun anew,
         // the server says where each conversation stands, and what is missing is fetched.
-        let sync = SyncService::builder(client.clone())
-            .with_offline_mode()
-            .with_share_pos(false)
-            .build()
-            .await?;
+        // (Shared with what stops it when the server ends the session, `session_end.rs`. In
+        // the browser nothing here is `Send`, and nothing needs to be: one thread.)
+        #[allow(clippy::arc_with_non_send_sync)]
+        let sync = Arc::new(
+            SyncService::builder(client.clone())
+                .with_offline_mode()
+                .with_share_pos(false)
+                .build()
+                .await?,
+        );
+        let (ended, _) = watch::channel(None);
+        let session_end = session_end::watch(
+            client.clone(),
+            session_changes,
+            sync.clone(),
+            shared.clone(),
+            ended.clone(),
+        );
         let pausing = Pausing::new();
         let key_backup = back_up_keys_after_sending(&client);
         let resend = resume_sending_when_syncing(&client, &sync);
-        let resend_after_failures = resume_sending_after_failures(&client, &pausing);
+        let resend_after_failures =
+            resume_sending_after_failures(&client, &pausing, ended.subscribe());
         #[cfg(not(target_family = "wasm"))]
         let brought = pausing.watch(&client, &sync);
         // In the browser nothing here is `Send`, and nothing needs to be: one thread.
@@ -531,8 +630,10 @@ impl App {
             turns: crate::turns::Turns::default(),
             #[cfg(not(target_family = "wasm"))]
             _brought: brought,
-            shared: None,
+            shared,
             account_data_seen,
+            ended,
+            _session_end: session_end,
         })
     }
 
@@ -564,12 +665,19 @@ impl App {
     /// Starts syncing in the background; returns at once. Not while a reset of the identity
     /// waits for the password or an approval: sync rests until then (`security.rs`), also
     /// when the app comes back from the browser where the reset was approved. And not while
-    /// the app is paused (`pause.rs`): then it starts with the resume.
+    /// the app is paused (`pause.rs`): then it starts with the resume. Nor once the server
+    /// ended the session ([`SyncState::SignedOut`], [`SyncState::SignInAgain`]).
     pub async fn start_sync(&self) {
         if self.identity_reset_waits() {
             return;
         }
         self.sync_back().await;
+    }
+
+    /// Whether the server ended this device's session (`session_end.rs`): nothing is asked
+    /// of it with the session from then on.
+    pub(crate) fn session_ended(&self) -> bool {
+        self.ended.borrow().is_some()
     }
 
     /// Whether a reset of the identity waits for the password or an approval.
@@ -583,6 +691,10 @@ impl App {
     /// Starts syncing, or has it start with the resume while the app is paused: its stores
     /// are closed until then.
     pub(crate) async fn sync_back(&self) {
+        // Not with a session the server ended: the sync would only be refused again.
+        if self.session_ended() {
+            return;
+        }
         #[cfg(not(target_family = "wasm"))]
         let _turn = {
             let turn = self.pausing.turn().await;
@@ -609,9 +721,15 @@ impl App {
         self.sync.stop().await;
     }
 
-    /// Reports the sync state now and on every change. `SignedOut` is the last one there
-    /// will be.
+    /// Reports the sync state now and on every change. `SignedOut` and `SignInAgain` are the
+    /// last there will be: told at once to one who subscribes after the server ended the
+    /// session (`session_end.rs`).
     pub fn subscribe_sync_state(&self, on_change: Callback<SyncState>) -> Subscription {
+        let mut ended = self.ended.subscribe();
+        if let Some(end) = *ended.borrow_and_update() {
+            on_change(end.into());
+            return Subscription::spawn(async {});
+        }
         let mut states = self.sync.state();
         let mut session = self.client.subscribe_to_session_changes();
         let (client, shared) = (self.client.clone(), self.shared.clone());
@@ -619,6 +737,16 @@ impl App {
         Subscription::spawn(async move {
             loop {
                 tokio::select! {
+                    biased;
+                    changed = ended.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        if let Some(end) = *ended.borrow_and_update() {
+                            on_change(end.into());
+                            break;
+                        }
+                    }
                     state = states.next() => match state {
                         Some(state) => on_change(state.into()),
                         None => break,
@@ -641,11 +769,6 @@ impl App {
                                 message: "the sign-in was renewed elsewhere; start the app again"
                                     .to_owned(),
                             });
-                        }
-                        // A token the server no longer accepts, and no way to renew it.
-                        Ok(SessionChange::UnknownToken(token)) if !token.soft_logout => {
-                            on_change(SyncState::SignedOut);
-                            break;
                         }
                         Ok(_) | Err(RecvError::Lagged(_)) => {}
                         Err(RecvError::Closed) => break,

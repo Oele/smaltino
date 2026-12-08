@@ -83,11 +83,15 @@ pub struct OAuthSignIn {
     /// What only the answer to this sign-in carries back ([`OAuthSignIn::answers`]): the
     /// name of a part of the query, and its value.
     mark: (&'static str, String),
-    /// The older way (single sign-on): the browser comes back with a token to sign in
-    /// with, and the device is given this name.
-    sso_device: Option<String>,
+    /// The older way (single sign-on): the browser comes back with a token to sign in with.
+    sso: bool,
+    /// What a new device is called, for single sign-on.
+    device_name: Option<String>,
     /// Where renewals of the session are kept for another process too (`renewals.rs`).
     keeper: Option<Arc<dyn SessionKeeper>>,
+    /// The session whose device this signs in again as, after the server ended its sign-in
+    /// but kept the device ([`App::begin_oauth_again`], [`App::begin_sso_again`]).
+    again: Option<Session>,
 }
 
 impl App {
@@ -112,41 +116,33 @@ impl App {
             app::Server::AsTyped,
         )
         .await?;
-        let comes_back_to = Url::parse(comes_back_to).map_err(|_| Error::NotAnAddress)?;
-        let home = Url::parse(home).map_err(|_| Error::NotAnAddress)?;
-        // What the app tells the server of itself; the server answers with an ID for it.
-        let mut about = ClientMetadata::new(
-            if on_a_device {
-                ApplicationType::Native
-            } else {
-                ApplicationType::Web
-            },
-            vec![OAuthGrantType::AuthorizationCode {
-                redirect_uris: vec![comes_back_to.clone()],
-            }],
-            Localized::new(home, []),
-        );
-        about.client_name = Some(Localized::new("smaltino".to_owned(), []));
-        let about = Raw::new(&about).map_err(|e| Error::SignIn(e.to_string()))?;
-        let asked = client
-            .oauth()
-            .login(
-                comes_back_to,
-                None,
-                Some(ClientRegistrationData::new(about)),
-                None,
-            )
-            .build()
-            .await
-            .map_err(|e| Error::SignIn(e.to_string()))?;
-        Ok(OAuthSignIn {
+        begin_oauth_with(client, store_name, comes_back_to, home, on_a_device, None).await
+    }
+
+    /// As [`App::begin_oauth`], to sign in again as the device that `session` describes,
+    /// after the server ended its sign-in but kept the device
+    /// ([`crate::SyncState::SignInAgain`]), as [`App::login_again`] does with a password:
+    /// on the store of that device (with `key`, as it was made), which keeps its keys and
+    /// what it holds. The server's page is asked for that device; the sign-in fails where
+    /// someone else signs in there, or the server gives another device.
+    pub async fn begin_oauth_again(
+        session: Session,
+        key: Option<&[u8]>,
+        comes_back_to: &str,
+        home: &str,
+        on_a_device: bool,
+    ) -> Result<OAuthSignIn> {
+        let client = app::client_again(&session, key).await?;
+        let store = session.store.clone();
+        begin_oauth_with(
             client,
-            store: store_name,
-            url: asked.url.to_string(),
-            mark: ("state", asked.state.secret().clone()),
-            sso_device: None,
-            keeper: None,
-        })
+            store,
+            comes_back_to,
+            home,
+            on_a_device,
+            Some(session),
+        )
+        .await
     }
 
     /// Begins signing in the older way of the two that go through a browser (single
@@ -167,26 +163,19 @@ impl App {
             app::Server::AsTyped,
         )
         .await?;
-        // The server sends the browser back with a token that signs in whoever hands it
-        // over, and with nothing of its own that says which sign-in it answers. So the
-        // address it comes back to carries a word that only this sign-in knows: an address
-        // made up by someone else (a link, another app that catches it) cannot finish a
-        // sign-in into their account, nor end this one.
-        let mut comes_back_to = Url::parse(comes_back_to).map_err(|_| Error::NotAnAddress)?;
-        let word = CsrfToken::new_random().secret().clone();
-        comes_back_to.query_pairs_mut().append_pair(SSO_MARK, &word);
-        let url = client
-            .matrix_auth()
-            .get_sso_login_url(comes_back_to.as_str(), None)
-            .await?;
-        Ok(OAuthSignIn {
-            client,
-            store: store_name,
-            url,
-            mark: (SSO_MARK, word),
-            sso_device: Some(device_name.to_owned()),
-            keeper: None,
-        })
+        begin_sso_with(client, store_name, comes_back_to, Some(device_name), None).await
+    }
+
+    /// As [`App::begin_sso`], to sign in again as the device that `session` describes: see
+    /// [`App::begin_oauth_again`].
+    pub async fn begin_sso_again(
+        session: Session,
+        key: Option<&[u8]>,
+        comes_back_to: &str,
+    ) -> Result<OAuthSignIn> {
+        let client = app::client_again(&session, key).await?;
+        let store = session.store.clone();
+        begin_sso_with(client, store, comes_back_to, None, Some(session)).await
     }
 
     /// Hands every renewal of the session to `on_change`, as the JSON to keep in place of
@@ -217,6 +206,91 @@ impl App {
             }
         })
     }
+}
+
+/// [`App::begin_oauth`] and [`App::begin_oauth_again`], with the client made for them: for
+/// a new device, or `again` as the device of that session.
+async fn begin_oauth_with(
+    client: Client,
+    store_name: String,
+    comes_back_to: &str,
+    home: &str,
+    on_a_device: bool,
+    again: Option<Session>,
+) -> Result<OAuthSignIn> {
+    let comes_back_to = Url::parse(comes_back_to).map_err(|_| Error::NotAnAddress)?;
+    let home = Url::parse(home).map_err(|_| Error::NotAnAddress)?;
+    // What the app tells the server of itself; the server answers with an ID for it.
+    let mut about = ClientMetadata::new(
+        if on_a_device {
+            ApplicationType::Native
+        } else {
+            ApplicationType::Web
+        },
+        vec![OAuthGrantType::AuthorizationCode {
+            redirect_uris: vec![comes_back_to.clone()],
+        }],
+        Localized::new(home, []),
+    );
+    about.client_name = Some(Localized::new("smaltino".to_owned(), []));
+    let about = Raw::new(&about).map_err(|e| Error::SignIn(e.to_string()))?;
+    let device = again
+        .as_ref()
+        .map(|session| session.matrix.meta.device_id.clone());
+    let asked = client
+        .oauth()
+        .login(
+            comes_back_to,
+            device,
+            Some(ClientRegistrationData::new(about)),
+            None,
+        )
+        .build()
+        .await
+        .map_err(|e| Error::SignIn(e.to_string()))?;
+    Ok(OAuthSignIn {
+        client,
+        store: store_name,
+        url: asked.url.to_string(),
+        mark: ("state", asked.state.secret().clone()),
+        sso: false,
+        device_name: None,
+        keeper: None,
+        again,
+    })
+}
+
+/// [`App::begin_sso`] and [`App::begin_sso_again`], with the client made for them: for a
+/// new device called `device_name`, or `again` as the device of that session.
+async fn begin_sso_with(
+    client: Client,
+    store_name: String,
+    comes_back_to: &str,
+    device_name: Option<&str>,
+    again: Option<Session>,
+) -> Result<OAuthSignIn> {
+    // The server sends the browser back with a token that signs in whoever hands it
+    // over, and with nothing of its own that says which sign-in it answers. So the
+    // address it comes back to carries a word that only this sign-in knows: an address
+    // made up by someone else (a link, another app that catches it) cannot finish a
+    // sign-in into their account, nor end this one.
+    let mut comes_back_to = Url::parse(comes_back_to).map_err(|_| Error::NotAnAddress)?;
+    let word = CsrfToken::new_random().secret().clone();
+    comes_back_to.query_pairs_mut().append_pair(SSO_MARK, &word);
+    let url = client
+        .matrix_auth()
+        .get_sso_login_url(comes_back_to.as_str(), None)
+        .await?;
+    Ok(OAuthSignIn {
+        client,
+        store: store_name,
+        url,
+        mark: (SSO_MARK, word),
+        sso: true,
+        device_name: device_name.map(ToOwned::to_owned),
+        keeper: None,
+        again,
+    })
 }
 
 /// The session as it is now: what was kept at sign-in, with the tokens of this moment.
@@ -263,24 +337,28 @@ impl OAuthSignIn {
         if !self.answers(came_back_with) {
             return Err(Error::NotTheAnswer);
         }
-        if let Some(device_name) = &self.sso_device {
+        if self.sso {
             // The older way: the address carries a token, good once and for a short while.
             let token = came_back
                 .query_pairs()
                 .find(|(name, _)| name == "loginToken")
                 .map(|(_, token)| token.into_owned())
                 .ok_or_else(|| Error::SignIn("the server sent no token back".to_owned()))?;
-            self.client
-                .matrix_auth()
-                .login_token(&token)
-                .initial_device_display_name(device_name)
-                .send()
-                .await?;
+            let login = self.client.matrix_auth().login_token(&token);
+            let login = match (&self.again, &self.device_name) {
+                (Some(again), _) => login.device_id(again.matrix.meta.device_id.as_str()),
+                (None, Some(name)) => login.initial_device_display_name(name),
+                (None, None) => login,
+            };
+            login.send().await?;
             let matrix = self
                 .client
                 .matrix_auth()
                 .session()
                 .ok_or(Error::NotSignedIn)?;
+            if let Some(again) = &self.again {
+                return App::signed_in_again(self.client, again, matrix, None, None).await;
+            }
             let session = Session {
                 homeserver: self.client.homeserver().to_string(),
                 store: self.store,
@@ -288,7 +366,7 @@ impl OAuthSignIn {
                 oauth_client: None,
                 renewals: 0,
             };
-            return App::with_client(self.client, session).await;
+            return App::with_client(self.client, session, None).await;
         }
         // (Before the sign-in is finished: the SDK takes the lock up as it finishes.)
         let shared = match self.keeper {
@@ -301,14 +379,19 @@ impl OAuthSignIn {
             .await
             .map_err(|e| Error::SignIn(e.to_string()))?;
         let signed_in = oauth.full_session().ok_or(Error::NotSignedIn)?;
+        let matrix = matrix_sdk::authentication::matrix::MatrixSession {
+            meta: signed_in.user.meta,
+            tokens: signed_in.user.tokens,
+        };
+        let app_id = signed_in.client_id.as_str().to_owned();
+        if let Some(again) = &self.again {
+            return App::signed_in_again(self.client, again, matrix, Some(app_id), shared).await;
+        }
         let session = Session {
             homeserver: self.client.homeserver().to_string(),
             store: self.store,
-            matrix: matrix_sdk::authentication::matrix::MatrixSession {
-                meta: signed_in.user.meta,
-                tokens: signed_in.user.tokens,
-            },
-            oauth_client: Some(signed_in.client_id.as_str().to_owned()),
+            matrix,
+            oauth_client: Some(app_id),
             renewals: 0,
         };
         App::shared_with_client(self.client, session, shared).await
@@ -326,9 +409,7 @@ impl App {
         if let Some(shared) = &shared {
             shared.signed_in(&session);
         }
-        let mut app = App::with_client(client, session).await?;
-        app.shared = shared;
-        Ok(app)
+        App::with_client(client, session, shared).await
     }
 }
 

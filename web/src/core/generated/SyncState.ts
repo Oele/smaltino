@@ -3,4 +3,4 @@
 /**
  * Whether the client is keeping up with the server.
  */
-export type SyncState = { "state": "idle" } | { "state": "running" } | { "state": "offline" } | { "state": "stopped" } | { "state": "error", message: string, } | { "state": "signed_out" };
+export type SyncState = { "state": "idle" } | { "state": "running" } | { "state": "offline" } | { "state": "stopped" } | { "state": "error", message: string, } | { "state": "signed_out" } | { "state": "sign_in_again" };
