@@ -36,7 +36,6 @@ use matrix_sdk::{
     Room,
     deserialized_responses::RawAnySyncOrStrippedState,
     ruma::{
-        api::FeatureFlag,
         events::{AnySyncTimelineEvent, StateEventType},
         serde::Raw,
     },
@@ -285,12 +284,10 @@ async fn look(room: &Room) -> Option<(Standings, Option<u64>)> {
     let on_now = !in_call_as_read(room).await?.is_empty();
     // (The SDK keeps what the server said it offers. Where that cannot be told, sticky events
     // are taken to be kept, as they were before this was asked.)
-    let sticky_events = room
-        .client()
-        .unstable_features()
+    let sticky_events = crate::call_answer::unstable_features(&room.client())
         .await
-        .map_or(true, |flags| {
-            crate::call_answer::has_sticky_events(|flag| flags.contains(&FeatureFlag::from(flag)))
+        .map_or(true, |features| {
+            crate::call_answer::has_sticky_events(&features)
         });
     let mut read = Read {
         sticky_events_kept: sticky_events,

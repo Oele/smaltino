@@ -55,24 +55,30 @@ pub fn run() -> String {
     .clone()
 }
 
-/// Whether the lab server says, in `/versions`, that it takes the unstable feature `name`.
-pub async fn advertises(lab: &str, name: &str) -> bool {
+/// What the lab server says of its unstable features in `/versions`, each on or off.
+async fn unstable_features(lab: &str) -> serde_json::Value {
     let body: serde_json::Value = reqwest::get(format!("{lab}/_matrix/client/versions"))
         .await
         .expect("lab server reachable")
         .json()
         .await
         .expect("a JSON response");
-    body["unstable_features"][name].as_bool() == Some(true)
+    body["unstable_features"].clone()
+}
+
+/// Whether the lab server says, in `/versions`, that it takes the unstable feature `name`.
+pub async fn advertises(lab: &str, name: &str) -> bool {
+    unstable_features(lab).await[name].as_bool() == Some(true)
 }
 
 /// Whether the lab server keeps sticky events (MSC4354), which every membership of the
-/// accepted format of calls (`m.rtc.member`, MSC4143) is. `org.matrix.msc4143.stable` alone
-/// does not say so: the lab Synapse advertises it with `org.matrix.msc4354` false, and keeps
-/// such a membership as an ordinary event, which nobody counts as being in the call.
+/// accepted format of calls (`m.rtc.member`, MSC4143) is: unless it says
+/// `org.matrix.msc4354` false, as the core's own check has it. The lab Synapse says so with
+/// `org.matrix.msc4143.stable`, and keeps such a membership as an ordinary event, which
+/// nobody counts as being in the call. Lattice names no MSC4354 flag and keeps them.
 pub async fn has_sticky_events(lab: &str) -> bool {
-    advertises(lab, "org.matrix.msc4354").await
-        || advertises(lab, "org.matrix.msc4354.stable").await
+    let features = unstable_features(lab).await;
+    features["org.matrix.msc4354.stable"] == true || features["org.matrix.msc4354"] != false
 }
 
 /// Whether the homeserver of `app` offers an SFU of the `LiveKit` kind to call through. The

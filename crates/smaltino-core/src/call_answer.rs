@@ -1,17 +1,18 @@
 //! Choose a stable call membership for a referenced answer or a restricted caller.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use matrix_sdk::{
-    EncryptionState, Room,
+    Client, EncryptionState, Room,
     ruma::{
         EventId, UserId,
-        api::{FeatureFlag, client::state::get_state_event_for_key, error::ErrorKind},
+        api::{client::state::get_state_event_for_key, error::ErrorKind},
         events::{
             MessageLikeEventType, StateEventType,
             room::power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent},
         },
     },
+    store::{StateStoreDataKey, StateStoreDataValue},
 };
 use serde_json::Value;
 use vermiculatum::sticky::{self, StickyEvent};
@@ -135,22 +136,49 @@ async fn stable_room(room: &Room) -> Result<bool> {
         .into_content()
         .deserialize_as_unchecked::<Value>()?;
     let encryption = room.latest_encryption_state().await?;
-    let flags = room.client().unstable_features().await?;
-    let has = |flag: &str| flags.contains(&FeatureFlag::from(flag));
+    let features = unstable_features(&room.client()).await?;
+    let on = |flag: &str| features.get(flag) == Some(&true);
     eligible_room(
         &slot,
         &encryption,
-        has("org.matrix.msc4143.stable") && has_sticky_events(has),
-        has("org.matrix.msc4195.stable"),
+        on("org.matrix.msc4143.stable") && has_sticky_events(&features),
+        on("org.matrix.msc4195.stable"),
     )
 }
 
 /// Whether the homeserver keeps sticky events (MSC4354), without which a stable membership
-/// (MSC4143) puts nobody in a call. `org.matrix.msc4143.stable` does not say so by itself:
-/// the lab's Synapse 1.166 advertises it with `org.matrix.msc4354` false, and takes an
-/// `m.rtc.member` with a sticky duration as an ordinary event that no client counts.
-pub(crate) fn has_sticky_events(has: impl Fn(&str) -> bool) -> bool {
-    has("org.matrix.msc4354") || has("org.matrix.msc4354.stable")
+/// (MSC4143) puts nobody in a call. Only one that says `org.matrix.msc4354` false has none
+/// (unless it says `org.matrix.msc4354.stable` true), as vermiculatum decides it: the lab's
+/// Synapse 1.166 says so beside `org.matrix.msc4143.stable`, and takes an `m.rtc.member`
+/// with a sticky duration as an ordinary event that no client counts. Lattice names no
+/// MSC4354 flag at all beside the stable ones of MSC4143 and MSC4195, and keeps sticky events.
+pub(crate) fn has_sticky_events(features: &BTreeMap<String, bool>) -> bool {
+    features.get("org.matrix.msc4354.stable") == Some(&true)
+        || features.get("org.matrix.msc4354") != Some(&false)
+}
+
+/// What the homeserver said of each of its unstable features in `/versions`, on or off. The
+/// SDK's list of them ([`Client::unstable_features`]) holds only those that are on, which
+/// does not tell a feature turned off from one never named; the whole answer is in the SDK's
+/// store, where the SDK keeps it for a signed-in client and renews it as it does that list.
+pub(crate) async fn unstable_features(client: &Client) -> Result<BTreeMap<String, bool>> {
+    // (Asks the server where the SDK has no answer yet.)
+    let on = client.unstable_features().await?;
+    let kept = client
+        .state_store()
+        .get_kv_data(StateStoreDataKey::SupportedVersions)
+        .await
+        .ok()
+        .flatten()
+        .and_then(StateStoreDataValue::into_supported_versions);
+    Ok(match kept {
+        Some(answer) => answer.into_data().unstable_features,
+        // (Not kept: what is on is all that is known.)
+        None => on
+            .iter()
+            .map(|flag| (flag.as_str().to_owned(), true))
+            .collect(),
+    })
 }
 
 fn eligible_room(
@@ -322,14 +350,128 @@ mod tests {
         assert!(Join::read(&evt, caller()).is_none());
     }
 
+    fn features(said: &[(&str, bool)]) -> BTreeMap<String, bool> {
+        said.iter()
+            .map(|(flag, on)| ((*flag).to_owned(), *on))
+            .collect()
+    }
+
     #[test]
     fn stable_membership_needs_sticky_events_on_the_homeserver() {
-        let flags = |on: &'static [&'static str]| move |flag: &str| on.contains(&flag);
-        assert!(has_sticky_events(flags(&["org.matrix.msc4354"])));
-        assert!(has_sticky_events(flags(&["org.matrix.msc4354.stable"])));
-        // What the lab's Synapse 1.166 says: stable MatrixRTC, sticky events off.
-        assert!(!has_sticky_events(flags(&["org.matrix.msc4143.stable"])));
-        assert!(!has_sticky_events(flags(&[])));
+        // Said to be on, in either name.
+        assert!(has_sticky_events(&features(&[(
+            "org.matrix.msc4354",
+            true
+        )])));
+        assert!(has_sticky_events(&features(&[(
+            "org.matrix.msc4354.stable",
+            true
+        )])));
+        // Not named at all: what Lattice says, stable MatrixRTC with no MSC4354 flag. It
+        // keeps sticky events.
+        assert!(has_sticky_events(&features(&[
+            ("org.matrix.msc4143.stable", true),
+            ("org.matrix.msc4195.stable", true),
+        ])));
+        assert!(has_sticky_events(&features(&[])));
+        // Said to be off: what the lab's Synapse 1.166 says, stable MatrixRTC with sticky
+        // events turned off.
+        assert!(!has_sticky_events(&features(&[
+            ("org.matrix.msc4143.stable", true),
+            ("org.matrix.msc4354", false),
+        ])));
+        assert!(!has_sticky_events(&features(&[
+            ("org.matrix.msc4354", false),
+            ("org.matrix.msc4354.stable", false),
+        ])));
+        // The stable name said to be on wins.
+        assert!(has_sticky_events(&features(&[
+            ("org.matrix.msc4354", false),
+            ("org.matrix.msc4354.stable", true),
+        ])));
+    }
+
+    /// The SDK's own list of unstable features drops those said to be off; the answer it
+    /// keeps does not, which is what tells the lab Synapse from Lattice.
+    #[tokio::test]
+    async fn a_feature_said_to_be_off_is_told_from_one_not_named() {
+        use matrix_sdk::{SessionMeta, SessionTokens, authentication::matrix::MatrixSession};
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path},
+        };
+        for (said, sticky) in [
+            // Lattice.
+            (
+                json!({"org.matrix.msc4143.stable": true, "org.matrix.msc4195.stable": true}),
+                true,
+            ),
+            // The lab Synapse 1.166.
+            (
+                json!({"org.matrix.msc4143": false, "org.matrix.msc4143.stable": true,
+                    "org.matrix.msc4354": false}),
+                false,
+            ),
+            // asaroton.
+            (
+                json!({"org.matrix.msc4143.stable": true, "org.matrix.msc4195.stable": true,
+                    "org.matrix.msc4354": true}),
+                true,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/_matrix/client/versions"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"versions": ["v1.11"], "unstable_features": said})),
+                )
+                .mount(&server)
+                .await;
+            let client = Client::builder()
+                .homeserver_url(server.uri())
+                .build()
+                .await
+                .unwrap();
+            client
+                .restore_session(MatrixSession {
+                    meta: SessionMeta {
+                        user_id: matrix_sdk::ruma::owned_user_id!("@me:example.org"),
+                        device_id: "MINE".into(),
+                    },
+                    tokens: SessionTokens {
+                        access_token: "fixture".into(),
+                        refresh_token: None,
+                    },
+                })
+                .await
+                .unwrap();
+            let answer = unstable_features(&client).await.unwrap();
+            assert_eq!(
+                answer.get("org.matrix.msc4143.stable"),
+                Some(&true),
+                "{said}"
+            );
+            assert_eq!(has_sticky_events(&answer), sticky, "{said}");
+            // (Asked once: the second look reads what the SDK kept. The client's own tasks
+            // ask other things of the server meanwhile.)
+            assert_eq!(unstable_features(&client).await.unwrap(), answer);
+            let asked: Vec<String> = server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .map(|request| request.url.path().to_owned())
+                .collect();
+            assert_eq!(
+                asked
+                    .iter()
+                    .filter(|asked| *asked == "/_matrix/client/versions")
+                    .count(),
+                1,
+                "{said}: {asked:?}"
+            );
+        }
     }
 
     #[test]
