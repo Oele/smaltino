@@ -50,7 +50,22 @@ case "$command" in
     *'xcresulttool get test-results summary '*)
         # A previous attempt's bundle may still be on the Mac.
         touch "$step/$server.queried"
-        if [ -f "$step/$server.summary-error" ]; then cat "$step/$server.summary-error"; exit 64; fi
+        if [ -f "$step/$server.summary-error-once" ]; then
+            cat "$step/$server.summary-error-once" >&2
+            rm "$step/$server.summary-error-once"
+            exit 64
+        fi
+        # A successful test driver also checks for an empty suite before reporting.
+        if [ -z "${SMALTINO_IOS_NIGHTLY_LOG_PREFIX:-}" ] && [ -f "$step/$server.summary-once" ]; then
+            sed "s/@now@/$(date +%s)/" "$step/$server.summary-once"
+            rm "$step/$server.summary-once"
+            exit 0
+        fi
+        if [ -f "$step/$server.summary-error" ]; then
+            cat "$step/$server.summary-error"
+            echo 'Error: missing Info.plist' >&2
+            exit 64
+        fi
         if [ -f "$step/$server.summary" ]; then sed "s/@now@/$(date +%s)/" "$step/$server.summary"
         else cat "plan/$server.result" 2>/dev/null || echo '{}'; fi ;;
 esac
@@ -98,6 +113,36 @@ cmp plan/first/synapse.log "$day-synapse.log"
 cmp "$day-asaroton.log" .lab/ios/test-asaroton.log
 grep -Fq ': clean' "$out/latest.txt"
 
+# A failed test run's bundle becomes readable, then acquires its finish time.
+# The final counts and method come from the fresh bundle while the run stays red.
+touch plan/first/synapse.failed
+echo 'Error: summary is not available yet' > plan/first/synapse.summary-error-once
+echo '{}' > plan/first/synapse.summary-once
+cat > plan/first/synapse.summary <<'JSON'
+{"finishTime":@now@,"totalTestCount":259,"passedTests":225,"failedTests":1,"skippedTests":33,
+ "testFailures":[{"testIdentifierString":"CallNotificationTests/testARingThatComesWhileTheAppIsNotActiveIsShownAndMissed()"}]}
+JSON
+run
+grep -Fxq 'synapse: 225 passed, 1 failed, 33 skipped' "$day.txt"
+grep -Fxq '  failed: CallNotificationTests/testARingThatComesWhileTheAppIsNotActiveIsShownAndMissed()' "$day.txt"
+grep -Fq 'FAILED (exit 1)' "$day.txt"
+for file in "$day.txt" "$day.log"; do
+    grep -Fq 'synapse XCResult summary read 1/3: command exited 64: Error: summary is not available yet' "$file"
+    grep -Fq 'synapse XCResult summary read 2/3: missing or invalid finishTime' "$file"
+done
+rm plan/first/synapse.failed
+# An exit of zero from the driver cannot hide a failure in the recovered bundle.
+run
+grep -Fq 'FAILED (test failures)' "$day.txt"
+rm plan/first/synapse.summary
+
+# If the result was initially unknown, a later complete pass may be reported clean.
+echo '{"finishTime":@now@,"result":"unknown"}' > plan/first/synapse.summary-once
+run
+grep -Fq ': clean' "$day.txt"
+grep -Fxq 'synapse: 1 passed, 0 failed, 0 skipped' "$day.txt"
+grep -Fq 'synapse XCResult summary read 1/3: result is unknown' "$day.txt"
+
 # Xcode can keep an action with an unknown result and no test nodes. Its current
 # log has individual outcomes; the list of failing tests can repeat assertions.
 cat > plan/first/asaroton.log <<'LOG'
@@ -135,6 +180,7 @@ run
 grep -Fxq 'asaroton: no results from tonight' "$out/latest.txt"
 grep -Fq 'FAILED (incomplete test results)' "$out/latest.txt"
 if grep -Fq 'RoomListTests.testRoom' "$out/latest.txt"; then exit 1; fi
+if grep -Fq 'asaroton XCResult summary read' "$day.log"; then exit 1; fi
 rm plan/first/asaroton.summary
 
 # xcresulttool exited 64 on a bundle missing its Info.plist. Count only the
@@ -148,6 +194,8 @@ Failing tests:
 LOG
 run
 grep -Fxq 'asaroton: incomplete XCResult (missing or unreadable)' "$out/latest.txt"
+grep -Fq 'asaroton XCResult summary read 3/3: command exited 64: Error: missing Info.plist' "$day.txt"
+[ "$(grep -c 'asaroton XCResult summary read' "$day.log")" -eq 3 ]
 grep -Fxq '  test log recorded 1 passed, 1 failed, 0 skipped' "$out/latest.txt"
 [ "$(grep -Fxc '  failed: ChatTests.testPin()' "$out/latest.txt")" -eq 1 ]
 grep -Fq 'FAILED (exit 1)' "$out/latest.txt"
@@ -158,6 +206,7 @@ echo 'not JSON' > plan/first/asaroton.summary
 : > plan/first/asaroton.log
 run
 grep -Fxq 'asaroton: incomplete XCResult (missing or unreadable)' "$out/latest.txt"
+grep -Fq 'asaroton XCResult summary read 3/3: invalid JSON:' "$day.txt"
 grep -Fxq "  no per-test outcomes recorded in this attempt's log" "$out/latest.txt"
 grep -Fq 'FAILED (incomplete test results)' "$out/latest.txt"
 rm plan/first/asaroton.summary
