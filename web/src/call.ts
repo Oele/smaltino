@@ -123,8 +123,11 @@ export class Call {
    * it came from on the SFU, and through which SFU.
    */
   private readonly sounds = new Map<string, { element: HTMLMediaElement; stop: () => void; identity: string; room: Room }>();
-  /** Through which SFU each picture of the others came. */
-  private readonly seenThrough = new Map<string, Room>();
+  /**
+   * Each picture of the others, by its id: through which SFU it came, and whose it is, by
+   * the identity it came from there.
+   */
+  private readonly seenThrough = new Map<string, { room: Room; identity: string }>();
   private ended = false;
   /** Whether it was left: what leaving broke off on its way (the SFU being reached) is no problem to tell. */
   private left = false;
@@ -179,11 +182,25 @@ export class Call {
       case "status":
         this.change({ status: update.status });
         break;
-      case "members":
+      case "members": {
+        // Whose each picture is, as the core now tells it: one that came before the core
+        // told of its member (as it may well, while the core lets its list settle, or from
+        // an SFU that is back before the homeserver) is theirs from now on, by name.
+        let late = 0;
+        const pictures = this.state.pictures.map((picture) => {
+          const seen = this.seenThrough.get(picture.id);
+          if (!seen) return picture;
+          const of = memberIn(update.members, seen.identity)?.member_id ?? seen.identity;
+          if (of === picture.of) return picture;
+          if (picture.of === seen.identity) late++;
+          return { ...picture, of };
+        });
+        if (late > 0) console.info(`smaltino-call: ${late} picture(s) named once the core told of their member`);
         this.change({
           members: update.members,
           left: update.left,
           heard: this.state.heard.filter((id) => update.members.some((m) => m.member_id === id)),
+          pictures,
         });
         // Members of another homeserver publish on an SFU of their own: their sound is
         // fetched there.
@@ -194,6 +211,7 @@ export class Call {
           await this.connect(sfu, false).catch((e) => console.warn("could not reach the SFU of", member.user_id, e));
         }
         break;
+      }
       case "key":
         this.allKeys.push(update.key);
         await Promise.all(this.connections.map((c) => c.keys?.set(update.key)));
@@ -287,7 +305,7 @@ export class Call {
     void connection.room.dispose();
     // What came through it is gone.
     for (const [id, sound] of [...this.sounds]) if (sound.room === connection.room) this.silence(id);
-    for (const [id, room] of [...this.seenThrough]) if (room === connection.room) this.unsee(id);
+    for (const [id, seen] of [...this.seenThrough]) if (seen.room === connection.room) this.unsee(id);
     if (connection.own) {
       this.unsee("own camera");
       this.unsee("own screen");
@@ -333,10 +351,14 @@ export class Call {
   /** Plays what a member says, and notes once it could be made out: sound, not silence. */
   private play(track: RemoteTrack, participant: RemoteParticipant, room: Room) {
     if (track.kind === Track.Kind.Video) {
-      const of = this.memberOf(participant.identity)?.member_id ?? participant.identity;
-      const id = track.sid ?? `${participant.identity} ${track.source}`;
-      this.seenThrough.set(id, room);
-      this.see({ id, of, screen: track.source === Track.Source.ScreenShare, show: showing(track) });
+      const identity = participant.identity;
+      const id = track.sid ?? `${identity} ${track.source}`;
+      this.seenThrough.set(id, { room, identity });
+      // Whose it is is asked again whenever the core tells of the members (see hear): it may
+      // well come before the core has told of them.
+      const of = this.memberOf(identity)?.member_id;
+      if (!of) console.info("smaltino-call: a picture of someone the core has not told of yet");
+      this.see({ id, of: of ?? identity, screen: track.source === Track.Source.ScreenShare, show: showing(track) });
       return;
     }
     if (track.kind !== Track.Kind.Audio) return;
@@ -402,7 +424,7 @@ export class Call {
 
   /** The member that goes by an identity on the SFU: the core knows which it may have there. */
   private memberOf(identity: string) {
-    return this.state.members.find((m) => !m.own && m.identities.includes(identity));
+    return memberIn(this.state.members, identity);
   }
 
   private see(picture: CallPicture) {
@@ -536,6 +558,11 @@ export class Call {
     this.joined?.close();
     this.change({ status: "left", over: true, problem: problem ?? this.reason });
   }
+}
+
+/** Of these members, the one that goes by an identity on the SFU, if any: never ourselves. */
+function memberIn(members: CallMember[], identity: string): CallMember | undefined {
+  return members.find((m) => !m.own && m.identities.includes(identity));
 }
 
 /** What the browser counts of a track it receives, from the start: in samples, and in energy over seconds. */

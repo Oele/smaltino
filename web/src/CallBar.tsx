@@ -170,7 +170,10 @@ export function CallBar({
 /** One picture of a call, in a video element of the page. */
 function Picture({ picture, name, own }: { picture: CallPicture; name: string; own?: boolean }) {
   const video = useRef<HTMLVideoElement>(null);
-  useEffect(() => (video.current ? picture.show(video.current) : undefined), [picture]);
+  // (By what is shown, not by the picture: whose it is may be told later, and the moving
+  // picture is then the same.)
+  const { show } = picture;
+  useEffect(() => (video.current ? show(video.current) : undefined), [show]);
   // The shape of what is shown, its width to its height: known once the first of it has
   // come, and another when a phone is turned. The picture on the page takes that shape,
   // so that nothing is cut off and nothing black stands beside it (styles.css).
@@ -188,7 +191,7 @@ function Picture({ picture, name, own }: { picture: CallPicture; name: string; o
       element.removeEventListener("loadedmetadata", measure);
       element.removeEventListener("resize", measure);
     };
-  }, [picture]);
+  }, [show]);
   const what = picture.screen ? t("Screen of {name}", { name }) : t("Camera of {name}", { name });
   return (
     <figure

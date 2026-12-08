@@ -15223,6 +15223,92 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
   await expect.poll(() => shownNotifications(b), { timeout: 30_000 }).toContainEqual({ title: "Missed call", body: ann.name });
 });
 
+// A camera that comes through the SFU before the core has told whose it is: the core lets
+// its list of who is in the call settle a moment, and a sync may come late, as from a
+// homeserver that restarted. Until the core tells of them it is someone's camera; from then
+// on it is theirs, by name. Here Ann's syncs are held back while Ben, in a call already,
+// shows his camera and she comes into the call (starting it, for all her core knows).
+test("a camera that comes before the core tells of its member is theirs once it does", async ({ browser, browserName }) => {
+  test.setTimeout(150_000);
+  const run = runId();
+  const ann = await register(`picann${run}`);
+  const ben = await register(`picben${run}`);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  const said: string[] = [];
+  a.on("console", (message) => {
+    if (message.text().startsWith("smaltino-call:")) said.push(message.text());
+  });
+  // Ann's syncs: each answer, once the homeserver gave it, is kept from her page while
+  // `held` is there. (Decided after the answer: a long poll under way is held as well.) The
+  // one sync that joining a call asks for by itself, of the sticky events of the room (a GET
+  // of /v3/sync, which the call waits for), is answered meanwhile, with nothing of the room.
+  let held: Promise<void> | undefined;
+  let release = () => {};
+  const letGo = () => {
+    held = undefined;
+    release();
+  };
+  await a.context().route(/\/sync(\?|$)/, async (route) => {
+    try {
+      const answer = await route.fetch({ timeout: 120_000 });
+      if (held && route.request().method() === "GET" && /\/v3\/sync\?/.test(route.request().url())) {
+        const { next_batch } = (await answer.json()) as { next_batch: string };
+        return await route.fulfill({ response: answer, json: { next_batch } });
+      }
+      while (held) await held;
+      await route.fulfill({ response: answer });
+    } catch {
+      // The page went while its answer was held back.
+    }
+  });
+  await signIn(a, ann);
+  test.skip(browserName === "webkit" && (await keysStayInPage(a)), KEYS_STAY_IN_PAGE);
+  await signIn(b, ben);
+  await startNew(a, "Chat with someone");
+  await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
+  await a.getByRole("button", { name: ben.userId }).click();
+  await expandSection(b, "Invites");
+  await row(b, /Invitation from/).click();
+  await b.getByRole("button", { name: "Accept" }).click();
+  await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
+
+  // From here on Ann's core hears nothing new. Ben begins a call (a homeserver that has no
+  // SFU says so, and then there is nothing to test), and shows his camera.
+  held = new Promise<void>((done) => (release = done));
+  await b.getByRole("button", { name: "Start a call" }).click();
+  const his = b.locator(".in-call-bar");
+  await expect(his).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
+  if (await his.getByText(/The call ended/).isVisible()) {
+    letGo();
+    test.skip(true, "this homeserver offers no calls");
+  }
+  const moving = (page: Page, name: string) => page.locator(".call-stage video").and(page.getByLabel(name));
+  const width = (page: Page, name: string) => moving(page, name).evaluate((video: HTMLVideoElement) => video.videoWidth).catch(() => 0);
+  await his.getByRole("button", { name: "Turn the camera on" }).click();
+  await expect(moving(b, "Camera of You")).toBeVisible({ timeout: 30_000 });
+
+  // Ann, told of no call, starts one: she is in Ben's. His camera reaches her through the
+  // SFU before her core has told of him: someone's.
+  await a.getByRole("button", { name: "Start a call" }).click();
+  const hers = a.locator(".in-call-bar");
+  await expect(moving(a, "Camera of Someone")).toBeAttached({ timeout: 30_000 });
+  await expect(hers).not.toContainText(`In the call with ${ben.name}.`);
+  // Her syncs let go: her core tells of Ben, and the camera is his.
+  letGo();
+  await expect(hers).toContainText(`In the call with ${ben.name}.`, { timeout: 30_000 });
+  await expect(moving(a, `Camera of ${ben.name}`)).toBeAttached({ timeout: 30_000 });
+  await expect(moving(a, "Camera of Someone")).toHaveCount(0);
+  // And it could be decrypted, once her core had his key.
+  await expect.poll(() => width(a, `Camera of ${ben.name}`), { timeout: 30_000 }).toBeGreaterThan(0);
+  console.log(`what Ann's call said:\n${said.join("\n")}`);
+
+  // She leaves: in a conversation of two, his call ends with hers.
+  await hers.getByRole("button", { name: "Leave the call" }).click();
+  await expect(a.locator(".in-call-bar")).toHaveCount(0, { timeout: 30_000 });
+  await expect(his).toHaveCount(0, { timeout: 30_000 });
+});
+
 /**
  * Takes the lab homeserver, and the SFU inside it, down and up again (scripts/lab.sh
  * restart-server), on the server named in SMALTINO_LAB_RESTARTS.
