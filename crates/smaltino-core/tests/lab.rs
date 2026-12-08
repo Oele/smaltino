@@ -7156,6 +7156,86 @@ async fn a_room_left_elsewhere_while_closed_is_archived_after_restore() {
     }
 }
 
+/// While the member's device is closed, one room bans them and another invites them
+/// back. Only the ban belongs in the archive and the renewed invitation can be accepted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ban_and_a_renewed_invitation_while_closed_stay_distinct_after_restore() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (moderator_name, member_name) = (format!("moderator{run}"), format!("member{run}"));
+    register(&lab, &moderator_name, "moderator-secret-1").await;
+    let member_id = register(&lab, &member_name, "member-secret-1").await;
+    let (moderator, _mod_sub, _) =
+        syncing(&store, &lab, &moderator_name, "moderator-secret-1").await;
+    let invite = [member_id.to_string()];
+    let banned = moderator
+        .create_room(Some("Workshop"), &invite, false, None)
+        .await
+        .unwrap();
+    let renewed = moderator
+        .create_room(Some("Open studio"), &invite, false, None)
+        .await
+        .unwrap();
+    // The device under test has seen both memberships through sync. Joining from a
+    // different device also keeps the process's just-accepted invitation cache out of setup.
+    let other_device = api_login(&lab, &member_name, "member-secret-1").await;
+    for room in [&banned, &renewed] {
+        api_join(&lab, &other_device, room).await;
+    }
+    let (member, sub, mut rooms) = syncing(&store, &lab, &member_name, "member-secret-1").await;
+    wait_for(&mut rooms, "both rooms joined before shutdown", |rooms| {
+        [&banned, &renewed]
+            .iter()
+            .all(|id| find(rooms, id).is_some_and(|r| r.membership == Membership::Joined))
+            .then_some(())
+    })
+    .await;
+    let session = put_away(member, sub).await;
+    moderator
+        .ban_member(&banned, member_id.as_str(), None)
+        .await
+        .unwrap();
+    moderator
+        .remove_member(&renewed, member_id.as_str())
+        .await
+        .unwrap();
+    moderator
+        .invite(&renewed, member_id.as_str())
+        .await
+        .unwrap();
+
+    let member = App::restore(session, None).await.unwrap();
+    let (on_rooms, mut rooms) = channel::<Vec<RoomSummary>>();
+    let _sub = member.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    member.start_sync().await;
+    wait_for(
+        &mut rooms,
+        "ban out of the list and renewed invitation visible",
+        |rooms| {
+            (find(rooms, &banned).is_none()
+                && find(rooms, &renewed).is_some_and(|r| r.membership == Membership::Invited))
+            .then_some(())
+        },
+    )
+    .await;
+    let archive = member.left_rooms().await.unwrap();
+    assert_eq!(archive.len(), 1, "{archive:?}");
+    assert_eq!(archive[0].room_id, banned);
+    assert!(archive[0].banned, "{archive:?}");
+    member.join_room(&renewed).await.unwrap();
+    wait_for(&mut rooms, "renewed invitation accepted", |rooms| {
+        find(rooms, &renewed)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+}
+
 /// A room left stands among the rooms left, not in the list; forgotten, it is gone from
 /// there too, and from the device. Invited again later, the user joins and reads it as
 /// before, without starting the app again.
