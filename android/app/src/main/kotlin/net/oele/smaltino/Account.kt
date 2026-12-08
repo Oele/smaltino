@@ -23,12 +23,30 @@ sealed interface Stage {
     data object Starting : Stage
 
     /**
-     * The sign-in form. `notice` is something to tell the user on it; `back` is the account
-     * that was on screen, when this is for adding one to it.
+     * The sign-in form. `notice` is something to tell the user on it; `back` is an account to
+     * go back to: the one that was on screen, when this is for adding one to it. With
+     * `again`, the form is for signing in again as that account's device ([Again]).
      */
-    data class SignedOut(val notice: String? = null, val back: String? = null) : Stage
+    data class SignedOut(val notice: String? = null, val back: String? = null, val again: Again? = null) : Stage
 
     data class SignedIn(val client: Client) : Stage
+}
+
+/**
+ * An account whose server ended its sign-in but kept its device (a "soft logout": the core's
+ * `SyncState.SignInAgain`). Its session and store are kept until the user signs in again as
+ * that device, at `server`, which keeps its keys and what it holds; or signs out of it here.
+ * `oauth`: it signed in at the server's own page (OAuth 2.0), and signs in again there.
+ */
+data class Again(val userId: String, val server: String, val oauth: Boolean = false) {
+    companion object {
+        /** The account a kept session (as the core writes it) is of, as one to sign in again. */
+        fun of(session: String): Again? {
+            val said = runCatching { org.json.JSONObject(session) }.getOrNull() ?: return null
+            val userId = said.optString("user_id").takeIf(String::isNotEmpty) ?: return null
+            return Again(userId, said.optString("homeserver"), !said.isNull("oauth_client") && said.has("oauth_client"))
+        }
+    }
 }
 
 /**
@@ -54,6 +72,13 @@ class Account(context: Context, private val notifier: Notifier) {
 
     /** Everyone who is signed in, by Matrix ID, in the order they signed in on this device. */
     private val clients = LinkedHashMap<String, Client>()
+
+    /**
+     * The accounts that are to sign in again ([Again]), by Matrix ID, with their servers. Their
+     * clients are let go of: nothing is asked of the server with the tokens it refused, also
+     * after a start of the app, which brings them back as this (kept in [settings]).
+     */
+    private val waiting = LinkedHashMap<String, Again>()
     private val watching = HashMap<String, Subscription>()
     private val renewing = HashMap<String, Subscription>()
     private val states = HashMap<String, SyncState>()
@@ -66,8 +91,21 @@ class Account(context: Context, private val notifier: Notifier) {
 
     private val signedIn = MutableStateFlow<List<String>>(emptyList())
 
-    /** The accounts that are signed in here, by Matrix ID. */
+    /** The accounts that are signed in here, by Matrix ID, those that are to sign in again among them. */
     val accounts: StateFlow<List<String>> = signedIn
+
+    /** What [accounts] says: the signed-in ones, then those that are to sign in again. */
+    private fun listed() = clients.keys.toList() + waiting.keys.filter { it !in clients }
+
+    /** Notes the accounts that are to sign in again, for the next start of the app. */
+    private fun noteWaiting() = settings.edit().putStringSet(SIGN_IN_AGAIN, waiting.keys.toSet()).apply()
+
+    /** The form for signing in again as `userId`'s device, with `back` as the way to another account. */
+    private fun againForm(userId: String, back: String?) = Stage.SignedOut(
+        t("Sign in again to go on. This device keeps its messages and keys."),
+        back,
+        waiting[userId] ?: Again(userId, ""),
+    )
 
     private val connection = MutableStateFlow<SyncState>(SyncState.Idle)
 
@@ -163,6 +201,7 @@ class Account(context: Context, private val notifier: Notifier) {
             listOfNotNull(old.takeIf(File::isFile)) + current
         }
         var notice: String? = null
+        val toSignInAgain = settings.getStringSet(SIGN_IN_AGAIN, null).orEmpty()
         for (file in found) {
             val held = try {
                 withContext(Dispatchers.IO) { Kept.from(file) }
@@ -176,6 +215,12 @@ class Account(context: Context, private val notifier: Notifier) {
                 android.util.Log.w("smaltino", "a kept session could not be read", e)
                 withContext(Dispatchers.IO) { file.delete() }
                 notice = t("A sign-in kept on this device could not be read. Sign in again.")
+                continue
+            }
+            // To sign in again: not brought back, for the server refuses its tokens.
+            val again = Again.of(held.session)
+            if (again != null && again.userId in toSignInAgain) {
+                onScreen { waiting[again.userId] = again }
                 continue
             }
             val client = try {
@@ -206,10 +251,18 @@ class Account(context: Context, private val notifier: Notifier) {
             enter(client, held.storeKey)
         }
         onScreen {
-            val first = settings.getString(SHOWN, null)?.let(clients::get) ?: clients.values.firstOrNull()
-            current.value = if (first != null) Stage.SignedIn(first) else Stage.SignedOut(notice)
+            signedIn.value = listed()
+            val wasShown = settings.getString(SHOWN, null)
+            val first = wasShown?.let(clients::get) ?: clients.values.firstOrNull()
+            // The account that was on screen is to sign in again, or the only ones left are.
+            val again = wasShown?.takeIf { it in waiting } ?: waiting.keys.firstOrNull().takeIf { first == null }
+            current.value = when {
+                again != null -> againForm(again, clients.keys.firstOrNull())
+                first != null -> Stage.SignedIn(first)
+                else -> Stage.SignedOut(notice)
+            }
             // What its core said before it was on screen.
-            if (first != null) {
+            if (first != null && again == null) {
                 connection.value = states[first.userId()] ?: SyncState.Idle
                 catchingUpShown.value = catching[first.userId()] == true
                 restriction.value = restrictions[first.userId()] ?: AccountState.Usable
@@ -242,6 +295,54 @@ class Account(context: Context, private val notifier: Notifier) {
         take(client, storeKey)
     }
 
+    /** What is kept of an account that is to sign in again: its session and its store's key. */
+    private suspend fun keptOf(again: Again): Kept = withContext(Dispatchers.IO) {
+        val file = kept(again.userId).takeIf(File::isFile) ?: keptPlain(again.userId)
+        Kept.from(file)
+    }
+
+    /**
+     * Signs in again with a password as the device of an account whose server ended its
+     * sign-in but kept the device ([Again]): its keys and what its store holds go on. Throws
+     * [ClientException] with what the server or the core said.
+     */
+    suspend fun signInAgain(again: Again, password: String) {
+        val held = keptOf(again)
+        take(Client.loginAgain(held.session, held.storeKey, null, password), held.storeKey)
+    }
+
+    /**
+     * Lets go of an account that is to sign in again, here only (its device stays at the
+     * server, which refuses its tokens): what was kept of it, its store with it. Another
+     * account comes on screen, if one is signed in.
+     */
+    suspend fun forgetWaiting(userId: String) = leaving.withLock {
+        val store = runCatching {
+            org.json.JSONObject(keptOf(Again(userId, "")).session).optString("store")
+        }.getOrNull()
+        onScreen {
+            waiting.remove(userId)
+            noteWaiting()
+            signedIn.value = listed()
+            settings.edit().remove("$OPEN_ROOM:$userId").apply()
+            net.oele.smaltino.ui.Emojis.forget(context, userId)
+            if (clients.isEmpty() && waiting.isEmpty()) {
+                net.oele.smaltino.ui.Drafts.forget(context)
+                net.oele.smaltino.ui.Reading.forget(context)
+            }
+        }
+        withContext(Dispatchers.IO) {
+            kept(userId).delete()
+            keptPlain(userId).delete()
+            store?.takeIf(String::isNotEmpty)?.let { File(it).deleteRecursively() }
+        }
+        onScreen {
+            val next = clients.keys.firstOrNull()
+            if (next != null) show(next) else current.value = waiting.keys.firstOrNull()?.let { againForm(it, null) } ?: Stage.SignedOut()
+            follow()
+        }
+    }
+
     /** Keeps a client that has just signed in, with the key of its store, and puts it on screen. */
     private suspend fun take(client: Client, storeKey: ByteArray?) {
         // Signed in again to an account that is here already: the new device takes its place.
@@ -249,6 +350,20 @@ class Account(context: Context, private val notifier: Notifier) {
             leaving.withLock {
                 runCatching { before.logout() }
                 forget(before)
+            }
+        }
+        // One that was to sign in again: signed in now. As a new device, the store of the one
+        // before is of no more use (signed in again as that device, it is this one's).
+        if (onScreen { client.userId() in waiting }) {
+            val before = runCatching {
+                org.json.JSONObject(keptOf(Again(client.userId(), "")).session).optString("store")
+            }.getOrNull()
+            if (!before.isNullOrEmpty() && before != client.storeDir()) {
+                withContext(Dispatchers.IO) { File(before).deleteRecursively() }
+            }
+            onScreen {
+                waiting.remove(client.userId())
+                noteWaiting()
             }
         }
         try {
@@ -282,13 +397,17 @@ class Account(context: Context, private val notifier: Notifier) {
         server: String,
         sso: Boolean = false,
         callback: BrowserCallback = BrowserCallback.forDevice(context),
+        again: Again? = null,
     ): String {
-        val storeKey = withContext(Dispatchers.IO) { Vault.newStoreKey() }
+        // Again as the device of an account whose server ended its sign-in ([Again]): with its store.
+        val held = again?.let { keptOf(it) }
+        val storeKey = if (held != null) held.storeKey else withContext(Dispatchers.IO) { Vault.newStoreKey() }
         // The newer way where the server has it; the older one ("single sign-on") where that is all there is.
-        val begun = if (sso) {
-            beginSso(stores.path, storeKey, server, callback.redirect, deviceName())
-        } else {
-            beginOauth(stores.path, storeKey, server, callback.redirect, callback.clientUri)
+        val begun = when {
+            held != null && again?.oauth == true -> beginOauthAgain(held.session, storeKey, null, callback.redirect, callback.clientUri)
+            held != null -> beginSsoAgain(held.session, storeKey, null, callback.redirect)
+            sso -> beginSso(stores.path, storeKey, server, callback.redirect, deviceName())
+            else -> beginOauth(stores.path, storeKey, server, callback.redirect, callback.clientUri)
         }
         inBrowser = BrowserAttempt(begun, storeKey, callback)
         settings.edit().putString(LAST_SERVER, server).apply()
@@ -305,12 +424,12 @@ class Account(context: Context, private val notifier: Notifier) {
         val (begun, storeKey, callback) = inBrowser ?: return
         if (!callback.matches(with) || !begun.answers(with)) return
         inBrowser = null
-        val back = (current.value as? Stage.SignedOut)?.back
+        val form = current.value as? Stage.SignedOut
         scope.launch {
             try {
                 take(begun.finish(with), storeKey)
             } catch (e: ClientException) {
-                onScreen { current.value = Stage.SignedOut(e.message, back) }
+                onScreen { current.value = Stage.SignedOut(e.message, form?.back, form?.again) }
             }
         }
     }
@@ -320,7 +439,7 @@ class Account(context: Context, private val notifier: Notifier) {
         val user = client.userId()
         onScreen {
             clients[user] = client
-            signedIn.value = clients.keys.toList()
+            signedIn.value = listed()
         }
         val watch = client.subscribeSyncState(
             object : SyncStateListener {
@@ -331,6 +450,8 @@ class Account(context: Context, private val notifier: Notifier) {
                     if (state is SyncState.SignedOut) {
                         scope.launch { leave(client, t("This device was signed out. Sign in again to go on.")) }
                     }
+                    // Ended, the device kept: to sign in again as it (the core asks nothing more).
+                    if (state is SyncState.SignInAgain) scope.launch { setAside(client) }
                 }
             },
         )
@@ -408,8 +529,15 @@ class Account(context: Context, private val notifier: Notifier) {
         onScreen { clients[userId] }
     }
 
-    /** Puts another of the accounts that are signed in on screen. */
+    /**
+     * Puts another of the accounts that are signed in on screen; for one that is to sign in
+     * again, the form for that, with the way back to the one on screen.
+     */
     fun show(userId: String) {
+        if (userId !in clients && userId in waiting) {
+            current.value = againForm(userId, shown ?: (current.value as? Stage.SignedOut)?.back)
+            return
+        }
         val client = clients[userId] ?: return
         settings.edit().putString(SHOWN, userId).apply()
         connection.value = states[userId] ?: SyncState.Idle
@@ -452,34 +580,85 @@ class Account(context: Context, private val notifier: Notifier) {
     /** Lets go of a client that is signed out; another account, if there is one, comes on screen. */
     private suspend fun leave(client: Client, notice: String?) = leaving.withLock { letGo(client, notice) }
 
-    /** [leave], with [leaving] held. */
+    /**
+     * [leave], with [leaving] held. Signed out by the server (with a `notice`), the account on
+     * screen leaves the sign-in form there, which says so, with the way back to another
+     * account; signed out here, another account comes on screen at once.
+     */
     private suspend fun letGo(client: Client, notice: String?) {
         if (onScreen { clients[client.userId()] !== client }) return
         val was = shown == client.userId()
         forget(client)
         onScreen {
-            if (clients.isEmpty()) {
+            if (clients.isEmpty() && waiting.isEmpty()) {
                 net.oele.smaltino.ui.Drafts.forget(context)
                 net.oele.smaltino.ui.Reading.forget(context)
             }
             if (was || current.value !is Stage.SignedIn) {
                 val next = clients.keys.firstOrNull()
-                if (next != null) show(next) else current.value = Stage.SignedOut(notice)
-                if (next == null) {
-                    connection.value = SyncState.Idle
-                    catchingUpShown.value = false
-                    restriction.value = AccountState.Usable
+                when {
+                    next != null && notice == null -> show(next)
+                    next == null && notice == null && waiting.isNotEmpty() -> current.value = againForm(waiting.keys.first(), null)
+                    else -> current.value = Stage.SignedOut(notice, back = next)
                 }
+                if (next == null || notice != null) quiet()
             }
             follow()
         }
     }
 
+    /**
+     * Lets go of a client whose server ended its sign-in but kept its device: kept, with its
+     * store, for signing in again ([signInAgain]), also over a start of the app. The account
+     * on screen leaves the form for that there, with the way back to another account.
+     */
+    private suspend fun setAside(client: Client) = leaving.withLock {
+        val user = client.userId()
+        if (onScreen { clients[user] !== client }) return@withLock
+        val again = runCatching { Again.of(client.session()) }.getOrNull() ?: Again(user, "")
+        val was = onScreen { shown == user }
+        onScreen {
+            waiting[user] = again
+            noteWaiting()
+        }
+        drop(client)
+        onScreen {
+            if (was || current.value !is Stage.SignedIn) {
+                current.value = againForm(user, clients.keys.firstOrNull())
+                quiet()
+            }
+            follow()
+        }
+    }
+
+    /** Nothing said of a connection while no account is on screen. */
+    private fun quiet() {
+        connection.value = SyncState.Idle
+        catchingUpShown.value = false
+        restriction.value = AccountState.Usable
+    }
+
+    /** Lets go of a client and forgets what it kept here, its store with it. */
     private suspend fun forget(client: Client) {
+        val user = client.userId()
+        drop(client)
+        onScreen {
+            settings.edit().remove("$OPEN_ROOM:$user").apply()
+            net.oele.smaltino.ui.Emojis.forget(context, user)
+        }
+        withContext(Dispatchers.IO) {
+            kept(user).delete()
+            keptPlain(user).delete()
+            File(client.storeDir()).deleteRecursively()
+        }
+    }
+
+    /** Lets go of a client: it is no longer among those signed in, and nothing here listens to it. */
+    private suspend fun drop(client: Client) {
         val user = client.userId()
         onScreen {
             clients.remove(user)
-            signedIn.value = clients.keys.toList()
+            signedIn.value = listed()
             states.remove(user)
             watching.remove(user)?.cancel()
             catchingUpWatched.remove(user)?.cancel()
@@ -491,13 +670,6 @@ class Account(context: Context, private val notifier: Notifier) {
             notifier.stop(client)
             Ringing.stop(client)
             Calls.forget(context, user)
-            settings.edit().remove("$OPEN_ROOM:$user").apply()
-            net.oele.smaltino.ui.Emojis.forget(context, user)
-        }
-        withContext(Dispatchers.IO) {
-            kept(user).delete()
-            keptPlain(user).delete()
-            File(client.storeDir()).deleteRecursively()
         }
     }
 
@@ -528,6 +700,9 @@ class Account(context: Context, private val notifier: Notifier) {
 
         private const val LAST_SERVER = "last-server"
         private const val OPEN_ROOM = "open-room"
+
+        /** The accounts that are to sign in again ([Again]), by Matrix ID. */
+        private const val SIGN_IN_AGAIN = "sign-in-again"
 
         /** How long catching up goes on before it is said ([catchingUp]), in milliseconds. */
         const val CATCHING_UP_SAID_AFTER = 1_000L

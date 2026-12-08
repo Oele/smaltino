@@ -43,13 +43,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Account
+import net.oele.smaltino.Again
 import net.oele.smaltino.ClientException
 
-/** The sign-in form: a server, a name and a password. `notice` is said above the button. */
+/**
+ * The sign-in form: a server, a name and a password. `notice` is said above the button. With
+ * `again`, it signs in again as the device of an account whose server ended its sign-in but
+ * kept the device: its server and name are given, and cannot be changed; or the account is
+ * signed out of here instead.
+ */
 @Composable
-fun SignInScreen(account: Account, notice: String?, back: String? = null) {
-    var server by rememberSaveable { mutableStateOf(account.lastServer) }
-    var username by rememberSaveable { mutableStateOf("") }
+fun SignInScreen(account: Account, notice: String?, back: String? = null, again: Again? = null) {
+    var server by rememberSaveable { mutableStateOf(again?.server ?: account.lastServer) }
+    var username by rememberSaveable { mutableStateOf(again?.userId ?: "") }
     var password by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var problem by remember(notice) { mutableStateOf(notice) }
@@ -73,7 +79,8 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null) {
     val known = ways?.takeIf { it.first == server.trim() }?.second
     // At the server's own page, where the server offers nothing else.
     val throughBrowser = known != null && (known.browser || known.sso)
-    val inBrowser = throughBrowser && known?.password == false
+    // (An account that signed in at the server's page signs in again there.)
+    val inBrowser = (throughBrowser && known?.password == false) || again?.oauth == true
     val complete = server.isNotBlank() && (inBrowser || (username.isNotBlank() && password.isNotEmpty()))
 
     /** Opens the server's own sign-in page in the browser, which comes back to this app. */
@@ -83,7 +90,7 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null) {
         problem = null
         scope.launch {
             try {
-                val page = account.signInInBrowser(server.trim(), sso = known?.browser != true)
+                val page = account.signInInBrowser(server.trim(), sso = known?.browser != true, again = again)
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (e: ClientException) {
                 problem = e.message
@@ -102,7 +109,7 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null) {
         problem = null
         scope.launch {
             try {
-                account.signIn(server.trim(), username.trim(), password)
+                if (again != null) account.signInAgain(again, password) else account.signIn(server.trim(), username.trim(), password)
             } catch (e: ClientException) {
                 problem = e.message
                 busy = false
@@ -135,9 +142,19 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null) {
                     null
                 },
                 keyboard = plain.copy(keyboardType = KeyboardType.Uri),
+                readOnly = again != null,
             )
+            if (!inBrowser || again != null) {
+                TextInput(
+                    username,
+                    { username = it },
+                    Modifier.fillMaxWidth().testTag("username"),
+                    label = t("Username"),
+                    keyboard = plain,
+                    readOnly = again != null,
+                )
+            }
             if (!inBrowser) {
-                TextInput(username, { username = it }, Modifier.fillMaxWidth().testTag("username"), label = t("Username"), keyboard = plain)
                 TextInput(
                     password,
                     { password = it },
@@ -158,18 +175,33 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null) {
                     },
                 )
             }
-            if (throughBrowser && known?.password == true) {
+            if (throughBrowser && known?.password == true && again?.oauth != true) {
                 TextButton(onClick = ::signInInBrowser, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     Text(t("Sign in at the server's own page instead"))
                 }
             }
             // With a QR code shown by a device signed in already (or, where the server signs in
-            // through OAuth 2.0, one shown here).
+            // through OAuth 2.0, one shown here): as a new device, so not to sign in again.
             var byQr by remember { mutableStateOf(false) }
-            TextButton(onClick = { byQr = true }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("sign-in-qr")) {
-                Text(t("Sign in with a QR code"))
+            if (again == null) {
+                TextButton(onClick = { byQr = true }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("sign-in-qr")) {
+                    Text(t("Sign in with a QR code"))
+                }
             }
             if (byQr) QrSignInDialog(server.trim().takeIf { known?.browser == true }) { byQr = false }
+            // Or not again: the account let go of here, with what its device kept.
+            if (again != null) {
+                TextButton(
+                    onClick = {
+                        busy = true
+                        scope.launch { account.forgetWaiting(again.userId) }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("sign-out-instead"),
+                ) {
+                    Text(t("Sign out instead"))
+                }
+            }
             // Come here to add an account: the way back to the one that was on screen.
             if (back != null) {
                 TextButton(onClick = { account.show(back) }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("back-to-account")) {

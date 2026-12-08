@@ -151,7 +151,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 is Stage.Starting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(t("Starting…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                is Stage.SignedOut -> SignInScreen(account, now.notice, now.back)
+                                // (A form of its own for each account to sign in again: nothing typed carries over.)
+                                is Stage.SignedOut -> key(now.again) { SignInScreen(account, now.notice, now.back, now.again) }
                                 // Another account is another app as far as the screens go: nothing
                                 // that was remembered for the one holds for the other.
                                 is Stage.SignedIn -> key(now.client) { Chat(account, now.client) }
