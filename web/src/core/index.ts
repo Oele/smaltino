@@ -72,6 +72,7 @@ import type { ShowMedia } from "./generated/ShowMedia";
 import type { ExportedEvent } from "./generated/ExportedEvent";
 import type { ExportPeriod } from "./generated/ExportPeriod";
 import type { ExportProgress } from "./generated/ExportProgress";
+import type { SentTo } from "./generated/SentTo";
 import type { QrStep } from "./generated/QrStep";
 import type { Presence } from "./generated/Presence";
 import type { MessageVersion } from "./generated/MessageVersion";
@@ -105,6 +106,7 @@ export type { ShowMedia } from "./generated/ShowMedia";
 export type { ExportedEvent } from "./generated/ExportedEvent";
 export type { ExportPeriod } from "./generated/ExportPeriod";
 export type { ExportProgress } from "./generated/ExportProgress";
+export type { SentTo } from "./generated/SentTo";
 export type { QrStep } from "./generated/QrStep";
 export type { Presence } from "./generated/Presence";
 export type { MessageVersion } from "./generated/MessageVersion";
@@ -390,6 +392,19 @@ export class Timeline {
   /** Sends a message on to another room the user is in. */
   forward(id: string, toRoomId: string): Promise<void> {
     return this.call("forward", [id, toRoomId]);
+  }
+
+  /**
+   * Forwards messages, in the order given, to each of several rooms, side by side; `onSent`
+   * hears how it went in each as it comes, and it resolves to all of them, in the order of
+   * `roomIds`.
+   */
+  forwardToRooms(ids: string[], roomIds: string[], onSent: (sent: SentTo) => void): Promise<SentTo[]> {
+    const number = ++lastNumber;
+    listeners.set(number, onSent as (value: never) => void);
+    return (ask({ op: "timelineTelling", handle: this.handle, method: "forwardToRooms", args: [ids, roomIds], listener: number }) as Promise<SentTo[]>).finally(() =>
+      listeners.delete(number),
+    );
   }
 
   /** Tries once more to send a message of one's own that could not be sent. */
@@ -709,6 +724,11 @@ export class Client {
     const number = ++lastNumber;
     listeners.set(number, listener as (value: never) => void);
     return (ask({ op: "clientTelling", method, args, listener: number }) as Promise<T>).finally(() => listeners.delete(number));
+  }
+
+  /** "Try again" for a room where sending to several went wrong: what waits there of it (`SentTo.waiting`) is sent once more, in its place. */
+  sendAgain(roomId: string, waiting: string[]): Promise<SentTo> {
+    return this.call("sendAgain", [roomId, waiting]);
   }
 
   /** Starts sharing the user's place in a room for `minutes` (live location). */

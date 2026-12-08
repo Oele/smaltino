@@ -633,7 +633,6 @@
   "Ban from room: {name}?": "¿Vetar en la sala: {name}?",
   "Picture of {name}": "Imagen de {name}",
   "Room settings": "Ajustes de la sala",
-  "Choose the conversation to share to.": "Elige la conversación con la que compartir.",
   "Hear of new messages while smaltino is in the background?": "¿Recibir avisos de mensajes nuevos mientras smaltino está en segundo plano?",
   "Turn on": "Activar",
   "Loading your conversations…": "Cargando tus conversaciones…",
@@ -1297,5 +1296,18 @@
   "Notifications on this device say who wrote, where, and what.": "Las notificaciones de este dispositivo dicen quién escribió, dónde y qué.",
   "Notifications on this device say who wrote and where, but not what.": "Las notificaciones de este dispositivo dicen quién escribió y dónde, pero no qué.",
   "Notifications on this device say only “New message” or “Incoming call”.": "Las notificaciones de este dispositivo solo dicen “Mensaje nuevo” o “Llamada entrante”.",
-  "To show your recent photos and videos when you attach something to a message. Only what you choose is sent.": "Para mostrar tus fotos y vídeos recientes cuando adjuntas algo a un mensaje. Solo se envía lo que eliges."
+  "To show your recent photos and videos when you attach something to a message. Only what you choose is sent.": "Para mostrar tus fotos y vídeos recientes cuando adjuntas algo a un mensaje. Solo se envía lo que eliges.",
+  "Search conversations": "Buscar conversaciones",
+  "No conversation has that name.": "Ninguna conversación tiene ese nombre.",
+  "Forward to 1 conversation": "Reenviar a 1 conversación",
+  "Forward to {n} conversations": "Reenviar a {n} conversaciones",
+  "Share to": "Compartir en",
+  "Conversations to share to": "Conversaciones en las que compartir",
+  "Send to 1 conversation": "Enviar a 1 conversación",
+  "Send to {n} conversations": "Enviar a {n} conversaciones",
+  "Sending to {n} conversations…": "Enviando a {n} conversaciones…",
+  "Sent to {n} conversations": "Enviado a {n} conversaciones",
+  "Not sent to {n} of {total} conversations": "No enviado a {n} de {total} conversaciones",
+  "Not sent: {reason}": "No enviado: {reason}",
+  "Open {room}": "Abrir {room}"
 }

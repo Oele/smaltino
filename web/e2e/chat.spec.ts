@@ -149,6 +149,17 @@ function historyLine(page: Page) {
 }
 
 /** What is said for a moment over the foot of a conversation ("Link copied."): a toast. */
+/**
+ * Forwards to the conversations named, in the dialog a forward opens (SendTo.tsx): each one
+ * ticked, then the button that says how many.
+ */
+async function forwardTo(page: Page, ...names: string[]) {
+  const dialog = page.getByRole("dialog", { name: "Forward to" });
+  for (const name of names) await dialog.getByRole("checkbox", { name, exact: true }).check();
+  const many = names.length === 1 ? "Forward to 1 conversation" : `Forward to ${names.length} conversations`;
+  await dialog.getByRole("button", { name: many }).click();
+}
+
 function toast(page: Page) {
   return page.getByRole("status").and(page.locator(".toast"));
 }
@@ -5077,7 +5088,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
   await expect(u.locator(".room > header").getByRole("heading", { name: vic.name })).toBeVisible();
   await row(u, roomName).click();
   await more(u, "a careful word", "Forward");
-  await u.getByRole("list", { name: "Rooms to forward to" }).getByRole("button", { name: vic.name }).click();
+  await forwardTo(u, vic.name);
   await expect(toast(u)).toContainText("Forwarded to");
   await row(u, vic.name).click();
   await expect(messages(u).getByText("a careful word")).toBeVisible();
@@ -5900,7 +5911,7 @@ test("several messages are chosen and forwarded together", async ({ browser }) =
   await expect(line("the first glaze").getByRole("checkbox", { name: "Choose this message" })).toHaveAttribute("aria-checked", "true");
   await expect(line("the second glaze").getByRole("checkbox", { name: "Choose this message" })).toHaveAttribute("aria-checked", "false");
   await bar.getByRole("button", { name: "Forward" }).click();
-  await a.getByRole("dialog", { name: "Forward to" }).getByRole("button", { name: `Notes ${run}` }).click();
+  await forwardTo(a, `Notes ${run}`);
   await expect(a.getByRole("status").filter({ hasText: `2 forwarded to Notes ${run}.` })).toBeVisible();
   await expect(composer(a)).toBeVisible();
   // There, in the order they were said.
@@ -5909,6 +5920,89 @@ test("several messages are chosen and forwarded together", async ({ browser }) =
   await expect(messages(a).getByText("the third glaze")).toBeVisible();
   const said = await messages(a).locator(".text").allTextContents();
   expect(said.filter((text) => text.includes("glaze"))).toEqual(["the first glaze", "the third glaze"]);
+});
+
+// A message forwarded to several conversations at once (as Element X shares to several
+// rooms): the conversations sought by name and ticked, how many on the button that sends;
+// then how it went in each, as it comes. One where the server refuses it (only moderators
+// may write there) says why, and the others have it all the same; "Try again", once it may
+// be written there, sends what waits, once. A click on one that has it opens it.
+test("a message is forwarded to several conversations at once, and each says how it went", async ({ browser }) => {
+  const run = runId();
+  const [ana, bo] = await Promise.all([register(`ana${run}`), register(`bo${run}`)]);
+  const [anaToken, boToken] = await Promise.all([apiToken(ana), apiToken(bo)]);
+  // Ana's kiln, her notes and the shed she shares with Bo (encrypted); Bo's hall, where
+  // only moderators may write.
+  const kiln = await createPlainRoom(anaToken, `Kiln ${run}`);
+  await createPlainRoom(anaToken, `Notes ${run}`);
+  const shed = await createEncryptedRoom(anaToken, `Shed ${run}`, [bo]);
+  await joinRoom(boToken, shed);
+  const hall = await createPlainRoom(boToken, `Hall ${run}`, [ana]);
+  await joinRoom(anaToken, hall);
+  // (As they are, but for who may write: a room's creator is not among its users from room
+  // version 12 on, and is before it.)
+  const levels = async (writers: number) => {
+    const at = `${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(hall)}/state/m.room.power_levels/`;
+    const now = (await (await fetch(at, { headers: { authorization: `Bearer ${boToken}` } })).json()) as Record<string, unknown>;
+    await sendState(boToken, hall, "m.room.power_levels", "", { ...now, events_default: writers });
+  };
+  await levels(50);
+  await sayRaw(anaToken, kiln, "the glaze is ready");
+  const a = await openPage(browser);
+  await signIn(a, ana);
+  await row(a, `Kiln ${run}`).click();
+  const said = messages(a).getByRole("listitem").filter({ has: a.locator(".text", { hasText: "the glaze is ready" }) });
+  await said.locator(".text").first().hover();
+  await said.getByRole("button", { name: "More", exact: true }).click();
+  await a.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward", exact: true }).click();
+
+  // The conversations it can go to, sought by name: not the kiln itself.
+  const choosing = a.getByRole("dialog", { name: "Forward to" });
+  const list = choosing.getByRole("list", { name: "Rooms to forward to" });
+  await expect(list.getByRole("checkbox", { name: `Shed ${run}` })).toBeVisible();
+  await expect(list.getByRole("checkbox", { name: `Kiln ${run}` })).toHaveCount(0);
+  const send = choosing.getByRole("button", { name: /^Forward/ });
+  await expect(send).toHaveText("Forward");
+  await expect(send).toBeDisabled();
+  await choosing.getByRole("searchbox", { name: "Search conversations" }).fill("notes");
+  await expect(list.getByRole("checkbox")).toHaveCount(1);
+  await list.getByRole("checkbox", { name: `Notes ${run}` }).check();
+  await expect(send).toHaveText("Forward to 1 conversation");
+  await choosing.getByRole("searchbox", { name: "Search conversations" }).fill("nothing like it");
+  await expect(choosing.getByText("No conversation has that name.")).toBeVisible();
+  await choosing.getByRole("button", { name: "Clear" }).click();
+  await list.getByRole("checkbox", { name: `Shed ${run}` }).check();
+  await list.getByRole("checkbox", { name: `Hall ${run}` }).check();
+  await expect(send).toHaveText("Forward to 3 conversations");
+  await expect(send).toBeEnabled();
+  await themedShots(a, "multishare-picker");
+  await send.click();
+
+  // How it went in each: two have it, the hall says why not.
+  const summary = a.getByRole("dialog", { name: "Not sent to 1 of 3 conversations" });
+  await expect(summary).toBeVisible();
+  // (Each conversation's line, whatever the dialog is headed with meanwhile.)
+  const outcome = (name: string) => a.locator(".sent-to").getByRole("listitem").filter({ hasText: name });
+  await expect(outcome(`Notes ${run}`)).toContainText("Sent");
+  await expect(outcome(`Shed ${run}`)).toContainText("Sent");
+  await expect(outcome(`Hall ${run}`)).toContainText("Not sent: ");
+  await themedShots(a, "multishare-summary-failed");
+  // Allowed to write, "Try again" sends what waited there.
+  await levels(0);
+  await outcome(`Hall ${run}`).getByRole("button", { name: "Try again" }).click();
+  const sent = a.getByRole("dialog", { name: "Sent to 3 conversations" });
+  await expect(sent).toBeVisible();
+  await expect(outcome(`Hall ${run}`)).toContainText("Sent");
+  await themedShots(a, "multishare-summary");
+  // A click on one opens it, with the message there, forwarded, once.
+  await sent.getByRole("button", { name: new RegExp(`^Hall ${run}`) }).click();
+  await expect(sent).toHaveCount(0);
+  await expect(a.locator(".room > header").getByRole("heading", { name: `Hall ${run}` })).toBeVisible();
+  await expect(messages(a).getByText("the glaze is ready")).toHaveCount(1);
+  for (const room of [`Notes ${run}`, `Shed ${run}`]) {
+    await row(a, room).click();
+    await expect(messages(a).getByText("the glaze is ready")).toHaveCount(1);
+  }
 });
 
 // A message forwarded to another room says over what it says who first wrote it and when
@@ -5945,7 +6039,7 @@ test("a forwarded message says who wrote it and when, and leads to the original"
   await line(b, "the glaze is ready").locator(".text").first().hover();
   await line(b, "the glaze is ready").getByRole("button", { name: "More", exact: true }).click();
   await b.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward", exact: true }).click();
-  await b.getByRole("list", { name: "Rooms to forward to" }).getByRole("button", { name: `Shed ${run}` }).click();
+  await forwardTo(b, `Shed ${run}`);
   await expect(toast(b)).toContainText(`Forwarded to Shed ${run}`);
 
   // Cleo has it in the shed as Bob's message, from Ada, with the day and time Ada wrote it.
@@ -11484,7 +11578,7 @@ test("people are listed in one kind of row, in line with the title and the field
   await a.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward", exact: true }).click();
   const forwarding = a.getByRole("dialog", { name: "Forward to" });
   titleEdge = (await box(forwarding.getByRole("heading", { name: "Forward to" }))).x;
-  seen = await measured(forwarding.getByRole("button", { name: `Glaze ${run}` }));
+  seen = await measured(forwarding.locator(".list-row", { hasText: `Glaze ${run}` }));
   near(seen.height, 48, "a room to forward to");
   near(seen.picture, 36, "its picture");
   lined(seen, titleEdge, 36, "a room to forward to");

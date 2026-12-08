@@ -29,3 +29,13 @@ export function inOrder<T>(roomId: string, send: () => Promise<T>): Promise<T> {
   });
   return sending;
 }
+
+/**
+ * Runs `send`, which sends in each of `roomIds` (forwarding to several rooms at once), once
+ * every send asked for before it in those rooms has reached the core. The core keeps the order
+ * from there (`turns.rs`); what is sent after it does not wait for it here, as nothing of it is
+ * made ready in the page.
+ */
+export function afterSends<T>(roomIds: string[], send: () => Promise<T>): Promise<T> {
+  return Promise.all(roomIds.map((roomId) => last.get(roomId))).then(() => send());
+}

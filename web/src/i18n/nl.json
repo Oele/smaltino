@@ -633,7 +633,6 @@
   "Ban from room: {name}?": "Uit de kamer verbannen: {name}?",
   "Picture of {name}": "Afbeelding van {name}",
   "Room settings": "Kamerinstellingen",
-  "Choose the conversation to share to.": "Kies het gesprek om mee te delen.",
   "Hear of new messages while smaltino is in the background?": "Nieuwe berichten horen terwijl smaltino op de achtergrond staat?",
   "Turn on": "Aanzetten",
   "Loading your conversations…": "Je gesprekken laden…",
@@ -1297,5 +1296,18 @@
   "Notifications on this device say who wrote, where, and what.": "Meldingen op dit apparaat zeggen wie er schreef, waar, en wat.",
   "Notifications on this device say who wrote and where, but not what.": "Meldingen op dit apparaat zeggen wie er schreef en waar, maar niet wat.",
   "Notifications on this device say only “New message” or “Incoming call”.": "Meldingen op dit apparaat zeggen alleen “Nieuw bericht” of “Inkomende oproep”.",
-  "To show your recent photos and videos when you attach something to a message. Only what you choose is sent.": "Om je recente foto's en video's te tonen wanneer je iets bij een bericht voegt. Alleen wat je kiest wordt verstuurd."
+  "To show your recent photos and videos when you attach something to a message. Only what you choose is sent.": "Om je recente foto's en video's te tonen wanneer je iets bij een bericht voegt. Alleen wat je kiest wordt verstuurd.",
+  "Search conversations": "Gesprekken zoeken",
+  "No conversation has that name.": "Geen gesprek heeft die naam.",
+  "Forward to 1 conversation": "Naar 1 gesprek doorsturen",
+  "Forward to {n} conversations": "Naar {n} gesprekken doorsturen",
+  "Share to": "Delen met",
+  "Conversations to share to": "Gesprekken om mee te delen",
+  "Send to 1 conversation": "Naar 1 gesprek verzenden",
+  "Send to {n} conversations": "Naar {n} gesprekken verzenden",
+  "Sending to {n} conversations…": "Verzenden naar {n} gesprekken…",
+  "Sent to {n} conversations": "Verzonden naar {n} gesprekken",
+  "Not sent to {n} of {total} conversations": "Niet verzonden naar {n} van {total} gesprekken",
+  "Not sent: {reason}": "Niet verzonden: {reason}",
+  "Open {room}": "{room} openen"
 }

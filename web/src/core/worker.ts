@@ -41,6 +41,7 @@ export type Request = { id: number } & (
   | { op: "unsubscribe"; listener: number }
   | { op: "openTimeline"; roomId: string; listener: number; thread?: string; at?: string }
   | { op: "timeline"; handle: number; method: string; args: unknown[] }
+  | { op: "timelineTelling"; handle: number; method: string; args: unknown[]; listener: number }
   | { op: "closeTimeline"; handle: number }
 );
 
@@ -242,6 +243,12 @@ async function handle(request: Request): Promise<unknown> {
       const timeline = timelines.get(request.handle);
       if (!timeline) throw new Error("this timeline is closed");
       return invoke(timeline, request.method, request.args);
+    }
+    case "timelineTelling": {
+      // A call that tells how it goes in each room as it comes (forwarding to several).
+      const timeline = timelines.get(request.handle);
+      if (!timeline) throw new Error("this timeline is closed");
+      return invoke(timeline, request.method, [...request.args, publish(request.listener)]);
     }
     case "closeTimeline":
       // Closed, not freed: freeing throws while one of its calls is still running. (One still

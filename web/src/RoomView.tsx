@@ -7,7 +7,7 @@ import { CallBar, CallsContext, CallStage } from "./CallBar";
 import { EmojiPicker, picked, quickReactions, usePickedMostOften } from "./EmojiPicker";
 import { Picker, Sticker } from "./StickerPicker";
 import { ReactionKey, reactionName } from "./PackPicture";
-import type { Client, CommandHelp, Commanded, EventBody, ForwardedFrom, IdentityChange, Member, Mention, MessageVersion, Person, Pins, Reader, RoomSummary, Shield, Timeline, TimelineItem } from "./core";
+import type { Client, CommandHelp, Commanded, EventBody, ForwardedFrom, IdentityChange, Member, Mention, MessageVersion, Person, Pins, Reader, RoomSummary, SentTo, Shield, Timeline, TimelineItem } from "./core";
 import { ContextMenu, type MenuItem, type MenuPoint, menuPoint } from "./ContextMenu";
 import { copyWhenReady } from "./clipboard";
 import { Button } from "./Button";
@@ -49,7 +49,8 @@ import { LoadingInline, LoadingView, useShownAfter } from "./Loading";
 import { WhoReacted } from "./WhoReacted";
 import { arrive, grow } from "./motion";
 import { TextInput } from "./TextInput";
-import { inOrder } from "./sendOrder";
+import { afterSends, inOrder } from "./sendOrder";
+import { ChooseRooms, destinations, type Sending, SentSummary } from "./SendTo";
 import { useKeyboardKept, useNarrow } from "./pickerSize";
 
 type EventItem = Extract<TimelineItem, { kind: "event" }>;
@@ -897,6 +898,12 @@ const Choosing = createContext<{ chosen?: Set<string>; toggle: (id: string) => v
   begin: () => undefined,
 });
 
+/**
+ * Forwards messages (by item ID, in the order they were said) to one conversation or several,
+ * and says how it went (SendTo.tsx): with one, in a toast where it went; else in a dialog.
+ */
+const ForwardTo = createContext<(ids: string[], to: RoomSummary[]) => void>(() => undefined);
+
 /** Whether a message can be forwarded: it has reached the server, and says something still. */
 function forwardable(item: EventItem): boolean {
   return item.actionable && item.body.type !== "redacted";
@@ -978,6 +985,65 @@ function Conversation({
   useEffect(() => {
     if (sayHere) sayHere.current = toasts.say;
   }, [sayHere, toasts.say]);
+  // Messages forwarded to several conversations at once: where, and how it went in each so
+  // far, while that is shown (SendTo.tsx).
+  const [sending, setSending] = useState<Sending & { ids: string[] }>();
+  useEffect(() => setSending(undefined), [roomId, thread]);
+  const heard = (to: RoomSummary[], one: SentTo) =>
+    setSending((was) => (was?.rooms === to ? { ...was, outcomes: new Map(was.outcomes).set(one.room_id, one) } : was));
+  const forwardNow = useRef<(ids: string[], to: RoomSummary[]) => void>(() => undefined);
+  forwardNow.current = (ids, to) => {
+    if (!timeline || ids.length === 0 || to.length === 0) return;
+    const run = { rooms: to, outcomes: new Map<string, SentTo>(), ids };
+    // To several: how it goes in each is shown as it comes. To one: where it went, once it has.
+    const several = to.length > 1;
+    if (several) setSending(run);
+    afterSends(
+      to.map((r) => r.id),
+      () => timeline.forwardToRooms(ids, to.map((r) => r.id), (one) => heard(to, one)),
+    ).then(
+      (all) => {
+        // (Heard already as each came; once more, whole, for any that was not.)
+        if (several) return all.forEach((one) => heard(to, one));
+        const [one] = all;
+        if (!one) return;
+        const room = to[0]?.name || t("the room");
+        if (one.sent) toasts.say(ids.length === 1 ? t("Forwarded to {room}.", { room }) : t("{n} forwarded to {room}.", { n: ids.length, room }));
+        else setSending({ ...run, outcomes: new Map([[one.room_id, one]]) });
+      },
+      (e) => {
+        const problem = e instanceof Error ? e.message : String(e);
+        if (!several) return toasts.say(problem);
+        // To several: said in each that was not heard of yet.
+        setSending((was) => {
+          if (was?.rooms !== to) return was;
+          const failed = to.filter((r) => !was.outcomes.has(r.id)).map((r): [string, SentTo] => [r.id, { room_id: r.id, sent: false, problem, waiting: [] }]);
+          return { ...was, outcomes: new Map([...failed, ...was.outcomes]) };
+        });
+      },
+    );
+  };
+  const [forwardTo] = useState(() => (ids: string[], to: RoomSummary[]) => forwardNow.current(ids, to));
+  // "Try again" for one of them: what waits there is sent once more; where nothing does, it is
+  // forwarded anew.
+  const forwardAgain = (room: RoomSummary) => {
+    const run = sending;
+    const outcome = run?.outcomes.get(room.id);
+    if (!run || !timeline) return;
+    setSending((was) => {
+      if (was?.rooms !== run.rooms) return was;
+      const outcomes = new Map(was.outcomes);
+      outcomes.delete(room.id);
+      return { ...was, outcomes };
+    });
+    const tried: Promise<SentTo | undefined> = outcome && outcome.waiting.length > 0
+      ? client.sendAgain(room.id, outcome.waiting)
+      : timeline.forwardToRooms(run.ids, [room.id], () => undefined).then(([one]) => one);
+    tried.then(
+      (one) => one && heard(run.rooms, one),
+      (e) => heard(run.rooms, { room_id: room.id, sent: false, problem: e instanceof Error ? e.message : String(e), waiting: outcome?.waiting ?? [] }),
+    );
+  };
   // A message that was asked for and is not among those at hand: the room is opened at
   // it, by its event ID, with what was said around it, until the reader is back at the
   // latest. Nothing is written or marked as read from there.
@@ -1146,6 +1212,7 @@ function Conversation({
         <Moderating.Provider value={moderating}>
          <ThreadOpener.Provider value={onThread}>
           <Choosing.Provider value={choosing}>
+          <ForwardTo.Provider value={forwardTo}>
           {opening ? (
             <LoadingView key={attempts} words={t("Opening…")} after={attempts > 0 ? 0 : undefined} />
           ) : (
@@ -1176,6 +1243,7 @@ function Conversation({
             }}
           />
           )}
+          </ForwardTo.Provider>
           </Choosing.Provider>
          </ThreadOpener.Provider>
         </Moderating.Provider>
@@ -1208,21 +1276,28 @@ function Conversation({
           client={client}
           roomId={roomId}
           count={chosen.size}
-          onForward={async (to) => {
+          onForward={(to) => {
             // In the order they were said, whatever the order they were chosen in.
             const ids = items.filter((item) => item.kind === "event" && chosen.has(item.id)).map((item) => item.id);
             setChosen(undefined);
-            try {
-              for (const id of ids) await inOrder(to.id, () => timeline.forward(id, to.id));
-              toasts.say(t("{n} forwarded to {room}.", { n: ids.length, room: to.name || t("the room") }));
-            } catch (e) {
-              toasts.say(e instanceof Error ? e.message : String(e));
-            }
+            forwardTo(ids, to);
           }}
           onCancel={() => setChosen(undefined)}
         />
       )}
       </Unfold>
+      {sending && (
+        <SentSummary
+          client={client}
+          sending={sending}
+          onAgain={forwardAgain}
+          onOpen={(id) => {
+            setSending(undefined);
+            onOpenRoom?.(id);
+          }}
+          onClose={() => setSending(undefined)}
+        />
+      )}
       {/* A room that was replaced takes nothing more: the way to the new room instead. */}
       <Unfold>
         {at === undefined && !chosen && replacedBy && !thread && onOpenRoom && <Replaced client={client} roomId={roomId} onOpenRoom={onOpenRoom} />}
@@ -1271,11 +1346,11 @@ function ChoosingBar({
   client: Client;
   roomId: string;
   count: number;
-  onForward: (to: RoomSummary) => void;
+  onForward: (to: RoomSummary[]) => void;
   onCancel: () => void;
 }) {
   const rooms = useContext(KnownRooms);
-  const elsewhere = rooms.filter((r) => r.membership === "joined" && r.id !== roomId);
+  const elsewhere = destinations(rooms, roomId);
   const [picking, setPicking] = useState(false);
   // Escape stops choosing, as Back does on Android; while the rooms are asked for, it
   // closes only that.
@@ -1301,31 +1376,18 @@ function ChoosingBar({
         ]}
       />
       {picking && (
-        <Dialog title={t("Forward to")} onClose={() => setPicking(false)}>
-          <ul className="forward-to outset" aria-label={t("Rooms to forward to")}>
-            {elsewhere.map((r) => (
-              <li key={r.id}>
-                <ForwardTo
-                  client={client}
-                  room={r}
-                  onClick={() => {
-                    setPicking(false);
-                    onForward(r);
-                  }}
-                />
-              </li>
-            ))}
-          </ul>
-        </Dialog>
+        <ChooseRooms
+          client={client}
+          rooms={elsewhere}
+          onChosen={(to) => {
+            setPicking(false);
+            onForward(to);
+          }}
+          onClose={() => setPicking(false)}
+        />
       )}
     </>
   );
-}
-
-/** A room to forward to, in the list of them: a compact row, as a name alone in a dialog is. */
-function ForwardTo({ client, room, onClick }: { client: Client; room: RoomSummary; onClick: () => void }) {
-  const name = room.name || t("Unnamed room");
-  return <ListRow density="compact" headline={name} leading={{ avatar: { client, id: room.id, url: room.avatar_url, name } }} onClick={onClick} />;
 }
 
 /**
@@ -2737,6 +2799,7 @@ const EventRow = memo(function EventRow({
   const pinning = useContext(Pinning);
   // Messages being chosen to be forwarded together: whether this one is among them.
   const choosing = useContext(Choosing);
+  const forwardTo = useContext(ForwardTo);
   const isChoosing = choosing.chosen !== undefined;
   const isChosen = choosing.chosen?.has(item.id) ?? false;
   const [asking, setAsking] = useState<"reaction" | "delete" | "forward" | "report" | "shield" | "versions" | "details" | "source">();
@@ -2845,7 +2908,7 @@ const EventRow = memo(function EventRow({
     );
   };
   // Forwarded only where there is somewhere else to forward to.
-  const elsewhere = roomsNow().filter((r) => r.membership === "joined" && r.id !== here);
+  const elsewhere = destinations(roomsNow(), here);
   const failed = item.send_state?.state === "failed";
   const sending = item.send_state?.state === "sending";
   const ownPicture = item.is_own && item.body.type === "media" && item.body.media === "image";
@@ -3250,27 +3313,16 @@ const EventRow = memo(function EventRow({
         />
       )}
       {asking === "forward" && (
-        <Dialog title={t("Forward to")} onClose={() => setAsking(undefined)}>
-          <ul className="forward-to outset" aria-label={t("Rooms to forward to")}>
-            {elsewhere.map((r) => (
-              <li key={r.id}>
-                <ForwardTo
-                  client={client}
-                  room={r}
-                  onClick={() => {
-                    setAsking(undefined);
-                    setProblem(undefined);
-                    if (!timeline) return;
-                    inOrder(r.id, () => timeline.forward(item.id, r.id)).then(
-                      () => say(t("Forwarded to {room}.", { room: r.name || t("the room") })),
-                      (e) => setProblem(e instanceof Error ? e.message : String(e)),
-                    );
-                  }}
-                />
-              </li>
-            ))}
-          </ul>
-        </Dialog>
+        <ChooseRooms
+          client={client}
+          rooms={elsewhere}
+          onChosen={(to) => {
+            setAsking(undefined);
+            setProblem(undefined);
+            forwardTo([item.id], to);
+          }}
+          onClose={() => setAsking(undefined)}
+        />
       )}
       {asking === "versions" && timeline && <EditHistory timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
       {asking === "source" && timeline && <EventSourceDialog timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
