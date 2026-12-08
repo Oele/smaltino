@@ -9417,7 +9417,8 @@ async fn a_night_away_from_an_open_conversation_comes_in_whole_under_the_line() 
         key: None,
     };
     let run = common::run();
-    let (bas_name, uma_name) = (format!("bas{run}"), format!("uma{run}"));
+    // (Not "uma{run}": a_rebuilt_timeline_carries_on registers that name in the same binary.)
+    let (bas_name, uma_name) = (format!("bas{run}"), format!("uba{run}"));
     register(&lab, &bas_name, "bas-secret-1").await;
     let uma_id = register(&lab, &uma_name, "uma-secret-1").await;
     let (bas, _bas_sub, _bas_rooms) = syncing(&store, &lab, &bas_name, "bas-secret-1").await;
