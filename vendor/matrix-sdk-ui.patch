@@ -1,3 +1,79 @@
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -23,6 +23,8 @@
+ pub mod image_packs;
+ pub mod notification_client;
+ pub mod room_list_service;
++// smaltino: see vendor/README.md (MSC4075's call invitation under its older name).
++mod rtc_invitation;
+ #[cfg(feature = "experimental-search")]
+ pub mod search_service;
+ pub mod spaces;
+diff -ruN a/src/notification_client.rs b/src/notification_client.rs
+--- a/src/notification_client.rs
++++ b/src/notification_client.rs
+@@ -11,6 +11,12 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for that specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape under the
++// older name, which ruma cannot read, is read as an `m.rtc.invite` wherever an event is
++// read here (`crate::rtc_invitation`); its sliding sync asks for the room's call slots, which
++// say whether such an invitation is active. See vendor/README.md and vendor/matrix-sdk-ui.patch
++// in the smaltino repository.
+ 
+ use std::{
+     collections::BTreeMap,
+@@ -324,7 +330,7 @@
+         raw_event: &Raw<AnySyncTimelineEvent>,
+     ) -> Result<Option<TimelineEvent>, Error> {
+         let event: AnySyncTimelineEvent =
+-            raw_event.deserialize().map_err(|_| Error::InvalidRumaEvent)?;
++            crate::rtc_invitation::deserialize(raw_event).map_err(|_| Error::InvalidRumaEvent)?;
+ 
+         if !is_event_encrypted(event.event_type()) {
+             return Ok(None);
+@@ -671,6 +677,9 @@
+             (StateEventType::RoomPowerLevels, "".to_owned()),
+             (StateEventType::RoomJoinRules, "".to_owned()),
+             (StateEventType::CallMember, "*".to_owned()),
++            // smaltino: whether the slot a call invitation is for is open (MSC4075).
++            (StateEventType::from("m.rtc.slot"), "*".to_owned()),
++            (StateEventType::from("org.matrix.msc4143.rtc.slot"), "*".to_owned()),
+             (StateEventType::RoomCreate, "".to_owned()),
+             (StateEventType::MemberHints, "".to_owned()),
+         ];
+@@ -857,7 +866,7 @@
+                 RawNotificationEvent::Timeline(timeline_event) => {
+                     // Check if the event is redacted first
+                     let event_for_redaction_check: AnySyncTimelineEvent =
+-                        match timeline_event.deserialize() {
++                        match crate::rtc_invitation::deserialize(timeline_event) {
+                             Ok(event) => event,
+                             Err(_) => {
+                                 batch_result.insert(event_id, Err(Error::InvalidRumaEvent));
+@@ -956,7 +965,8 @@
+ 
+         // Check if the event is redacted
+         let event_for_redaction_check: AnySyncTimelineEvent =
+-            timeline_event.raw().deserialize().map_err(|_| Error::InvalidRumaEvent)?;
++            crate::rtc_invitation::deserialize(timeline_event.raw())
++                .map_err(|_| Error::InvalidRumaEvent)?;
+ 
+         if is_event_redacted(&event_for_redaction_check) {
+             return Ok(NotificationStatus::EventRedacted);
+@@ -1185,7 +1195,8 @@
+     ) -> Result<Self, Error> {
+         let event = match &raw_event {
+             RawNotificationEvent::Timeline(raw_event) => {
+-                let mut event = raw_event.deserialize().map_err(|_| Error::InvalidRumaEvent)?;
++                let mut event = crate::rtc_invitation::deserialize(raw_event)
++                    .map_err(|_| Error::InvalidRumaEvent)?;
+                 if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+                     SyncRoomMessageEvent::Original(ev),
+                 )) = &mut event
 diff -ruN a/src/room_list_service/mod.rs b/src/room_list_service/mod.rs
 --- a/src/room_list_service/mod.rs
 +++ b/src/room_list_service/mod.rs
@@ -170,6 +246,73 @@ diff -ruN a/src/room_list_service/room_list.rs b/src/room_list_service/room_list
      }
  }
  
+diff -ruN a/src/rtc_invitation.rs b/src/rtc_invitation.rs
+--- a/src/rtc_invitation.rs
++++ b/src/rtc_invitation.rs
+@@ -0,0 +1,63 @@
++// Copyright 2026 The Matrix.org Foundation C.I.C.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++//
++// Added for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape under the
++// older name, which ruma cannot read, is read as the `m.rtc.invite` it is. See vendor/README.md
++// and vendor/matrix-sdk-ui.patch in the smaltino repository.
++
++//! smaltino: MSC4075's invitation to a call in the shape it has now (`m.rtc.invite`: no
++//! `notification_type`) can come under the older name, `org.matrix.msc4075.rtc.notification`,
++//! which is its unstable name until the MSC is accepted. ruma requires `notification_type`
++//! under that name, so it cannot read such an event, nor one that takes an invitation back
++//! (nothing but its sticky key). Both are read here as the `m.rtc.invite` they are.
++
++use ruma::{events::AnySyncTimelineEvent, serde::Raw};
++use serde_json::Value;
++
++/// The type of MSC4075's invitation to a call, which ruma does not know yet.
++pub(crate) const RTC_INVITATION: &str = "m.rtc.invite";
++
++/// Its unstable name, which ruma reads only in the first form, with `notification_type`.
++const UNSTABLE_RTC_INVITATION: &str = "org.matrix.msc4075.rtc.notification";
++
++/// Reads `raw` as ruma does; an invitation to a call of the newer shape under the older name,
++/// or one that takes an invitation back there, which ruma cannot read, as an `m.rtc.invite`.
++pub(crate) fn deserialize(
++    raw: &Raw<AnySyncTimelineEvent>,
++) -> Result<AnySyncTimelineEvent, serde_json::Error> {
++    let error = match raw.deserialize() {
++        Ok(event) => return Ok(event),
++        Err(error) => error,
++    };
++    let Ok(mut event) = raw.deserialize_as_unchecked::<Value>() else {
++        return Err(error);
++    };
++    if event["type"] != UNSTABLE_RTC_INVITATION || !newer_shape(&event["content"]) {
++        return Err(error);
++    }
++    event["type"] = RTC_INVITATION.into();
++    serde_json::from_value(event).map_err(|_| error)
++}
++
++/// Whether the content of a call invitation has the newer shape: one that names whom it is for
++/// and says nothing of ringing, or one with nothing but its sticky key, in either spelling.
++fn newer_shape(content: &Value) -> bool {
++    let Some(fields) = content.as_object() else {
++        return false;
++    };
++    let taken_back = !fields.is_empty()
++        && fields.keys().all(|key| key == "sticky_key" || key == "msc4354_sticky_key");
++    taken_back || (content["m.mentions"].is_object() && !fields.contains_key("notification_type"))
++}
++
 diff -ruN a/src/sync_service.rs b/src/sync_service.rs
 --- a/src/sync_service.rs
 +++ b/src/sync_service.rs
@@ -397,7 +540,7 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
 diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controller/state_transaction.rs
 --- a/src/timeline/controller/state_transaction.rs
 +++ b/src/timeline/controller/state_transaction.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,15 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -406,10 +549,14 @@ diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controll
 +// summary where the event cache's `ThreadInfo` counts no reply, or fewer replies
 +// (`handle_remote_event`). See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino
 +// repository.
++//
++// Changed for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape under the
++// older name, which ruma cannot read, is read as an `m.rtc.invite` (`handle_remote_event`,
++// `crate::rtc_invitation`).
  
  use std::collections::{HashMap, HashSet};
  
-@@ -809,20 +814,35 @@
+@@ -809,20 +818,35 @@
              // Read the thread summary data from the `ThreadInfo` if it exists
              // in the Event Cache, because they are the most
              // up-to-date.
@@ -454,6 +601,17 @@ diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controll
              }
          } else {
              None
+@@ -866,8 +890,9 @@
+             thread_root,
+             should_add,
+             can_show_read_receipts,
+-        ) = match raw.deserialize() {
++        ) = match crate::rtc_invitation::deserialize(&raw) {
+             // Classical path: the event is valid, can be deserialized, everything is alright.
++            // (smaltino: MSC4075's call invitation under its older name as well.)
+             Ok(event) => {
+                 let (in_reply_to, thread_root) = self.meta.process_event_relations(
+                     &event,
 diff -ruN a/src/timeline/date_dividers.rs b/src/timeline/date_dividers.rs
 --- a/src/timeline/date_dividers.rs
 +++ b/src/timeline/date_dividers.rs
@@ -562,6 +720,30 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
              AnySyncTimelineEvent::MessageLike(ev) => match ev.original_content() {
                  Some(AnyMessageLikeEventContent::RoomEncrypted(content)) => {
                      // An event which is still encrypted.
+diff -ruN a/src/timeline/event_item/content/mod.rs b/src/timeline/event_item/content/mod.rs
+--- a/src/timeline/event_item/content/mod.rs
++++ b/src/timeline/event_item/content/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape under the
++// older name is read as an `m.rtc.invite` (`from_event`, `crate::rtc_invitation`). See
++// vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ use std::sync::Arc;
+ 
+@@ -175,7 +179,8 @@
+             _ => (None, timeline_event.into_raw()),
+         };
+ 
+-        let deserialized_event = raw_event.deserialize().ok()?;
++        // smaltino: MSC4075's call invitation under its older name as well.
++        let deserialized_event = crate::rtc_invitation::deserialize(&raw_event).ok()?;
+ 
+         let actions = TimelineAction::from_event(
+             deserialized_event,
 diff -ruN a/src/timeline/mod.rs b/src/timeline/mod.rs
 --- a/src/timeline/mod.rs
 +++ b/src/timeline/mod.rs

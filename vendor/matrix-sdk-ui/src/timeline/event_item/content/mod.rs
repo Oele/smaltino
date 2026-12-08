@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape under the
+// older name is read as an `m.rtc.invite` (`from_event`, `crate::rtc_invitation`). See
+// vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
 
 use std::sync::Arc;
 
@@ -175,7 +179,8 @@ impl TimelineItemContent {
             _ => (None, timeline_event.into_raw()),
         };
 
-        let deserialized_event = raw_event.deserialize().ok()?;
+        // smaltino: MSC4075's call invitation under its older name as well.
+        let deserialized_event = crate::rtc_invitation::deserialize(&raw_event).ok()?;
 
         let actions = TimelineAction::from_event(
             deserialized_event,

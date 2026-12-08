@@ -16,6 +16,10 @@
 // summary where the event cache's `ThreadInfo` counts no reply, or fewer replies
 // (`handle_remote_event`). See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino
 // repository.
+//
+// Changed for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape under the
+// older name, which ruma cannot read, is read as an `m.rtc.invite` (`handle_remote_event`,
+// `crate::rtc_invitation`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -886,8 +890,9 @@ impl<'a, P: RoomDataProvider> TimelineStateTransaction<'a, P> {
             thread_root,
             should_add,
             can_show_read_receipts,
-        ) = match raw.deserialize() {
+        ) = match crate::rtc_invitation::deserialize(&raw) {
             // Classical path: the event is valid, can be deserialized, everything is alright.
+            // (smaltino: MSC4075's call invitation under its older name as well.)
             Ok(event) => {
                 let (in_reply_to, thread_root) = self.meta.process_event_relations(
                     &event,

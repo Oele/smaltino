@@ -2320,6 +2320,79 @@ diff -ruN a/src/event_cache/states/mod.rs b/src/event_cache/states/mod.rs
  }
  
  impl fmt::Debug for StateLock {
+diff -ruN a/src/latest_events/latest_event/builder.rs b/src/latest_events/latest_event/builder.rs
+--- a/src/latest_events/latest_event/builder.rs
++++ b/src/latest_events/latest_event/builder.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape is a latest
++// event, as the first form is (`rtc_invitation`). See vendor/README.md and vendor/matrix-sdk.patch
++// in the smaltino repository.
+ 
+ use std::{
+     collections::HashMap,
+@@ -35,6 +39,7 @@
+             redaction::RoomRedactionEventContent,
+         },
+     },
++    serde::Raw,
+ };
+ use tracing::{debug, error};
+ 
+@@ -716,6 +721,12 @@
+     own_user_id: &UserId,
+     power_levels: Option<&RoomPowerLevels>,
+ ) -> ControlFlow<(), FilterContinue> {
++    // smaltino: MSC4075's call invitation of the newer shape, which ruma does not read as a
++    // call (see `rtc_invitation`).
++    if let Some(flow) = rtc_invitation(event.raw()) {
++        return flow;
++    }
++
+     // Cast the event into an `AnySyncTimelineEvent`. If deserializing fails, we
+     // ignore the event.
+     let event = match event.raw().deserialize() {
+@@ -749,6 +760,37 @@
+     }
+ }
+ 
++/// smaltino: whether a call invitation of the shape MSC4075 has now is suitable, as the first
++/// form's `m.rtc.notification` is: `m.rtc.invite`, which ruma does not know, or the same shape
++/// under the older name `org.matrix.msc4075.rtc.notification` (its unstable name), which ruma
++/// cannot read without `notification_type`. Suitable where it names whom it is for and came
++/// sticky (MSC4354): one that came as an ordinary event is never active (MSC4075), and one with
++/// nothing but its sticky key takes an invitation back. `None` for any other event.
++fn rtc_invitation(raw: &Raw<AnySyncTimelineEvent>) -> Option<ControlFlow<(), FilterContinue>> {
++    let kind = raw.get_field::<String>("type").ok()??;
++    let content = raw.get_field::<serde_json::Value>("content").ok()??;
++    let fields = content.as_object()?;
++    let newer = match kind.as_str() {
++        "m.rtc.invite" => true,
++        "org.matrix.msc4075.rtc.notification" => !fields.contains_key("notification_type"),
++        _ => false,
++    };
++    if !newer {
++        return None;
++    }
++    let sticky = ["sticky", "msc4354_sticky"].iter().any(|field| {
++        raw.get_field::<serde_json::Value>(field)
++            .ok()
++            .flatten()
++            .is_some_and(|sticky| !sticky.is_null())
++    });
++    Some(if sticky && content["m.mentions"].is_object() {
++        filter_break()
++    } else {
++        filter_continue()
++    })
++}
++
+ fn filter_any_message_like_event_content(
+     event: AnyMessageLikeEventContent,
+     current_value_event_id: Option<&OwnedEventId>,
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs

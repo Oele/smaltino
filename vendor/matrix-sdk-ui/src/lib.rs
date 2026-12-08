@@ -23,6 +23,8 @@ pub mod encryption_sync_service;
 pub mod image_packs;
 pub mod notification_client;
 pub mod room_list_service;
+// smaltino: see vendor/README.md (MSC4075's call invitation under its older name).
+mod rtc_invitation;
 #[cfg(feature = "experimental-search")]
 pub mod search_service;
 pub mod spaces;

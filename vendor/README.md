@@ -752,6 +752,39 @@ events.
 When it can go: when ruma knows `m.rtc.invite` and the SDK makes an item of it. Upstream on
 2026-12-08: neither; ruma 0.36's `rtc` module has only `notification` and `decline`.
 
+## matrix-sdk-ui and matrix-sdk 0.20.0 + MSC4075's call invitation under its older name
+
+Ours, added on 2026-12-08, in a new `src/rtc_invitation.rs` of matrix-sdk-ui, which
+`src/timeline/controller/state_transaction.rs`, `src/timeline/event_item/content/mod.rs` and
+`src/notification_client.rs` read events through, and in matrix-sdk's
+`src/latest_events/latest_event/builder.rs` (each says so at its top); some hundred and eighty
+lines in `matrix-sdk-ui.patch` and some seventy in `matrix-sdk.patch`. Not upstream, not reported.
+
+Why it is needed: until MSC4075 is accepted, a call app may send its invitation in the shape the
+MSC has now under the older, unstable name (`org.matrix.msc4075.rtc.notification`: sticky, keyed
+on its slot, with `slot_id`, `sender_ts` and `lifetime` but no `notification_type`). ruma's
+`RtcNotificationEventContent` requires `notification_type`, so such an event failed to
+deserialize: an "Unsupported message" item in the timeline, no latest event in the room list,
+and nothing at all for a notification (`InvalidRumaEvent`). `rtc_invitation::deserialize` reads
+an event as ruma does, and where that fails for an event of the older name in the newer shape
+(it has `m.mentions` and no `notification_type`, or nothing but its sticky key), reads it again
+as `m.rtc.invite`, so that the previous section makes the same item of it. The core does the same
+(`rings::readable`).
+
+The latest-event builder took no `m.rtc.invite` either (an unknown kind, skipped), nor an event it
+could not read. Now an invitation of the newer shape under either name is the room's latest when
+it came sticky and invites (`m.mentions`); one that takes an invitation back, or that came as an
+ordinary event (a homeserver that keeps no sticky events: never active, MSC4075), is passed over.
+The room list's text for it is the core's, as for the first form ("Call").
+
+And the notification client asks for the room's call slots (`m.rtc.slot` and
+`org.matrix.msc4143.rtc.slot`, every key) with the rest of a room's state it needs: an invitation
+of the newer shape is active only while its slot is open (MSC4075), which a device woken for one
+reads from that state.
+
+When it can go: when ruma reads the newer shape (or the older name goes out of use), and the
+SDK makes a latest event of it and asks for slots itself. Upstream on 2026-12-08: none of these.
+
 ## matrix-sdk 0.20.0 + what the send queue put in stays behind what the sync brings
 
 Ours, added on 2026-12-02, in `src/event_cache/caches/room/state.rs`,

@@ -11,6 +11,12 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for that specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape under the
+// older name, which ruma cannot read, is read as an `m.rtc.invite` wherever an event is
+// read here (`crate::rtc_invitation`); its sliding sync asks for the room's call slots, which
+// say whether such an invitation is active. See vendor/README.md and vendor/matrix-sdk-ui.patch
+// in the smaltino repository.
 
 use std::{
     collections::BTreeMap,
@@ -324,7 +330,7 @@ impl NotificationClient {
         raw_event: &Raw<AnySyncTimelineEvent>,
     ) -> Result<Option<TimelineEvent>, Error> {
         let event: AnySyncTimelineEvent =
-            raw_event.deserialize().map_err(|_| Error::InvalidRumaEvent)?;
+            crate::rtc_invitation::deserialize(raw_event).map_err(|_| Error::InvalidRumaEvent)?;
 
         if !is_event_encrypted(event.event_type()) {
             return Ok(None);
@@ -671,6 +677,9 @@ impl NotificationClient {
             (StateEventType::RoomPowerLevels, "".to_owned()),
             (StateEventType::RoomJoinRules, "".to_owned()),
             (StateEventType::CallMember, "*".to_owned()),
+            // smaltino: whether the slot a call invitation is for is open (MSC4075).
+            (StateEventType::from("m.rtc.slot"), "*".to_owned()),
+            (StateEventType::from("org.matrix.msc4143.rtc.slot"), "*".to_owned()),
             (StateEventType::RoomCreate, "".to_owned()),
             (StateEventType::MemberHints, "".to_owned()),
         ];
@@ -857,7 +866,7 @@ impl NotificationClient {
                 RawNotificationEvent::Timeline(timeline_event) => {
                     // Check if the event is redacted first
                     let event_for_redaction_check: AnySyncTimelineEvent =
-                        match timeline_event.deserialize() {
+                        match crate::rtc_invitation::deserialize(timeline_event) {
                             Ok(event) => event,
                             Err(_) => {
                                 batch_result.insert(event_id, Err(Error::InvalidRumaEvent));
@@ -956,7 +965,8 @@ impl NotificationClient {
 
         // Check if the event is redacted
         let event_for_redaction_check: AnySyncTimelineEvent =
-            timeline_event.raw().deserialize().map_err(|_| Error::InvalidRumaEvent)?;
+            crate::rtc_invitation::deserialize(timeline_event.raw())
+                .map_err(|_| Error::InvalidRumaEvent)?;
 
         if is_event_redacted(&event_for_redaction_check) {
             return Ok(NotificationStatus::EventRedacted);
@@ -1185,7 +1195,8 @@ impl NotificationItem {
     ) -> Result<Self, Error> {
         let event = match &raw_event {
             RawNotificationEvent::Timeline(raw_event) => {
-                let mut event = raw_event.deserialize().map_err(|_| Error::InvalidRumaEvent)?;
+                let mut event = crate::rtc_invitation::deserialize(raw_event)
+                    .map_err(|_| Error::InvalidRumaEvent)?;
                 if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
                     SyncRoomMessageEvent::Original(ev),
                 )) = &mut event
