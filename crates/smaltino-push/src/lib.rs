@@ -631,9 +631,13 @@ fn kind(notification: &Notification) -> &'static str {
         {
             "invitation"
         }
+        // A call of old (`m.call.invite`), or the word that a call has started (MSC4075): in
+        // its first form, `org.matrix.msc4075.rtc.notification`, in the form the MSC has now,
+        // `m.rtc.invite`, or as the older `m.call.notify`.
         Some(kind)
             if kind.starts_with("m.call.")
                 || kind.ends_with("rtc.notification")
+                || kind.ends_with("rtc.invite")
                 || kind.ends_with("call.notify") =>
         {
             "call"

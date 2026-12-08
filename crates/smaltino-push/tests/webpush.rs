@@ -326,6 +326,9 @@ async fn a_browser_is_told_an_invitation_and_a_call_from_a_message() {
             json!({ "type": "org.matrix.msc4075.rtc.notification" }),
             "call",
         ),
+        (json!({ "type": "m.rtc.invite" }), "call"),
+        // Declining is no call.
+        (json!({ "type": "m.rtc.decline" }), "message"),
         (json!({ "type": "m.room.encrypted" }), "message"),
         (json!({}), "message"),
     ];
