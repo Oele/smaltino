@@ -55,6 +55,12 @@ impl App {
                         Ok(()) => break,
                         Err(error) => {
                             tracing::warn!(%error, "could not check restored room memberships");
+                            if error.as_client_api_error().is_some_and(|api| {
+                                api.status_code.is_client_error()
+                                    && !matches!(api.status_code.as_u16(), 408 | 429)
+                            }) {
+                                break;
+                            }
                             sleep(Duration::from_secs(30)).await;
                         }
                     }

@@ -87,7 +87,7 @@ pub struct App {
     session: Session,
     _key_backup: Subscription,
     _resend: Subscription,
-    _restored_memberships: Option<Subscription>,
+    restored_memberships: Option<Subscription>,
     _resend_after_failures: Subscription,
     /// The people the user ignores, for the timelines.
     pub(crate) ignored: Ignored,
@@ -452,7 +452,7 @@ impl App {
             None => client.restore_session(session.matrix.clone()).await?,
         }
         let mut app = Self::with_client(client, session).await?;
-        app._restored_memberships = app.check_restored_memberships();
+        app.restored_memberships = app.check_restored_memberships();
         app.shared = shared;
         Ok(app)
     }
@@ -498,7 +498,7 @@ impl App {
             session,
             _key_backup: key_backup,
             _resend: resend,
-            _restored_memberships: None,
+            restored_memberships: None,
             _resend_after_failures: resend_after_failures,
             ignored,
             _ignored: ignored_task,

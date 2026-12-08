@@ -81,7 +81,7 @@ impl Client {
             let mut req = v3::Request::new();
             req.filter = Some(filter.into());
             req.timeout = Some(Duration::ZERO);
-            req.set_presence = self.sync_presence();
+            req.set_presence = ruma::presence::PresenceState::Offline;
             let result = self
                 .send(req)
                 .with_request_config(RequestConfig::short_retry())
