@@ -347,8 +347,9 @@ pub(crate) fn typed_sticky_memberships(
                 event_type,
                 sender: event.key.sender.to_string(),
                 origin_server_ts: read.origin_server_ts,
-                // An event that was decrypted no longer says how long it asked for: what
-                // was left of it when it came says nearly as much.
+                // How long it asked for, as it came (matrix-sdk-crypto carries the field over
+                // from the encrypted envelope into the decrypted event); where it does not say,
+                // what was left of it when it came says nearly as much.
                 sticky_duration_ms: read.sticky.or(read.msc4354_sticky).map_or_else(
                     || sticky_until.saturating_sub(started),
                     |sticky| sticky.duration_ms,
@@ -392,6 +393,51 @@ async fn slot_state(room: &Room, slot: &vermiculatum::Slot) -> vermiculatum::Slo
         vermiculatum::SLOT_EVENT_TYPE,
     ] {
         for state_key in ROOM_CALL_SLOT_IDS {
+            let event = room
+                .get_state_event(StateEventType::from(event_type), state_key)
+                .await;
+            if let Ok(Some(RawAnySyncOrStrippedState::Sync(raw))) = event {
+                let content: Option<serde_json::Value> = raw.get_field("content").ok().flatten();
+                return slot.state(content.as_ref());
+            }
+        }
+    }
+    vermiculatum::SlotState::Missing
+}
+
+/// The slot `slot_id` names (MSC4143), with the state keys its event can have: for the room's
+/// call both spellings of its ID, its own first. `None` for an ID that names no application.
+pub(crate) fn slot_keys(slot_id: &str) -> Option<(vermiculatum::Slot, Vec<&str>)> {
+    let (application, id) = slot_id.split_once('#')?;
+    if !ROOM_CALL_SLOT_IDS.contains(&slot_id) {
+        let slot = vermiculatum::Slot {
+            application: application.to_owned(),
+            id: id.to_owned(),
+        };
+        return Some((slot, vec![slot_id]));
+    }
+    let other = ROOM_CALL_SLOT_IDS.iter().find(|key| **key != slot_id);
+    Some((
+        vermiculatum::Slot::room_call(),
+        std::iter::once(slot_id).chain(other.copied()).collect(),
+    ))
+}
+
+/// The names of the slot's state event: MSC4143's stable one, and its unstable one.
+pub(crate) const SLOT_EVENT_TYPES: [&str; 2] = [
+    vermiculatum::STABLE_SLOT_EVENT_TYPE,
+    vermiculatum::SLOT_EVENT_TYPE,
+];
+
+/// What the room's state says of the slot `slot_id` (MSC4143), as vermiculatum reads it: under
+/// either name of the slot's event (see [`slot_keys`]). `Missing` for an ID that names no
+/// application, and where the room's state cannot be read.
+pub(crate) async fn slot_state_of(room: &Room, slot_id: &str) -> vermiculatum::SlotState {
+    let Some((slot, keys)) = slot_keys(slot_id) else {
+        return vermiculatum::SlotState::Missing;
+    };
+    for event_type in SLOT_EVENT_TYPES {
+        for state_key in &keys {
             let event = room
                 .get_state_event(StateEventType::from(event_type), state_key)
                 .await;

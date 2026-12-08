@@ -17,11 +17,13 @@
 //! token, and nothing else:
 //!
 //! - the room's state, for who is in the call by a membership there (as smaltino's own calls
-//!   and the reference client's are kept, MSC3401), read by vermiculatum as the app reads it;
+//!   and the reference client's are kept, MSC3401), read by vermiculatum as the app reads it,
+//!   and for whether the slot of an invitation of the newer shape is closed (MSC4075);
 //! - the room's latest events, for the memberships that are sticky events (MSC4354) and can
 //!   be read (a leave is sent in the clear), for a decline of the ring (MSC4310) by the
-//!   user, encrypted or not: its relation to the ring is in the clear either way; and, for an
-//!   invitation (`m.rtc.invite`) in a room without encryption, for its sender taking it back.
+//!   user, encrypted or not: its relation to the ring is in the clear either way; for a ring
+//!   sent sticky in a room without encryption, for its sender taking it back; and for a
+//!   redaction of the ring, which takes it back as well.
 //!
 //! It does not sync. A sync of the device's own would take what the app is to be sent (the
 //! keys of encrypted messages come once, to whichever sync of the device asks first), and
@@ -30,9 +32,10 @@
 //!
 //! The ring ends as the app's ends ([`crate::rings`]): given up once the one who called is
 //! seen in the call no longer and sent a membership since the ring that this device reads
-//! (their leave), or took their invitation back; answered once the user is in the call, from any device; declined once the
-//! user declined it elsewhere. A membership that cannot be read (encrypted, before its key)
-//! says nothing either way.
+//! (their leave), took their invitation back, or the ring was redacted or (of the newer
+//! shape) its slot closed; answered once the user is in the call, from any device; declined
+//! once the user declined it elsewhere. A membership that cannot be read (encrypted, before
+//! its key) says nothing either way.
 
 use std::time::Duration;
 
@@ -40,14 +43,16 @@ use matrix_sdk::{ruma::time::Instant, sleep::sleep, timeout::timeout};
 use serde::Serialize;
 use serde_json::Value;
 use vermiculatum::{
-    Slot,
+    Slot, SlotState,
+    notification::{self, Received},
     room_state::{self, MemberEvent},
     sticky::{self, StickyEvent},
 };
 
 use crate::{
     Session,
-    rings::{DECLINE_TYPES, INVITE_TYPE, is_withdrawal, now_ms},
+    rings::{self, DECLINE_TYPES, INVITE_TYPE, now_ms},
+    rooms::{SLOT_EVENT_TYPES, slot_keys},
 };
 
 /// How often the homeserver is asked.
@@ -127,17 +132,26 @@ async fn look_until_over(
     let sent = ring["origin_server_ts"]
         .as_u64()
         .ok_or("the ring has no time")?;
-    // The sticky key of an invitation that can be read: one of the caller's with that key and
-    // nothing else takes it back.
-    let key = (ring["type"] == INVITE_TYPE)
-        .then(|| ring["content"]["sticky_key"].as_str())
-        .flatten()
-        .map(str::to_owned);
+    // Redacted already: taken back (MSC4075).
+    if ring["unsigned"]["redacted_because"].is_object() {
+        return Ok(RingEnd::GivenUp);
+    }
+    // The slot of a word that can be read: one of the caller's of the same name with that
+    // sticky key and nothing else takes it back, and the slot closed ends it.
+    let kind = ring["type"].as_str().unwrap_or_default();
+    let (slot, newer) = match rings::received(kind, &ring["content"]) {
+        Some(Received::Invite(invite)) => (
+            invite.slot_id().map(str::to_owned),
+            rings::newer_shape(&invite),
+        ),
+        _ => (None, false),
+    };
     let ring = Looked {
         event_id,
         caller: &caller,
         sent,
-        key: key.as_deref(),
+        slot: slot.as_deref().map(|slot| (slot, kind == INVITE_TYPE)),
+        newer,
     };
     loop {
         match look(&server, room_id, own, &ring).await {
@@ -154,14 +168,16 @@ async fn look_until_over(
     }
 }
 
-/// The ring looked at: its event, who sent it and when, and its sticky key where it is an
-/// invitation that can be read.
+/// The ring looked at: its event, who sent it and when, and the slot it names where it can be
+/// read, with whether it came under MSC4075's stable name.
 #[derive(Clone, Copy)]
 struct Looked<'a> {
     event_id: &'a str,
     caller: &'a str,
     sent: u64,
-    key: Option<&'a str>,
+    slot: Option<(&'a str, bool)>,
+    /// Whether it has the shape MSC4075 has now, which a closed slot ends (`rings.rs`).
+    newer: bool,
 }
 
 /// One look at the room: what ended the ring, for the user `own`; `None` while it is on.
@@ -175,7 +191,8 @@ async fn look(
         event_id,
         caller,
         sent,
-        key,
+        slot,
+        newer,
     } = *ring;
     let (state_path, latest_path) = (["rooms", room_id, "state"], ["rooms", room_id, "messages"]);
     let backwards = [("dir", "b"), ("limit", LATEST)];
@@ -198,6 +215,10 @@ async fn look(
     if joined.iter().any(|m| m.user_id == own) {
         return Ok(Some(RingEnd::Answered));
     }
+    // Its slot closed: the invitation is no longer active (MSC4075).
+    if newer && slot.is_some_and(|(slot, _)| slot_state_in(&state, slot) == SlotState::Closed) {
+        return Ok(Some(RingEnd::GivenUp));
+    }
     let caller_in_state = joined.iter().any(|m| m.user_id == caller);
     let caller_said_in_state = members
         .iter()
@@ -216,24 +237,40 @@ async fn look(
         .collect();
     let declined = since.iter().any(|event| {
         event["sender"] == own
-            && event["content"]["m.relates_to"]["event_id"] == event_id
-            && event["type"]
-                .as_str()
-                .is_some_and(|kind| DECLINE_TYPES.contains(&kind) || kind == "m.room.encrypted")
+            && match event["type"].as_str() {
+                Some(kind) if DECLINE_TYPES.contains(&kind) => {
+                    notification::declined_event_id(&event["content"]) == Some(event_id)
+                }
+                // (Encrypted, its relation is in the clear.)
+                Some("m.room.encrypted") => {
+                    event["content"]["m.relates_to"]["event_id"] == event_id
+                }
+                _ => false,
+            }
     });
     if declined {
         return Ok(Some(RingEnd::Declined));
     }
-    let taken_back = key.is_some_and(|key| {
+    // Taken back by the one who called (with nothing but its sticky key, under the same
+    // name), or redacted by anyone: given up (MSC4075).
+    let taken_back = slot.is_some_and(|(slot, stable)| {
         since.iter().any(|event| {
             event["sender"] == caller
-                && event["type"] == INVITE_TYPE
                 && event["event_id"] != event_id
-                && event["content"]["sticky_key"] == key
-                && is_withdrawal(&event["content"])
+                && event["type"].as_str().is_some_and(|kind| {
+                    rings::is_word_of_a_call(kind) && (kind == INVITE_TYPE) == stable
+                })
+                && matches!(
+                    rings::received(event["type"].as_str().unwrap_or_default(), &event["content"]),
+                    Some(Received::Withdrawn { sticky_key }) if sticky_key == slot
+                )
         })
     });
-    if taken_back {
+    let redacted = since.iter().any(|event| {
+        event["type"] == "m.room.redaction"
+            && (event["redacts"] == event_id || event["content"]["redacts"] == event_id)
+    });
+    if taken_back || redacted {
         return Ok(Some(RingEnd::GivenUp));
     }
     // The latest sticky membership of each that can be read: whether it puts them in the call.
@@ -257,6 +294,26 @@ async fn look(
         && caller_sticky != Some(true)
         && (caller_said_in_state || caller_sticky == Some(false));
     Ok(gone.then_some(RingEnd::GivenUp))
+}
+
+/// What the room's state `state` (as the homeserver lists it) says of the slot `slot_id`, as
+/// the app reads it (`rooms::slot_state_of`).
+fn slot_state_in(state: &Value, slot_id: &str) -> SlotState {
+    let Some((slot, keys)) = slot_keys(slot_id) else {
+        return SlotState::Missing;
+    };
+    let events = state.as_array().map_or_default(Vec::as_slice);
+    for event_type in SLOT_EVENT_TYPES {
+        for key in &keys {
+            if let Some(event) = events
+                .iter()
+                .find(|event| event["type"] == event_type && event["state_key"] == *key)
+            {
+                return slot.state(Some(&event["content"]));
+            }
+        }
+    }
+    SlotState::Missing
 }
 
 /// A call membership in the room's state, as vermiculatum reads them.

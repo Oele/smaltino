@@ -91,7 +91,7 @@ use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
 use futures_util::FutureExt;
 use matrix_sdk::{
-    Client, EncryptionState, SessionChange,
+    Client, EncryptionState, Room, SessionChange,
     config::StoreConfig as Stores,
     cross_process_lock::CrossProcessLockConfig,
     executor::JoinHandle,
@@ -121,6 +121,7 @@ use matrix_sdk_ui::notification_client::{
     NotificationStatus, RawNotificationEvent,
 };
 use tokio::sync::{Mutex, broadcast};
+use vermiculatum::notification::Received;
 
 use crate::{
     Announcement, Person, Ring, Session, SessionKeeper,
@@ -552,8 +553,9 @@ async fn find(
             room.as_ref().is_none_or(rings::in_two),
         )
     {
-        // An invitation that is an ordinary event here counts for nothing.
-        if !heard.counts(client).await {
+        // An invitation that is an ordinary event here counts for nothing, nor one whose slot
+        // is not open (the room's state as the server has it now: MSC4075).
+        if !heard.counts(client).await || !slot_open(&heard, room.as_ref()).await {
             return Ok(Woken::Nothing);
         }
         let caller = Person {
@@ -571,9 +573,13 @@ async fn find(
             ),
         });
     }
-    // Any other invitation is nothing to tell of: one taken back, or not for the user.
+    // Any other invitation of the newer shape is nothing to tell of: one not for the user;
+    // nor is a word of a call taken back.
     if let RawNotificationEvent::Timeline(raw) = &item.raw_event
-        && raw.get_field::<String>("type").ok().flatten().as_deref() == Some(rings::INVITE_TYPE)
+        && (rings::is_invitation(raw)
+            || raw.get_field::<String>("type").ok().flatten().as_deref()
+                == Some(rings::INVITE_TYPE)
+            || matches!(rings::received_in(raw), Some(Received::Withdrawn { .. })))
     {
         return Ok(Woken::Nothing);
     }
@@ -622,7 +628,7 @@ async fn call_passed_over(
     ) else {
         return Ok(Woken::Nothing);
     };
-    if !heard.counts(client).await {
+    if !heard.counts(client).await || !heard.slot_open(&room).await {
         return Ok(Woken::Nothing);
     }
     // (Where the SDK passed it over for its sender, it stays passed over.)
@@ -645,6 +651,15 @@ async fn call_passed_over(
     );
     tracing::debug!(%event_id, "a call that the settings pass over, said all the same");
     Ok(Woken::Call { ring, noisy: false })
+}
+
+/// Whether the slot of what was heard is open in `room` (`rings::Heard::slot_open`); where the
+/// room is not known here, that cannot be told, and it is.
+async fn slot_open(heard: &rings::Heard, room: Option<&Room>) -> bool {
+    match room {
+        Some(room) => heard.slot_open(room).await,
+        None => true,
+    }
 }
 
 /// Small square versions of the pictures `mxc_uris` (of who wrote, of the room), at most

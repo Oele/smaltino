@@ -310,7 +310,9 @@ fn sift(
     let actions = reported.actions;
     match reported.event {
         RawAnySyncOrStrippedTimelineEvent::Sync(raw) => {
-            let event = raw.deserialize().ok()?;
+            // (An invitation to a call of the newer shape under the older name, which the SDK
+            // cannot read, as the `m.rtc.invite` it is: `rings.rs`.)
+            let event = rings::readable(&raw)?;
             if never_announced(&event, own_user)
                 || !started.includes(
                     &raw,
@@ -376,11 +378,7 @@ async fn decrypted_late(
         };
         if matches!(event.kind, TimelineEventKind::Decrypted(_)) {
             let actions = event.push_actions().unwrap_or_default().to_vec();
-            return Some((
-                event.raw().clone(),
-                event.raw().deserialize().ok()?,
-                actions,
-            ));
+            return Some((event.raw().clone(), rings::readable(event.raw())?, actions));
         }
     }
     None
@@ -405,7 +403,8 @@ pub(crate) fn preview(event: &AnySyncTimelineEvent) -> String {
             standing: crate::CallStanding::Started,
         }
         .preview(),
-        // The word of a call in the form MSC4075 has now, which ruma does not know.
+        // The word of a call in the form MSC4075 has now, which ruma does not know (and that
+        // shape under the older name, read as it: `rings::readable`).
         AnySyncTimelineEvent::MessageLike(event)
             if event.event_type().to_string() == rings::INVITE_TYPE =>
         {

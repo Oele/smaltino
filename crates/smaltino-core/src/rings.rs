@@ -11,16 +11,30 @@
 //!
 //! The word comes in two forms. The first, `org.matrix.msc4075.rtc.notification`, is an
 //! ordinary event that says itself whether it rings (`notification_type`); smaltino sends
-//! it, and Element X rings only for it. The form MSC4075 has now, `m.rtc.invite`, says no
-//! such thing: it is a sticky event (MSC4354) whose sticky key is the call's slot, and how
-//! it is shown is for the one who gets it. Here it rings in a conversation of two (a room of
-//! at most two, as smaltino's own calls ring there: `calls.rs`) and is told of elsewhere,
-//! as the MSC suggests. It is declined in its own form (`m.rtc.decline`, sticky as well),
-//! and its sender can take it back: an invitation with nothing but its sticky key (a
-//! withdrawal), which ends its ring as a missed call. Where the homeserver keeps no sticky
-//! events, an invitation that comes without its `sticky` field is an ordinary event, in no
-//! client's map of sticky events and so never active (MSC4075): it counts for nothing, as
-//! a membership of that form counts for nothing there (`call_items.rs`).
+//! it, and Element X rings only for it. Newer senders send it sticky, keyed on the call's
+//! slot. The form MSC4075 has now, `m.rtc.invite`, says no such thing: it is a sticky event
+//! (MSC4354) whose sticky key is the call's slot, and how it is shown is for the one who gets
+//! it. Until MSC4075 is accepted, the older name is its unstable name, so the newer shape can
+//! come under it too: content without `notification_type` is taken as an `m.rtc.invite`
+//! whatever its name. vermiculatum reads both names and both shapes
+//! (`notification::Received`). The newer shape rings in a conversation of two (a room of at
+//! most two, as smaltino's own calls ring there: `calls.rs`) and is told of elsewhere, as
+//! the MSC suggests. It is declined in its own form (sticky as well: `m.rtc.decline`, or
+//! MSC4310's name under the older one), and its sender can take it back: an invitation with
+//! nothing but its sticky key (a withdrawal), or a redaction of it, which ends its ring as a
+//! missed call. A sticky word of the first form can be taken back the same way. Where the
+//! homeserver keeps no sticky events, an invitation of the newer shape that comes without
+//! its `sticky` field is an ordinary event, in no client's map of sticky events and so never
+//! active (MSC4075): it counts for nothing, as a membership of that form counts for nothing
+//! there (`call_items.rs`).
+//!
+//! An invitation of the newer shape is active only while the room's state has its slot open
+//! (an `m.rtc.slot` event, or MSC4143's unstable one, whose `status` is `open`: MSC4075).
+//! Under the stable name the slot has to be there; under the older name a slot the room has
+//! no event for counts as open, as the reference client calls without one, and only a closed
+//! one stops it. A ring whose slot closes is given up. The first form goes by the call's
+//! memberships alone, as before: a call in the room's state (smaltino's, Element X's) is
+//! no call of a slot.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -44,7 +58,10 @@ use matrix_sdk::{
 use matrix_sdk_ui::room_list_service::State as ListState;
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
-use vermiculatum::notification::{self, Kind, Notification};
+use vermiculatum::{
+    SlotState,
+    notification::{self, Invite, Kind, Received},
+};
 
 use crate::{
     App, Callback, Person, Result, Subscription,
@@ -78,17 +95,17 @@ pub struct Ring {
 pub(crate) const EVENT_TYPES: [&str; 2] = [notification::EVENT_TYPE, "m.rtc.notification"];
 
 /// The type of the word in the form MSC4075 has now, a sticky event (see the top).
-pub(crate) const INVITE_TYPE: &str = "m.rtc.invite";
+pub(crate) const INVITE_TYPE: &str = notification::STABLE_EVENT_TYPE;
 
 /// The types of the answer that a ring is declined: MSC4310's unstable name, and the one
 /// MSC4075 gives it (which declines an `m.rtc.invite`).
-pub(crate) const DECLINE_TYPES: [&str; 2] = ["org.matrix.msc4310.rtc.decline", DECLINE_TYPE];
+pub(crate) const DECLINE_TYPES: [&str; 2] = [
+    notification::DECLINE_EVENT_TYPE,
+    notification::STABLE_DECLINE_EVENT_TYPE,
+];
 
-/// The decline of an `m.rtc.invite`, a sticky event whose sticky key is the invitation's ID.
-const DECLINE_TYPE: &str = "m.rtc.decline";
-
-/// For how long a decline of an `m.rtc.invite` is sticky: no shorter than the invitation
-/// holds (MSC4075), which is two minutes at the most.
+/// For how long a decline of an invitation of the newer shape is sticky: no shorter than the
+/// invitation holds (MSC4075), which is two minutes at the most.
 const DECLINE_STICKY_MS: u64 = notification::MAX_LIFETIME_MS;
 
 /// Whether an event is the word that a call has started, in either form.
@@ -96,12 +113,51 @@ pub(crate) fn is_word_of_a_call(kind: &str) -> bool {
     EVENT_TYPES.contains(&kind) || kind == INVITE_TYPE
 }
 
-/// Whether the content of an `m.rtc.invite` takes an invitation back (a withdrawal): it
-/// holds nothing but its sticky key (MSC4075).
-pub(crate) fn is_withdrawal(content: &serde_json::Value) -> bool {
-    content
-        .as_object()
-        .is_some_and(|fields| fields.keys().all(|key| key == "sticky_key"))
+/// What the word of a call of type `kind` says, as vermiculatum reads it: an invitation, or
+/// one taken back. (ruma's stable name of the first form, which nobody sends, is read as the
+/// unstable one.) `None` for any other event, and for content that is neither.
+pub(crate) fn received(kind: &str, content: &serde_json::Value) -> Option<Received> {
+    let kind = if kind == EVENT_TYPES[1] {
+        notification::EVENT_TYPE
+    } else {
+        kind
+    };
+    Received::parse(kind, content).ok()
+}
+
+/// What the word of a call in `raw` says (see [`received`]).
+pub(crate) fn received_in(raw: &Raw<AnySyncTimelineEvent>) -> Option<Received> {
+    let kind: String = raw.get_field("type").ok()??;
+    if !is_word_of_a_call(&kind) {
+        return None;
+    }
+    received(&kind, &raw.get_field("content").ok()??)
+}
+
+/// Whether an invitation has the shape MSC4075 has now: under its stable name, or without
+/// `notification_type` under the older one (see the top). Whether it rings is then the room's.
+pub(crate) fn newer_shape(invite: &Invite) -> bool {
+    invite.is_stable() || invite.notification().notification_type.is_none()
+}
+
+/// Whether `raw` is an invitation of the newer shape (see [`newer_shape`]).
+pub(crate) fn is_invitation(raw: &Raw<AnySyncTimelineEvent>) -> bool {
+    matches!(received_in(raw), Some(Received::Invite(invite)) if newer_shape(&invite))
+}
+
+/// The event in `raw`, read as the SDK reads it; one that the SDK cannot read because it is an
+/// invitation of the newer shape under the older name (ruma requires `notification_type`
+/// there) is read as the `m.rtc.invite` it is (see the top).
+pub(crate) fn readable(raw: &Raw<AnySyncTimelineEvent>) -> Option<AnySyncTimelineEvent> {
+    if let Ok(event) = raw.deserialize() {
+        return Some(event);
+    }
+    if !is_invitation(raw) {
+        return None;
+    }
+    let mut event: serde_json::Value = raw.deserialize_as_unchecked().ok()?;
+    event["type"] = INVITE_TYPE.into();
+    serde_json::from_value(event).ok()
 }
 
 /// Whether the word of a call in `room` rings, where it does not say so itself (an
@@ -122,13 +178,11 @@ pub(crate) async fn sticky_events_kept(client: &Client) -> bool {
         })
 }
 
-/// Whether an `m.rtc.invite` in `raw` is an ordinary event that counts for nothing: one
-/// without its `sticky` field where the homeserver keeps no sticky events (see the top).
-/// No other event is.
+/// Whether `raw` is an invitation of the newer shape that is an ordinary event and counts for
+/// nothing: one without its `sticky` field where the homeserver keeps no sticky events (see
+/// the top). No other event is.
 pub(crate) async fn ordinary_invite(raw: &Raw<AnySyncTimelineEvent>, client: &Client) -> bool {
-    raw.get_field::<String>("type").ok().flatten().as_deref() == Some(INVITE_TYPE)
-        && !came_sticky(raw)
-        && !sticky_events_kept(client).await
+    is_invitation(raw) && !came_sticky(raw) && !sticky_events_kept(client).await
 }
 
 /// Whether an event came with its `sticky` field (MSC4354), in either spelling.
@@ -230,32 +284,37 @@ type Lately = Arc<Mutex<HashMap<OwnedRoomId, Rung>>>;
 /// the latest of them: one that was still looking for the one who called does not ring.
 type Taken = Arc<Mutex<VecDeque<OwnedEventId>>>;
 
-/// The words of calls heard, the latest of them, each with whether it is an `m.rtc.invite`:
-/// a ring is declined in the form of its word.
-type Forms = Arc<Mutex<VecDeque<(OwnedEventId, bool)>>>;
+/// The words of calls heard, the latest of them, each with the form of its decline: a ring is
+/// declined in the form of its word.
+type Forms = Arc<Mutex<VecDeque<(OwnedEventId, Decline)>>>;
 
-/// The invitations (`m.rtc.invite`) taken back by their senders, the latest of them.
+/// The words of calls taken back by their senders (withdrawals), the latest of them.
 type Withdrawn = Arc<Mutex<VecDeque<Withdrawal>>>;
 
-/// An invitation taken back: an `m.rtc.invite` of `sender` in `room_id` with nothing but its
-/// sticky key, sent at `at` by the homeserver's clock. It takes back theirs of that key.
+/// The events redacted, the latest of them: a word of a call redacted is taken back (MSC4075).
+type Redacted = Arc<Mutex<VecDeque<OwnedEventId>>>;
+
+/// A word of a call taken back: one of `sender` in `room_id` with nothing but its sticky key
+/// `key`, under the stable name or not, sent at `at` by the homeserver's clock. It takes back
+/// theirs of that key and name.
 #[derive(Clone, Debug)]
 struct Withdrawal {
     room_id: OwnedRoomId,
     sender: OwnedUserId,
     key: String,
+    stable: bool,
     at: u64,
 }
 
-/// Whether the invitation `form` that `caller` sent in `room_id` at `sent` was taken back
-/// since. (The first form cannot be.)
+/// Whether the word of a call `form` that `caller` sent in `room_id` at `sent` was taken back
+/// since. (One that names no slot cannot be: it is no sticky event.)
 fn taken_back(
     withdrawn: &Withdrawn,
     room_id: &RoomId,
     (caller, sent): (&UserId, u64),
     form: &Form,
 ) -> bool {
-    let Form::Invite { key, .. } = form else {
+    let Some(key) = form.slot() else {
         return false;
     };
     withdrawn
@@ -263,7 +322,11 @@ fn taken_back(
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .any(|back| {
-            back.room_id == room_id && back.sender == caller && back.key == *key && back.at >= sent
+            back.room_id == room_id
+                && back.sender == caller
+                && back.key == key
+                && back.stable == form.is_stable()
+                && back.at >= sent
         })
 }
 
@@ -362,6 +425,15 @@ fn remember(remembered: &Mutex<VecDeque<OwnedEventId>>, event_id: &EventId) {
     }
 }
 
+/// Whether `event_id` is among those `remembered` (see [`remember`]).
+fn remembered(remembered: &Mutex<VecDeque<OwnedEventId>>, event_id: &EventId) -> bool {
+    remembered
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|kept| kept == event_id)
+}
+
 /// What the event handler shares with the task that reads late events.
 #[derive(Clone)]
 struct Ears {
@@ -376,6 +448,7 @@ struct Ears {
     taken: Taken,
     forms: Forms,
     withdrawn: Withdrawn,
+    redacted: Redacted,
     unread: UnreadSticky,
     /// Told of every event sync brings, once it is stored: the rings on look at once
     /// whether they are still wanted, rather than at their next [`LOOK_EVERY`].
@@ -403,7 +476,8 @@ impl Ears {
 
     /// A ring of our own, which may be declined later; or a ring declined. Declined on
     /// another device of ours, it stops ringing here; declined by someone else, the call
-    /// it was for is told. Or an invitation taken back, whose ring is then a missed call.
+    /// it was for is told. Or a word of a call taken back, by its sender or by a redaction,
+    /// whose ring is then a missed call.
     fn notice(&self, raw: &Raw<AnySyncTimelineEvent>, room: &Room) {
         let (Ok(Some(kind)), Ok(Some(sender))) = (
             raw.get_field::<String>("type"),
@@ -411,13 +485,11 @@ impl Ears {
         ) else {
             return;
         };
-        let own = sender == room.own_user_id();
-        if kind == INVITE_TYPE {
-            if !own {
-                self.withdrawal(raw, room, sender);
-            }
+        if kind == "m.room.redaction" {
+            self.redaction(raw);
             return;
         }
+        let own = sender == room.own_user_id();
         if own && EVENT_TYPES.contains(&kind.as_str()) {
             let (Ok(Some(event_id)), Ok(Some(sent))) = (
                 raw.get_field::<OwnedEventId>("event_id"),
@@ -437,6 +509,12 @@ impl Ears {
             }
             return;
         }
+        if is_word_of_a_call(&kind) {
+            if !own && let Some(Received::Withdrawn { sticky_key }) = received_in(raw) {
+                self.withdrawal(raw, room, sender, (sticky_key, kind == INVITE_TYPE));
+            }
+            return;
+        }
         if !DECLINE_TYPES.contains(&kind.as_str()) {
             return;
         }
@@ -444,11 +522,7 @@ impl Ears {
             .get_field::<serde_json::Value>("content")
             .ok()
             .flatten()
-            .and_then(|content| {
-                content["m.relates_to"]["event_id"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
+            .and_then(|content| notification::declined_event_id(&content).map(str::to_owned))
             .and_then(|id| OwnedEventId::try_from(id).ok())
         else {
             return;
@@ -478,18 +552,16 @@ impl Ears {
         }
     }
 
-    /// Keeps an `m.rtc.invite` of `sender` that takes theirs back (see [`Withdrawal`]).
-    fn withdrawal(&self, raw: &Raw<AnySyncTimelineEvent>, room: &Room, sender: OwnedUserId) {
-        let (Ok(Some(content)), Ok(Some(at))) = (
-            raw.get_field::<serde_json::Value>("content"),
-            raw.get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts"),
-        ) else {
-            return;
-        };
-        let Some(key) = content["sticky_key"]
-            .as_str()
-            .filter(|_| is_withdrawal(&content))
-        else {
+    /// Keeps a word of a call of `sender` that takes theirs of its sticky key and name back
+    /// (see [`Withdrawal`]).
+    fn withdrawal(
+        &self,
+        raw: &Raw<AnySyncTimelineEvent>,
+        room: &Room,
+        sender: OwnedUserId,
+        (key, stable): (String, bool),
+    ) {
+        let Ok(Some(at)) = raw.get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts") else {
             return;
         };
         let mut withdrawn = self
@@ -502,9 +574,33 @@ impl Ears {
         withdrawn.push_back(Withdrawal {
             room_id: room.room_id().to_owned(),
             sender,
-            key: key.to_owned(),
+            key,
+            stable,
             at: at.get().into(),
         });
+        drop(withdrawn);
+        // (Stirred again now that it is kept: a ring that looked meanwhile looks once more.)
+        self.stirred.send_replace(());
+    }
+
+    /// Keeps the event a redaction takes away: where it is a word of a call, its ring is given
+    /// up (MSC4075 takes a redacted invitation out of the map of sticky events). Its ID is in
+    /// the content from room version 11 on, and beside it before.
+    fn redaction(&self, raw: &Raw<AnySyncTimelineEvent>) {
+        let redacts = raw
+            .get_field::<OwnedEventId>("redacts")
+            .ok()
+            .flatten()
+            .or_else(|| {
+                raw.get_field::<serde_json::Value>("content")
+                    .ok()
+                    .flatten()
+                    .and_then(|content| OwnedEventId::try_from(content["redacts"].as_str()?).ok())
+            });
+        if let Some(redacts) = redacts {
+            remember(&self.redacted, &redacts);
+            self.stirred.send_replace(());
+        }
     }
 }
 
@@ -524,11 +620,67 @@ pub(crate) struct Heard {
 /// The form of a word of a call (see the top of this file).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Form {
-    /// `org.matrix.msc4075.rtc.notification`, an ordinary event, which says whether it rings.
-    Notification,
-    /// `m.rtc.invite`: its sticky key (the call's slot), and whether it came with its `sticky`
-    /// field.
-    Invite { key: String, sticky: bool },
+    /// The first form, which says whether it rings (`notification_type`), with its slot where
+    /// it names one.
+    Notification { slot: Option<String> },
+    /// The shape MSC4075 has now ([`newer_shape`]): its slot where it names one (always under
+    /// the stable name), whether it came under the stable name, and whether it came with its
+    /// `sticky` field.
+    Invite {
+        slot: Option<String>,
+        stable: bool,
+        sticky: bool,
+    },
+}
+
+/// The form in which a ring is declined: that of its word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decline {
+    /// MSC4310's decline, an ordinary event, for the first form.
+    First,
+    /// MSC4310's decline in MSC4075's shape, a sticky event whose sticky key is what it
+    /// declines, for the newer shape under the older name (its unstable name).
+    Unstable,
+    /// MSC4075's `m.rtc.decline`, a sticky event as well, for an `m.rtc.invite`.
+    Stable,
+}
+
+impl Form {
+    /// The slot it names: also its sticky key, where it was sent sticky.
+    pub(crate) fn slot(&self) -> Option<&str> {
+        match self {
+            Form::Notification { slot } | Form::Invite { slot, .. } => slot.as_deref(),
+        }
+    }
+
+    /// Whether it came under MSC4075's stable name, `m.rtc.invite`.
+    fn is_stable(&self) -> bool {
+        matches!(self, Form::Invite { stable: true, .. })
+    }
+
+    /// Whether the slot it invites to is open in `room`, as the room's state says (MSC4075:
+    /// see the top). One that names no slot cannot be told: it is. The first form goes by
+    /// memberships alone, as the reference client does: a slot closed in the room says nothing
+    /// of a call in its state, which smaltino and Element X make.
+    pub(crate) async fn slot_open(&self, room: &Room) -> bool {
+        let (Form::Invite { .. }, Some(slot)) = (self, self.slot()) else {
+            return true;
+        };
+        match crate::rooms::slot_state_of(room, slot).await {
+            SlotState::Open => true,
+            SlotState::Closed => false,
+            SlotState::Missing => !self.is_stable(),
+        }
+    }
+
+    /// How a ring of this form is declined.
+    pub(crate) fn decline(&self) -> Decline {
+        match self {
+            Form::Notification { .. } => Decline::First,
+            Form::Invite { stable: false, .. } => Decline::Unstable,
+            Form::Invite { stable: true, .. } => Decline::Stable,
+        }
+    }
 }
 
 impl Heard {
@@ -536,9 +688,14 @@ impl Heard {
     /// [`ordinary_invite`]).
     pub(crate) async fn counts(&self, client: &Client) -> bool {
         match self.form {
-            Form::Notification | Form::Invite { sticky: true, .. } => true,
             Form::Invite { sticky: false, .. } => sticky_events_kept(client).await,
+            Form::Notification { .. } | Form::Invite { sticky: true, .. } => true,
         }
+    }
+
+    /// Whether the slot it invites to is open in `room` (see [`Form::slot_open`]).
+    pub(crate) async fn slot_open(&self, room: &Room) -> bool {
+        self.form.slot_open(room).await
     }
 }
 
@@ -594,6 +751,7 @@ impl Ringer {
             taken: taken.clone(),
             forms: forms.clone(),
             withdrawn: Withdrawn::default(),
+            redacted: Redacted::default(),
             unread: UnreadSticky::default(),
             stirred: stirred.clone(),
             looked: looked.clone(),
@@ -652,6 +810,7 @@ async fn keep_rung_in_full(mut rings: watch::Receiver<Vec<Ring>>, full_rooms: Ar
 /// So there it is sent here, with the SDK's HTTP client and access token. In an encrypted room
 /// the type is said inside what is encrypted, as it is given, and the SDK sends it.
 async fn decline_invitation(room: &Room, event_id: &EventId, txn_id: &TransactionId) -> Result<()> {
+    const DECLINE_TYPE: &str = notification::STABLE_DECLINE_EVENT_TYPE;
     let content = serde_json::json!({
         "m.relates_to": { "rel_type": "m.reference", "event_id": event_id },
         "sticky_key": event_id,
@@ -713,6 +872,26 @@ async fn decline_invitation(room: &Room, event_id: &EventId, txn_id: &Transactio
     }
 }
 
+/// Sends the decline of the invitation `event_id` of the newer shape under the older name in
+/// `room`, as the transaction `txn_id`: MSC4075's decline under its unstable name (MSC4310's),
+/// a sticky event whose sticky key (in MSC4354's unstable spelling, as the older name goes)
+/// is the invitation's ID. The SDK sends it under that name, encrypted or not.
+async fn decline_unstable_invitation(
+    room: &Room,
+    event_id: &EventId,
+    txn_id: &TransactionId,
+) -> Result<()> {
+    let content = serde_json::json!({
+        "m.relates_to": { "rel_type": "m.reference", "event_id": event_id },
+        "msc4354_sticky_key": event_id,
+    });
+    room.send_raw(notification::DECLINE_EVENT_TYPE, content)
+        .with_transaction_id(txn_id)
+        .with_sticky_duration(Duration::from_millis(DECLINE_STICKY_MS))
+        .await?;
+    Ok(())
+}
+
 /// Puts a ring on for what was heard, unless that event rang before. One answered from its
 /// notification before it was heard here learns who called (see [`Lately`]).
 fn take_up(heard: Heard, room: Room, ears: &Ears) {
@@ -722,10 +901,7 @@ fn take_up(heard: Heard, room: Room, ears: &Ears) {
             if forms.len() == REMEMBERED {
                 forms.pop_front();
             }
-            forms.push_back((
-                heard.event_id.clone(),
-                matches!(heard.form, Form::Invite { .. }),
-            ));
+            forms.push_back((heard.event_id.clone(), heard.form.decline()));
         }
     }
     {
@@ -809,15 +985,13 @@ pub(crate) fn rings_for(raw: &Raw<AnySyncTimelineEvent>, room: &Room) -> bool {
 /// else, and for them by name or as one of the room. And then what it says, whether it
 /// still holds or not (`until`): a device woken for it after its time has a call to say
 /// was missed (`woken.rs`). `two` is whether the room is a conversation of two
-/// ([`in_two`]), where an `m.rtc.invite` rings. (Whether an invitation counts at all is
-/// [`Heard::counts`].)
+/// ([`in_two`]), where an invitation of the newer shape rings. (Whether an invitation counts
+/// at all is [`Heard::counts`], and whether its slot is open [`Heard::slot_open`].)
 pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId, two: bool) -> Option<Heard> {
-    let kind: String = raw.get_field("type").ok()??;
-    let invite = kind == INVITE_TYPE;
-    if !invite && !EVENT_TYPES.contains(&kind.as_str()) {
+    // (A withdrawal is no word: see `Ears::notice`.)
+    let Some(Received::Invite(invite)) = received_in(raw) else {
         return None;
-    }
-    let content: serde_json::Value = raw.get_field("content").ok()??;
+    };
     let caller: OwnedUserId = raw.get_field("sender").ok()??;
     let event_id: OwnedEventId = raw.get_field("event_id").ok()??;
     let sent: u64 = raw
@@ -825,59 +999,44 @@ pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId, two: bool)
         .ok()??
         .get()
         .into();
-    // (A withdrawal has no `m.mentions`, and is no word: see `Ears::notice`.)
-    let said = Notification::parse(&content).ok()?;
-    let mentioned =
-        said.mentions.room || said.mentions.user_ids.iter().any(|id| id == own.as_str());
+    let mentions = &invite.notification().mentions;
+    let mentioned = mentions.room || mentions.user_ids.iter().any(|id| id == own.as_str());
     if caller == own || !mentioned {
         return None;
     }
-    let (kind, form, until) = if invite {
-        let key = content["sticky_key"]
-            .as_str()
-            .or(said.slot_id.as_deref())
-            .unwrap_or_default()
-            .to_owned();
-        // Its time runs from when its sender made it, or from when the homeserver took it
-        // where that is earlier (MSC4075; the first form allows the sender twenty seconds).
-        let held = Notification {
-            sender_ts: said.sender_ts.min(sent),
-            ..said
-        };
+    let slot = invite.slot_id().map(str::to_owned);
+    let (kind, form) = if newer_shape(&invite) {
         (
             if two { Kind::Ring } else { Kind::Notification },
             Form::Invite {
-                key,
+                slot,
+                stable: invite.is_stable(),
                 sticky: came_sticky(raw),
             },
-            held.expires_ts(sent, now_ms()),
         )
     } else {
         (
-            said.kind().unwrap_or(Kind::Notification),
-            Form::Notification,
-            said.expires_ts(sent, now_ms()),
+            invite.kind().unwrap_or(Kind::Notification),
+            Form::Notification { slot },
         )
     };
+    // A ring of the first form can name the exact membership its sender published; the
+    // newer shape names none, nor does a word that only tells of a call.
+    let membership = (kind == Kind::Ring && matches!(form, Form::Notification { .. }))
+        .then(|| invite.membership_event_id())
+        .flatten()
+        .and_then(|id| OwnedEventId::try_from(id).ok());
     Some(Heard {
         event_id,
-        membership: ring_membership(&content, (!invite).then_some(kind)),
+        membership,
         caller,
         sent,
         kind,
-        until,
+        // Its time runs from when its sender made it: under the stable name never later than
+        // the homeserver took it (MSC4075), under the older one up to twenty seconds later.
+        until: invite.expires_ts(sent, now_ms()),
         form,
     })
-}
-
-/// A ring can identify the exact membership the caller published. Replies, other
-/// relations, and notifications that merely announce a group call do not select it.
-fn ring_membership(content: &serde_json::Value, kind: Option<Kind>) -> Option<OwnedEventId> {
-    let relation = &content["m.relates_to"];
-    if kind != Some(Kind::Ring) || relation["rel_type"] != "m.reference" {
-        return None;
-    }
-    OwnedEventId::try_from(relation["event_id"].as_str()?).ok()
 }
 
 /// Puts a ring on, and takes it off again when it is no longer wanted. One that ran out
@@ -957,6 +1116,24 @@ async fn keep_over(room: &Room, event_id: &EventId) {
     }
 }
 
+/// Puts `ring` on in `room_id`, in place of any other there, and keeps it as `kept` there.
+fn put_on(
+    rings: &watch::Sender<Vec<Ring>>,
+    lately: &Lately,
+    (room_id, ring): (&RoomId, &Ring),
+    kept: Rung,
+) {
+    rings.send_modify(|all| {
+        // One ring to a room: a later one takes the place of an earlier.
+        all.retain(|other| other.room_id != ring.room_id);
+        all.push(ring.clone());
+    });
+    lately
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(room_id.to_owned(), kept);
+}
+
 /// [`ring`], once it is known not to have been over before.
 async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
     let (event_id, caller_id, sent) = (heard.event_id.clone(), heard.caller.clone(), heard.sent);
@@ -975,6 +1152,7 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
         lately,
         taken,
         withdrawn,
+        redacted,
         unread,
         stirred,
         looked,
@@ -982,32 +1160,26 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
     } = ears;
     let mut stirred = stirred.subscribe();
     let own = room.own_user_id().to_owned();
-    // Taken back by the one who called: they gave up.
-    let given_up = || taken_back(&withdrawn, room.room_id(), (&caller_id, sent), &form);
+    // Taken back by the one who called, or redacted: they gave up.
+    let word = event_id.clone();
+    let given_up = || {
+        taken_back(&withdrawn, room.room_id(), (&caller_id, sent), &form)
+            || remembered(&redacted, &word)
+    };
     let (calling, over) = ((&*caller_id, sent), (&taken, &given_up));
-    match before_ringing(&ring, calling, &room, over, &unread).await {
+    match before_ringing(&ring, calling, &room, over, (&unread, &form)).await {
         Before::Ring => {}
         Before::Missed => return said_missed(&ring, &missed, &lately, room.room_id()),
         Before::Nothing => return,
     }
-    rings.send_modify(|all| {
-        // One ring to a room: a later one takes the place of an earlier.
-        all.retain(|other| other.room_id != ring.room_id);
-        all.push(ring.clone());
-    });
-    lately
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(
-            room.room_id().to_owned(),
-            Rung {
-                event_id,
-                membership,
-                caller: Some(caller_id.clone()),
-                sent: Some(sent),
-                until: ring.until,
-            },
-        );
+    let kept = Rung {
+        event_id,
+        membership,
+        caller: Some(caller_id.clone()),
+        sent: Some(sent),
+        until: ring.until,
+    };
+    put_on(&rings, &lately, (room.room_id(), &ring), kept);
     let mut began = now_ms();
     let unanswered = loop {
         tokio::select! {
@@ -1049,7 +1221,8 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
             && (left_since(&room, &caller_id, sent).await
                 || (!maybe_there(&unread, room.room_id(), &caller_id)
                     && now.saturating_sub(began) > CALLER_MAY_LAG_MS));
-        if given_up || now >= ring.until {
+        // Or its slot closed: the invitation is no longer active (MSC4075).
+        if given_up || now >= ring.until || !form.slot_open(&room).await {
             break true;
         }
         looked.send_replace(Instant::now());
@@ -1085,12 +1258,14 @@ enum Before {
 /// back by them (`given_up`), it is a missed call, without ringing; neither, it rings all
 /// the same, and is given up as before once they stay away ([`CALLER_MAY_LAG_MS`]): their
 /// membership may not have come, or not be readable here, and a ring is not lost for that.
+/// One whose slot (by its `form`) is not open, nor opens within that time, is no invitation
+/// that is active (MSC4075): nothing, also where it is taken back or its time is over.
 async fn before_ringing(
     ring: &Ring,
     (caller, sent): (&UserId, u64),
     room: &Room,
     (taken, given_up): (&Taken, &impl Fn() -> bool),
-    unread: &UnreadSticky,
+    (unread, form): (&UnreadSticky, &Form),
 ) -> Before {
     let own = room.own_user_id();
     let mut began = now_ms();
@@ -1105,10 +1280,23 @@ async fn before_ringing(
         }
         let now = now_ms();
         if now >= ring.until || given_up() {
+            // One whose slot is not open was never active: no missed call either.
+            if !form.slot_open(room).await {
+                return Before::Nothing;
+            }
             return Before::Missed;
         }
         // (Not readable while the app is paused: looked at again once it is.)
         if let Some(people) = in_call_as_read(room).await {
+            // Its slot not open: the slot's event may come a moment after the invitation.
+            if !form.slot_open(room).await {
+                if now.saturating_sub(began) >= FIRST_LOOKS_FOR_MS {
+                    tracing::debug!(event_id = %ring.event_id, "an invitation to a slot not open");
+                    return Before::Nothing;
+                }
+                sleep(FIRST_LOOKS_EVERY).await;
+                continue;
+            }
             // In the call already, from another device say: nothing to ring for.
             if people.iter().any(|person| person.user_id == own.as_str()) {
                 return Before::Nothing;
@@ -1378,12 +1566,12 @@ impl App {
     /// Sends the word that the ring `event_id` in `room_id` is declined, trying again for
     /// [`DECLINE_TRIED_FOR`] where it does not go out: a decline that is lost leaves the one
     /// who called ringing (an iPhone opened from the ring's notification, 2 December 2026).
-    /// In the form of the ring's word: an `m.rtc.invite` is declined with a sticky
-    /// `m.rtc.decline` whose sticky key is the invitation's ID (MSC4075), the first form as
-    /// before.
+    /// In the form of the ring's word ([`Decline`]): an invitation of the newer shape is
+    /// declined with a sticky decline whose sticky key is the invitation's ID (MSC4075), the
+    /// first form as before.
     async fn send_decline(&self, room_id: &str, event_id: &str) -> Result<()> {
         let event_id = <&EventId>::try_from(event_id)?.to_owned();
-        let invite = self.is_invite(room_id, &event_id).await;
+        let form = self.decline_form(room_id, &event_id).await;
         // (One transaction for every try: a decline that went out once is not sent twice.)
         let txn_id = TransactionId::new();
         let until = Instant::now() + DECLINE_TRIED_FOR;
@@ -1391,11 +1579,15 @@ impl App {
         loop {
             let sent = async {
                 let room = self.room(room_id)?;
-                if invite {
-                    decline_invitation(&room, &event_id, &txn_id).await?;
-                } else {
-                    room.send(RtcDeclineEventContent::new(event_id.clone()))
-                        .await?;
+                match form {
+                    Decline::Stable => decline_invitation(&room, &event_id, &txn_id).await?,
+                    Decline::Unstable => {
+                        decline_unstable_invitation(&room, &event_id, &txn_id).await?;
+                    }
+                    Decline::First => {
+                        room.send(RtcDeclineEventContent::new(event_id.clone()))
+                            .await?;
+                    }
                 }
                 Ok::<_, crate::Error>(())
             }
@@ -1412,10 +1604,10 @@ impl App {
         }
     }
 
-    /// Whether the ring `event_id` of `room_id` is an `m.rtc.invite`: as it was heard here, or
-    /// else as the homeserver has it (one declined from its notification before this device
-    /// heard it). The first form where that cannot be told.
-    async fn is_invite(&self, room_id: &str, event_id: &EventId) -> bool {
+    /// The form in which the ring `event_id` of `room_id` is declined: as it was heard here,
+    /// or else as the homeserver has it (one declined from its notification before this
+    /// device heard it). The first form where that cannot be told.
+    async fn decline_form(&self, room_id: &str, event_id: &EventId) -> Decline {
         let heard = self
             .ringer
             .forms
@@ -1423,17 +1615,23 @@ impl App {
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .find(|(id, _)| id == event_id)
-            .map(|(_, invite)| *invite);
-        if let Some(invite) = heard {
-            return invite;
+            .map(|(_, form)| *form);
+        if let Some(form) = heard {
+            return form;
         }
         let Ok(room) = self.room(room_id) else {
-            return false;
+            return Decline::First;
         };
         let fetched =
             matrix_sdk::timeout::timeout(room.event(event_id, None), Duration::from_secs(3)).await;
-        matches!(fetched, Ok(Ok(event))
-            if event.raw().get_field::<String>("type").ok().flatten().as_deref() == Some(INVITE_TYPE))
+        let Ok(Ok(event)) = fetched else {
+            return Decline::First;
+        };
+        match received_in(event.raw()) {
+            Some(Received::Invite(invite)) if invite.is_stable() => Decline::Stable,
+            Some(Received::Invite(invite)) if newer_shape(&invite) => Decline::Unstable,
+            _ => Decline::First,
+        }
     }
 
     /// Takes the ring of a room away, as when it is answered, without a word to anyone: a
@@ -1514,6 +1712,12 @@ mod tests {
         event
     }
 
+    /// The same content under the older name, as MSC4075's unstable name for it.
+    fn under_the_older_name(mut event: serde_json::Value) -> serde_json::Value {
+        event["type"] = json!(notification::EVENT_TYPE);
+        event
+    }
+
     #[test]
     fn an_invitation_rings_in_a_conversation_of_two_and_is_told_of_elsewhere() {
         let me = UserId::parse(ME).unwrap();
@@ -1525,10 +1729,12 @@ mod tests {
         assert_eq!(
             in_two.form,
             Form::Invite {
-                key: "m.call#ROOM".to_owned(),
+                slot: Some("m.call#ROOM".to_owned()),
+                stable: true,
                 sticky: true
             }
         );
+        assert_eq!(in_two.form.decline(), Decline::Stable);
         let in_more = heard_of(&event, &me, false).expect("an invitation for me");
         assert_eq!(in_more.kind, Kind::Notification);
         // For the room, as for the user by name.
@@ -1556,6 +1762,76 @@ mod tests {
         );
     }
 
+    /// The shape MSC4075 has now under the older name, its unstable one, is an invitation as
+    /// under the stable name: it rings in a conversation of two only, is declined in the
+    /// shape MSC4075 has now, and is withdrawn under its own name.
+    #[test]
+    fn the_newer_shape_under_the_older_name_is_an_invitation() {
+        let me = UserId::parse(ME).unwrap();
+        let event = under_the_older_name(invite(now_ms() - 1_000, &json!({})));
+        assert!(is_invitation(&raw(&event)));
+        let heard = heard_of(&raw(&event), &me, true).expect("an invitation for me");
+        assert_eq!(heard.kind, Kind::Ring);
+        assert_eq!(
+            heard.form,
+            Form::Invite {
+                slot: Some("m.call#ROOM".to_owned()),
+                stable: false,
+                sticky: true
+            }
+        );
+        assert_eq!(heard.form.decline(), Decline::Unstable);
+        assert_eq!(
+            heard_of(&raw(&event), &me, false).unwrap().kind,
+            Kind::Notification
+        );
+        // In MSC4354's unstable spelling as well, and without a slot of its own.
+        let mut unstable = event.clone();
+        let content = unstable["content"].as_object_mut().unwrap();
+        content.remove("sticky_key");
+        content.remove("slot_id");
+        content.insert("msc4354_sticky_key".to_owned(), json!("m.call#ROOM"));
+        unstable["msc4354_sticky"] = unstable["sticky"].take();
+        let heard = heard_of(&raw(&unstable), &me, true).unwrap();
+        assert_eq!(heard.kind, Kind::Ring);
+        assert_eq!(heard.form.slot(), Some("m.call#ROOM"));
+        // The SDK cannot read it (ruma requires `notification_type` there): read as the
+        // `m.rtc.invite` it is.
+        assert!(raw(&event).deserialize().is_err());
+        let read = readable(&raw(&event)).expect("readable");
+        assert_eq!(read.event_type().to_string(), INVITE_TYPE);
+        assert_eq!(read.event_id().as_str(), "$invite");
+    }
+
+    /// The first form as the reference client sends it now, sticky with a `notification_type`
+    /// and MSC4354's unstable sticky key, says itself whether it rings, as before.
+    #[test]
+    fn a_sticky_word_of_the_first_form_says_itself_whether_it_rings() {
+        let me = UserId::parse(ME).unwrap();
+        let sent = now_ms() - 1_000;
+        let word = json!({
+            "type": notification::EVENT_TYPE, "event_id": "$ring", "sender": THEM,
+            "origin_server_ts": sent, "msc4354_sticky": { "duration_ms": 90_000 },
+            "content": {
+                "slot_id": "m.call#ROOM", "msc4354_sticky_key": "m.call#ROOM",
+                "m.mentions": { "user_ids": [], "room": true }, "notification_type": "ring",
+                "m.relates_to": { "rel_type": "m.reference", "event_id": "$membership" },
+                "sender_ts": sent, "lifetime": 90_000,
+            },
+        });
+        assert!(!is_invitation(&raw(&word)));
+        let heard = heard_of(&raw(&word), &me, false).unwrap();
+        assert_eq!(heard.kind, Kind::Ring);
+        assert_eq!(
+            heard.form,
+            Form::Notification {
+                slot: Some("m.call#ROOM".to_owned())
+            }
+        );
+        assert_eq!(heard.form.decline(), Decline::First);
+        assert_eq!(heard.membership.as_ref().unwrap().as_str(), "$membership");
+    }
+
     #[test]
     fn an_invitation_holds_from_its_making_and_no_later_than_the_server_took_it() {
         let me = UserId::parse(ME).unwrap();
@@ -1564,8 +1840,18 @@ mod tests {
         assert_eq!(held.until, sent + 90_000);
         // Made by a clock five seconds ahead: from when the server took it (the first form
         // allowed twenty seconds).
-        let ahead = raw(&invite(sent, &json!({ "sender_ts": sent + 5_000 })));
-        assert_eq!(heard_of(&ahead, &me, true).unwrap().until, sent + 90_000);
+        let ahead = invite(sent, &json!({ "sender_ts": sent + 5_000 }));
+        assert_eq!(
+            heard_of(&raw(&ahead), &me, true).unwrap().until,
+            sent + 90_000
+        );
+        // Under the older name the reference client's twenty seconds hold.
+        assert_eq!(
+            heard_of(&raw(&under_the_older_name(ahead)), &me, true)
+                .unwrap()
+                .until,
+            sent + 95_000
+        );
         // Never more than two minutes.
         let long = raw(&invite(sent, &json!({ "lifetime": 600_000 })));
         assert_eq!(heard_of(&long, &me, true).unwrap().until, sent + 120_000);
@@ -1574,15 +1860,28 @@ mod tests {
     #[test]
     fn a_withdrawal_is_no_word_of_a_call() {
         let me = UserId::parse(ME).unwrap();
-        let mut back = invite(now_ms() - 1_000, &json!({}));
-        back["content"] = json!({ "sticky_key": "m.call#ROOM" });
-        assert!(is_withdrawal(&back["content"]));
-        assert!(heard_of(&raw(&back), &me, true).is_none());
-        assert!(!is_withdrawal(
-            &invite(now_ms() - 1_000, &json!({}))["content"]
-        ));
-        assert!(is_withdrawal(&json!({})));
-        assert!(!is_withdrawal(&json!("sticky_key")));
+        for (kind, key) in [
+            ("m.rtc.invite", "sticky_key"),
+            (notification::EVENT_TYPE, "sticky_key"),
+            (notification::EVENT_TYPE, "msc4354_sticky_key"),
+        ] {
+            let mut back = invite(now_ms() - 1_000, &json!({}));
+            back["type"] = json!(kind);
+            back["content"] = json!({ key: "m.call#ROOM" });
+            assert!(
+                matches!(
+                    received_in(&raw(&back)),
+                    Some(Received::Withdrawn { sticky_key }) if sticky_key == "m.call#ROOM"
+                ),
+                "{kind} {key}"
+            );
+            assert!(heard_of(&raw(&back), &me, true).is_none());
+            assert!(!is_invitation(&raw(&back)));
+        }
+        // Redacted, it says nothing at all.
+        let mut redacted = invite(now_ms() - 1_000, &json!({}));
+        redacted["content"] = json!({});
+        assert!(received_in(&raw(&redacted)).is_none());
     }
 
     #[test]
@@ -1590,23 +1889,30 @@ mod tests {
         let me = UserId::parse(ME).unwrap();
         let mut plain = invite(now_ms() - 1_000, &json!({}));
         plain.as_object_mut().unwrap().remove("sticky");
-        let form = |event: serde_json::Value| heard_of(&raw(&event), &me, true).unwrap().form;
+        let form = |event: serde_json::Value| heard_of(&raw(&event), &me, true).map(|h| h.form);
         assert_eq!(
             form(plain.clone()),
-            Form::Invite {
-                key: "m.call#ROOM".to_owned(),
+            Some(Form::Invite {
+                slot: Some("m.call#ROOM".to_owned()),
+                stable: true,
                 sticky: false
-            }
+            })
         );
         let mut unstable = plain.clone();
         unstable["msc4354_sticky"] = json!({ "duration_ms": 120_000 });
-        assert!(matches!(form(unstable), Form::Invite { sticky: true, .. }));
-        // A key it does not give is its slot's.
-        plain["content"]
+        assert!(matches!(
+            form(unstable),
+            Some(Form::Invite { sticky: true, .. })
+        ));
+        // Without its sticky key, or with another than its slot, it is none (MSC4075).
+        let mut keyless = plain.clone();
+        keyless["content"]
             .as_object_mut()
             .unwrap()
             .remove("sticky_key");
-        assert!(matches!(form(plain), Form::Invite { key, .. } if key == "m.call#ROOM"));
+        assert_eq!(form(keyless), None);
+        plain["content"]["sticky_key"] = json!("m.call#other");
+        assert_eq!(form(plain), None);
     }
 
     #[test]
@@ -1633,61 +1939,113 @@ mod tests {
         );
         assert_eq!(
             heard_of(&word("ring"), &me, true).unwrap().form,
-            Form::Notification
+            Form::Notification { slot: None }
+        );
+        // One it does not know does not ring.
+        assert_eq!(
+            heard_of(&word("shout"), &me, true).unwrap().kind,
+            Kind::Notification
         );
     }
 
     #[test]
-    fn a_withdrawal_takes_back_the_invitation_of_its_sender_and_key_since() {
+    fn a_withdrawal_takes_back_the_invitation_of_its_sender_key_and_name_since() {
         let withdrawn = Withdrawn::default();
         let room = RoomId::parse("!r:x").unwrap();
         let them = UserId::parse(THEM).unwrap();
         let me = UserId::parse(ME).unwrap();
         let form = Form::Invite {
-            key: "m.call#ROOM".to_owned(),
+            slot: Some("m.call#ROOM".to_owned()),
+            stable: true,
             sticky: true,
         };
         withdrawn.lock().unwrap().push_back(Withdrawal {
             room_id: room.clone(),
             sender: them.clone(),
             key: "m.call#ROOM".to_owned(),
+            stable: true,
             at: 2_000,
         });
         assert!(taken_back(&withdrawn, &room, (&them, 1_000), &form));
         assert!(taken_back(&withdrawn, &room, (&them, 2_000), &form));
-        // Not a later invitation, nor another's, another key's, another room's; nor the first
-        // form, which cannot be taken back.
+        // Not a later invitation, nor another's, another key's, another room's, another
+        // name's; nor a word that names no slot, which is no sticky event.
         assert!(!taken_back(&withdrawn, &room, (&them, 3_000), &form));
         assert!(!taken_back(&withdrawn, &room, (&me, 1_000), &form));
         let other_key = Form::Invite {
-            key: "m.call#other".to_owned(),
+            slot: Some("m.call#other".to_owned()),
+            stable: true,
             sticky: true,
         };
         assert!(!taken_back(&withdrawn, &room, (&them, 1_000), &other_key));
         let other_room = RoomId::parse("!s:x").unwrap();
         assert!(!taken_back(&withdrawn, &other_room, (&them, 1_000), &form));
+        let older_name = Form::Invite {
+            slot: Some("m.call#ROOM".to_owned()),
+            stable: false,
+            sticky: true,
+        };
+        assert!(!taken_back(&withdrawn, &room, (&them, 1_000), &older_name));
         assert!(!taken_back(
             &withdrawn,
             &room,
             (&them, 1_000),
-            &Form::Notification
+            &Form::Notification { slot: None }
+        ));
+        // A sticky word of the first form, under the older name: by a withdrawal of that name.
+        withdrawn.lock().unwrap().push_back(Withdrawal {
+            room_id: room.clone(),
+            sender: them.clone(),
+            key: "m.call#ROOM".to_owned(),
+            stable: false,
+            at: 2_000,
+        });
+        assert!(taken_back(&withdrawn, &room, (&them, 1_000), &older_name));
+        assert!(taken_back(
+            &withdrawn,
+            &room,
+            (&them, 1_000),
+            &Form::Notification {
+                slot: Some("m.call#ROOM".to_owned())
+            }
         ));
     }
 
     #[test]
     fn only_a_ringing_reference_identifies_which_membership_to_answer() {
-        let mut content =
-            serde_json::json!({"m.relates_to":{"rel_type":"m.reference","event_id":"$join"}});
-        assert_eq!(
-            ring_membership(&content, Some(Kind::Ring))
+        let me = UserId::parse(ME).unwrap();
+        let sent = now_ms() - 1_000;
+        let word = |kind: &str, relation: serde_json::Value| {
+            raw(&json!({
+                "type": notification::EVENT_TYPE, "event_id": "$ring", "sender": THEM,
+                "origin_server_ts": sent, "content": {
+                    "m.mentions": { "room": true }, "notification_type": kind,
+                    "sender_ts": sent, "lifetime": 30_000, "m.relates_to": relation,
+                },
+            }))
+        };
+        let membership = |kind: &str, relation: serde_json::Value| {
+            heard_of(&word(kind, relation), &me, true)
                 .unwrap()
-                .as_str(),
-            "$join"
+                .membership
+                .map(|id| id.to_string())
+        };
+        let reference = json!({ "rel_type": "m.reference", "event_id": "$join" });
+        assert_eq!(
+            membership("ring", reference.clone()).as_deref(),
+            Some("$join")
         );
-        assert_eq!(ring_membership(&content, Some(Kind::Notification)), None);
-        content["m.relates_to"]["rel_type"] = serde_json::json!("m.replace");
-        assert_eq!(ring_membership(&content, Some(Kind::Ring)), None);
-        content["m.relates_to"] = serde_json::json!({"rel_type":"m.reference"});
-        assert_eq!(ring_membership(&content, Some(Kind::Ring)), None);
+        assert_eq!(membership("notification", reference), None);
+        assert_eq!(
+            membership(
+                "ring",
+                json!({ "rel_type": "m.replace", "event_id": "$join" })
+            ),
+            None
+        );
+        assert_eq!(
+            membership("ring", json!({ "rel_type": "m.reference" })),
+            None
+        );
     }
 }

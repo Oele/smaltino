@@ -15,10 +15,11 @@
 //! its leave; stays that overlap make one call, from its first join to its last leave. The
 //! word of a call belongs to the call it falls in, or that starts within moments after it.
 //!
-//! A word of a call comes in two forms (`rings.rs`): the first, which says itself whether
-//! it rings, and MSC4075's `m.rtc.invite`, which rings in a conversation of two only. The
-//! latter is a sticky event, and counts only as such (see [`Read::take`]); one that takes an
-//! invitation back is no word (the SDK leaves it out of the timeline).
+//! A word of a call comes in two forms (`rings.rs`), as vermiculatum reads them: the first,
+//! which says itself whether it rings, and the shape MSC4075 has now (`m.rtc.invite`, or that
+//! shape under the older name), which rings in a conversation of two only. The latter is a
+//! sticky event, and counts only as such (see [`Read::take`]); one that takes an invitation
+//! back is no word (the SDK leaves it out of the timeline).
 //!
 //! Only the latest word of a call says how the call stands; a call may be told of more than
 //! once, and the words before say no more than that it started. A call that is on, as the
@@ -55,7 +56,7 @@ use serde_json::Value;
 use tokio::sync::{Notify, broadcast::error::RecvError};
 use vermiculatum::{
     Slot,
-    notification::{Kind, Notification},
+    notification::{Invite, Kind, Received},
     room_state::{self, MemberEvent},
     sticky::{self, StickyEvent},
 };
@@ -211,15 +212,12 @@ impl CallItems {
         }
     }
 
-    /// How the call of `event` stands, `found` as read: an `m.rtc.invite`, read as a ring
-    /// (see [`Read::take`]), only told of the call where the room is no conversation of two,
-    /// and its call is over unanswered rather than missed. (How long the one who called was
-    /// in it alone is not said then.)
+    /// How the call of `event` stands, `found` as read: an invitation of the newer shape, read
+    /// as a ring (see [`Read::take`]), only told of the call where the room is no conversation
+    /// of two, and its call is over unanswered rather than missed. (How long the one who called
+    /// was in it alone is not said then.)
     fn as_rung(&self, event: &EventTimelineItem, found: CallStanding) -> CallStanding {
-        let invite = event
-            .original_json()
-            .and_then(|raw| raw.get_field::<String>("type").ok().flatten())
-            .is_some_and(|kind| kind == rings::INVITE_TYPE);
+        let invite = event.original_json().is_some_and(rings::is_invitation);
         match found {
             CallStanding::Missed | CallStanding::Unanswered if invite && !self.in_two => {
                 CallStanding::Ended { duration_ms: None }
@@ -481,35 +479,33 @@ impl Read {
                     content: event.content,
                 });
             }
-            rings::INVITE_TYPE => {
-                // A sticky event: one without its `sticky` field is an ordinary event where
-                // the homeserver keeps none, which counts for nothing, as a membership of that
-                // form above. One that takes an invitation back (nothing but its sticky key)
-                // is no word.
-                if event.sticky.is_none() && !self.sticky_events_kept {
+            _ => {
+                let invite = match rings::received(kind, &event.content) {
+                    Some(Received::Invite(invite)) => Some(invite),
+                    // One of the first form that cannot be read still tells of a call, as its
+                    // item does where the SDK reads it.
+                    None if kind != rings::INVITE_TYPE => None,
+                    // One that takes an invitation back is no word, nor an `m.rtc.invite` that
+                    // cannot be read.
+                    Some(Received::Withdrawn { .. }) | None => return,
+                };
+                let newer = invite.as_ref().is_some_and(rings::newer_shape);
+                // The newer shape is a sticky event: one without its `sticky` field is an
+                // ordinary event where the homeserver keeps none, which counts for nothing, as
+                // a membership of that form above.
+                if newer && event.sticky.is_none() && !self.sticky_events_kept {
                     return;
                 }
-                let Ok(told) = Notification::parse(&event.content) else {
-                    return;
-                };
+                let mentions = invite
+                    .as_ref()
+                    .map_or_default(|invite| invite.notification().mentions.clone());
                 self.words.push(Word {
-                    // Whether it rang is the room's (`rings::in_two`), which is not known
-                    // here: read as a ring, and told as a call that was only told of where
+                    // Whether the newer shape rang is the room's (`rings::in_two`), which is not
+                    // known here: read as a ring, and told as a call that was only told of where
                     // the room is no conversation of two (`CallItems::standing`).
-                    ring: true,
-                    room: told.mentions.room,
-                    users: told.mentions.user_ids,
-                    event_id: event.event_id,
-                    at: event.origin_server_ts,
-                    sender: event.sender,
-                });
-            }
-            _ => {
-                let told = Notification::parse(&event.content).ok();
-                self.words.push(Word {
-                    ring: told.as_ref().and_then(Notification::kind) == Some(Kind::Ring),
-                    room: told.as_ref().is_some_and(|told| told.mentions.room),
-                    users: told.map_or_default(|told| told.mentions.user_ids),
+                    ring: newer || invite.as_ref().and_then(Invite::kind) == Some(Kind::Ring),
+                    room: mentions.room,
+                    users: mentions.user_ids,
                     event_id: event.event_id,
                     at: event.origin_server_ts,
                     sender: event.sender,
@@ -1178,51 +1174,56 @@ mod tests {
     #[test]
     fn an_invitation_is_a_word_of_a_call_where_it_is_sticky() {
         let raw = |value: serde_json::Value| Raw::new(&value).unwrap().cast_unchecked();
-        let invite = |sticky: bool| {
-            let mut event = json!({
-                "type": "m.rtc.invite", "event_id": "$invite", "sender": ANN,
-                "origin_server_ts": 1_000_010, "content": {
-                    "slot_id": "m.call#ROOM", "sticky_key": "m.call#ROOM",
-                    "m.mentions": { "user_ids": [BO] }, "sender_ts": 1_000_009,
-                    "lifetime": 30_000,
-                },
-            });
-            if sticky {
-                event["sticky"] = json!({ "duration_ms": 120_000 });
+        // Under the stable name, and in the same shape under the older one (MSC4075's unstable
+        // name), which says nothing of ringing either.
+        for kind in ["m.rtc.invite", vermiculatum::notification::EVENT_TYPE] {
+            let invite = |sticky: bool| {
+                let mut event = json!({
+                    "type": kind, "event_id": "$invite", "sender": ANN,
+                    "origin_server_ts": 1_000_010, "content": {
+                        "slot_id": "m.call#ROOM", "sticky_key": "m.call#ROOM",
+                        "m.mentions": { "user_ids": [BO] }, "sender_ts": 1_000_009,
+                        "lifetime": 30_000,
+                    },
+                });
+                if sticky {
+                    event["sticky"] = json!({ "duration_ms": 120_000 });
+                }
+                raw(event)
+            };
+            let withdrawal = raw(json!({
+                "type": kind, "event_id": "$back", "sender": ANN,
+                "origin_server_ts": 1_000_020, "content": { "sticky_key": "m.call#ROOM" },
+            }));
+            for (kept, sticky, counted) in [
+                (true, true, true),
+                (true, false, true),
+                (false, true, true),
+                (false, false, false),
+            ] {
+                let mut read = Read {
+                    sticky_events_kept: kept,
+                    ..Read::default()
+                };
+                read.take(&invite(sticky));
+                read.take(&withdrawal);
+                let ids: Vec<&str> = read.words.iter().map(|w| w.event_id.as_str()).collect();
+                let expected: &[&str] = if counted { &["$invite"] } else { &[] };
+                assert_eq!(ids, expected, "{kind}: kept {kept}, sticky {sticky}");
             }
-            raw(event)
-        };
-        let withdrawal = raw(json!({
-            "type": "m.rtc.invite", "event_id": "$back", "sender": ANN,
-            "origin_server_ts": 1_000_020, "content": { "sticky_key": "m.call#ROOM" },
-        }));
-        for (kept, sticky, counted) in [
-            (true, true, true),
-            (true, false, true),
-            (false, true, true),
-            (false, false, false),
-        ] {
+            // Read as a ring: nobody but the one who called was in its call, so it was missed.
             let mut read = Read {
-                sticky_events_kept: kept,
+                oldest: Some(999_000),
                 ..Read::default()
             };
-            read.take(&invite(sticky));
-            read.take(&withdrawal);
-            let ids: Vec<&str> = read.words.iter().map(|w| w.event_id.as_str()).collect();
-            let expected: &[&str] = if counted { &["$invite"] } else { &[] };
-            assert_eq!(ids, expected, "kept {kept}, sticky {sticky}");
+            state(&mut read, ANN, "D", 1_000_000, true);
+            read.take(&invite(true));
+            state(&mut read, ANN, "D", 1_003_000, false);
+            assert_eq!(
+                standing_of(read, BO, false, "$invite"),
+                CallStanding::Missed,
+                "{kind}"
+            );
         }
-        // Read as a ring: nobody but the one who called was in its call, so it was missed.
-        let mut read = Read {
-            oldest: Some(999_000),
-            ..Read::default()
-        };
-        state(&mut read, ANN, "D", 1_000_000, true);
-        read.take(&invite(true));
-        state(&mut read, ANN, "D", 1_003_000, false);
-        assert_eq!(
-            standing_of(read, BO, false, "$invite"),
-            CallStanding::Missed
-        );
     }
 }
