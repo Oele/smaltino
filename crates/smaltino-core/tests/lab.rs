@@ -7083,6 +7083,79 @@ async fn the_first_event_from_a_moment_on_is_found() {
     assert_eq!(wyn.event_at(&room, hot_at + 60_000).await.unwrap(), None);
 }
 
+/// A room left on another device while this app was closed moves from its saved list to
+/// the archive after restore. A room the user stayed in must survive the same sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_left_elsewhere_while_closed_is_archived_after_restore() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("coldleave{}", common::run());
+    let password = "cold-leave-secret-1";
+    register(&lab, &name, password).await;
+    let (other, _other_sub, _) = syncing(&store, &lab, &name, password).await;
+    let studio = other
+        .create_room(Some("Old studio"), &[], false, None)
+        .await
+        .unwrap();
+    let kiln = other
+        .create_room(Some("Kiln club"), &[], false, None)
+        .await
+        .unwrap();
+    let (app, sub, mut rooms) = syncing(&store, &lab, &name, password).await;
+    assert_ne!(other.device_id(), app.device_id());
+    let joined = |rooms: &[RoomSummary], id: &str| {
+        find(rooms, id).is_some_and(|room| room.membership == Membership::Joined)
+    };
+    wait_for(&mut rooms, "both rooms before shutdown", |rooms| {
+        (joined(rooms, &studio) && joined(rooms, &kiln)).then_some(())
+    })
+    .await;
+
+    let session = put_away(app, sub).await;
+    other.leave_room(&studio).await.unwrap();
+    let message = "The kiln is warm.";
+    api_say(&lab, &token(&other), &kiln, message).await;
+
+    let app = App::restore(session, None).await.unwrap();
+    let (on_rooms, mut rooms) = channel::<Vec<RoomSummary>>();
+    let _sub = app.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    app.start_sync().await;
+    wait_for(&mut rooms, "a message sent after the leave", |rooms| {
+        find(rooms, &kiln)?
+            .latest
+            .as_ref()
+            .filter(|item| item.text == message)
+            .map(|_| ())
+    })
+    .await;
+    let started = tokio::time::Instant::now();
+    loop {
+        let left = app.left_rooms().await.unwrap();
+        {
+            let rooms = rooms.borrow();
+            if find(&rooms, &studio).is_none()
+                && joined(&rooms, &kiln)
+                && left.len() == 1
+                && left[0].room_id == studio
+                && left[0].name == "Old studio"
+            {
+                break;
+            }
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "after restore: studio in list = {}, kiln joined = {}, archive = {left:?}",
+                find(&rooms, &studio).is_some(),
+                joined(&rooms, &kiln)
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// A room left stands among the rooms left, not in the list; forgotten, it is gone from
 /// there too, and from the device. Invited again later, the user joins and reads it as
 /// before, without starting the app again.
