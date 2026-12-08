@@ -664,7 +664,6 @@ async fn decline_invitation(room: &Room, event_id: &EventId, txn_id: &Transactio
         return Ok(());
     }
     let client = room.client();
-    let token = client.access_token().ok_or(crate::Error::NotSignedIn)?;
     let mut url = client.homeserver();
     url.path_segments_mut()
         .map_err(|()| crate::Error::Call("a homeserver address without a path".to_owned()))?
@@ -683,23 +682,35 @@ async fn decline_invitation(room: &Room, event_id: &EventId, txn_id: &Transactio
         "org.matrix.msc4354.sticky_duration_ms",
         &DECLINE_STICKY_MS.to_string(),
     );
-    let answer = client
-        .http_client()
-        .raw()
-        .put(url)
-        .bearer_auth(token)
-        .header("content-type", "application/json")
-        .body(content.to_string())
-        .send()
-        .await
-        .map_err(|e| crate::Error::Call(e.without_url().to_string()))?;
-    if !answer.status().is_success() {
+    // An access token that ran out is renewed once, as the SDK does for what it sends itself;
+    // the same transaction ID makes a second try safe.
+    let mut refreshed = false;
+    loop {
+        let token = client.access_token().ok_or(crate::Error::NotSignedIn)?;
+        let answer = client
+            .http_client()
+            .raw()
+            .put(url.clone())
+            .bearer_auth(token)
+            .header("content-type", "application/json")
+            .body(content.to_string())
+            .send()
+            .await
+            .map_err(|e| crate::Error::Call(e.without_url().to_string()))?;
+        let status = answer.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        if status.as_u16() == 401 && !refreshed {
+            refreshed = true;
+            if client.refresh_access_token().await.is_ok() {
+                continue;
+            }
+        }
         return Err(crate::Error::Call(format!(
-            "the homeserver did not take the decline: {}",
-            answer.status()
+            "the homeserver did not take the decline: {status}"
         )));
     }
-    Ok(())
 }
 
 /// Puts a ring on for what was heard, unless that event rang before. One answered from its
