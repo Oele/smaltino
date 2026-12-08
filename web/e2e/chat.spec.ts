@@ -4116,8 +4116,11 @@ test("typing, how far the other has read, and notifications", async ({ browser }
   await invitation.click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(composer(b)).toBeEnabled();
-  // Once joined, the conversation is with a person, and nothing in it waits to be read.
-  const conversation = b.getByRole("region", { name: "Conversations" }).locator(".room-row").first();
+  // Once joined, the conversation is with a person, and nothing in it waits to be read. (Its
+  // row by the name it goes by, not by its place: the list goes by what was said last, and
+  // Kiln shed, made further on, comes above it there.)
+  const conversation = b.getByRole("region", { name: "Conversations" }).locator(".room-row")
+    .filter({ has: b.locator(".list-row-headline").getByText(ann.name, { exact: true }) });
   await expect(conversation).toBeVisible();
   await expect(b.getByRole("region", { name: "Invites" })).toHaveCount(0);
   await expect(conversation.locator(".list-row-headline")).toHaveCSS("font-weight", "400");
@@ -4273,6 +4276,7 @@ test("typing, how far the other has read, and notifications", async ({ browser }
   // Back in Ann's conversation, what comes in the shed is announced; opened from the list, the
   // shed's notification goes.
   await conversation.click();
+  await expect(b.locator(".room > header h2")).toHaveText(ann.name);
   await expect(messages(b).getByText("three")).toBeVisible();
   await sendRaw(annToken, shed, { msgtype: "m.text", body: "the shed is warm" });
   await expect.poll(() => shownNotifications(b)).toContainEqual({ title: `${ann.name} in Kiln shed`, body: "the shed is warm" });
