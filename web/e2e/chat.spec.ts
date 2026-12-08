@@ -193,6 +193,37 @@ function localDatabases(page: Page): Promise<string[]> {
   return page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name ?? ""));
 }
 
+/**
+ * The names of the leases written in the browser's key stores: the SDK's locks between the
+ * processes that share a store, a page's core and the service worker. (Their contents are
+ * encrypted; the names are not.)
+ */
+function keyStoreLeases(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const leases: string[] = [];
+    for (const { name } of await indexedDB.databases()) {
+      if (!name?.endsWith("::matrix-sdk-crypto")) continue;
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const opening = indexedDB.open(name);
+        opening.onsuccess = () => resolve(opening.result);
+        opening.onerror = () => reject(opening.error);
+      });
+      try {
+        if (!db.objectStoreNames.contains("lease_locks")) continue;
+        const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+          const reading = db.transaction("lease_locks", "readonly").objectStore("lease_locks").getAllKeys();
+          reading.onsuccess = () => resolve(reading.result);
+          reading.onerror = () => reject(reading.error);
+        });
+        leases.push(...keys.map(String));
+      } finally {
+        db.close();
+      }
+    }
+    return leases;
+  });
+}
+
 test("two people find each other, talk encrypted, and manage rooms", async ({ browser }) => {
   // (The longest story of all; started with the check's heaviest moment, 45 seconds were
   // not always enough.)
@@ -3154,6 +3185,9 @@ test("only one tab uses the session at a time", async ({ browser }) => {
   await expect(messages(first).getByText(`${bob.name} joined`)).toBeVisible();
   await say(first, "from the first tab");
   await expect(messages(b).getByText("from the first tab")).toBeVisible();
+  // The core's lock on the key store is written in the browser's database, where the
+  // service worker finds it (it was never kept there before SDK #7580).
+  await expect.poll(() => keyStoreLeases(first)).toContain("cross_process_lock");
 
   // A second tab of the same browser: it does not sign in, it explains.
   const second = await openPage(browser, first);

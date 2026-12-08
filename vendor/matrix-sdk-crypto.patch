@@ -58,6 +58,52 @@ diff -ruN a/src/backups/mod.rs b/src/backups/mod.rs
      }
  
      /// Get the backup keys we have saved in our crypto store.
+diff -ruN a/src/store/integration_tests.rs b/src/store/integration_tests.rs
+--- a/src/store/integration_tests.rs
++++ b/src/store/integration_tests.rs
+@@ -1631,7 +1631,11 @@
+         mod cryptostore_integration_tests_time {
+             use std::time::Duration;
+ 
++            #[cfg(all(target_family = "wasm", target_os = "unknown"))]
++            use gloo_timers::future::sleep;
+             use matrix_sdk_test::async_test;
++            #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
++            use tokio::time::sleep;
+             use $crate::store::CryptoStore as _;
+ 
+             use super::cryptostore_integration_tests::*;
+@@ -1662,26 +1666,26 @@
+                 assert!(acquired5.is_none());
+ 
+                 // That's a nice test we got here, go take a little nap.
+-                tokio::time::sleep(Duration::from_millis(50)).await;
++                sleep(Duration::from_millis(50)).await;
+ 
+                 // Still too early.
+                 let acquired55 = store.try_take_leased_lock(300, "key", "bob").await.unwrap();
+                 assert!(acquired55.is_none()); // not acquired
+ 
+                 // Ok you can take another nap then.
+-                tokio::time::sleep(Duration::from_millis(250)).await;
++                sleep(Duration::from_millis(250)).await;
+ 
+                 // At some point, we do get the lock.
+                 let acquired6 = store.try_take_leased_lock(0, "key", "bob").await.unwrap();
+                 assert_eq!(acquired6, Some(2)); // new lock generation!
+ 
+-                tokio::time::sleep(Duration::from_millis(1)).await;
++                sleep(Duration::from_millis(1)).await;
+ 
+                 // The other gets it almost immediately too.
+                 let acquired7 = store.try_take_leased_lock(0, "key", "alice").await.unwrap();
+                 assert_eq!(acquired7, Some(3)); // new lock generation!
+ 
+-                tokio::time::sleep(Duration::from_millis(1)).await;
++                sleep(Duration::from_millis(1)).await;
+ 
+                 // But when we take a longer lease…
+                 let acquired8 = store.try_take_leased_lock(300, "key", "bob").await.unwrap();
 diff -ruN a/src/store/mod.rs b/src/store/mod.rs
 --- a/src/store/mod.rs
 +++ b/src/store/mod.rs

@@ -1705,7 +1705,6 @@ impl_crypto_store! {
         key: &str,
         holder: &str,
     ) -> Result<Option<CrossProcessLockGeneration>> {
-        // As of 2023-06-23, the code below hasn't been tested yet.
         let key = JsValue::from_str(key);
         let txn = self
             .inner
@@ -1761,6 +1760,8 @@ impl_crypto_store! {
 
         Ok(if let Some(lease) = lease {
             object_store.put(&self.serializer.serialize_value(&lease)?).with_key(key).build()?;
+
+            txn.commit().await?;
 
             Some(lease.generation)
         } else {
@@ -2296,7 +2297,7 @@ mod tests {
 #[cfg(all(test, target_family = "wasm"))]
 mod encrypted_tests {
     use matrix_sdk_crypto::{
-        cryptostore_integration_tests,
+        cryptostore_integration_tests, cryptostore_integration_tests_time,
         olm::Account,
         store::{CryptoStore, types::PendingChanges},
         vodozemac::base64_encode,
@@ -2323,6 +2324,7 @@ mod encrypted_tests {
             .expect("Can't create a passphrase protected store")
     }
     cryptostore_integration_tests!();
+    cryptostore_integration_tests_time!();
 
     /// Test that we can migrate a store created with a passphrase, to being
     /// encrypted with a key instead.

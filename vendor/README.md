@@ -15,7 +15,7 @@ where they must be.
 | `matrix-sdk-base/` | 0.20.0 | Apache-2.0 | yes, below |
 | `matrix-sdk-common/` | 0.20.0 | Apache-2.0 | yes, below |
 | `matrix-sdk-crypto/` | 0.20.0 | Apache-2.0 | yes, below |
-| `matrix-sdk-indexeddb/` | 0.20.0 | Apache-2.0 | no |
+| `matrix-sdk-indexeddb/` | 0.20.0 | Apache-2.0 | yes, below |
 | `matrix-sdk-sqlite/` | 0.20.0 | Apache-2.0 | no |
 | `matrix-sdk-store-encryption/` | 0.20.0 | Apache-2.0 | no |
 | `matrix-sdk-ui/` | 0.20.0 | Apache-2.0 | yes, below |
@@ -639,6 +639,45 @@ run against `main` of 2026-12-03 finds the `event_cache/mod.rs` hunk applied alr
 the hunk that adds `StateLock::clear_and_remove` to `states/mod.rs` in a second time, 38 lines
 further on: at the move, take that hunk out of the patch and keep ours beside it
 (`forget_event_focused`).
+
+## matrix-sdk-indexeddb and matrix-sdk-crypto 0.20.0 + matrix-org/matrix-rust-sdk#7580: the browser's key store keeps its lock between processes
+
+Upstream pull request 7580 (it fixes #7395), merged on 2026-12-03, eight days after 0.20.0, and
+in no release yet, taken over as it is but for its changelog fragment, which the copies leave
+out; `matrix-sdk-indexeddb.patch` holds it, and `matrix-sdk-crypto.patch` its part in the tests
+beside the changes above. In `matrix-sdk-indexeddb/src/crypto_store/mod.rs`:
+`IndexeddbCryptoStore::try_take_leased_lock` put the lease in a write transaction and returned
+without committing it, and the IndexedDB library under the store (matrix_indexed_db_futures
+0.7) aborts a transaction that is dropped uncommitted. So no lease was ever written: every
+holder got the lock on the key store, always at its first generation, even while another held
+it, and a holder never learnt that another had had the lock in between (which is when the SDK
+reloads what it keeps of the keys in memory). Now the transaction is committed, as the event
+cache's and the media's stores of the same crate did already (they have no such fault). The
+comment that said the code had not been tested goes with it.
+
+Its test: `cryptostore_integration_tests_time!` (`test_lease_locks`: two holders take, keep,
+and wait for or steal the lease) now runs against the browser's key store too, in the
+`encrypted_tests` of `crypto_store/mod.rs`; for that the macro, in
+`matrix-sdk-crypto/src/store/integration_tests.rs`, sleeps with gloo-timers in a browser, where
+tokio has no timer. That part is tests only: nothing built into the apps changes in
+matrix-sdk-crypto. Run in a browser from a copy of the crate with the other copies here patched
+in, as the workspace builds it, the test fails without the change (`acquired4.is_none()`: the
+second holder gets the lease that the first one holds) and passes with it. Ours:
+"only one tab uses the session at a time" in `web/e2e/chat.spec.ts` looks for the core's lease
+(`cross_process_lock`) in the browser's key store; without the change there is none.
+
+Why it is needed: in a browser the page's core and the site's service worker (`woken.rs`, for
+Web Push) are two processes on one key store, the service worker under a name of its own. The
+browser's own lock (`web/public/sw.js`) keeps them from having the stores open at once, so no
+fault of ours was seen; but the SDK's lock, which is to keep the second one out and to tell the
+first one that the keys changed under it, kept nobody out. The watch job's finding
+`sdk-indexeddb-crypto-lease-commit` (2026-12-07).
+
+When it can go: when a release of matrix-sdk-indexeddb contains the pull request (0.20.0 does
+not; merged in `main` as 7b5b0593a, and on 2026-12-08 in no release yet: crates.io's newest is
+0.20.0). A dry run against `main` of 2026-12-07 finds every hunk applied already, those in
+`matrix-sdk-crypto.patch` too: delete `matrix-sdk-indexeddb.patch` and that file's part of
+`matrix-sdk-crypto.patch` then.
 
 ## matrix-sdk-ui 0.20.0 + a thread's count that its cache does not know
 
