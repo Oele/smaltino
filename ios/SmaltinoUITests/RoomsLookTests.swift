@@ -9,6 +9,36 @@ import XCTest
 /// them, and the badges at the ends of rows and of a folded header end in line, 16 points
 /// from the edge.
 final class RoomsLookTests: RoomListTest {
+    func testARoomLeftOnAnotherDeviceWhileTheAppIsStopped() async throws {
+        let lab = try Lab()
+        let name = "pia\(Lab.run)"
+        let pia = try await lab.register(name, "pia-secret-1", signedIn: true)
+        let studio = try await pia.createRoom(named: "Old studio", invite: [])
+        let kiln = try await pia.createRoom(named: "Kiln club", invite: [])
+        try await pia.send("The kiln is warm.", to: kiln)
+
+        signIn(lab, name, "pia-secret-1")
+        let studioRow = app.buttons["room Old studio"]
+        let kilnRow = app.buttons["room Kiln club"]
+        XCTAssertTrue(studioRow.waitForExistence(timeout: 60), "Old studio before shutdown")
+        XCTAssertTrue(kilnRow.waitForExistence(timeout: 60), "Kiln club before shutdown")
+
+        app.terminate()
+        try await pia.leave(studio)
+        app.launchArguments = ["--mute"]
+        app.launch()
+
+        XCTAssertTrue(kilnRow.waitForExistence(timeout: 60), "Kiln club after relaunch")
+        XCTAssertTrue(studioRow.waitForNonExistence(timeout: 60), "Old studio left the conversation list")
+        let left = app.buttons["rooms-left"]
+        XCTAssertTrue(left.waitForExistence(timeout: 60), "the rooms left after relaunch")
+        let forgetStudio = app.buttons["forget Old studio"]
+        tap(left, until: forgetStudio, "Old studio is among the rooms left")
+        app.buttons["close"].tap()
+        XCTAssertTrue(forgetStudio.waitForNonExistence(timeout: 15), "the rooms left, closed")
+        tap(kilnRow, until: message("The kiln is warm."), "Kiln club still opens")
+    }
+
     func testEveryListOfRooms() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -318,8 +348,20 @@ final class RoomsLookTests: RoomListTest {
         let kilns = app.buttons["room Kiln club"]
         XCTAssertTrue(kilns.waitForExistence(timeout: 60), "her rooms")
         // Left once the app has the room: so that it has it as left.
-        XCTAssertTrue(app.buttons["room Old studio"].waitForExistence(timeout: 60), "the room to leave")
+        let studioRow = app.buttons["room Old studio"]
+        XCTAssertTrue(studioRow.waitForExistence(timeout: 60), "the room to leave")
         try await pia.leave(studio)
+        // Old studio is the first room Pia left. Let this app see the move before relaunch.
+        guard studioRow.waitForNonExistence(timeout: 60) else {
+            XCTFail("Old studio is still in Pia's room list before relaunch")
+            return
+        }
+        let leftRooms = app.buttons["rooms-left"]
+        for _ in 0..<4 where !leftRooms.exists { app.swipeUp() }
+        guard leftRooms.waitForExistence(timeout: 60) else {
+            XCTFail("Pia's list does not show the rooms she left before relaunch")
+            return
+        }
         let lists = try await pia.listsPublicRooms(run)
 
         for look in ["light", "dark", "black"] {

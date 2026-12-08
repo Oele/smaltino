@@ -9,12 +9,13 @@
 //! marked the room on the device. The rooms marked then stay out of the list of rooms left
 //! until the user is in them again.)
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
-use matrix_sdk::RoomState;
+use matrix_sdk::{RoomState, sleep::sleep};
+use matrix_sdk_ui::room_list_service::State;
 use serde::Serialize;
 
-use crate::{App, Error, Result};
+use crate::{App, Error, Result, Subscription};
 
 /// A room the user is no longer in.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -34,6 +35,40 @@ pub struct LeftRoom {
 const STORE_KEY: &[u8] = b"smaltino.forgotten";
 
 impl App {
+    pub(crate) fn check_restored_memberships(&self) -> Option<Subscription> {
+        let rooms: Vec<_> = self
+            .client
+            .joined_rooms()
+            .iter()
+            .map(|r| r.room_id().to_owned())
+            .collect();
+        if rooms.is_empty() {
+            return None;
+        }
+        let client = self.client.clone();
+        let mut listing = self.sync.room_list_service().state();
+        Some(Subscription::spawn(async move {
+            // Leave the cached list available offline. Retry a failed check when sync recovers.
+            while let Some(state) = listing.next().await {
+                if matches!(state, State::SettingUp | State::Recovering | State::Running) {
+                    match client.reconcile_restored_joined_rooms(&rooms).await {
+                        Ok(()) => break,
+                        Err(error) => {
+                            tracing::warn!(%error, "could not check restored room memberships");
+                            if error.as_client_api_error().is_some_and(|api| {
+                                api.status_code.is_client_error()
+                                    && !matches!(api.status_code.as_u16(), 408 | 429)
+                            }) {
+                                break;
+                            }
+                            sleep(Duration::from_secs(30)).await;
+                        }
+                    }
+                }
+            }
+        }))
+    }
+
     async fn forgotten(&self) -> BTreeSet<String> {
         match self.client.state_store().get_custom_value(STORE_KEY).await {
             Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_default(),

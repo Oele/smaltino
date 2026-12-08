@@ -33,6 +33,16 @@ Our changes to a crate are also kept as a diff beside it, `NAME.patch`, to be ap
 `patch -p1` in `NAME/`. A file with a change of our own says so at its top and points here;
 an upstream commit taken over as it is does not.
 
+## Rooms left while the app was closed
+
+A fresh sliding sync can omit rooms the account left while the app was closed.
+The SDK then keeps the joined membership from disk. After the first successful
+sync of a restored account, Smaltino compares its cached joined rooms with the
+server's joined list. For rooms missing there, a filtered initial sync can return
+the account's departure event. The SDK saves that event and the new membership
+together if the cached membership still matches the one checked. The local
+change can go when the upstream SDK reconciles these rooms on a fresh sliding sync.
+
 ## Retrying a picture download
 
 `matrix-sdk/src/media.rs` adds `refresh_media_content` for a picture the browser

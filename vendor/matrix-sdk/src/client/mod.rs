@@ -25,6 +25,9 @@
 //
 // Changed for smaltino on 2026-11-28: a request refused because the account is locked or
 // suspended is told to whoever listens (`subscribe_to_account_restrictions`). Same places.
+//
+// Smaltino reconciles rooms left while the app was stopped in `archived_rooms`.
+// See vendor/README.md and vendor/matrix-sdk.patch.
 
 #[cfg(feature = "unstable-msc4536")]
 use std::sync::OnceLock as StdOnceLock;
@@ -155,6 +158,7 @@ use crate::{
     },
 };
 
+mod archived_rooms;
 mod builder;
 pub(crate) mod caches;
 pub(crate) mod futures;
