@@ -244,15 +244,19 @@ impl App {
             other => other,
         };
         let (notify, company) = beginning(room, answering.as_ref()).await;
-        let stable = if let Some(rung) = &answering
-            && let (Some(caller), Some(membership)) = (&rung.caller, &rung.membership)
-        {
-            crate::call_answer::can_answer_stably(room, caller, membership).await?
+        let in_state = matches!(config.membership, vermiculatum::Format::RoomState);
+        let stable = if let Some(rung) = &answering {
+            // In the format of the caller's membership that the ring references, where that is
+            // a live stable one; else stable where this member may not answer in room state.
+            let referenced = match (&rung.caller, &rung.membership) {
+                (Some(caller), Some(membership)) => {
+                    crate::call_answer::can_answer_stably(room, caller, membership).await?
+                }
+                _ => false,
+            };
+            referenced || (in_state && crate::call_answer::must_answer_stably(room).await?)
         } else {
-            answering.is_none()
-                && notify.is_some()
-                && matches!(config.membership, vermiculatum::Format::RoomState)
-                && crate::call_answer::must_start_stably(room).await?
+            notify.is_some() && in_state && crate::call_answer::must_start_stably(room).await?
         };
         if stable {
             config.membership = vermiculatum::Format::Sticky;

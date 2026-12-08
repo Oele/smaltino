@@ -1,4 +1,5 @@
-//! Choose a stable call membership for a referenced answer or a restricted caller.
+//! Choose a stable call membership for a referenced answer, or for a restricted caller or
+//! answerer.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -87,6 +88,24 @@ pub(crate) async fn must_start_stably(room: &Room) -> Result<bool> {
     Err(Error::Call(
         "You don’t have permission to start a call in this room.".to_owned(),
     ))
+}
+
+/// Answer in the stable format, whatever the ring references, where current room
+/// authorization refuses this member the existing state membership and the room can carry a
+/// stable one: decided before joining, not on the homeserver's refusal. A caller in the
+/// existing format (Element X 26.11, with Element Call 0.28) rings from room state that the
+/// answerer may not write; a homeserver without the sliding-sync sticky-events extension
+/// (Lattice 0.2.42) can drop a stable caller's membership that came in one answer with the
+/// ring, so that [`can_answer_stably`] finds no live join. Where the existing format is
+/// allowed, or nothing tells, the answer stays as it was: the homeserver still decides.
+pub(crate) async fn must_answer_stably(room: &Room) -> Result<bool> {
+    let Some(levels) = current_power_levels(room).await else {
+        return Ok(false);
+    };
+    if levels.user_can_send_state(room.own_user_id(), StateEventType::CallMember) {
+        return Ok(false);
+    }
+    stable_room(room).await
 }
 
 /// Resolve the server's current power-level event using the room version and
