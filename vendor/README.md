@@ -1153,3 +1153,35 @@ make pre-session history eligible.
 Remove these changes when a released SDK exposes the same information or equivalent
 notification filtering. The session-boundary tests in `crates/smaltino-core/src/announcements.rs`
 and the `announcements` lab test cover the behavior.
+
+## matrix-sdk 0.20.0 + a thread that only an own read receipt brings is not limited
+
+Taken from manuroe's commit e891fb80b ("Don't push a gap in a thread for a read receipt
+alone"), the first fix in [manuroe/matrix-rust-sdk#1](https://github.com/manuroe/matrix-rust-sdk/pull/1),
+an open pull request in a fork of matrix-rust-sdk (Apache-2.0) that its author marks as
+indicative, not to be merged as it is. Added on 2026-12-08, in
+`src/event_cache/caches/aggregator.rs` of `matrix-sdk/` (which says so at its top); about
+twenty lines in `matrix-sdk.patch`. For [#7590](https://github.com/matrix-org/matrix-rust-sdk/issues/7590),
+open; `docs/upstream/sdk-own-thread-receipts-slow-sync.md` has the numbers.
+
+Why it is needed: the first answer of every sliding sync connection, which smaltino begins at
+every sign-in and every start of the app, carries the account's own read receipt in every
+thread it has read. The event cache gave each of those threads an empty timeline that took the
+room's `limited` and `prev_batch`, and so each thread put a gap holding the room's token in its
+store and let go of what it held, one thread after the other, before the sync took its next
+answer. Now such a thread's timeline is not limited and has no token: the receipt is handled
+and nothing else changes. On the Android emulator, with 629 read threads, the first answer of
+the lab asaroton took 1.27 s instead of 1.96 s after a sign-in and 0.76 s instead of 1.21 s
+after a start of the app (each build by turns, medians of three); that of the lab Synapse
+1.33 s instead of 1.37 s and 0.78 s instead of 0.86 s. The core's tests ran against both lab
+servers with it: 363 and 364 of 366 passed, the `a_thread_*` tests among them; the five that
+failed (a registration the lab refused, and three that wait on timing) fail now and then without
+it too, and each passed twice by itself.
+
+Not taken from that pull request: its second fix, which makes no thread cache only to carry a
+receipt, and would take most of what is left (0.6 to 1.1 s on the emulator). It needs two more
+of its commits to keep a thread's count and a receipt that moved while the thread was not
+loaded, those overlap our count patch above, and its author lists open points.
+
+When it can go: when a release settles #7590 (`crates/smaltino-core/tests/thread_receipts.rs`
+measures it on the desktop).

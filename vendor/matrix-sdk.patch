@@ -842,6 +842,48 @@ diff -ruN a/src/encryption/verification/sas.rs b/src/encryption/verification/sas
  
          if let Some(s) = signature {
              self.client.send(s).await?;
+diff -ruN a/src/event_cache/caches/aggregator.rs b/src/event_cache/caches/aggregator.rs
+--- a/src/event_cache/caches/aggregator.rs
++++ b/src/event_cache/caches/aggregator.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-08: a thread that only an own read receipt brings is not
++// limited and has no previous-batch token, after manuroe's e891fb80b. See vendor/README.md and
++// vendor/matrix-sdk.patch in the smaltino repository.
+ 
+ use std::{
+     collections::{BTreeMap, HashMap},
+@@ -184,9 +188,24 @@
+ 
+     for (thread_root, read_receipts) in own_read_receipts {
+         // Create an empty `Timeline` if it doesn't exist so that it triggers
+-        // the update for this thread in `Caches`. This is done by
+-        // `default_entry`.
+-        new_events_by_thread.entry(thread_root).or_insert_with(default_entry).1 = read_receipts;
++        // the update for this thread in `Caches`.
++        //
++        // (smaltino) It doesn't inherit the room's `limited` and `prev_batch`:
++        // they describe the room timeline, not this thread, and with no events
++        // they would make the thread push a gap holding the room's token, and
++        // shrink to it, for every thread with an own receipt in the first
++        // answer of every sliding sync connection
++        // (matrix-org/matrix-rust-sdk#7590). Taken from manuroe's e891fb80b on
++        // github.com/manuroe/matrix-rust-sdk (Apache-2.0).
++        new_events_by_thread
++            .entry(thread_root)
++            .or_insert_with(|| {
++                (
++                    Timeline { limited: false, prev_batch: None, events: Vec::new() },
++                    MaybeReceiptEventContent::none(),
++                )
++            })
++            .1 = read_receipts;
+     }
+ 
+     Ok(new_events_by_thread)
 diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches/event_focused/mod.rs
 --- a/src/event_cache/caches/event_focused/mod.rs
 +++ b/src/event_cache/caches/event_focused/mod.rs
