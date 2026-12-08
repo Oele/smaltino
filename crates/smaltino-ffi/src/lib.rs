@@ -532,26 +532,26 @@ impl OAuthSignIn {
     /// Completes the sign-in with the address the browser came back with. One that is not
     /// its answer fails, and leaves the sign-in waiting for its answer.
     pub async fn finish(&self, came_back_with: String) -> Result<Arc<Client>, ClientError> {
-        let begun = {
-            let mut begun = self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !begun
-                .as_ref()
-                .is_some_and(|begun| begun.answers(&came_back_with))
-            {
-                return Err(if begun.is_some() {
-                    smaltino_core::Error::NotTheAnswer
-                } else {
-                    smaltino_core::Error::NotSignedIn
-                }
-                .into());
-            }
-            begun.take()
-        };
-        let begun = begun.ok_or(smaltino_core::Error::NotSignedIn)?;
         in_runtime(async {
+            let begun = {
+                let mut begun = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !begun
+                    .as_ref()
+                    .is_some_and(|begun| begun.answers(&came_back_with))
+                {
+                    return Err(if begun.is_some() {
+                        smaltino_core::Error::NotTheAnswer
+                    } else {
+                        smaltino_core::Error::NotSignedIn
+                    }
+                    .into());
+                }
+                begun.take()
+            };
+            let begun = begun.ok_or(smaltino_core::Error::NotSignedIn)?;
             let app = begun.finish(&came_back_with).await?;
             Ok(Arc::new(Client { app }))
         })
@@ -2343,14 +2343,12 @@ impl Call {
 impl Call {
     /// Where our own media goes: the SFU's address and a token for it.
     pub async fn own_sfu(&self) -> Result<CallSfu, ClientError> {
-        let handle = self.handle()?;
-        in_runtime(async { Ok(handle.own_sfu().await?) }).await
+        in_runtime(async { Ok(self.handle()?.own_sfu().await?) }).await
     }
 
     /// Where the media of a member comes from, if it is on an SFU that can be got into.
     pub async fn sfu_of(&self, member_id: String) -> Result<Option<CallSfu>, ClientError> {
-        let handle = self.handle()?;
-        in_runtime(async { Ok(handle.sfu_of(&member_id).await?) }).await
+        in_runtime(async { Ok(self.handle()?.sfu_of(&member_id).await?) }).await
     }
 
     /// Leaves the call; the listener is told when that is done.
@@ -2546,25 +2544,34 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     /// An `async` function here that does not wrap its body in `in_runtime` works in no
-    /// app: it panics at the first use of tokio. This file is short enough to read.
+    /// app: it panics at the first use of tokio. Nor may anything come before the wrap,
+    /// harmless as it may look: whatever is added there later runs outside the runtime
+    /// too, and what it holds is dropped outside it. This file is short enough to read.
     #[test]
     fn every_async_function_runs_in_the_runtime() {
         let source = include_str!("lib.rs");
         // Put together here, so that this test does not find itself.
         let start = concat!("pub async", " fn ");
         let mut found = 0;
+        let mut outside = Vec::new();
         for (at, _) in source.match_indices(start) {
             let rest = &source[at..];
             let body = &rest[rest.find('{').expect("a body")..];
             let name = &rest[start.len()..rest.find('(').expect("arguments")];
-            assert!(
-                body.trim_start_matches('{')
-                    .trim_start()
-                    .starts_with("in_runtime(async"),
-                "`{name}` does not wrap its body in `in_runtime`"
-            );
+            if !body
+                .trim_start_matches('{')
+                .trim_start()
+                .starts_with("in_runtime(async")
+            {
+                outside.push(name);
+            }
             found += 1;
         }
+        // All of them at once, not only the first.
+        assert!(
+            outside.is_empty(),
+            "these do not wrap their whole body in `in_runtime`: {outside:?}"
+        );
         assert!(
             found > 40,
             "only {found} async functions found: has their form changed?"
