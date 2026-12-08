@@ -362,8 +362,14 @@ final class CallSession {
         // Media alone is encrypted, as Android's and the web's options have it: what LiveKit
         // now calls EncryptionOptions would encrypt its data channel too, which they do not.
         // (A screen is encrypted as the camera is: every track that goes out is.)
+        // Two peer connections, one to send and one to receive, as before LiveKit's Swift SDK
+        // 2.21.0 made a single one its default: against musivum, the answer to the offer a
+        // single connection makes when a second member comes (or a screen is added) failed
+        // with "Incompatible receive direction", and nothing more came through or went out
+        // (the lab, 8 December 2026). Android's library uses two as well.
         let options = RoomOptions(defaultScreenShareCaptureOptions: Self.screenTaken,
-                                  e2eeOptions: provider.map { E2EEOptions(keyProvider: $0) })
+                                  e2eeOptions: provider.map { E2EEOptions(keyProvider: $0) },
+                                  singlePeerConnection: false)
         let events = CallRoomEvents()
         let room = Room(delegate: events, roomOptions: options)
         let made = CallConnection(url: sfu.url, room: room, keys: provider, own: own, events: events)
