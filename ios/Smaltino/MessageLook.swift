@@ -206,11 +206,34 @@ struct MessageStamp: View {
 
 /// Whether one's own message is on its way, or with the server: a ring, with a tick in it
 /// once it is there, under the latest message the server has, where nobody has read it yet.
-/// As on Android (MessageActions.kt, `Receipt`) and the web.
+/// As on Android (MessageActions.kt, `Receipt`) and the web. With `words`, they stand before
+/// it, and are what it is read as: "Sent" under one's own picture, which says nothing of
+/// itself as words do (as on the web).
 struct SentMark: View {
     let sent: Bool
+    var words: String?
 
     var body: some View {
+        if let words {
+            HStack(spacing: Space.xs) {
+                Text(words)
+                    .font(.labelSmall)
+                    .foregroundStyle(InChat.onSurfaceVariant)
+                mark
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(words)
+            .accessibilityIdentifier(sent ? "sent-mark" : "sending-mark")
+        } else {
+            mark
+                .accessibilityElement()
+                .accessibilityLabel(sent ? t("Sent") : t("Sending…"))
+                .accessibilityIdentifier(sent ? "sent-mark" : "sending-mark")
+        }
+    }
+
+    /// The ring, with its tick once it is sent.
+    private var mark: some View {
         Canvas { context, size in
             // Drawn on a grid of 16, as Android's and the web's.
             let unit = min(size.width, size.height) / 16
@@ -227,9 +250,6 @@ struct SentMark: View {
             }
         }
         .frame(width: 14, height: 14)
-        .accessibilityElement()
-        .accessibilityLabel(sent ? t("Sent") : t("Sending…"))
-        .accessibilityIdentifier(sent ? "sent-mark" : "sending-mark")
     }
 }
 

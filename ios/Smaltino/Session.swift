@@ -66,6 +66,13 @@ final class Session {
     @ObservationIgnored private var arrivals: Subscription?
     #endif
     @ObservationIgnored private let pictures = NSCache<NSString, UIImage>()
+    /// The attachments' pictures on their way, by source: two views of one picture share
+    /// one download (`picture(_:fresh:)`). How many downloads of each are on their way, the
+    /// latest and those it took the place of; and the bytes of one that was tried again and
+    /// came while one from before was still on its way.
+    @ObservationIgnored private var picturesComing: [String: (attempt: UUID, coming: Task<Data?, Never>)] = [:]
+    @ObservationIgnored private var picturesUnderWay: [String: Int] = [:]
+    @ObservationIgnored private var picturesRetried: [String: Data] = [:]
 
     init(client: Client) {
         self.client = client
@@ -283,14 +290,52 @@ final class Session {
         try? FileManager.default.removeItem(at: fetched)
     }
 
-    /// An attachment's picture (or its thumbnail), by the handle the timeline gave.
-    func picture(_ source: String) async -> UIImage? {
+    /// An attachment's picture (or its thumbnail), by the handle the timeline gave; nil where
+    /// it could not be fetched or is no picture. Whoever asks while it is on its way waits for
+    /// the same download. `fresh` is the user's "Try again": the core fetches it anew, past
+    /// what it keeps (which may be bytes that came but are no picture), and keeps what comes
+    /// instead. That takes the place of what is still on its way, whose answer is then kept
+    /// nowhere here, so that one that comes late cannot undo the retry on screen. As on the
+    /// web (media.ts, `usePictureMedia`) and Android (Pictures.kt).
+    ///
+    /// (The core keeps what a late download brings all the same, in the place of what the
+    /// retry brought: on Android the download that was given up on is stopped, and on the web
+    /// the core leaves it out, but a call of the core cannot be stopped from Swift. Where it
+    /// brought something else, the picture is fetched anew once more, so that it is what is
+    /// kept, and shown after a new start.)
+    func picture(_ source: String, fresh: Bool = false) async -> UIImage? {
         let key = source as NSString
-        if let kept = pictures.object(forKey: key) { return kept }
-        guard let data = try? await client.media(source: source),
-              let image = UIImage(data: data) else { return nil }
-        pictures.setObject(image, forKey: key)
+        if fresh {
+            pictures.removeObject(forKey: key)
+        } else {
+            if let kept = pictures.object(forKey: key) { return kept }
+            if let under = picturesComing[source] { return await under.coming.value.flatMap(UIImage.init(data:)) }
+        }
+        let attempt = UUID()
+        let coming = Task { [client] in try? await client.media(source: source, fresh: fresh) }
+        picturesComing[source] = (attempt, coming)
+        picturesUnderWay[source, default: 0] += 1
+        let bytes = await coming.value
+        let others = (picturesUnderWay[source] ?? 1) - 1
+        let retried = picturesRetried[source]
+        picturesUnderWay[source] = others > 0 ? others : nil
+        if others == 0 { picturesRetried[source] = nil }
+        let image = bytes.flatMap(UIImage.init(data:))
+        if picturesComing[source]?.attempt == attempt {
+            picturesComing[source] = nil
+            if let image {
+                pictures.setObject(image, forKey: key)
+                if fresh, others > 0 { picturesRetried[source] = bytes }
+            }
+        } else if let bytes, let retried, bytes != retried {
+            _ = try? await client.media(source: source, fresh: true)
+        }
         return image
+    }
+
+    /// An attachment's picture, if it is at hand without asking the core.
+    func pictureAtHand(_ source: String) -> UIImage? {
+        pictures.object(forKey: source as NSString)
     }
 
     /// A picture decoded no larger than `pixels` across, however large it is: for an emoji of

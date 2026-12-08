@@ -521,9 +521,15 @@ private struct MessageWorked<Row: View>: View {
                     case .readers:
                         ReadersRow(session: session, readers: item.readBy) { work.readers = item.readBy }
                     case .sending:
-                        SentMark(sent: false).padding(.top, MessageMeasure.down + 2)
+                        // One's own picture says it in words, and can be stopped (PictureFeedback.swift).
+                        if let message, ownPicture(message) {
+                            PendingPicture { work.unsent(message, again: false) }.padding(.top, MessageMeasure.down)
+                        } else {
+                            SentMark(sent: false).padding(.top, MessageMeasure.down + 2)
+                        }
                     case .sent:
-                        SentMark(sent: true).padding(.top, MessageMeasure.down + 2)
+                        SentMark(sent: true, words: message.map { ownPicture($0) } == true ? t("Sent") : nil)
+                            .padding(.top, MessageMeasure.down + 2)
                     }
                 }
                 .frame(minHeight: MessageMeasure.receipt, alignment: .top)
@@ -541,6 +547,13 @@ private struct MessageWorked<Row: View>: View {
         if !item.readBy.isEmpty { return .readers }
         if case .sending = message.sendState { return .sending }
         return message.isOwn && latest ? .sent : nil
+    }
+
+    /// Whether `message` is a picture of the user's own: one that is on its way says so, and
+    /// may be stopped; the latest the server has says "Sent", until someone reads it.
+    private func ownPicture(_ message: Message) -> Bool {
+        guard message.isOwn, case .media(.image, _, _, _, _, _, _, _, _, _, _, _, _) = message.body else { return false }
+        return true
     }
 }
 

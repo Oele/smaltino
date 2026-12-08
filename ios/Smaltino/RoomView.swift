@@ -1830,6 +1830,11 @@ struct Attached: View {
     @State private var fetching = false
     /// Whether the picture is shown by itself.
     @State private var alone = false
+    /// Where the download of its picture stands, and how many times it was tried again.
+    @State private var load = PictureLoad.loading
+    @State private var attempt = 0
+    /// The shape of a picture whose sender did not say, once it has come.
+    @State private var came: CGFloat?
     @Environment(\.roomIsPublic) private var roomIsPublic
     @Environment(\.pictureBackTo) private var backTo
 
@@ -1842,71 +1847,109 @@ struct Attached: View {
             SoundView(session: session, source: source, filename: filename, duration: duration,
                       voice: voice, waveform: waveform, held: held)
         } else if case let .media(kind, caption, _, filename, source, thumbnail, mime, size, width, height, duration, _, _) = of {
-            Group {
-                if kind == .image || kind == .video {
-                    // (A GIF plays where it stands, once the whole of it is there: Moving.swift.)
-                    // A video by its still picture, or dark where it has none, as on Android.
-                    Picture(session: session, source: kind == .image ? source : thumbnail, width: width, height: height,
-                            moving: kind == .image && mayMove(mime) ? source : nil, widest: widest,
-                            corner: stamp != nil ? MessageMeasure.corner : 8, dark: kind == .video)
-                        .overlay {
-                            if kind == .video {
-                                // (A drawing, not words: kept outside the type roles, over the
-                                // video's picture.)
-                                Image(systemName: "play.circle.fill").font(.system(size: 44)).foregroundStyle(.white, .black.opacity(0.4))
-                            }
+            let picture = kind == .image || kind == .video
+            // A picture is shown by its small version, where its sender made one, as on Android
+            // and the web: the whole of it by itself (`PictureAlone`), which can be opened too
+            // where the small one could not be loaded.
+            let still = kind == .image ? thumbnail ?? source : thumbnail
+            // Whether its picture has not come, and says so, with a way to try again.
+            let troubled = kind == .image && load.troubled
+            // A picture as wide and shallow as a screenshot of a line or two (3:1 or wider)
+            // has the message's time under it, where it covers none of its words; the whole
+            // of it is shown, as wide as any other. As on the web.
+            let panoramic = kind == .image && (pictureShape(width, height) ?? came).map { $0 >= 3 } == true
+            let corner: CGFloat = stamp != nil ? MessageMeasure.corner : 8
+            VStack(alignment: .trailing, spacing: Space.xxs) {
+                ZStack {
+                    Group {
+                        if picture {
+                            // (A GIF plays where it stands, once the whole of it is there: Moving.swift.)
+                            // A video by its still picture, or dark where it has none, as on Android.
+                            Picture(session: session, source: still, width: width, height: height,
+                                    moving: kind == .image && mayMove(mime) ? source : nil, widest: widest,
+                                    corner: corner, dark: kind == .video, attempt: attempt, load: $load, shape: $came)
+                                .overlay {
+                                    if kind == .video {
+                                        // (A drawing, not words: kept outside the type roles, over the
+                                        // video's picture.)
+                                        Image(systemName: "play.circle.fill").font(.system(size: 44)).foregroundStyle(.white, .black.opacity(0.4))
+                                    }
+                                }
+                                // Its length in one corner (the message's time is in the other: below).
+                                .overlay(alignment: .bottomLeading) {
+                                    if kind == .video, let duration, duration > 0 {
+                                        Text(played(TimeInterval(duration) / 1000))
+                                            .font(.labelSmall.monospacedDigit())
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, Space.s)
+                                            .padding(.vertical, Space.xxs)
+                                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.xs))
+                                            .padding(Space.s)
+                                    }
+                                }
+                        } else {
+                            // Any other file by what it is, its name and its size, in the colour of a
+                            // link, as on Android and the web.
+                            Text("\(kind == .audio ? t("Sound") : t("File")): \(filename)\(size.map { " (\(fileSize($0)))" } ?? "")")
+                                .foregroundStyle(Theme.primary)
+                                .padding(.vertical, Space.xs)
                         }
-                        // Its length in one corner (the message's time is in the other: below).
-                        .overlay(alignment: .bottomLeading) {
-                            if kind == .video, let duration, duration > 0 {
-                                Text(played(TimeInterval(duration) / 1000))
-                                    .font(.labelSmall.monospacedDigit())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, Space.s)
-                                    .padding(.vertical, Space.xxs)
-                                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.xs))
-                                    .padding(Space.s)
-                            }
+                    }
+                    // One thing to who cannot see it, a video with its length: not the message's time
+                    // laid on it, which is read with the message as any message's time is. (Inside,
+                    // the time was a second "media" button, and tests that counted pictures counted
+                    // it, 2026-11-24.) Nothing while its picture has not come: what is said over it
+                    // then is (`PictureRetry`). (A hidden element is still found by a UI test, under
+                    // its message: then not as a picture shown.)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityIdentifier(troubled ? "media-not-come" : "media")
+                    .accessibilityHidden(troubled)
+                    .overlay(alignment: .bottomTrailing) {
+                        if let stamp, picture, !panoramic {
+                            MessageStamp(message: stamp, onPicture: true)
+                                .padding(.horizontal, Space.s)
+                                .padding(.vertical, Space.xxs)
+                                .background(.black.opacity(0.55), in: Capsule())
+                                .padding(Space.s)
                         }
-                } else {
-                    // Any other file by what it is, its name and its size, in the colour of a
-                    // link, as on Android and the web.
-                    Text("\(kind == .audio ? t("Sound") : t("File")): \(filename)\(size.map { " (\(fileSize($0)))" } ?? "")")
-                        .foregroundStyle(Theme.primary)
-                        .padding(.vertical, Space.xs)
+                    }
+                    .overlay { if fetching { ProgressView() } }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if kind == .image {
+                            if !troubled { alone = true }
+                            return
+                        }
+                        guard !fetching else { return }
+                        fetching = true
+                        Task {
+                            looking = await session.file(source, named: filename)
+                            fetching = false
+                        }
+                    }
+                    .onLongPressGesture(minimumDuration: 0.4) { held() }
+                    // Over a picture that has not come, what keeps it: this picture alone is
+                    // tried again; or the whole of it is opened, where its small version was
+                    // asked for. As high as it needs, over a picture too shallow for it.
+                    if troubled {
+                        PictureRetry(slow: load == .slow, again: { attempt += 1 },
+                                     original: still != source ? { alone = true } : nil)
+                            // (Clear of the message's time, where that lies on the picture.)
+                            .padding(.bottom, stamp != nil && !panoramic ? Space.xxl : 0)
+                    }
+                }
+                .background {
+                    if troubled { RoundedRectangle(cornerRadius: corner).fill(InChat.surfaceVariant) }
+                }
+                if let stamp, picture, panoramic {
+                    // (In the conversation's colours, on its ground, as the time of a message
+                    // that ends in words is.)
+                    MessageStamp(message: stamp)
+                        .padding(.horizontal, Space.xs)
+                        .background(InChat.surface)
                 }
             }
-            // One thing to who cannot see it, a video with its length: not the message's time
-            // laid on it, which is read with the message as any message's time is. (Inside,
-            // the time was a second "media" button, and tests that counted pictures counted
-            // it, 2026-11-24.)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityIdentifier("media")
-            .overlay(alignment: .bottomTrailing) {
-                if let stamp, kind == .image || kind == .video {
-                    MessageStamp(message: stamp, onPicture: true)
-                        .padding(.horizontal, Space.s)
-                        .padding(.vertical, Space.xxs)
-                        .background(.black.opacity(0.55), in: Capsule())
-                        .padding(Space.s)
-                }
-            }
-            .overlay { if fetching { ProgressView() } }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if kind == .image {
-                    alone = true
-                    return
-                }
-                guard !fetching else { return }
-                fetching = true
-                Task {
-                    looking = await session.file(source, named: filename)
-                    fetching = false
-                }
-            }
-            .onLongPressGesture(minimumDuration: 0.4) { held() }
             .looksAtFile($looking)
             .fullScreenCover(isPresented: $alone) {
                 PictureAlone(session: session, shown: .media(of, sender: from?.who ?? "", sent: from?.timestamp ?? 0),
@@ -2006,7 +2049,11 @@ struct ReaderRow: View {
     }
 }
 
-/// A picture in a message, at the size its sender gave, within the screen.
+/// A picture in a message, at the size its sender gave, within the screen. Where it stands
+/// while it is fetched is told to who shows it (`load`), which says what to do where it is
+/// taking longer or could not be loaded, and asks for it again (`attempt`): as on the web
+/// (media.ts, `usePictureMedia`), a download that was given up on may still come, and is then
+/// not shown.
 struct Picture: View {
     let session: Session
     /// None for a video without a still picture, which is dark.
@@ -2022,14 +2069,17 @@ struct Picture: View {
     var corner: CGFloat = 8
     /// Whether it stands for a video, whose ground is dark.
     var dark = false
+    /// How many times the user asked for it again ("Try again"): each asks for a new download.
+    var attempt = 0
+    /// Where its download stands.
+    @Binding var load: PictureLoad
+    /// Its shape, told once it has come where its sender did not say.
+    @Binding var shape: CGFloat?
     @State private var image: UIImage?
     @State private var playing: UIImage?
 
     /// Its shape, width over height, as its sender gave it.
-    private var given: CGFloat? {
-        guard let width, let height, width > 0, height > 0 else { return nil }
-        return CGFloat(width) / CGFloat(height)
-    }
+    private var given: CGFloat? { pictureShape(width, height) }
 
     /// A video's shape: as its sender gave it, else a usual photo's, from before its still
     /// comes to after. (A picture whose sender did not say: `UnsizedPlace`.)
@@ -2041,6 +2091,10 @@ struct Picture: View {
         return drawn.size.width / drawn.size.height
     }
 
+    /// A picture so wide and shallow (3:1 or wider, a screenshot of a line or two) that it is
+    /// shown whole in a place a touch high at least, as on the web.
+    private var panoramic: Bool { !dark && (given ?? came).map { $0 >= 3 } == true }
+
     var body: some View {
         placed {
             ZStack {
@@ -2049,14 +2103,15 @@ struct Picture: View {
                 // there: it would show through a sticker's clear parts, as on Android and the web.)
                 if dark, given == nil, image != nil || playing != nil { Color(white: 0x20 / 255) }
                 if let playing {
-                    MovingPicture(image: playing, fills: given != nil)
+                    MovingPicture(image: playing, fills: given != nil && !panoramic)
                 } else if let image {
-                    Image(uiImage: image).resizable().aspectRatio(contentMode: given != nil ? .fill : .fit)
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: given != nil && !panoramic ? .fill : .fit)
                 } else if dark {
                     Color(white: 0x20 / 255)
                 } else {
                     InChat.surfaceVariant
-                    ProgressView()
+                    // (Where it is taking longer, or did not come, who shows it says so.)
+                    if load == .loading { LoadingPicture() }
                 }
             }
         }
@@ -2065,8 +2120,55 @@ struct Picture: View {
         // by a view of UIKit's, which says nothing of itself.)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(t("picture"))
-        .task(id: source) { if let source { image = await session.picture(source) } }
-        .task(id: moving) { playing = await session.moving(moving) }
+        .accessibilityValue(image == nil && playing == nil && load == .loading ? t("Loading picture…") : "")
+        .task(id: Asked(source: source, attempt: attempt)) { await fetch() }
+        .task(id: moving) {
+            playing = await session.moving(moving)
+            // (A picture that moves and plays has come, whatever became of its still.)
+            if playing != nil { load = .ready }
+        }
+        .onChange(of: came) { shape = came }
+    }
+
+    /// What is fetched: a new download for each "Try again".
+    private struct Asked: Equatable {
+        let source: String?
+        let attempt: Int
+    }
+
+    /// Fetches the picture (a new download where the user tried again), and says it is taking
+    /// longer where it is. The answer to a download that was tried again meanwhile, or that is
+    /// no longer wanted here, is not shown: the task it came to was cancelled.
+    private func fetch() async {
+        guard let source else { return }
+        // (Tried again only while it has not come: a picture that came after a retry, shown
+        // anew, is the one at hand.)
+        let fresh = attempt > 0 && load != .ready
+        if !fresh, let kept = session.pictureAtHand(source) {
+            image = kept
+            load = .ready
+            return
+        }
+        // (A picture that is shown stays until the next one comes: one's own, sent, is the
+        // same picture at the server's address.)
+        if image == nil { load = .loading }
+        let slow = Task {
+            try? await Task.sleep(for: pictureSlowAfter)
+            if !Task.isCancelled, load == .loading { load = .slow }
+        }
+        let got = await withTaskCancellationHandler {
+            await session.picture(source, fresh: fresh)
+        } onCancel: {
+            slow.cancel()
+        }
+        slow.cancel()
+        guard !Task.isCancelled else { return }
+        if let got {
+            image = got
+            load = .ready
+        } else if image == nil {
+            load = .failed
+        }
     }
 
     /// In its place: of the shape its sender gave (a video's, a usual photo's where not), or,
@@ -2074,10 +2176,38 @@ struct Picture: View {
     @ViewBuilder private func placed<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         if given == nil, !dark {
             UnsizedPlace(came: came, widest: widest) { content() }
+        } else if panoramic {
+            ShallowPlace(ratio: ratio, widest: widest) { content() }
         } else {
             content()
                 .aspectRatio(ratio, contentMode: .fit)
                 .frame(maxWidth: min(widest, MessageMeasure.tallest * ratio))
+        }
+    }
+}
+
+/// A picture's shape, width over height, where its sender gave both.
+func pictureShape(_ width: UInt32?, _ height: UInt32?) -> CGFloat? {
+    guard let width, let height, width > 0, height > 0 else { return nil }
+    return CGFloat(width) / CGFloat(height)
+}
+
+/// The place of a picture so wide and shallow (`Picture.panoramic`) that at the widest a
+/// picture is shown it would be lower than a touch: as wide as that, and a touch high, the
+/// picture whole within it. As on the web (`.picture`, at least 48 pixels high).
+private struct ShallowPlace: Layout {
+    let ratio: CGFloat
+    let widest: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let wide = min(proposal.width ?? widest, widest, MessageMeasure.tallest * ratio)
+        return CGSize(width: wide, height: max(wide / ratio, Touch.least))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        // (In the middle: a picture lower than its place is whole in the middle of it.)
+        for subview in subviews {
+            subview.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: ProposedViewSize(bounds.size))
         }
     }
 }
@@ -2087,7 +2217,9 @@ struct Picture: View {
 /// picture is shown; until it has come as wide as that, and then as wide as its own shape
 /// makes it at that height, up to that width. Nothing above or below it moves as it comes.
 /// (A 4:3 place throughout, the picture whole within it on a grey ground, until 2026-12-01:
-/// the grey showed through a sticker's clear parts.)
+/// the grey showed through a sticker's clear parts.) One wider than 4:3 is whole in the middle
+/// of it, as on the web (`.picture.unsized`, `object-fit: contain`): at its top until
+/// 2026-12-08, a screenshot of a line far from its time under the place.
 private struct UnsizedPlace: Layout {
     let came: CGFloat?
     let widest: CGFloat
@@ -2100,7 +2232,9 @@ private struct UnsizedPlace: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for subview in subviews { subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size)) }
+        for subview in subviews {
+            subview.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: ProposedViewSize(bounds.size))
+        }
     }
 }
 

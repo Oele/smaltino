@@ -95,6 +95,10 @@ struct PictureAlone: View {
     /// Whether `image` is a picture that moves, and is played.
     @State private var moves = false
     @State private var failed = false
+    /// Where the download of a message's whole picture stands, and how many times the user
+    /// asked for it again: the small version may stand in meanwhile.
+    @State private var whole = PictureLoad.loading
+    @State private var attempt = 0
     /// How much larger than fitting it is shown, now and when the fingers last let go.
     @State private var scale: CGFloat = 1
     @State private var settledScale: CGFloat = 1
@@ -115,13 +119,22 @@ struct PictureAlone: View {
                     drawn(image, in: area.size)
                         .frame(width: area.size.width, height: area.size.height)
                 }
-            } else {
-                Text(failed ? t("This picture could not be loaded.") : t("Loading…"))
+            } else if !whole.troubled {
+                Text(failed ? t("This picture could not be loaded.") : t("Loading picture…"))
                     .foregroundStyle(.white)
             }
         }
+        // Where the whole picture is taking longer, or did not come: said at the foot, over
+        // the small version where that is shown, with a way to try again. As on the web.
+        .overlay(alignment: .bottom) {
+            if whole.troubled {
+                PictureRetry(slow: whole == .slow, again: { attempt += 1 }, onBlack: true)
+                    .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.s))
+                    .padding(.bottom, Space.xl)
+            }
+        }
         .overlay(alignment: .top) { bar }
-        .task { await load() }
+        .task(id: attempt) { await load() }
         .sheet(isPresented: $detailing) {
             if case let .media(body, sender, sent) = shown {
                 NavigationStack {
@@ -230,14 +243,28 @@ struct PictureAlone: View {
         case let .media(body, _, _):
             guard case let .media(_, _, _, filename, source, thumbnail, mime, _, _, _, _, _, _) = body else { return }
             if image == nil, let thumbnail { image = await session.picture(thumbnail) }
+            let fresh = attempt > 0
+            whole = .loading
+            let slow = Task {
+                try? await Task.sleep(for: pictureSlowAfter)
+                if !Task.isCancelled, whole == .loading { whole = .slow }
+            }
+            defer { slow.cancel() }
             if mayMove(mime), let playing = await session.moving(source) {
+                guard !Task.isCancelled else { return }
                 image = playing
                 moves = true
-            } else if let whole = await session.picture(source) {
-                image = whole
+            } else if let came = await withTaskCancellationHandler(operation: { await session.picture(source, fresh: fresh) },
+                                                                    onCancel: { slow.cancel() }) {
+                guard !Task.isCancelled else { return }
+                image = came
             } else {
-                failed = image == nil
+                guard !Task.isCancelled else { return }
+                whole = .failed
+                return
             }
+            whole = .ready
+            // (Its file, to be shared, once it is here, as the web's Share waits for it.)
             file = await session.file(source, named: filename)
         }
     }
