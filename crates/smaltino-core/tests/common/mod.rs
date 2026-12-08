@@ -66,6 +66,29 @@ pub async fn advertises(lab: &str, name: &str) -> bool {
     body["unstable_features"][name].as_bool() == Some(true)
 }
 
+/// Whether the lab server keeps sticky events (MSC4354), which every membership of the
+/// accepted format of calls (`m.rtc.member`, MSC4143) is. `org.matrix.msc4143.stable` alone
+/// does not say so: the lab Synapse advertises it with `org.matrix.msc4354` false, and keeps
+/// such a membership as an ordinary event, which nobody counts as being in the call.
+pub async fn has_sticky_events(lab: &str) -> bool {
+    advertises(lab, "org.matrix.msc4354").await
+        || advertises(lab, "org.matrix.msc4354.stable").await
+}
+
+/// Whether the homeserver of `app` offers an SFU of the `LiveKit` kind to call through. The
+/// lab Synapse offers none (its `/rtc/transports` is an empty list, its well-known names no
+/// focus): a call joined there ends at once, with "no `LiveKit` transport to publish on".
+pub async fn offers_calls(app: &App) -> bool {
+    use vermiculatum::MatrixClient as _;
+    let Some(client) = vermiculatum_matrix_sdk::SdkClient::new(app.client().clone()) else {
+        return false;
+    };
+    client
+        .rtc_transports()
+        .await
+        .is_ok_and(|offered| vermiculatum::livekit::select(&offered).is_some())
+}
+
 /// Registers a user and returns its full ID, whatever the lab server is called.
 pub async fn register(lab: &str, name: &str, password: &str) -> OwnedUserId {
     let body = serde_json::json!({
@@ -415,7 +438,12 @@ pub async fn wait_within<T: Clone + std::fmt::Debug, R>(
             if let Some(found) = check(&rx.borrow_and_update()) {
                 return found;
             }
-            rx.changed().await.expect("subscription alive");
+            // (What it said last says why it ended: a call's own end, with its problem.)
+            assert!(
+                rx.changed().await.is_ok(),
+                "the subscription ended while waiting for {what}; last seen: {:#?}",
+                *rx.borrow()
+            );
         }
     })
     .await;

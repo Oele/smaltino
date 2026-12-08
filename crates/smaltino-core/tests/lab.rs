@@ -16055,6 +16055,11 @@ async fn a_stable_room_call_membership_reaches_the_room_list() {
         eprintln!("SKIPPED: this homeserver does not advertise stable MatrixRTC");
         return;
     }
+    // (The lab Synapse advertises stable MatrixRTC with sticky events off.)
+    if !common::has_sticky_events(&lab).await {
+        eprintln!("SKIPPED: this homeserver has no sticky events");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let store = StoreConfig {
         base: dir.path().to_str().unwrap().to_owned(),
@@ -16113,6 +16118,11 @@ async fn mixed_call_members(modern_first: bool) {
         eprintln!("SKIPPED: this homeserver does not advertise stable MatrixRTC");
         return;
     }
+    // (The lab Synapse advertises stable MatrixRTC with sticky events off.)
+    if !common::has_sticky_events(&lab).await {
+        eprintln!("SKIPPED: this homeserver has no sticky events");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let store = StoreConfig {
         base: dir.path().to_str().unwrap().to_owned(),
@@ -16131,6 +16141,10 @@ async fn mixed_call_members(modern_first: bool) {
         false,
     ))
     .await;
+    if !common::offers_calls(&writer.app).await {
+        eprintln!("SKIPPED: this homeserver offers no calls");
+        return;
+    }
     reqwest::Client::new()
         .put(format!(
             "{lab}/_matrix/client/v3/rooms/{}/state/m.rtc.slot/m.call%23room",
