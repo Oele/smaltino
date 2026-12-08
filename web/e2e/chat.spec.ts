@@ -3738,8 +3738,15 @@ test("with no tab open, the service worker reads a pushed message, also an encry
     await b.goto("about:blank");
     await say(a, "the tomatoes are red");
     await expect(messages(a).getByRole("listitem").filter({ hasText: "the tomatoes are red" }).getByRole("img", { name: "Sent" })).toBeVisible();
-    const written = (await rawEvents(annToken, room)) as unknown as { type: string; event_id: string; sender: string }[];
-    const said = written.find((event) => event.type === "m.room.encrypted" && event.sender === ann.userId)!.event_id;
+    // Its ID, once the server lists it: Synapse's /messages reads up to where all its writes
+    // are done, which on a busy machine can be short of a message whose sending was answered
+    // a moment ago (it left out Ann's, 0.4 s after the answer, 8 December 2026).
+    const sent = async () =>
+      ((await rawEvents(annToken, room)) as unknown as { type: string; event_id: string; sender: string }[]).find(
+        (event) => event.type === "m.room.encrypted" && event.sender === ann.userId,
+      )?.event_id;
+    await expect.poll(sent, { message: "the server lists Ann's message" }).toBeDefined();
+    const said = (await sent())!;
 
     // The push says no more than the gateway knows: which event, the names. The service worker
     // reads the event with the core, fetching its key, and says what was written.
