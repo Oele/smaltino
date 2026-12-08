@@ -8887,6 +8887,18 @@ async function deviceKey(user: User, token: string, deviceId: string): Promise<s
   return body.device_keys[user.userId]?.[deviceId]?.keys[`ed25519:${deviceId}`];
 }
 
+/** The devices of `user` whose keys the server gives to everyone else: those that can be sent what is encrypted. */
+async function devicesWithKeys(token: string, user: User): Promise<string[]> {
+  const answer = await fetch(`${LAB}/_matrix/client/v3/keys/query`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ device_keys: { [user.userId]: [] } }),
+  });
+  expect(answer.status).toBe(200);
+  const body = (await answer.json()) as { device_keys: Record<string, Record<string, unknown>> };
+  return Object.keys(body.device_keys[user.userId] ?? {});
+}
+
 /**
  * Has the lab server's answer to every request with `token` be a soft logout: 401
  * M_UNKNOWN_TOKEN with `soft_logout`. Neither lab server gives that for a session without
@@ -15810,6 +15822,15 @@ test("a ring is declined, and one that is given up goes by itself", async ({ bro
   await signIn(a, ann);
   test.skip(browserName === "webkit" && (await keysStayInPage(a)), KEYS_STAY_IN_PAGE);
   await signIn(b, ben);
+  // Ben has a second device, which is rung as well. The ring is encrypted for the devices
+  // that Ann's device knows of when she calls: this one is there, keys and all, before they
+  // share a room, so that the first look her device takes at his devices finds it. (Signed
+  // in just before the call, its keys came after the ring now and then, and it could not
+  // read the ring: 1 run in 5 on 8 December 2026, 3 in 5 with an unoptimised core.)
+  const b2 = await openPage(browser);
+  await signIn(b2, ben);
+  const onlooker = await apiToken(await register(`ringcai${run}`));
+  await expect.poll(() => devicesWithKeys(onlooker, ben), { timeout: 30_000 }).toHaveLength(2);
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
   await a.getByRole("button", { name: ben.userId }).click();
@@ -15818,9 +15839,6 @@ test("a ring is declined, and one that is given up goes by itself", async ({ bro
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
   await expect(messages(b).getByText("created the room")).toBeVisible();
-  // Ben has a second device, which is rung as well.
-  const b2 = await openPage(browser);
-  await signIn(b2, ben);
 
   // Ann calls. A homeserver that has no SFU says so, and then there is nothing to test.
   await a.getByRole("button", { name: "Start a call" }).click();
