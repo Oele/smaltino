@@ -29,10 +29,14 @@ final class ShareTests: AppTest {
         try? other.debugDescription.write(to: url.appendingPathComponent("\(name).txt"), atomically: true, encoding: .utf8)
     }
 
+    /// Ada, who uses the app, as she acts through the API (`twoRooms`).
+    private var ada: Someone?
+
     /// Someone for the app (Ada) in two rooms of Ben's, signed in; gives Ben and the rooms.
     private func twoRooms(_ lab: Lab) async throws -> (ben: Someone, studio: String, studioId: String, yard: String, yardId: String) {
         let run = Lab.run
         let ada = try await lab.register("ada\(run)", "ada-secret-1", signedIn: true)
+        self.ada = ada
         let ben = try await lab.register("ben\(run)", "ben-secret-1", signedIn: true)
         let studio = "Studio \(run)"
         let yard = "Yard \(run)"
@@ -132,15 +136,30 @@ final class ShareTests: AppTest {
         XCTAssertTrue(app.navigationBars[studio].waitForExistence(timeout: 15) || showing(studio).exists, "the studio")
         shot("share-sent")
 
-        // Dark, words alone, to both again.
+        // Ben's hall, where only moderators may write: the server refuses what Ada sends there.
+        let hall = "Hall \(Lab.run)"
+        let made = try await lab.call("POST", "/_matrix/client/v3/createRoom", [
+            "name": hall, "preset": "private_chat", "invite": [ada!.userId],
+            "power_level_content_override": ["events_default": 50],
+        ], token: ben.token)
+        try await ada!.join(made["room_id"] as! String)
+
+        // Dark, words alone, to both again, and to the hall, which says why not in plain
+        // words (not the server's, which go to the logs).
         app.terminate()
         app.launchArguments = ["--mute", "-brightness", "dark", "--share-words", "Kiln at noon"]
         app.launch()
         XCTAssertTrue(element("composer").waitForExistence(timeout: 60), "the studio, open again after a new start")
         chooseSmaltino(in: app, "share-sheet-dark")
         waitsForConversations("share-waits-dark", timeout: 45)
-        sendShared(to: [studio, yard], "share-picker-dark")
-        XCTAssertTrue(summary.waitForExistence(timeout: 60), "how it went, in both")
+        sendShared(to: [studio, yard, hall], "share-picker-dark")
+        let refused = app.navigationBars["Not sent to 1 of 3 conversations"]
+        XCTAssertTrue(refused.waitForExistence(timeout: 60), "how it went, in all three")
+        let why = "Not sent: you may not send there, or you left it."
+        let said = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", why)).firstMatch
+        XCTAssertTrue(said.waitForExistence(timeout: 15), "why not, in the hall")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'M_FORBIDDEN'")).firstMatch.exists,
+                       "the server's words, shown")
         shot("share-sent-summary-dark")
         for roomId in [studioId, yardId] {
             try await eventually("the words, at the lab", seconds: 60) {
@@ -148,7 +167,7 @@ final class ShareTests: AppTest {
             }
         }
         element("sent-done").tap()
-        XCTAssertTrue(summary.waitForNonExistence(timeout: 15), "what it said, put away")
+        XCTAssertTrue(refused.waitForNonExistence(timeout: 15), "what it said, put away")
     }
 
     func testALinkGivenAlsoAsWordsIsSentOnce() async throws {

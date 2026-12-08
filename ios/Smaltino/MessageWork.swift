@@ -145,7 +145,7 @@ final class MessageWork {
             }
             all?.forEach(run.heard)
             // (Why it could not be sent at all was said in the toast.)
-            run.failRest(nil)
+            run.failRest(.other, nil)
             guard rooms.count == 1, let room = rooms.first else { return }
             if all?.first?.sent == true {
                 let name = room.name.isEmpty ? t("Unnamed room") : room.name

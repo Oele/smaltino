@@ -22,8 +22,11 @@ use futures_util::future::join_all;
 use matrix_sdk::{
     Room, RoomState,
     attachment::AttachmentConfig,
-    ruma::{OwnedTransactionId, events::room::message::RoomMessageEventContent},
+    ruma::{
+        OwnedTransactionId, api::error::ErrorKind, events::room::message::RoomMessageEventContent,
+    },
     send_queue::{LocalEchoContent, RoomSendQueueUpdate, SendQueueUpdate},
+    store::QueueWedgeError,
 };
 use serde::Serialize;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
@@ -51,12 +54,138 @@ pub struct SentTo {
     pub room_id: String,
     /// Whether the server has all of it.
     pub sent: bool,
-    /// Why not, where it has not: in the core's words (`Error::message`), or the server's.
-    pub problem: Option<String>,
+    /// Why not, where it has not: what each app says of it, in the same words on all of them.
+    pub why: Option<NotSent>,
+    /// What went wrong, as the core or the server said it: for logs, not to show.
+    pub detail: Option<String>,
     /// What of it waits in the room unsent, by the transaction it goes under: what "Try
     /// again" sends (`App::send_again`). Empty where nothing could be queued in the room, and
     /// it is to be sent anew.
     pub waiting: Vec<String>,
+}
+
+/// Why something was not sent to a room, in plain words: the kinds the apps tell apart.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotSent {
+    /// The user may not write there (`M_FORBIDDEN`), or is no longer in the room.
+    NotAllowed,
+    /// Too large for the server: an event over its limit (`M_TOO_LARGE`), or a file over the
+    /// size it takes.
+    TooLarge,
+    /// Too many at once: the server holds the user back for a while (`M_LIMIT_EXCEEDED`).
+    TooMany,
+    /// The server could not be reached.
+    NoConnection,
+    /// The room is not there (any more), or it has been upgraded: replaced by a new one.
+    RoomGone,
+    /// The account is suspended: it can read, but not send (`M_USER_SUSPENDED`).
+    Suspended,
+    /// What was to be sent could not be read, a file another app shared: what the apps say
+    /// of their own, before the core has it.
+    Unreadable,
+    /// Anything else.
+    Other,
+}
+
+impl NotSent {
+    /// What kind of failure the core's `error` is, in `room` where there is one: a room that
+    /// has been replaced refuses what is sent to it as one the user may not write in does.
+    fn of(error: &Error, room: Option<&Room>) -> Self {
+        let kind = match error {
+            Error::Sdk(e) => Self::of_sdk(e),
+            Error::Http(e) => Self::of_http(e),
+            Error::Timeline(e) => Self::of_words(&e.to_string()),
+            Error::NotInRoom => Self::NotAllowed,
+            Error::UnknownRoom(_) => Self::RoomGone,
+            _ => Self::Other,
+        };
+        kind.in_room(room)
+    }
+
+    /// The same for a failure the SDK gave, as the send queue does.
+    fn of_sdk(error: &matrix_sdk::Error) -> Self {
+        use matrix_sdk::media::MediaError;
+        match error {
+            matrix_sdk::Error::Http(e) => Self::of_http(e),
+            matrix_sdk::Error::Media(MediaError::MediaTooLargeToUpload { .. }) => Self::TooLarge,
+            matrix_sdk::Error::SendQueueWedgeError(e) => Self::of_wedge(e),
+            // (Among them a refusal of the server's that is only text by then: fetching the
+            // largest upload it takes, say.)
+            e => Self::of_words(&e.to_string()),
+        }
+    }
+
+    fn of_http(error: &matrix_sdk::HttpError) -> Self {
+        use matrix_sdk::HttpError;
+        match error {
+            HttpError::Reqwest(_) => Self::NoConnection,
+            HttpError::Cached(e) => Self::of_http(e),
+            e => match e.as_client_api_error() {
+                Some(refused) => Self::of_refusal(refused),
+                None => Self::of_words(&e.to_string()),
+            },
+        }
+    }
+
+    /// What the server refused it for, by its Matrix error, or else by the HTTP status.
+    fn of_refusal(refused: &matrix_sdk::ruma::api::error::Error) -> Self {
+        let by_kind = refused.error_kind().and_then(|kind| match kind {
+            ErrorKind::Forbidden | ErrorKind::UserLocked => Some(Self::NotAllowed),
+            ErrorKind::TooLarge => Some(Self::TooLarge),
+            ErrorKind::LimitExceeded(_) => Some(Self::TooMany),
+            ErrorKind::NotFound => Some(Self::RoomGone),
+            ErrorKind::UserSuspended => Some(Self::Suspended),
+            _ => None,
+        });
+        by_kind.unwrap_or(match refused.status_code.as_u16() {
+            403 => Self::NotAllowed,
+            413 => Self::TooLarge,
+            429 => Self::TooMany,
+            _ => Self::Other,
+        })
+    }
+
+    /// The same for what the send queue keeps of a message it will not send by itself.
+    fn of_wedge(error: &QueueWedgeError) -> Self {
+        match error {
+            QueueWedgeError::GenericApiError { msg } => Self::of_words(msg),
+            _ => Self::Other,
+        }
+    }
+
+    /// The same where a failure is only text: the Matrix error code in it, or the SDK's words
+    /// for a file too large or a server not reached. Kept so, a refusal says
+    /// `[403 / M_FORBIDDEN] …`, and one without a Matrix error `[413] …`.
+    fn of_words(said: &str) -> Self {
+        const KINDS: &[(&str, NotSent)] = &[
+            ("M_USER_SUSPENDED", NotSent::Suspended),
+            ("M_USER_LOCKED", NotSent::NotAllowed),
+            ("M_FORBIDDEN", NotSent::NotAllowed),
+            ("M_TOO_LARGE", NotSent::TooLarge),
+            ("M_LIMIT_EXCEEDED", NotSent::TooMany),
+            ("M_NOT_FOUND", NotSent::RoomGone),
+            ("[403]", NotSent::NotAllowed),
+            ("[413]", NotSent::TooLarge),
+            ("[429]", NotSent::TooMany),
+            ("too large to upload", NotSent::TooLarge),
+            ("error sending request", NotSent::NoConnection),
+        ];
+        KINDS
+            .iter()
+            .find(|(code, _)| said.contains(code))
+            .map_or(Self::Other, |(_, kind)| *kind)
+    }
+
+    /// Not allowed in a room that has been replaced: because it has.
+    fn in_room(self, room: Option<&Room>) -> Self {
+        match (self, room) {
+            (Self::NotAllowed, Some(room)) if room.is_tombstoned() => Self::RoomGone,
+            (kind, _) => kind,
+        }
+    }
 }
 
 impl SentTo {
@@ -64,18 +193,31 @@ impl SentTo {
         Self {
             room_id: room.to_owned(),
             sent: true,
-            problem: None,
+            why: None,
+            detail: None,
             waiting: Vec::new(),
         }
     }
 
-    fn failed(room: &str, problem: String, waiting: &[OwnedTransactionId]) -> Self {
+    fn failed(room: &str, why: NotSent, detail: String, waiting: &[OwnedTransactionId]) -> Self {
+        tracing::info!(room, ?why, "not sent: {detail}");
         Self {
             room_id: room.to_owned(),
             sent: false,
-            problem: Some(problem),
+            why: Some(why),
+            detail: Some(detail),
             waiting: waiting.iter().map(ToString::to_string).collect(),
         }
+    }
+
+    /// Not sent to `room` for the core's `error`.
+    fn refused(
+        room_id: &str,
+        error: &Error,
+        room: Option<&Room>,
+        waiting: &[OwnedTransactionId],
+    ) -> Self {
+        SentTo::failed(room_id, NotSent::of(error, room), error.message(), waiting)
     }
 }
 
@@ -103,13 +245,13 @@ impl App {
     async fn send_to_room(&self, room_id: &str, what: &Outgoing) -> SentTo {
         let room = match self.room(room_id) {
             Ok(room) => room,
-            Err(e) => return SentTo::failed(room_id, e.message(), &[]),
+            Err(e) => return SentTo::refused(room_id, &e, None, &[]),
         };
         // (Before it is queued: its outcome can come at once.)
         let updates = room.client().send_queue().subscribe();
         match self.queue_outgoing(&room, what).await {
             Ok(transaction) => outcome(&room, updates, vec![transaction]).await,
-            Err(e) => SentTo::failed(room_id, e.message(), &[]),
+            Err(e) => SentTo::refused(room_id, &e, Some(&room), &[]),
         }
     }
 
@@ -158,7 +300,7 @@ impl App {
     pub async fn send_again(&self, room_id: &str, waiting: &[String]) -> SentTo {
         let room = match self.room(room_id) {
             Ok(room) => room,
-            Err(e) => return SentTo::failed(room_id, e.message(), &[]),
+            Err(e) => return SentTo::refused(room_id, &e, None, &[]),
         };
         let updates = room.client().send_queue().subscribe();
         match unwedge(&room, waiting).await {
@@ -166,7 +308,7 @@ impl App {
             Err(e) => {
                 let waiting: Vec<OwnedTransactionId> =
                     waiting.iter().map(|t| t.as_str().into()).collect();
-                SentTo::failed(room_id, e.message(), &waiting)
+                SentTo::refused(room_id, &e, Some(&room), &waiting)
             }
         }
     }
@@ -194,7 +336,7 @@ impl TimelineHandle {
     async fn forward_to_room(&self, ids: &[String], room_id: &str) -> SentTo {
         let room = match self.room_to_forward_to(room_id) {
             Ok(room) => room,
-            Err(e) => return SentTo::failed(room_id, e.message(), &[]),
+            Err(e) => return SentTo::refused(room_id, &e, None, &[]),
         };
         let updates = room.client().send_queue().subscribe();
         let mut queued = Vec::new();
@@ -213,9 +355,8 @@ impl TimelineHandle {
         match problem {
             None => sent,
             Some(e) => SentTo {
-                problem: Some(e.message()),
-                sent: false,
-                ..sent
+                waiting: sent.waiting,
+                ..SentTo::refused(room_id, &e, Some(&room), &[])
             },
         }
     }
@@ -250,12 +391,16 @@ async fn outcome(
             Err(RecvError::Lagged(_)) => {
                 // What was missed is read from what the room still holds unsent.
                 match still_unsent(room, &mut pending).await {
-                    Some(refused) => return SentTo::failed(room_id, refused, &pending),
+                    Some(refused) => {
+                        let why = NotSent::of_wedge(&refused).in_room(Some(room));
+                        return SentTo::failed(room_id, why, refused.to_string(), &pending);
+                    }
                     None => continue,
                 }
             }
             Err(RecvError::Closed) => {
-                return SentTo::failed(room_id, "the client has stopped".to_owned(), &pending);
+                let stopped = "the client has stopped".to_owned();
+                return SentTo::failed(room_id, NotSent::Other, stopped, &pending);
             }
         };
         match update {
@@ -278,16 +423,16 @@ async fn outcome(
                 error,
                 is_recoverable: false,
             } if pending.contains(&transaction_id) => {
-                let refused = crate::error::refused_words(&error)
-                    .map_or_else(|| error.to_string(), ToOwned::to_owned);
-                return SentTo::failed(room_id, refused, &pending);
+                let why = NotSent::of_sdk(&error).in_room(Some(room));
+                return SentTo::failed(room_id, why, error.to_string(), &pending);
             }
             // (A failure the queue tries again is waited out.)
             _ => {}
         }
     }
     if taken_back {
-        SentTo::failed(room_id, "it was deleted before it was sent".to_owned(), &[])
+        let deleted = "it was deleted before it was sent".to_owned();
+        SentTo::failed(room_id, NotSent::Other, deleted, &[])
     } else {
         SentTo::sent(room_id)
     }
@@ -295,7 +440,10 @@ async fn outcome(
 
 /// After updates were missed: takes out of `pending` what `room` no longer holds unsent,
 /// which the server has, and says why one of the rest was refused for good, if one was.
-async fn still_unsent(room: &Room, pending: &mut Vec<OwnedTransactionId>) -> Option<String> {
+async fn still_unsent(
+    room: &Room,
+    pending: &mut Vec<OwnedTransactionId>,
+) -> Option<QueueWedgeError> {
     let Ok((echoes, _)) = room.send_queue().subscribe().await else {
         return None;
     };
@@ -304,7 +452,7 @@ async fn still_unsent(room: &Room, pending: &mut Vec<OwnedTransactionId>) -> Opt
         LocalEchoContent::Event {
             send_error: Some(refused),
             ..
-        } if pending.contains(&echo.transaction_id) => Some(refused.to_string()),
+        } if pending.contains(&echo.transaction_id) => Some(refused.clone()),
         _ => None,
     })
 }
@@ -337,4 +485,154 @@ async fn unwedge(room: &Room, waiting: &[String]) -> Result<Vec<OwnedTransaction
     }
     room.send_queue().set_enabled(true);
     Ok(pending)
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::{
+        HttpError, RumaApiError,
+        media::MediaError,
+        ruma::{
+            UInt,
+            api::error::{
+                Error as Refusal, ErrorBody, ErrorKind, FromHttpResponseError,
+                LimitExceededErrorData, StandardErrorBody,
+            },
+            exports::http::StatusCode,
+        },
+        store::QueueWedgeError,
+    };
+
+    use super::NotSent;
+    use crate::Error;
+
+    /// The server's refusal with `status` and, where it said one, the Matrix error `kind`.
+    fn refused(status: u16, kind: Option<ErrorKind>) -> matrix_sdk::Error {
+        let body = match kind {
+            Some(kind) => ErrorBody::Standard(StandardErrorBody::new(kind, "no".to_owned())),
+            None => ErrorBody::Json(serde_json::json!({ "said": "no" })),
+        };
+        let refusal = Refusal::new(StatusCode::from_u16(status).unwrap(), body);
+        HttpError::Api(Box::new(FromHttpResponseError::Server(
+            RumaApiError::MatrixError(refusal),
+        )))
+        .into()
+    }
+
+    #[test]
+    fn a_refusal_is_told_by_its_matrix_error() {
+        let kinds = [
+            (403, ErrorKind::Forbidden, NotSent::NotAllowed),
+            (413, ErrorKind::TooLarge, NotSent::TooLarge),
+            (
+                429,
+                ErrorKind::LimitExceeded(LimitExceededErrorData::new()),
+                NotSent::TooMany,
+            ),
+            (404, ErrorKind::NotFound, NotSent::RoomGone),
+            (403, ErrorKind::UserSuspended, NotSent::Suspended),
+            (401, ErrorKind::UserLocked, NotSent::NotAllowed),
+            (400, ErrorKind::Unknown, NotSent::Other),
+        ];
+        for (status, kind, said) in kinds {
+            let error = refused(status, Some(kind.clone()));
+            assert_eq!(NotSent::of_sdk(&error), said, "{error}");
+            // And as the core passes it on.
+            assert_eq!(NotSent::of(&Error::Sdk(error), None), said);
+        }
+    }
+
+    #[test]
+    fn a_refusal_without_a_matrix_error_is_told_by_its_status() {
+        for (status, said) in [
+            (403, NotSent::NotAllowed),
+            (413, NotSent::TooLarge),
+            (429, NotSent::TooMany),
+            (500, NotSent::Other),
+        ] {
+            assert_eq!(NotSent::of_sdk(&refused(status, None)), said);
+        }
+    }
+
+    /// What the send queue keeps of a message refused for good is the refusal as text: across
+    /// a new start of the app, or once updates were missed.
+    #[test]
+    fn a_refusal_kept_as_text_is_told_the_same() {
+        for (status, kind) in [
+            (403, ErrorKind::Forbidden),
+            (413, ErrorKind::TooLarge),
+            (429, ErrorKind::LimitExceeded(LimitExceededErrorData::new())),
+            (403, ErrorKind::UserSuspended),
+        ] {
+            let error = refused(status, Some(kind));
+            let kept = QueueWedgeError::GenericApiError {
+                msg: error.to_string(),
+            };
+            assert_eq!(NotSent::of_wedge(&kept), NotSent::of_sdk(&error), "{kept}");
+            let wedged = matrix_sdk::Error::SendQueueWedgeError(Box::new(kept));
+            assert_eq!(NotSent::of_sdk(&wedged), NotSent::of_sdk(&error));
+        }
+        assert_eq!(
+            NotSent::of_wedge(&QueueWedgeError::GenericApiError {
+                msg: refused(413, None).to_string(),
+            }),
+            NotSent::TooLarge
+        );
+        assert_eq!(
+            NotSent::of_wedge(&QueueWedgeError::CrossVerificationRequired),
+            NotSent::Other
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_servers_upload_size_is_too_large() {
+        let error = matrix_sdk::Error::Media(MediaError::MediaTooLargeToUpload {
+            max: UInt::from(100u32),
+            current: UInt::from(200u32),
+        });
+        assert_eq!(NotSent::of_sdk(&error), NotSent::TooLarge);
+        let kept = QueueWedgeError::GenericApiError {
+            msg: error.to_string(),
+        };
+        assert_eq!(NotSent::of_wedge(&kept), NotSent::TooLarge);
+    }
+
+    #[test]
+    fn a_server_not_reached_is_no_connection() {
+        // What reqwest says when nothing answers, as the SDK passes it on (the largest upload
+        // the server takes, asked for before a file goes up).
+        let error = matrix_sdk::Error::Media(MediaError::FetchMaxUploadSizeFailed(
+            "error sending request for url (http://localhost:1/_matrix/client/v1/media/config)"
+                .to_owned(),
+        ));
+        assert_eq!(NotSent::of_sdk(&error), NotSent::NoConnection);
+    }
+
+    #[tokio::test]
+    async fn a_connection_refused_is_no_connection() {
+        let refused = reqwest::Client::new()
+            .get("http://127.0.0.1:9/")
+            .send()
+            .await
+            .unwrap_err();
+        let error = matrix_sdk::Error::Http(Box::new(HttpError::Reqwest(refused)));
+        assert_eq!(NotSent::of_sdk(&error), NotSent::NoConnection);
+        assert_eq!(NotSent::of(&Error::Sdk(error), None), NotSent::NoConnection);
+    }
+
+    #[test]
+    fn the_cores_own_reasons() {
+        assert_eq!(NotSent::of(&Error::NotInRoom, None), NotSent::NotAllowed);
+        assert_eq!(
+            NotSent::of(&Error::UnknownRoom("!gone:lab".to_owned()), None),
+            NotSent::RoomGone
+        );
+        assert_eq!(NotSent::of(&Error::NothingToSend, None), NotSent::Other);
+    }
+
+    #[test]
+    fn they_are_named_for_the_apps_in_snake_case() {
+        let named = serde_json::to_value([NotSent::NotAllowed, NotSent::NoConnection]).unwrap();
+        assert_eq!(named, serde_json::json!(["not_allowed", "no_connection"]));
+    }
 }

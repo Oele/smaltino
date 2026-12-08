@@ -151,15 +151,16 @@ final class SendingTo: Identifiable {
             do {
                 heard(try await again(room, was))
             } catch {
-                heard(SentTo(roomId: room.id, sent: false, problem: said(error), waiting: was.waiting))
+                heard(SentTo(roomId: room.id, sent: false, why: .other, detail: said(error), waiting: was.waiting))
             }
         }
     }
 
-    /// Every one not yet heard of, as not sent: what was to send them could not be done.
-    func failRest(_ problem: String?) {
+    /// Every one not yet heard of, as not sent: what was to send them could not be done
+    /// (`detail`, for the logs).
+    func failRest(_ why: NotSent, _ detail: String?) {
         for room in rooms where outcomes[room.id] == nil {
-            outcomes[room.id] = SentTo(roomId: room.id, sent: false, problem: problem, waiting: [])
+            outcomes[room.id] = SentTo(roomId: room.id, sent: false, why: why, detail: detail, waiting: [])
         }
     }
 
@@ -173,6 +174,22 @@ final class SendingTo: Identifiable {
             return total == 1 ? t("Not sent") : t("Not sent to {n} of {total} conversations", ["n": failed, "total": total])
         }
         return total == 1 ? t("Sent") : t("Sent to {n} conversations", ["n": total])
+    }
+}
+
+/// What a conversation it was not sent to says of why, in the same words as on the web and
+/// Android: the kinds the core tells apart (`NotSent`, several.rs); what the server said goes
+/// to the logs.
+func notSentWords(_ why: NotSent?) -> String {
+    switch why {
+    case .notAllowed: t("Not sent: you may not send there, or you left it.")
+    case .tooLarge: t("Not sent: it is too large for the server.")
+    case .tooMany: t("Not sent: too many at once. Try again in a moment.")
+    case .noConnection: t("Not sent: no connection to the server.")
+    case .roomGone: t("Not sent: the conversation is gone or was replaced.")
+    case .suspended: t("Not sent: your account is suspended.")
+    case .unreadable: t("What was shared could not be read.")
+    case .other, nil: t("Could not be sent.")
     }
 }
 
@@ -213,7 +230,7 @@ struct SentSummary: View {
         let name = nameOf(room)
         let picture = Leading.picture(session, id: room.id, name: name, mxc: room.avatarUrl)
         if let outcome = sending.outcomes[room.id], !outcome.sent {
-            ListRow(name, supporting: outcome.problem.map { t("Not sent: {reason}", ["reason": $0]) } ?? t("Not sent"),
+            ListRow(name, supporting: notSentWords(outcome.why),
                     supportingLines: 2, leading: picture,
                     trailing: .control(AnyView(
                         Button(t("Try again")) { sending.tryAgain(room) }
@@ -289,7 +306,7 @@ struct SharesToRooms: ViewModifier {
             guard let what = await read(shared) else {
                 shared.done()
                 prepared = .unreadable
-                run.failRest(t("What was shared could not be read."))
+                run.failRest(.unreadable, nil)
                 if rooms.count == 1 { sending = run }
                 return
             }
@@ -299,7 +316,7 @@ struct SharesToRooms: ViewModifier {
                 let all = try await session.client.sendToRooms(roomIds: rooms.map(\.id), what: what, listener: run.listener)
                 all.forEach(run.heard)
             } catch {
-                run.failRest(said(error))
+                run.failRest(.other, said(error))
             }
             // To one: said only where it did not go.
             if rooms.count == 1, run.outcomes.values.contains(where: { !$0.sent }) { sending = run }

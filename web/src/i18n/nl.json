@@ -1308,6 +1308,12 @@
   "Sending to {n} conversations…": "Verzenden naar {n} gesprekken…",
   "Sent to {n} conversations": "Verzonden naar {n} gesprekken",
   "Not sent to {n} of {total} conversations": "Niet verzonden naar {n} van {total} gesprekken",
-  "Not sent: {reason}": "Niet verzonden: {reason}",
-  "Open {room}": "{room} openen"
+  "Open {room}": "{room} openen",
+  "Not sent: it is too large for the server.": "Niet verzonden: het is te groot voor de server.",
+  "Not sent: too many at once. Try again in a moment.": "Niet verzonden: te veel tegelijk. Probeer het zo nog eens.",
+  "Not sent: no connection to the server.": "Niet verzonden: geen verbinding met de server.",
+  "Not sent: your account is suspended.": "Niet verzonden: je account is opgeschort.",
+  "Could not be sent.": "Kon niet worden verzonden.",
+  "Not sent: you may not send there, or you left it.": "Niet verzonden: je mag daar niet verzenden, of je ging weg.",
+  "Not sent: the conversation is gone or was replaced.": "Niet verzonden: het gesprek is weg of vervangen."
 }

@@ -1017,7 +1017,7 @@ function Conversation({
         // To several: said in each that was not heard of yet.
         setSending((was) => {
           if (was?.rooms !== to) return was;
-          const failed = to.filter((r) => !was.outcomes.has(r.id)).map((r): [string, SentTo] => [r.id, { room_id: r.id, sent: false, problem, waiting: [] }]);
+          const failed = to.filter((r) => !was.outcomes.has(r.id)).map((r): [string, SentTo] => [r.id, { room_id: r.id, sent: false, why: "other", detail: problem, waiting: [] }]);
           return { ...was, outcomes: new Map([...failed, ...was.outcomes]) };
         });
       },
@@ -1041,7 +1041,7 @@ function Conversation({
       : timeline.forwardToRooms(run.ids, [room.id], () => undefined).then(([one]) => one);
     tried.then(
       (one) => one && heard(run.rooms, one),
-      (e) => heard(run.rooms, { room_id: room.id, sent: false, problem: e instanceof Error ? e.message : String(e), waiting: outcome?.waiting ?? [] }),
+      (e) => heard(run.rooms, { room_id: room.id, sent: false, why: "other", detail: e instanceof Error ? e.message : String(e), waiting: outcome?.waiting ?? [] }),
     );
   };
   // A message that was asked for and is not among those at hand: the room is opened at

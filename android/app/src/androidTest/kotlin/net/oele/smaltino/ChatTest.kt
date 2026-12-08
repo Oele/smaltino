@@ -73,6 +73,7 @@ import net.oele.smaltino.core.Joining
 import net.oele.smaltino.core.JoinRequest
 import net.oele.smaltino.core.Presence
 import net.oele.smaltino.core.Privacy
+import net.oele.smaltino.core.Role
 import net.oele.smaltino.core.Status
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.ui.Emojis
@@ -431,7 +432,7 @@ class ChatTest : AppTest() {
             waitFor("the conversations to share the file to", hasText("Share to"))
             app.onNode(hasTestTag("choose-room") and hasText("Kiln")).performClick()
             app.onNodeWithTag("send-to").performClick()
-            waitFor("word that it could not be read", hasText("Not sent: What was shared could not be read."))
+            waitFor("word that it could not be read", hasText("What was shared could not be read."))
             assertTrue(
                 "nothing of smaltino's own laid ready",
                 app.onAllNodes(hasText("not-for-sharing.txt", substring = true)).fetchSemanticsNodes().isEmpty(),
@@ -443,9 +444,10 @@ class ChatTest : AppTest() {
 
     /**
      * Words and a file shared from another app go to several conversations at once (as
-     * Element X shares to several rooms): sought by name, each ticked, "Send to 2
-     * conversations"; then how it went in each, and a touch on one opens it. One of the two
-     * is encrypted; each has the file with the words under it, once.
+     * Element X shares to several rooms): sought by name, each ticked, "Send to 3
+     * conversations"; then how it went in each, and a touch on one opens it. One of them is
+     * encrypted; each has the file with the words under it, once. The third, where only
+     * moderators may write, says why not in plain words, not in the server's.
      */
     @Test
     fun aShareGoesToSeveralConversationsAtOnce() {
@@ -455,14 +457,18 @@ class ChatTest : AppTest() {
         val (kiln, shed) = runBlocking {
             jon.createRoom("Kiln", listOf(ida), false, null) to jon.createRoom("Shed", listOf(ida), true, null)
         }
+        val hall = runBlocking { jon.createRoom("Hall", listOf(ida), false, null) }
         val herself = peer("ida$run", "ida-secret-1")
         runBlocking {
             herself.joinRoom(kiln)
             herself.joinRoom(shed)
+            herself.joinRoom(hall)
+            jon.setLevels(hall, jon.roomSettings(hall).levels.copy(say = Role.MODERATOR))
         }
         signIn("ida$run", "ida-secret-1")
         waitFor("the rooms", hasText("Kiln"))
         waitFor("the rooms", hasText("Shed"))
+        waitFor("the rooms", hasText("Hall"))
         instrumentation.targetContext.startActivity(
             Intent()
                 .setClassName(instrumentation.context.packageName, OtherApp::class.java.name)
@@ -483,10 +489,21 @@ class ChatTest : AppTest() {
         app.onNodeWithTag("rooms-search").performTextReplacement("")
         app.onNode(hasTestTag("choose-room") and hasText("Shed")).performClick()
         waitFor("two chosen", hasTestTag("send-to") and hasText("Send to 2 conversations"))
+        app.onNode(hasTestTag("choose-room") and hasText("Hall")).performClick()
+        waitFor("three chosen", hasTestTag("send-to") and hasText("Send to 3 conversations"))
         shotInEach("share-picker")
         app.onNodeWithTag("send-to").performClick()
-        waitFor("how it went in each", hasText("Sent to 2 conversations"))
-        assertEquals("a line for each", 2, app.onAllNodes(hasTestTag("sent-to-room")).fetchSemanticsNodes().size)
+        waitFor("how it went in each", hasText("Not sent to 1 of 3 conversations"))
+        assertEquals("a line for each", 3, app.onAllNodes(hasTestTag("sent-to-room")).fetchSemanticsNodes().size)
+        waitFor(
+            "why not, in the hall",
+            hasTestTag("sent-to-room") and hasText("Hall", substring = true) and
+                hasText("Not sent: you may not send there, or you left it.", substring = true),
+        )
+        assertTrue(
+            "the server's words kept for the logs",
+            app.onAllNodes(hasText("M_FORBIDDEN", substring = true)).fetchSemanticsNodes().isEmpty(),
+        )
         shotInEach("share-summary")
         // There, in each, once: the file with the words under it.
         for (room in listOf(kiln, shed)) {

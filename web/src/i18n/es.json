@@ -1308,6 +1308,12 @@
   "Sending to {n} conversations…": "Enviando a {n} conversaciones…",
   "Sent to {n} conversations": "Enviado a {n} conversaciones",
   "Not sent to {n} of {total} conversations": "No enviado a {n} de {total} conversaciones",
-  "Not sent: {reason}": "No enviado: {reason}",
-  "Open {room}": "Abrir {room}"
+  "Open {room}": "Abrir {room}",
+  "Not sent: it is too large for the server.": "No enviado: es demasiado grande para el servidor.",
+  "Not sent: too many at once. Try again in a moment.": "No enviado: demasiados a la vez. Inténtalo en un momento.",
+  "Not sent: no connection to the server.": "No enviado: no hay conexión con el servidor.",
+  "Not sent: your account is suspended.": "No enviado: tu cuenta está suspendida.",
+  "Could not be sent.": "No se pudo enviar.",
+  "Not sent: you may not send there, or you left it.": "No enviado: no puedes enviar ahí, o la has dejado.",
+  "Not sent: the conversation is gone or was replaced.": "No enviado: la conversación ya no existe o se reemplazó."
 }

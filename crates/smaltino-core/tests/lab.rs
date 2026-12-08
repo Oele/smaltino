@@ -6481,7 +6481,7 @@ fn on_server_saying(items: &[TimelineItem], wanted: &str) -> usize {
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn sending_to_several_rooms_says_how_it_went_in_each() {
     use matrix_sdk::{RoomState, room::power_levels::RoomPowerLevelChanges};
-    use smaltino_core::{Outgoing, SentTo};
+    use smaltino_core::{NotSent, Outgoing, SentTo};
 
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -6542,11 +6542,14 @@ async fn sending_to_several_rooms_says_how_it_went_in_each() {
         rooms.iter().map(String::as_str).collect::<Vec<_>>(),
         "one for each room, in the order asked"
     );
-    assert!(sent[0].sent && sent[0].problem.is_none(), "{sent:?}");
-    assert!(sent[1].sent && sent[1].problem.is_none(), "{sent:?}");
+    assert!(sent[0].sent && sent[0].why.is_none(), "{sent:?}");
+    assert!(sent[1].sent && sent[1].why.is_none(), "{sent:?}");
     assert!(!sent[2].sent, "{sent:?}");
+    // Not allowed there, or left: said in plain words by each app; the core's own words for
+    // the logs.
+    assert_eq!(sent[2].why, Some(NotSent::NotAllowed), "{sent:?}");
     assert_eq!(
-        sent[2].problem.as_deref(),
+        sent[2].detail.as_deref(),
         Some("you are not in this room"),
         "{sent:?}"
     );
@@ -6635,7 +6638,14 @@ async fn sending_to_several_rooms_says_how_it_went_in_each() {
         .await;
     eprintln!("refused: {sent:?}");
     assert!(!sent[0].sent, "{sent:?}");
-    assert!(sent[0].problem.is_some(), "{sent:?}");
+    assert_eq!(sent[0].why, Some(NotSent::NotAllowed), "{sent:?}");
+    assert!(
+        sent[0]
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("M_FORBIDDEN")),
+        "the server's refusal, for the logs: {sent:?}"
+    );
     assert_eq!(
         sent[0].waiting.len(),
         1,
@@ -6692,6 +6702,7 @@ async fn sending_to_several_rooms_says_how_it_went_in_each() {
     eprintln!("forwarded: {sent:?}");
     assert!(sent[0].sent && sent[1].sent, "{sent:?}");
     assert!(!sent[2].sent && sent[2].waiting.is_empty(), "{sent:?}");
+    assert_eq!(sent[2].why, Some(NotSent::NotAllowed), "{sent:?}");
     assert_eq!(told.borrow().len(), 3);
     for (items, room) in [(&mut open_items, "open"), (&mut hall_items, "hall")] {
         wait_for(

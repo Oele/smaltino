@@ -35,6 +35,7 @@ import net.oele.smaltino.SentToListener
 import net.oele.smaltino.Shared
 import net.oele.smaltino.Sharing
 import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.NotSent
 import net.oele.smaltino.core.Outgoing
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
@@ -139,6 +140,21 @@ class SendingTo(val rooms: List<RoomSummary>, val again: suspend (RoomSummary, S
     }
 }
 
+/**
+ * What a conversation it was not sent to says of why, in the same words as on the web and iOS:
+ * the kinds the core tells apart ([NotSent], several.rs); what the server said goes to the logs.
+ */
+fun notSentWords(why: NotSent?): String = when (why) {
+    NotSent.NOT_ALLOWED -> t("Not sent: you may not send there, or you left it.")
+    NotSent.TOO_LARGE -> t("Not sent: it is too large for the server.")
+    NotSent.TOO_MANY -> t("Not sent: too many at once. Try again in a moment.")
+    NotSent.NO_CONNECTION -> t("Not sent: no connection to the server.")
+    NotSent.ROOM_GONE -> t("Not sent: the conversation is gone or was replaced.")
+    NotSent.SUSPENDED -> t("Not sent: your account is suspended.")
+    NotSent.UNREADABLE -> t("What was shared could not be read.")
+    NotSent.OTHER, null -> t("Could not be sent.")
+}
+
 /** What the dialog that says how it went is headed with. */
 private fun headed(sending: SendingTo): String {
     val total = sending.rooms.size
@@ -173,7 +189,7 @@ fun SentSummary(client: Client, sending: SendingTo, onOpen: (String) -> Unit, on
                         ListRow(
                             name,
                             Modifier.outset().testTag("sent-to-room"),
-                            supporting = outcome.problem?.let { t("Not sent: {reason}", "reason" to it) } ?: t("Not sent"),
+                            supporting = notSentWords(outcome.why),
                             supportingLines = 2,
                             leading = picture,
                             trailing = Trailing.Control {
@@ -184,7 +200,7 @@ fun SentSummary(client: Client, sending: SendingTo, onOpen: (String) -> Unit, on
                                             sending.outcomes[room.id] = try {
                                                 sending.again(room, outcome)
                                             } catch (e: ClientException) {
-                                                outcome.copy(problem = e.message)
+                                                outcome.copy(why = NotSent.OTHER, detail = e.message)
                                             }
                                         }
                                     },
@@ -255,8 +271,8 @@ fun ShareToRooms(client: Client, onOpen: (String) -> Unit) {
             outgoing ?: Outgoing(what.text, what.file?.let { readShared(context, it) }).also { outgoing = it }
         suspend fun sendTo(rooms: List<RoomSummary>, listener: SentToListener): List<SentTo> = try {
             client.sendToRooms(rooms.map { it.id }, prepared(), listener)
-        } catch (_: IOException) {
-            rooms.map { SentTo(it.id, false, t("What was shared could not be read."), emptyList()) }.onEach(listener::onSent)
+        } catch (e: IOException) {
+            rooms.map { SentTo(it.id, false, NotSent.UNREADABLE, e.message, emptyList()) }.onEach(listener::onSent)
         }
         val quiet = object : SentToListener {
             override fun onSent(sent: SentTo) {}
@@ -270,7 +286,7 @@ fun ShareToRooms(client: Client, onOpen: (String) -> Unit) {
             val all = try {
                 sendTo(to, run.listener)
             } catch (e: ClientException) {
-                to.map { SentTo(it.id, false, e.message, emptyList()) }
+                to.map { SentTo(it.id, false, NotSent.OTHER, e.message, emptyList()) }
             }
             // To one: said only where it did not go.
             if (one != null && all.any { !it.sent }) {

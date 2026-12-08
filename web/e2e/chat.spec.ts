@@ -5985,7 +5985,9 @@ test("a message is forwarded to several conversations at once, and each says how
   const outcome = (name: string) => a.locator(".sent-to").getByRole("listitem").filter({ hasText: name });
   await expect(outcome(`Notes ${run}`)).toContainText("Sent");
   await expect(outcome(`Shed ${run}`)).toContainText("Sent");
-  await expect(outcome(`Hall ${run}`)).toContainText("Not sent: ");
+  // Why, in plain words: not what the server said (M_FORBIDDEN), which goes to the logs.
+  await expect(outcome(`Hall ${run}`)).toContainText("Not sent: you may not send there, or you left it.");
+  await expect(outcome(`Hall ${run}`)).not.toContainText("M_FORBIDDEN");
   await themedShots(a, "multishare-summary-failed");
   // Allowed to write, "Try again" sends what waited there.
   await levels(0);

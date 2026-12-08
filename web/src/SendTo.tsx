@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button } from "./Button";
-import type { Client, RoomSummary, SentTo } from "./core";
+import type { Client, NotSent, RoomSummary, SentTo } from "./core";
 import { Dialog } from "./Dialog";
 import { EmptyState } from "./EmptyState";
 import { t } from "./i18n";
@@ -93,6 +93,31 @@ export function ChooseRooms({
   );
 }
 
+/**
+ * What a conversation it was not sent to says of why, in the same words as on Android and iOS:
+ * the kinds the core tells apart (`NotSent`, several.rs); what the server said goes to the logs.
+ */
+export function notSentWords(why: NotSent | null): string {
+  switch (why) {
+    case "not_allowed":
+      return t("Not sent: you may not send there, or you left it.");
+    case "too_large":
+      return t("Not sent: it is too large for the server.");
+    case "too_many":
+      return t("Not sent: too many at once. Try again in a moment.");
+    case "no_connection":
+      return t("Not sent: no connection to the server.");
+    case "room_gone":
+      return t("Not sent: the conversation is gone or was replaced.");
+    case "suspended":
+      return t("Not sent: your account is suspended.");
+    case "unreadable":
+      return t("What was shared could not be read.");
+    default:
+      return t("Could not be sent.");
+  }
+}
+
 /** Where something is being sent: the conversations, and how it went in each so far, by room ID. */
 export type Sending = { rooms: RoomSummary[]; outcomes: ReadonlyMap<string, SentTo> };
 
@@ -136,7 +161,7 @@ export function SentSummary({
               <li key={r.id}>
                 <ListRow
                   headline={name}
-                  supporting={outcome.problem ? t("Not sent: {reason}", { reason: outcome.problem }) : t("Not sent")}
+                  supporting={notSentWords(outcome.why)}
                   supportingLines={2}
                   leading={leading}
                   trailing={{

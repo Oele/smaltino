@@ -229,6 +229,7 @@ import net.oele.smaltino.core.CommandHelp
 import net.oele.smaltino.core.Commanded
 import net.oele.smaltino.core.RoomDetails
 import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.core.NotSent
 import net.oele.smaltino.core.SendState
 import net.oele.smaltino.core.SyncState
 import net.oele.smaltino.core.TimelineItem
@@ -1099,7 +1100,7 @@ private fun ConversationAt(
                 if (one != null) {
                     refuse(e.message)
                 } else {
-                    to.filter { it.id !in run.outcomes }.forEach { run.outcomes[it.id] = SentTo(it.id, false, e.message, emptyList()) }
+                    to.filter { it.id !in run.outcomes }.forEach { run.outcomes[it.id] = SentTo(it.id, false, NotSent.OTHER, e.message, emptyList()) }
                 }
             }
         }
