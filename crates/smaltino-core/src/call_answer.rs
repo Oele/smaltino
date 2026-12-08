@@ -10,7 +10,9 @@ use matrix_sdk::{
         api::{client::state::get_state_event_for_key, error::ErrorKind},
         events::{
             MessageLikeEventType, StateEventType,
-            room::power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent},
+            room::power_levels::{
+                RoomPowerLevels, RoomPowerLevelsEventContent, RoomPowerLevelsSource,
+            },
         },
     },
     store::{StateStoreDataKey, StateStoreDataValue},
@@ -110,7 +112,9 @@ pub(crate) async fn must_answer_stably(room: &Room) -> Result<bool> {
 
 /// Resolve the server's current power-level event using the room version and
 /// creators. A partial room or an unavailable event gives no evidence that
-/// this member cannot send the existing state membership.
+/// this member cannot send the existing state membership. A room without one has
+/// the specification's defaults, under which state takes 50 and only the creators
+/// have more than 0.
 async fn current_power_levels(room: &Room) -> Option<RoomPowerLevels> {
     let rules = room.version()?.rules()?;
     let creators = room.creators()?;
@@ -119,21 +123,24 @@ async fn current_power_levels(room: &Room) -> Option<RoomPowerLevels> {
         StateEventType::RoomPowerLevels,
         String::new(),
     );
-    let levels: RoomPowerLevelsEventContent = matrix_sdk::timeout::timeout(
+    let levels = match matrix_sdk::timeout::timeout(
         async { room.client().send(request).await },
         Duration::from_secs(3),
     )
     .await
     .ok()?
-    .ok()?
-    .into_content()
-    .deserialize_as_unchecked()
-    .ok()?;
-    Some(RoomPowerLevels::new(
-        levels.into(),
-        &rules.authorization,
-        creators,
-    ))
+    {
+        Ok(response) => response
+            .into_content()
+            .deserialize_as_unchecked::<RoomPowerLevelsEventContent>()
+            .ok()?
+            .into(),
+        Err(error) if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) => {
+            RoomPowerLevelsSource::None
+        }
+        Err(_) => return None,
+    };
+    Some(RoomPowerLevels::new(levels, &rules.authorization, creators))
 }
 
 async fn stable_room(room: &Room) -> Result<bool> {
@@ -269,6 +276,10 @@ impl Join {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path, path_regex},
+    };
 
     use super::*;
 
@@ -489,6 +500,151 @@ mod tests {
                     .count(),
                 1,
                 "{said}: {asked:?}"
+            );
+        }
+    }
+
+    /// A room of version 11 made by `creator`, in which this device is `@me:example.org`, on a
+    /// homeserver with stable calls and sticky events, an open call slot and no encryption,
+    /// whose current power levels are `levels`.
+    async fn plain_room(creator: &str, levels: ResponseTemplate) -> (MockServer, Room) {
+        use std::time::Duration;
+
+        use matrix_sdk::{
+            SessionMeta, SessionTokens, authentication::matrix::MatrixSession, config::SyncSettings,
+        };
+        let server = MockServer::start().await;
+        let versions = json!({"versions": ["v1.11"], "unstable_features": {
+            "org.matrix.msc4143.stable": true, "org.matrix.msc4195.stable": true}});
+        let state = |what: &str| {
+            path_regex(format!(
+                "/rooms/[^/]+/state/{}(/|$)",
+                what.replace('.', r"\.")
+            ))
+        };
+        let not_found = ResponseTemplate::new(404)
+            .set_body_json(json!({"errcode": "M_NOT_FOUND", "error": "No such state"}));
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/versions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(versions))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(state("m.room.power_levels"))
+            .respond_with(levels)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(state(vermiculatum::STABLE_SLOT_EVENT_TYPE))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"status": "open", "application": {"type": "m.call"}})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(state("m.room.encryption"))
+            .respond_with(not_found)
+            .mount(&server)
+            .await;
+        let state_event = |kind: &str, sender: &str, key: &str, content: Value| {
+            json!({"type": kind, "sender": sender, "state_key": key, "content": content,
+                "event_id": format!("${kind}{key}"), "origin_server_ts": 10})
+        };
+        let joined =
+            |user: &str| state_event("m.room.member", user, user, json!({"membership": "join"}));
+        Mock::given(method("GET"))
+            .and(path("/_matrix/client/v3/sync"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "next_batch": "sync",
+                "rooms": {"join": {ROOM: {
+                    "state": {"events": [
+                        state_event("m.room.create", creator, "", json!({"room_version": "11"})),
+                        joined(creator),
+                        joined(ME),
+                    ]},
+                    "timeline": {"events": [], "limited": false, "prev_batch": "old"},
+                    "summary": {"m.joined_member_count": 2},
+                }}},
+            })))
+            .mount(&server)
+            .await;
+        let client = Client::builder()
+            .homeserver_url(server.uri())
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: SessionMeta {
+                    user_id: matrix_sdk::ruma::owned_user_id!("@me:example.org"),
+                    device_id: "MINE".into(),
+                },
+                tokens: SessionTokens {
+                    access_token: "fixture".into(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        client
+            .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+            .await
+            .unwrap();
+        let room = client
+            .get_room(<&matrix_sdk::ruma::RoomId>::try_from(ROOM).unwrap())
+            .unwrap();
+        (server, room)
+    }
+
+    const ME: &str = "@me:example.org";
+    const OTHER: &str = "@other:example.org";
+    const ROOM: &str = "!kiln:example.org";
+
+    /// Whether a member writes call.member state follows the room's power levels as the
+    /// specification gives them: state takes `state_default`, 50 where the power-levels
+    /// event does not say, and 50 too in a room with no power-levels event at all, where
+    /// only its creators have more than 0. A member who may not write it starts and answers
+    /// in the stable format; one who may keeps the existing one.
+    #[tokio::test]
+    async fn call_state_takes_fifty_where_the_power_levels_do_not_say() {
+        let levels = |content: Value| ResponseTemplate::new(200).set_body_json(content);
+        let none = || {
+            ResponseTemplate::new(404)
+                .set_body_json(json!({"errcode": "M_NOT_FOUND", "error": "No such state"}))
+        };
+        for (what, creator, levels, stable) in [
+            (
+                "no state_default, me at 0",
+                OTHER,
+                levels(json!({"users": {OTHER: 100}})),
+                true,
+            ),
+            (
+                "no state_default, me at 50",
+                OTHER,
+                levels(json!({"users": {OTHER: 100, ME: 50}})),
+                false,
+            ),
+            (
+                "state_default 0, me at 0",
+                OTHER,
+                levels(json!({"users": {OTHER: 100}, "state_default": 0})),
+                false,
+            ),
+            ("no power levels, made by another", OTHER, none(), true),
+            ("no power levels, made by me", ME, none(), false),
+        ] {
+            let (_server, room) = plain_room(creator, levels).await;
+            assert_eq!(
+                must_start_stably(&room).await.unwrap(),
+                stable,
+                "starting: {what}"
+            );
+            assert_eq!(
+                must_answer_stably(&room).await.unwrap(),
+                stable,
+                "answering: {what}"
             );
         }
     }
