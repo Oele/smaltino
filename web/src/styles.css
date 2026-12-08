@@ -223,6 +223,10 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   font: var(--md-sys-typescale-body-medium); box-shadow: var(--elevation-raised); overflow-wrap: anywhere;
 }
 .messages ol { display: flex; flex-direction: column; min-height: 100%; justify-content: flex-end; }
+/* The line about older messages (.history-status) over the list of them, outside it; the two
+   at least as tall as the view, the list taking what the line leaves, its messages at its foot. */
+.messages > .timeline { display: flex; flex-direction: column; min-height: 100%; }
+.messages > .timeline > ol { flex: 1 0 auto; min-height: 0; }
 /* What lights up under the pointer, and what marks a message (one that names you, one a
    search led to), is a ground under the whole message, its sender's picture and name with
    it, and not under its line alone: the picture reaches below the name, and on a ground
@@ -1997,8 +2001,8 @@ body { font: var(--md-sys-typescale-body-large); }
 }
 /* Keep a line at the top even as its status arrives or clears: a reader already at
    the top must stay on the same words while a page arrives. In a short conversation
-   it sits in the space already left above its bottom-aligned messages. */
-.history-status { flex: none; min-height: var(--space-xxl); margin-block-end: auto; display: flex; align-items: center; justify-content: center; text-align: center; font: var(--md-sys-typescale-body-medium); color: var(--muted); }
+   it sits in the space already left above its bottom-aligned messages (.timeline). */
+.history-status { flex: none; min-height: var(--space-xxl); display: flex; align-items: center; justify-content: center; text-align: center; font: var(--md-sys-typescale-body-medium); color: var(--muted); }
 .history-status [role="status"] { display: inline-flex; align-items: center; gap: var(--space-s); vertical-align: middle; }
 .history-status:has(button:not([aria-disabled])) { color: var(--md-sys-color-error); }
 .history-status button { padding: var(--space-xxs) var(--space-xs); margin-inline-start: var(--space-xs); background: none; color: var(--accent); font: inherit; text-decoration: underline; }

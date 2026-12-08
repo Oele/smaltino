@@ -1588,13 +1588,18 @@ function DateDialog({ onChosen, onClose }: { onChosen: (dayStart: number) => voi
 
 type HistoryPhase = "idle" | "pending" | "failed";
 
-/** Status updates do not redraw the timeline or trigger its automatic viewport fill. */
+/**
+ * The line over the messages that says older ones are on their way, or did not come. Over the
+ * list of them and not in it: it is none of them, and a list holds only its items (axe's
+ * "list", which an item made `presentation` failed). Status updates do not redraw the
+ * timeline or trigger its automatic viewport fill.
+ */
 function HistoryStatus({ report, opening, visible, onRetry, row, scroller }: {
   report: RefObject<((phase: HistoryPhase) => void) | undefined>;
   opening: boolean;
   visible: boolean;
   onRetry: () => void;
-  row: RefObject<HTMLLIElement | null>;
+  row: RefObject<HTMLDivElement | null>;
   scroller: RefObject<HTMLDivElement | null>;
 }) {
   const [phase, setPhase] = useState<HistoryPhase | "retrying">("idle");
@@ -1613,7 +1618,7 @@ function HistoryStatus({ report, opening, visible, onRetry, row, scroller }: {
   const waiting = useShownAfter(undefined, visible && (opening || phase === "pending" || phase === "retrying"));
   const canRetry = visible && (phase === "failed" || phase === "retrying");
   return (
-    <li ref={row} role="presentation" className="history-status">
+    <div ref={row} className="history-status">
       <span role="status" className="loading">
         {waiting && <>
           <span className="spinner small" aria-hidden="true" />
@@ -1628,7 +1633,7 @@ function HistoryStatus({ report, opening, visible, onRetry, row, scroller }: {
           {t("Try again")}
         </button>
       )}
-    </li>
+    </div>
   );
 }
 
@@ -1752,7 +1757,7 @@ function Messages({
   }, []);
   const loading = useRef<Promise<boolean>>(undefined);
   const historyStatus = useRef<((phase: HistoryPhase) => void) | undefined>(undefined);
-  const historyRow = useRef<HTMLLIElement>(null);
+  const historyRow = useRef<HTMLDivElement>(null);
   /**
    * The place to keep while older messages load (`anchor`): the first message at least partly
    * in sight (not a day's line, which moves up as more of its day comes in above it), and how
@@ -2032,7 +2037,8 @@ function Messages({
   // What is in the conversation also changes height without this being drawn again: a
   // picture or a link's card arrives inside a message, the typeface comes in, the window
   // or the box for writing changes size. A reader who is at the end stays at the end
-  // through that too, not a little above it.
+  // through that too, not a little above it. (The line over the messages about older ones as
+  // well, which is beside their list and not in it.)
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
     const el = scroller.current;
@@ -2044,6 +2050,7 @@ function Messages({
       fits.current = el.clientHeight;
     });
     watching.observe(all);
+    if (historyRow.current) watching.observe(historyRow.current);
     watching.observe(el);
     return () => watching.disconnect();
   }, []);
@@ -2438,6 +2445,17 @@ function Messages({
         </div>
       )}
       {toDates && onJumpTo && <DayMenus client={client} at={dayMenuAt} onClose={() => setDayMenuAt(undefined)} onJumpTo={onJumpTo} />}
+      {/* The line about older messages, then the list of them: together at least as tall as
+          the view, the messages at its foot. */}
+      <div className="timeline">
+      <HistoryStatus report={historyStatus} row={historyRow} scroller={scroller}
+        visible={!atStart && first === 0 && !seeking} opening={!timeline}
+        onRetry={() => {
+          againAfter.current = 0;
+          clearTimeout(again.current);
+          again.current = undefined;
+          loadOlder();
+        }} />
       <ol
         aria-label={t("Messages")}
         ref={list}
@@ -2450,14 +2468,6 @@ function Messages({
           if (at >= 0 && at - first < 3) drawEarlier();
         }}
       >
-        <HistoryStatus report={historyStatus} row={historyRow} scroller={scroller}
-          visible={!atStart && first === 0 && !seeking} opening={!timeline}
-          onRetry={() => {
-            againAfter.current = 0;
-            clearTimeout(again.current);
-            again.current = undefined;
-            loadOlder();
-          }} />
         {first > 0 && (
           // Above what is drawn of a long conversation (WINDOW), for whoever reads it without
           // scrolling it, as a screen reader does: the way to have more of it drawn, and to
@@ -2555,6 +2565,7 @@ function Messages({
         </RoomsNow.Provider>
         </KnownRooms.Provider>
       </ol>
+      </div>
       {((away && !around) || downInstead) && (
         // It stays in the corner of what is on screen, and takes no room among the messages.
         <div className="jump-latest">

@@ -140,6 +140,14 @@ function messages(page: Page) {
   return page.getByRole("list", { name: "Messages" });
 }
 
+/**
+ * The line over the messages that says older ones are on their way, or did not come
+ * (RoomView.tsx, HistoryStatus): beside their list, not in it.
+ */
+function historyLine(page: Page) {
+  return page.locator(".messages > .timeline > .history-status");
+}
+
 /** What is said for a moment over the foot of a conversation ("Link copied."): a toast. */
 function toast(page: Page) {
   return page.getByRole("status").and(page.locator(".toast"));
@@ -7752,7 +7760,7 @@ test("a link to a room or a message is followed in the app, joining the room fir
   await expect(asked).toHaveCount(0);
   await z.waitForTimeout(3000);
   await expect.poll(() => onTheMark(z)).toEqual([expect.stringContaining("a word to come back to")]);
-  await messages(z).evaluate((list) => list.parentElement?.scrollTo({ top: list.parentElement.scrollHeight }));
+  await messages(z).evaluate((list) => list.closest(".messages")?.scrollTo({ top: list.closest(".messages")!.scrollHeight }));
   await expect(word).not.toBeInViewport();
   await expect(word).not.toHaveClass(/found/);
   await word.scrollIntoViewIfNeeded();
@@ -8376,7 +8384,7 @@ test("a message found far back is answered where it is, and the answer is seen a
     await expect(messages(z).getByText(last)).toHaveCount(0);
   };
   /** Where the view stands among the messages. */
-  const place = () => messages(z).evaluate((list) => list.parentElement!.scrollTop);
+  const place = () => messages(z).evaluate((list) => list.closest(".messages")!.scrollTop);
   await goBack();
   await expect(older).toBeVisible();
   await expect(composer(z)).toHaveCount(0);
@@ -13955,7 +13963,7 @@ test("reloading a short timeline shows when earlier messages are on their way", 
   const list = messages(page);
   const latest = list.getByText(recent, { exact: true });
   const older = list.getByText("Yesterday's notes", { exact: true });
-  const notice = list.getByRole("status").filter({ hasText: "Loading older messages…" });
+  const notice = historyLine(page).getByRole("status").filter({ hasText: "Loading older messages…" });
   const start = list.getByText("This is the beginning of the conversation.");
   try {
     await signIn(page, ann);
@@ -13971,7 +13979,7 @@ test("reloading a short timeline shows when earlier messages are on their way", 
     const openingNotice = page.getByRole("status").filter({ hasText: "Opening…" });
     await expect(openingNotice).toBeInViewport();
     if (await latest.isVisible()) {
-      await expect(list.getByRole("status").filter({ hasText: "Opening…" })).toBeInViewport();
+      await expect(historyLine(page).getByRole("status").filter({ hasText: "Opening…" })).toBeInViewport();
     }
     finishOpening();
     await expect(latest).toBeInViewport();
@@ -13992,7 +14000,7 @@ test("reloading a short timeline shows when earlier messages are on their way", 
     await expect(older).toHaveCount(0);
     await composer(page).fill("a draft while reading");
     const readingAt = (await latest.boundingBox())!.y;
-    if (browser.browserType().name() === "chromium") await list.screenshot({ path: testInfo.outputPath("waiting-for-older-messages.png") });
+    if (browser.browserType().name() === "chromium") await page.locator(".messages > .timeline").screenshot({ path: testInfo.outputPath("waiting-for-older-messages.png") });
     release();
     await expect(older).toBeVisible();
     await expect(start).toBeVisible();
@@ -14150,12 +14158,12 @@ test("a message that comes while older ones load leaves what is read where it is
   const inSight = () =>
     scroller.evaluate((el) => {
       const view = el.getBoundingClientRect().top;
-      const row = [...el.querySelectorAll<HTMLElement>(":scope > ol > li.message")].find((r) => r.getBoundingClientRect().bottom > view + 1);
+      const row = [...el.querySelectorAll<HTMLElement>(":scope > .timeline > ol > li.message")].find((r) => r.getBoundingClientRect().bottom > view + 1);
       return { item: row?.dataset.item, foot: row ? row.getBoundingClientRect().bottom - view : NaN };
     });
   /** How far down the view the foot of the message `item` stands now. */
   const standsAt = (item: string) =>
-    scroller.evaluate((el, item) => el.querySelector(`:scope > ol > li[data-item="${CSS.escape(item)}"]`)!.getBoundingClientRect().bottom - el.getBoundingClientRect().top, item);
+    scroller.evaluate((el, item) => el.querySelector(`:scope > .timeline > ol > li[data-item="${CSS.escape(item)}"]`)!.getBoundingClientRect().bottom - el.getBoundingClientRect().top, item);
   const read = await inSight();
   expect(read.item).toBeTruthy();
 
@@ -14280,7 +14288,7 @@ test("scrolling up across the top of what is drawn moves what is read by the scr
       (el) =>
         new Promise<{ jumps: string[]; frames: number; grew: number }>((done) => {
           const jumps: string[] = [];
-          const rows = () => el.querySelectorAll(":scope > ol > li[data-item]");
+          const rows = () => el.querySelectorAll(":scope > .timeline > ol > li[data-item]");
           let seen: { row: Element; top: number; by: number } | undefined;
           let frames = 0;
           let grew = 0;
@@ -14514,7 +14522,7 @@ test("what is drawn is not let go of while the reader is further up", async ({ b
     .evaluate((el) => {
       const view = el.getBoundingClientRect();
       const at = (view.top + view.bottom) / 2;
-      return [...el.querySelectorAll<HTMLElement>(":scope > ol > li[data-item]")].find((r) => r.getBoundingClientRect().bottom > at)!.dataset.item!;
+      return [...el.querySelectorAll<HTMLElement>(":scope > .timeline > ol > li[data-item]")].find((r) => r.getBoundingClientRect().bottom > at)!.dataset.item!;
     });
   const reading = messages(b).locator(`:scope > li[data-item="${middle}"]`);
   await expect(reading).toBeInViewport();
@@ -14690,7 +14698,7 @@ test("a conversation that a gap in the sync cut back loads the rest again after 
   });
   await goingUpUntil(a, () => failed);
   // Said where the older messages would be, until they come.
-  const notice = messages(a).getByRole("status").filter({ hasText: "Older messages could not be loaded." });
+  const notice = historyLine(a).getByRole("status").filter({ hasText: "Older messages could not be loaded." });
   await expect(notice).toBeVisible();
   await expect(messages(a).getByText("earlier 95", { exact: true })).toHaveCount(0);
   // The server is back after a while; the conversation asks again by itself.
@@ -14708,7 +14716,7 @@ test("a conversation that a gap in the sync cut back loads the rest again after 
   // line and its button went before the button was pressed, and the press waited for good.)
   await standsStill(a);
   through = Infinity;
-  await messages(a).getByRole("button", { name: "Try again" }).click();
+  await historyLine(a).getByRole("button", { name: "Try again" }).click();
   await expect(notice).toHaveCount(0);
   // And on up to the beginning, as a reader goes.
   await readUpTo(a, "earlier 1", 30_000);
