@@ -18325,6 +18325,11 @@ async fn a_decline_in_the_form_msc4075_has_now() {
     let as_the_msc_has_it = |decline: &serde_json::Value, event_id: &str| {
         assert_eq!(decline["sender"], reader_id.as_str(), "{decline}");
         assert_eq!(decline["content"]["sticky_key"], event_id, "{decline}");
+        // (Under MSC4354's unstable name of the key as well, as memberships have it.)
+        assert_eq!(
+            decline["content"]["msc4354_sticky_key"], event_id,
+            "{decline}"
+        );
         assert_eq!(
             decline["content"]["m.relates_to"]["rel_type"], "m.reference",
             "{decline}"
@@ -18906,6 +18911,8 @@ async fn an_invitation_under_the_older_name_rings_as_an_invitation() {
         decline["content"]["msc4354_sticky_key"], declined,
         "{decline}"
     );
+    // (Under MSC4354's stable name of the key as well, as memberships have it.)
+    assert_eq!(decline["content"]["sticky_key"], declined, "{decline}");
     assert_eq!(
         decline["content"]["m.relates_to"]["rel_type"], "m.reference",
         "{decline}"
