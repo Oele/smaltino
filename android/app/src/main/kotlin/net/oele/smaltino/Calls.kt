@@ -106,7 +106,15 @@ class CallPicture(
     val track: VideoTrack,
     /** Whether it is their screen, rather than their camera. */
     val screen: Boolean = false,
+    /**
+     * The identity it came from on the SFU, by which whose it is is asked again whenever the
+     * core tells of the members; none for our own.
+     */
+    val identity: String? = null,
 ) {
+    /** The same picture, as someone else's: a member's once the core told of them. */
+    fun ownedBy(member: String) = CallPicture(id, member, room, track, screen, identity)
+
     companion object {
         const val OWN = "own"
     }
@@ -378,7 +386,20 @@ internal class CallSession(
                 }
                 heardThrough.putAll(through)
                 if (through.isNotEmpty()) Log.i(TAG, "${through.size} heard once the core told of them")
-                change { copy(members = now, left = update.left, heard = kept + through.keys) }
+                // Whose each picture is, as the core now tells it: one that came before the
+                // core told of its member (as it may well, while the core lets its list
+                // settle, or from an SFU that is back before the homeserver) is theirs from
+                // now on, by name.
+                var late = 0
+                val pictures = state.pictures.map { picture ->
+                    val identity = picture.identity ?: return@map picture
+                    val of = memberIn(now, identity)?.memberId ?: identity
+                    if (of == picture.of) return@map picture
+                    if (picture.of == identity) late++
+                    picture.ownedBy(of)
+                }
+                if (late > 0) Log.i(TAG, "$late picture(s) named once the core told of their member")
+                change { copy(members = now, left = update.left, heard = kept + through.keys, pictures = pictures) }
                 // Members of another homeserver publish on an SFU of their own: their
                 // sound is fetched there.
                 for (member in now) {
@@ -561,10 +582,18 @@ internal class CallSession(
     }
 
     /** The member that goes by an identity on the SFU: the core knows which it may have there. */
-    private fun memberOf(identity: String?) = state.members.firstOrNull { !it.own && identity != null && identity in it.identities }
+    private fun memberOf(identity: String?) = memberIn(state.members, identity)
+
+    /** Of these members, the one that goes by an identity on the SFU, if any: never ourselves. */
+    private fun memberIn(members: List<CallMember>, identity: String?) =
+        members.firstOrNull { !it.own && identity != null && identity in it.identities }
 
     private fun see(room: Room, id: String, identity: String?, track: VideoTrack, screen: Boolean) {
-        val picture = CallPicture(id, memberOf(identity)?.memberId ?: identity.orEmpty(), room, track, screen)
+        // Whose it is is asked again whenever the core tells of the members (see hear): it
+        // may well come before the core has told of them.
+        val member = memberOf(identity)
+        if (member == null) Log.i(TAG, "a picture of someone the core has not told of yet")
+        val picture = CallPicture(id, member?.memberId ?: identity.orEmpty(), room, track, screen, identity)
         change { copy(pictures = (pictures.filter { it.id != id } + picture).sortedByDescending { it.of == CallPicture.OWN }) }
     }
 

@@ -437,6 +437,81 @@ class CallsTest : AppTest() {
     }
 
     /**
+     * A camera that comes through the SFU before the core has told whose it is: the core lets
+     * its list of who is in the call settle a moment, and a sync may come late, as from a
+     * homeserver that restarted. Until the core tells of them it is someone's camera; from
+     * then on it is theirs, by name. Here the app's syncs are held back at the lab proxy while
+     * bob, in a call already, shows his camera, and ann comes into the call (starting it, for
+     * all her core knows).
+     */
+    @Test
+    fun aCameraThatComesBeforeTheCoreTellsOfItsMemberIsTheirsOnceItDoes() {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue("asked for with -e smaltinoSfu PORT", arguments.getString("smaltinoSfu") != null)
+        val proxy = arguments.getString("smaltinoProxy")
+        assumeTrue("through the lab proxy, named in smaltinoProxy", proxy != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
+        val ann = register("picann$run", "ann-secret-1")
+        register("picbob$run", "bob-secret-1")
+        val bob = peer("picbob$run", "bob-secret-1")
+        val room = runBlocking { bob.createRoom("Easel", listOf(ann), true, null) }
+        signIn("picann$run", "ann-secret-1", server = proxy!!)
+        waitFor("the invitation", hasText("Easel"))
+        app.onNodeWithText("Easel").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        waitFor("the way into a call", hasTestTag("call-start"))
+
+        // From here on the app's core hears nothing new: the proxy holds every answer to its
+        // syncs, also one under way. The one sync that joining a call asks for by itself, of
+        // the sticky events of the room (a GET of /v3/sync, which the call waits for), is
+        // answered meanwhile, with nothing of the room. (The first rule that fits is applied.)
+        val token = JSONObject(account.everyone().single().session()).getString("access_token")
+        fun rule(rule: JSONObject) = JSONObject(send("POST", "/_proxy/rules", rule.put("token", token), null, to = proxy)).getInt("id")
+        var held = listOf(
+            rule(JSONObject().put("action", "answer").put("path", "/v3/sync\\?").put("json", JSONObject().put("next_batch", "held"))),
+            rule(JSONObject().put("action", "hold").put("path", "/sync")),
+        )
+        fun letGo() {
+            for (rule in held) runCatching { send("DELETE", "/_proxy/rules/$rule", "", null, to = proxy) }
+            held = emptyList()
+        }
+        val atBob = AtomicReference<CallState?>(null)
+        val bobs = CallSession(context, bob, room, "Easel", true) { atBob.set(it) }
+        try {
+            // Bob begins a call, and shows his camera.
+            instrumentation.runOnMainSync { bobs.start() }
+            waitUntil("bob in the call, his SFU reached") { atBob.get()?.connected == true }
+            instrumentation.runOnMainSync { bobs.film(true) }
+            waitUntil("bob's camera on") { atBob.get()?.camera == true }
+
+            // Ann, told of no call, starts one: she is in bob's. His camera reaches her through
+            // the SFU before her core has told of him: someone's.
+            app.onNodeWithTag("call-start").performClick()
+            waitFor("his camera, someone's", hasTestTag("call-picture") and hasContentDescription("Camera of Someone"))
+            assertTrue("bob not told of yet", Calls.state.value?.members.orEmpty().none { !it.own })
+
+            // Her syncs let go: her core tells of bob, and the camera is his.
+            letGo()
+            waitFor("the call, with bob in it", hasTestTag("call-told") and hasText("In the call with picbob$run."))
+            waitFor("his camera, his", hasTestTag("call-picture") and hasContentDescription("Camera of picbob$run"))
+            assertTrue("no camera of someone left", app.onAllNodes(hasContentDescription("Camera of Someone")).fetchSemanticsNodes().isEmpty())
+            // And it could be decrypted, once her core had his key.
+            framesOf("his camera, at ann", Calls.state.value!!.pictures.single { it.of != CallPicture.OWN })
+
+            app.onNodeWithTag("call-leave").performClick()
+            waitUntil("the call's bar gone") { app.onAllNodes(hasTestTag("in-call-bar")).fetchSemanticsNodes().isEmpty() }
+        } finally {
+            letGo()
+            instrumentation.runOnMainSync { bobs.leave() }
+        }
+        waitUntil("bob out of the call") { atBob.get()?.over == true }
+    }
+
+    /**
      * Waits for frames of a picture to come out of the decoder (which they do only once they
      * could be decrypted), and gives back their shape, width to height.
      */
