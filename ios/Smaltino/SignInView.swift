@@ -2,11 +2,14 @@ import AuthenticationServices
 import SwiftUI
 
 /// The sign-in form: a server, a name and a password; or, where the server has its own
-/// sign-in page, that page in the browser.
+/// sign-in page, that page in the browser. With `again`, it signs in again as the device of
+/// an account whose server ended its sign-in but kept the device: its server and name are
+/// given, and cannot be changed; or the account is signed out of here instead.
 struct SignInView: View {
     @Environment(Account.self) private var account
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     let notice: String?
+    var again: Again?
 
     @State private var server = ""
     @State private var username = ""
@@ -21,7 +24,8 @@ struct SignInView: View {
         return ways.ways
     }
     private var throughBrowser: Bool { known.map { $0.browser || $0.sso } ?? false }
-    private var inBrowser: Bool { throughBrowser && known?.password == false }
+    // (An account that signed in at the server's page signs in again there.)
+    private var inBrowser: Bool { (throughBrowser && known?.password == false) || again?.oauth == true }
     private var complete: Bool {
         !server.trimmed.isEmpty && (inBrowser || (!username.trimmed.isEmpty && !password.isEmpty))
     }
@@ -35,12 +39,17 @@ struct SignInView: View {
                     .foregroundStyle(Theme.primary)
                     .padding(.bottom, Space.s)
                 Field(t("Server"), text: $server, prompt: "example.org", id: "server", keyboard: .URL, asTyped: true)
+                    .disabled(again != nil)
+                if !inBrowser || again != nil {
+                    // (Signing in again is as this account and none other.)
+                    Field(t("Username"), text: $username, id: "username", content: .username, asTyped: true)
+                        .disabled(again != nil)
+                }
                 if inBrowser {
                     Text(t("This server has its own sign-in page. It opens in the browser; your password is typed there, not here."))
                         .font(.bodySmall)
                         .foregroundStyle(Theme.onSurfaceVariant)
                 } else {
-                    Field(t("Username"), text: $username, id: "username", content: .username, asTyped: true)
                     Field(t("Password"), text: $password, id: "password", kind: .password)
                         .submitLabel(.go)
                         .onSubmit(submit)
@@ -56,17 +65,30 @@ struct SignInView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!complete || busy)
                 .accessibilityIdentifier("sign-in")
-                if throughBrowser && known?.password == true {
+                if throughBrowser && known?.password == true && again?.oauth != true {
                     Button(t("Sign in at the server's own page instead"), action: signInInBrowser)
                         .frame(maxWidth: .infinity)
                         .disabled(busy)
                 }
                 // With a QR code shown by a device signed in already (or, where the server
-                // signs in through OAuth 2.0, one shown here): QrSignIn.swift.
-                QrSignInButton(server: known?.browser == true ? server.trimmed : nil, disabled: busy)
+                // signs in through OAuth 2.0, one shown here): QrSignIn.swift. As a new
+                // device, so not to sign in again.
+                if again == nil {
+                    QrSignInButton(server: known?.browser == true ? server.trimmed : nil, disabled: busy)
+                }
+                // Or not again: the account let go of here, with what its device kept.
+                if let again {
+                    Button(t("Sign out instead")) {
+                        busy = true
+                        Task { await account.forgetWaiting(again.userId) }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .disabled(busy)
+                    .accessibilityIdentifier("sign-out-instead")
+                }
                 // Come here to add an account: the way back to the one that was on screen.
                 if let back = account.adding {
-                    Button(t("Back to {name}", ["name": back])) { account.back() }
+                    Button(t("Back to {name}", ["name": back])) { Task { await account.back() } }
                         .frame(maxWidth: .infinity)
                         .disabled(busy)
                         .accessibilityIdentifier("back-to-account")
@@ -78,6 +100,10 @@ struct SignInView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .onAppear {
+            if let again {
+                server = again.server
+                username = again.userId
+            }
             if server.isEmpty { server = account.lastServer }
             if problem == nil { problem = notice }
         }
@@ -100,7 +126,11 @@ struct SignInView: View {
         let password = PasswordOffer.taken($password)
         Task {
             do {
-                try await account.signIn(server: server.trimmed, username: username.trimmed, password: password.typed)
+                if let again {
+                    try await account.signInAgain(again, password: password.typed)
+                } else {
+                    try await account.signIn(server: server.trimmed, username: username.trimmed, password: password.typed)
+                }
             } catch {
                 problem = said(error)
                 busy = false
@@ -117,7 +147,7 @@ struct SignInView: View {
         Task {
             defer { busy = false }
             do {
-                let page = try await account.signInInBrowser(server: server.trimmed, sso: known?.browser != true)
+                let page = try await account.signInInBrowser(server: server.trimmed, sso: known?.browser != true, again: again)
                 let back = try await BrowserSignIn.authenticate(page, using: webAuthenticationSession)
                 try await account.cameBack(with: back)
             } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {

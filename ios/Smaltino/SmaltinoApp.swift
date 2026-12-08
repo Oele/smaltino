@@ -39,8 +39,10 @@ struct RootView: View {
         switch account.stage {
         case .starting:
             LoadingView(words: t("Starting…"))
-        case .signedOut(let notice):
-            SignInView(notice: notice)
+        case let .signedOut(notice, again):
+            // (A form of its own for each account to sign in again: nothing typed carries over.)
+            SignInView(notice: notice, again: again)
+                .id(again?.userId)
         case .signedIn(let session):
             // Locked by the server's admin: nothing else works, and nothing else is shown.
             if case let .locked(reason) = session.account {

@@ -304,7 +304,9 @@ final class NotificationService: UNNotificationServiceExtension {
             return (asItCame(came, "it names no room and event"), nil, nil)
         }
         guard let stores = AppGroup.stores else { return (asItCame(came, "no shared folder"), nil, nil) }
-        let accounts = AccountsHere.all()
+        // (Not those that are to sign in again: their server refuses what they kept.)
+        let waiting = AccountsHere.toSignInAgain
+        let accounts = AccountsHere.all().filter { !waiting.contains($0.userId) }
         guard !accounts.isEmpty else { return (asItCame(came, "no account kept"), nil, nil) }
         let asked: [(userId: String, kept: Kept)]
         switch whose {

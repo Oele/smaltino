@@ -5,9 +5,36 @@ import UIKit
 /// Where the app is: finding out, waiting for a sign-in, or signed in.
 enum Stage {
     case starting
-    /// The sign-in form, with something to tell the user on it.
-    case signedOut(notice: String?)
+    /// The sign-in form, with something to tell the user on it. With `again`, the form signs
+    /// in again as that account's device (`Again`).
+    case signedOut(notice: String?, again: Again? = nil)
     case signedIn(Session)
+}
+
+/// An account whose server ended its sign-in but kept its device (a "soft logout": the core's
+/// `SyncState.signInAgain`). What brings it back and its store are kept until the user signs
+/// in again as that device, at `server`, which keeps its keys and what it holds; or signs out
+/// of it here. `oauth`: it signed in at the server's own page, and signs in again there.
+struct Again: Equatable {
+    let userId: String
+    let server: String
+    let oauth: Bool
+
+    init(userId: String, server: String = "", oauth: Bool = false) {
+        self.userId = userId
+        self.server = server
+        self.oauth = oauth
+    }
+
+    /// The account a kept session (as the core writes it) is of, as one to sign in again.
+    init?(session: String) {
+        guard let data = session.data(using: .utf8),
+              let said = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let userId = said["user_id"] as? String else { return nil }
+        self.userId = userId
+        server = said["homeserver"] as? String ?? ""
+        oauth = said["oauth_client"] is String
+    }
 }
 
 /// The accounts this app is signed in to, kept across restarts in the keychain (`Kept`),
@@ -50,7 +77,7 @@ final class Account {
     }
 
     /// A sign-in at a server's own page that has begun, with the key of its store.
-    @ObservationIgnored private var inBrowser: (begun: OAuthSignIn, storeKey: Data)?
+    @ObservationIgnored private var inBrowser: (begun: OAuthSignIn, storeKey: Data?)?
     /// Each account brought back so far, by Matrix ID: one client for an account for as long
     /// as the app runs (two on one store would each take it for their own).
     @ObservationIgnored private var clients: [String: Client] = [:]
@@ -217,13 +244,59 @@ final class Account {
         // the one account's.)
         Push.carryOver(to: first)
         let shown = AccountsHere.shown.flatMap { accounts.contains($0) ? $0 : nil } ?? first
+        let waiting = AccountsHere.toSignInAgain
         for userId in [shown] + accounts.filter({ $0 != shown }) {
+            // (One that is to sign in again is not brought back: the server refuses its tokens.)
+            if waiting.contains(userId) {
+                if userId == shown { return showAgainForm(userId, back: nil) }
+                continue
+            }
             if let session = await session(for: userId) {
                 present(session)
                 return
             }
         }
+        // Only accounts that are to sign in again: the form for the first.
+        if let first = accounts.first(where: waiting.contains) { return showAgainForm(first, back: nil) }
         stage = .signedOut(notice: t("A sign-in kept on this device could not be read. Sign in again."))
+    }
+
+    /// The form for signing in again as `userId`'s device, with `back` (or, without, another
+    /// account that is signed in) as the way to another account.
+    private func showAgainForm(_ userId: String, back: String?) {
+        let kept = AccountsHere.all().first { $0.userId == userId }?.kept
+        let again = kept.flatMap { Again(session: $0.session) } ?? Again(userId: userId)
+        adding = back ?? accounts.first { $0 != userId && !AccountsHere.toSignInAgain.contains($0) }
+        switchProblem = nil
+        stage = .signedOut(notice: t("Sign in again to go on. This device keeps its messages and keys."), again: again)
+    }
+
+    /// Signs in again with a password as the device of an account whose server ended its
+    /// sign-in but kept the device (`Again`): its keys and what its store holds go on. Throws
+    /// what the server or the core said.
+    func signInAgain(_ again: Again, password: String) async throws {
+        guard let kept = AccountsHere.all().first(where: { $0.userId == again.userId })?.kept else {
+            throw ClientError.Failed(message: t("A sign-in kept on this device could not be read. Sign in again."))
+        }
+        let client = try await Client.loginAgain(session: kept.session, storeKey: kept.storeKey,
+                                                 storeDir: Self.stores.path, password: password)
+        try await took(client, storeKey: kept.storeKey)
+    }
+
+    /// Lets go of an account that is to sign in again, here only (its device stays at the
+    /// server, which refuses its tokens): what was kept of it, its store with it. Another
+    /// account comes on screen, if one is signed in.
+    func forgetWaiting(_ userId: String) async {
+        forget(userId, store: nil)
+        for next in accounts where !AccountsHere.toSignInAgain.contains(next) {
+            if let session = await session(for: next) {
+                present(session)
+                return
+            }
+        }
+        if let next = accounts.first { return showAgainForm(next, back: nil) }
+        adding = nil
+        stage = .signedOut(notice: nil)
     }
 
     /// Signs in with a password, as a new device. Throws what the server or the core said.
@@ -238,7 +311,21 @@ final class Account {
 
     /// Begins signing in at the server's own page and gives its address, for the browser,
     /// which comes back to an address only this app opens (`cameBack`).
-    func signInInBrowser(server: String, sso: Bool) async throws -> URL {
+    func signInInBrowser(server: String, sso: Bool, again: Again? = nil) async throws -> URL {
+        // Again as the device of an account whose server ended its sign-in (`Again`): on its store.
+        if let again, let kept = AccountsHere.all().first(where: { $0.userId == again.userId })?.kept {
+            let begun = if again.oauth {
+                try await beginOauthAgain(session: kept.session, storeKey: kept.storeKey, storeDir: Self.stores.path,
+                                          comesBackTo: BrowserSignIn.redirect, home: BrowserSignIn.clientURI)
+            } else {
+                try await beginSsoAgain(session: kept.session, storeKey: kept.storeKey, storeDir: Self.stores.path,
+                                        comesBackTo: BrowserSignIn.redirect)
+            }
+            begun.shareRenewals(keeper: KeptSessions())
+            inBrowser = (begun, kept.storeKey)
+            guard let url = URL(string: try begun.url()) else { throw ClientError.Failed(message: t("Something went wrong")) }
+            return url
+        }
         let storeKey = Self.newStoreKey()
         let begun = if sso {
             try await beginSso(storeDir: Self.stores.path, storeKey: storeKey, homeserver: server,
@@ -292,7 +379,16 @@ final class Account {
     /// the new device takes the place of the one it had here, which is signed out.
     private func took(_ client: Client, storeKey: Data?) async throws {
         let userId = client.userId()
-        if accounts.contains(userId) || clients[userId] != nil {
+        let again = AccountsHere.toSignInAgain.contains(userId)
+        if again {
+            // One that was to sign in again. As its device, it goes on with its store; as a new
+            // one, the store of the one before is of no more use, and its server refuses it.
+            let kept = AccountsHere.all().first { $0.userId == userId }?.kept
+            if let before = kept.flatMap(Self.store(of:)),
+               before.standardizedFileURL.path != URL(fileURLWithPath: client.storeDir()).standardizedFileURL.path {
+                try? FileManager.default.removeItem(at: before)
+            }
+        } else if accounts.contains(userId) || clients[userId] != nil {
             await leave(userId, atServer: true, notice: nil, then: false)
         }
         do {
@@ -304,7 +400,8 @@ final class Account {
             throw ClientError.Failed(message: t("This device could not keep the sign-in. Try again."))
         }
         adopt(client)
-        AccountsHere.added(userId)
+        // (One that signed in again keeps its place among the accounts.)
+        if again { AccountsHere.toSignInAgain.remove(userId) } else { AccountsHere.added(userId) }
         accounts = AccountsHere.all().map(\.userId)
         if let session = await session(for: userId) { present(session) }
     }
@@ -319,8 +416,10 @@ final class Account {
     }
 
     /// Back from the sign-in form to the account it was opened from, without adding one.
-    func back() {
-        guard let adding, let session = sessions[adding] else { return }
+    func back() async {
+        guard let adding else { return }
+        if AccountsHere.toSignInAgain.contains(adding) { return showAgainForm(adding, back: nil) }
+        guard let session = await session(for: adding) else { return }
         present(session)
     }
 
@@ -332,6 +431,12 @@ final class Account {
         // the call ended with it (Calls.swift). A touched notification of another account
         // opens nothing meanwhile; the switch on the account's screen is off.
         guard !Calls.shared.going else { return }
+        // One that is to sign in again: the form for that, with the way back to the one on screen.
+        if AccountsHere.toSignInAgain.contains(userId) {
+            if let before = awake, let client = clients[before] { putAside(client) }
+            awake = nil
+            return showAgainForm(userId, back: shown)
+        }
         switching = userId
         switchProblem = nil
         defer { switching = nil }
@@ -452,6 +557,10 @@ final class Account {
             guard let self, let session, self.sessions[session.userId] === session else { return }
             Task { await self.leave(session.userId, atServer: false, notice: t("This device was signed out. Sign in again to go on.")) }
         }
+        session.whenSignInAgain = { [weak self, weak session] in
+            guard let self, let session, self.sessions[session.userId] === session else { return }
+            self.setAside(session.userId)
+        }
         sessions[userId] = session
         return session
     }
@@ -464,6 +573,8 @@ final class Account {
     private func client(for userId: String) async -> Client? {
         if let client = clients[userId] { return client }
         if let underway = opening[userId] { return await underway.value }
+        // (Not one that is to sign in again: its server refuses what was kept.)
+        if AccountsHere.toSignInAgain.contains(userId) { return nil }
         let task = Task<Client?, Never> { @MainActor in
             // (Read right before: the core may have kept a renewal since.)
             guard let kept = AccountsHere.all().first(where: { $0.userId == userId })?.kept else { return nil }
@@ -554,13 +665,40 @@ final class Account {
         }
         forget(userId, store: client?.storeDir())
         guard wasShown, then else { return }
-        for next in accounts {
+        // Signed out by the server: the form says so, with the way back to another account.
+        if let notice {
+            adding = accounts.first { !AccountsHere.toSignInAgain.contains($0) }
+            stage = .signedOut(notice: notice)
+            return
+        }
+        for next in accounts where !AccountsHere.toSignInAgain.contains(next) {
             if let session = await session(for: next) {
                 present(session)
                 return
             }
         }
+        if let next = accounts.first { return showAgainForm(next, back: nil) }
         stage = .signedOut(notice: notice)
+    }
+
+    /// Lets go of an account whose server ended its sign-in but kept its device: what brings
+    /// it back and its store stay, for signing in again (`signInAgain`), also over a start of
+    /// the app. Where it was on screen, the form for that comes, with the way back to another
+    /// account.
+    private func setAside(_ userId: String) {
+        let wasShown = shown == userId
+        AccountsHere.toSignInAgain.insert(userId)
+        if adding == userId { adding = nil }
+        sessions[userId]?.stop()
+        Calls.shared.forget(userId)
+        if wasShown { Ringing.shared.stop() }
+        if awake == userId { awake = nil }
+        // Its stores closed: signed in again, the device opens them anew.
+        if let client = clients[userId] { putAside(client) }
+        clients[userId] = nil
+        sessions[userId] = nil
+        started.remove(userId)
+        if wasShown { showAgainForm(userId, back: nil) }
     }
 
     /// Forgets what was kept of an account here: what brings it back, its store (at `store`,

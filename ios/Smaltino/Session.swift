@@ -36,6 +36,9 @@ final class Session {
 
     /// Told when the server signs this device out.
     @ObservationIgnored var whenSignedOut: (() -> Void)?
+    /// Told when the server ended the session but kept the device: the account is to sign in
+    /// again as it (`Again`); nothing more is asked of the server with this session.
+    @ObservationIgnored var whenSignInAgain: (() -> Void)?
     @ObservationIgnored private var roomList: RoomListSubscription?
     /// The rooms last noted for the extension for notifications (`noteRooms`), and whether
     /// the list is narrowed to a search, which is not noted.
@@ -75,6 +78,7 @@ final class Session {
                 guard let self else { return }
                 self.sync = state
                 if state == .signedOut { self.whenSignedOut?() }
+                if state == .signInAgain { self.whenSignInAgain?() }
             }
         })
         catchingUpHeard = client.subscribeCatchingUp(listener: CatchingUpHeard { [weak self] now in

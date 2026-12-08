@@ -24,6 +24,7 @@ enum AccountsHere {
     private static func tagKey(_ userId: String) -> String { tagPrefix + userId }
     private static let invitationPicturesPrefix = "invitation-pictures:"
     private static func invitationPicturesKey(_ userId: String) -> String { invitationPicturesPrefix + userId }
+    private static let againKey = "sign-in-again"
 
     /// How many notifications are remembered for whom they were told.
     private static let toldAtMost = 64
@@ -49,8 +50,18 @@ enum AccountsHere {
         kept.set(order, forKey: orderKey)
     }
 
+    /// The accounts whose server ended their sign-in but kept their devices (a "soft logout":
+    /// the core's `SyncState.signInAgain`). Each is to sign in again as its device, which
+    /// keeps its keys and its store; until then nothing is asked of its server with the
+    /// tokens it refused, by the app or by the extension.
+    static var toSignInAgain: Set<String> {
+        get { Set(kept.stringArray(forKey: againKey) ?? []) }
+        set { kept.set(newValue.sorted(), forKey: againKey) }
+    }
+
     /// Forgets what was noted of an account that signed out.
     static func removed(_ userId: String) {
+        toSignInAgain.remove(userId)
         kept.set((kept.stringArray(forKey: orderKey) ?? []).filter { $0 != userId }, forKey: orderKey)
         kept.removeObject(forKey: roomsKey(userId))
         kept.removeObject(forKey: tagKey(userId))
@@ -149,7 +160,7 @@ enum AccountsHere {
     static func forgetAll() {
         for place in [UserDefaults.standard, UserDefaults(suiteName: AppGroup.group)].compactMap({ $0 }) {
             for key in place.dictionaryRepresentation().keys
-            where key == orderKey || key == shownKey || key == toldKey || key.hasPrefix("rooms:") || key.hasPrefix(tagPrefix)
+            where key == orderKey || key == shownKey || key == toldKey || key == againKey || key.hasPrefix("rooms:") || key.hasPrefix(tagPrefix)
                 || key.hasPrefix(invitationPicturesPrefix) {
                 place.removeObject(forKey: key)
             }
