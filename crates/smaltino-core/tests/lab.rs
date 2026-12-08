@@ -17206,3 +17206,165 @@ async fn an_outgoing_call_in_a_restricted_room_respects_a_closed_slot() {
     ))
     .await;
 }
+
+/// Two ordinary members, alone in a room where neither may write call.member state: one
+/// calls, the other is rung and answers, and each sees the other in the call, the SFU open
+/// to both. The caller starts in a stable sticky membership (`must_start_stably`), the
+/// answerer answers in the same (`can_answer_stably`), and neither is in it by room state.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn two_ordinary_members_call_each_other_where_call_state_is_restricted() {
+    use smaltino_core::{CallStatus, CallUpdate, Ring};
+    let Some(lab) = lab_url() else { return };
+    for flag in ["org.matrix.msc4143.stable", "org.matrix.msc4195.stable"] {
+        if !common::advertises(&lab, flag).await {
+            eprintln!("SKIPPED: server does not advertise {flag}");
+            return;
+        }
+    }
+    if !common::has_sticky_events(&lab).await {
+        eprintln!("SKIPPED: this homeserver has no sticky events");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (writer, answerer, _answerer_sub, mut answerer_rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("restrictedadmin", "restrictedanswerer"),
+        "Restricted call of two",
+        false,
+    ))
+    .await;
+    if !common::offers_calls(&writer.app).await {
+        eprintln!("SKIPPED: this homeserver offers no calls");
+        return;
+    }
+    // A second ordinary member; then the room's creator, who may do anything, goes.
+    let caller_name = format!("restrictedcaller{}", common::run());
+    let caller_id = register(&lab, &caller_name, "caller-secret-1").await;
+    let (caller, _caller_sub, mut caller_rooms) =
+        syncing(&store, &lab, &caller_name, "caller-secret-1").await;
+    writer
+        .app
+        .invite(&writer.room, caller_id.as_str())
+        .await
+        .unwrap();
+    wait_for(&mut caller_rooms, "the caller's invitation", |rooms| {
+        find(rooms, &writer.room).map(|_| ())
+    })
+    .await;
+    caller.join_room(&writer.room).await.unwrap();
+    configure_call_memberships(&lab, &writer, 50, 0, true).await;
+    writer.app.leave_room(&writer.room).await.unwrap();
+    for (rooms, who) in [
+        (&mut caller_rooms, "the caller"),
+        (&mut answerer_rooms, "the answerer"),
+    ] {
+        wait_for(rooms, &format!("{who} alone with the other"), |rooms| {
+            find(rooms, &writer.room)
+                .filter(|r| r.membership == Membership::Joined && r.member_count == 2)
+                .map(|_| ())
+        })
+        .await;
+    }
+
+    let (on_rings, mut rings) = channel::<Vec<Ring>>();
+    let _ringer = answerer.subscribe_rings(on_rings);
+    let (on_call, mut calling) = collecting::<CallUpdate>();
+    let call = caller
+        .join_call(&writer.room, on_call)
+        .await
+        .expect("an ordinary member starts the call");
+    wait_for(&mut calling, "the caller in the call", |all| {
+        all.iter().find_map(|update| match update {
+            CallUpdate::Status {
+                status: CallStatus::Joined,
+            } => Some(Ok(())),
+            CallUpdate::Ended { problem } => Some(Err(problem.clone())),
+            _ => None,
+        })
+    })
+    .await
+    .expect("the caller is in the call");
+    let ring = wait_for(&mut rings, "the answerer rung", |list| {
+        list.iter()
+            .find(|r| r.rings && r.room_id == writer.room && r.caller.user_id == caller.user_id())
+            .cloned()
+    })
+    .await;
+    answerer
+        .dismiss_ring_event(&writer.room, &ring.event_id)
+        .unwrap();
+    let (on_answer, mut answering) = collecting::<CallUpdate>();
+    let answer = answerer
+        .join_call(&writer.room, on_answer)
+        .await
+        .expect("an ordinary member answers");
+    for (heard, own, other, who) in [
+        (
+            &mut answering,
+            answerer.user_id(),
+            caller.user_id(),
+            "the answerer",
+        ),
+        (
+            &mut calling,
+            caller.user_id(),
+            answerer.user_id(),
+            "the caller",
+        ),
+    ] {
+        wait_for(heard, &format!("{who} sees both in the call"), |all| {
+            all.iter()
+                .rev()
+                .find_map(|update| match update {
+                    CallUpdate::Members { members, .. } => Some(members),
+                    CallUpdate::Ended { problem } => panic!("{who}'s call ended: {problem:?}"),
+                    _ => None,
+                })
+                .filter(|members| {
+                    members.iter().any(|m| m.own && m.user_id == own)
+                        && members.iter().any(|m| !m.own && m.user_id == other)
+                })
+                .map(|_| ())
+        })
+        .await;
+    }
+    call.own_sfu().await.expect("the caller gets into the SFU");
+    answer
+        .own_sfu()
+        .await
+        .expect("the answerer gets into the SFU");
+
+    let room = caller
+        .client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap())
+        .unwrap();
+    let sticky: Vec<(String, String)> = room
+        .sticky_events()
+        .live()
+        .iter()
+        .map(|e| (e.key.sender.to_string(), e.key.event_type.to_string()))
+        .collect();
+    let legacy = vermiculatum_matrix_sdk::member_events(&room)
+        .await
+        .unwrap()
+        .iter()
+        .any(|e| e.content["application"] == "m.call");
+    for who in [caller.user_id(), answerer.user_id()] {
+        assert!(
+            sticky
+                .iter()
+                .any(|(sender, kind)| sender == who
+                    && kind == vermiculatum::sticky::STABLE_EVENT_TYPE),
+            "{who} joined in m.rtc.member: {sticky:?}"
+        );
+    }
+    assert!(!legacy, "nobody is in the call by room state");
+    answer.leave();
+    call.leave();
+}
