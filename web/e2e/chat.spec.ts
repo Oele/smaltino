@@ -15927,11 +15927,16 @@ async function inCallByState(token: string, room: string, user: User, here: bool
  * Sends MSC4075's invitation to a call in the form the MSC has now (`m.rtc.invite`), as a call
  * app that has moved to it does, from the account of `token`: for `mentions`, good for
  * `lifetime` ms, and sticky for two minutes where the homeserver keeps sticky events
- * (MSC4354; elsewhere an ordinary event). Returns its event ID.
+ * (MSC4354; elsewhere an ordinary event). The room's call slot is opened first (MSC4143): the
+ * invitation is active only while it is. With `older`, the same shape goes under the older
+ * name, MSC4075's unstable one (`org.matrix.msc4075.rtc.notification`, without
+ * `notification_type`), keyed in MSC4354's unstable spelling. Returns its event ID.
  */
-async function inviteToCall(token: string, room: string, mentions: Record<string, unknown>, lifetime = 60_000): Promise<string> {
-  const path = `${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/m.rtc.invite/invite-${runId()}?org.matrix.msc4354.sticky_duration_ms=120000`;
-  const content = { slot_id: "m.call#ROOM", sticky_key: "m.call#ROOM", "m.mentions": mentions, sender_ts: Date.now(), lifetime };
+async function inviteToCall(token: string, room: string, mentions: Record<string, unknown>, lifetime = 60_000, older = false): Promise<string> {
+  await sendState(token, room, "org.matrix.msc4143.rtc.slot", "m.call#ROOM", { status: "open", application: { type: "m.call" } });
+  const type = older ? "org.matrix.msc4075.rtc.notification" : "m.rtc.invite";
+  const path = `${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/${type}/invite-${runId()}?org.matrix.msc4354.sticky_duration_ms=120000`;
+  const content = { slot_id: "m.call#ROOM", [older ? "msc4354_sticky_key" : "sticky_key"]: "m.call#ROOM", "m.mentions": mentions, sender_ts: Date.now(), lifetime };
   const answer = await fetch(path, { method: "PUT", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(content) });
   expect(answer.ok, String(answer.status)).toBe(true);
   return ((await answer.json()) as { event_id: string }).event_id;
@@ -16002,16 +16007,27 @@ test("a call invitation in the form MSC4075 has now rings in a conversation of t
     return;
   }
 
-  // Ann is in the call and invites Ben: it rings, and its word tells of the call. She gives
-  // up: the ring goes, and its word says that the call was missed.
+  // Ann is in the call and invites Ben: it rings, its word tells of the call, and the room
+  // list shows it as the room's latest, as a ring of the first form. She gives up: the ring
+  // goes, and its word says that the call was missed.
   await inCallByState(annToken, bell, ann, true);
   const given = await inviteToCall(annToken, bell, forBen);
   await expect(ringing).toBeVisible({ timeout: 30_000 });
   await expect(word(given)).toContainText(`${ann.name} started a call`);
   await expect(word(given).getByRole("button", { name: "Join" })).toBeVisible();
+  await expect(row(b, "Bell")).toContainText(`${ann.name}: Call`);
   await inCallByState(annToken, bell, ann, false);
   await expect(ringing).toHaveCount(0, { timeout: 30_000 });
   await expect(word(given)).toContainText("Missed call");
+
+  // The same shape under the older name, MSC4075's unstable one, is the same invitation.
+  await inCallByState(annToken, bell, ann, true);
+  const older = await inviteToCall(annToken, bell, forBen, 60_000, true);
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  await expect(word(older)).toContainText(`${ann.name} started a call`);
+  await inCallByState(annToken, bell, ann, false);
+  await expect(ringing).toHaveCount(0, { timeout: 30_000 });
+  await expect(word(older)).toContainText("Missed call");
 
   // She invites him again, and he declines: the ring goes, and she has his decline in the form
   // the MSC has now.

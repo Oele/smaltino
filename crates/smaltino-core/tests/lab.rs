@@ -17787,6 +17787,49 @@ async fn send_invitation(room: &matrix_sdk::Room, content: serde_json::Value) ->
         .to_string()
 }
 
+/// Opens, or closes, the room's call slot (MSC4143) in `room`'s state, under its unstable
+/// name, as a call app that sends MSC4075's invitation does: an invitation of the newer shape
+/// is active only while its slot is open, and under the stable name only where the room has
+/// the slot at all.
+async fn room_call_slot(room: &matrix_sdk::Room, open: bool) {
+    room.send_state_event_raw(
+        "org.matrix.msc4143.rtc.slot",
+        "m.call#ROOM",
+        serde_json::json!({
+            "status": if open { "open" } else { "closed" },
+            "application": { "type": "m.call" },
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+/// The content of MSC4075's invitation in the shape it has now under the older name, its
+/// unstable one (`org.matrix.msc4075.rtc.notification`), as a call app sends it there: sticky,
+/// keyed on its slot in MSC4354's unstable spelling, without `notification_type`.
+fn older_invitation(
+    mentions: &serde_json::Value,
+    sender_ts: u64,
+    lifetime: u64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "slot_id": "m.call#ROOM", "msc4354_sticky_key": "m.call#ROOM", "m.mentions": mentions,
+        "sender_ts": sender_ts, "lifetime": lifetime,
+    })
+}
+
+/// Sends `content` from `room`'s client under the older name of MSC4075's invitation, sticky
+/// for two minutes where the homeserver keeps sticky events; returns its ID.
+async fn send_older_invitation(room: &matrix_sdk::Room, content: serde_json::Value) -> String {
+    room.send_raw("org.matrix.msc4075.rtc.notification", content)
+        .with_sticky_duration(Duration::from_secs(120))
+        .await
+        .unwrap()
+        .response
+        .event_id
+        .to_string()
+}
+
 /// Whether `rings`, as they came, ever had the ring of `event_id` on.
 fn ever_rang(rings: &[Vec<smaltino_core::Ring>], event_id: &str) -> bool {
     rings.iter().flatten().any(|ring| ring.event_id == event_id)
@@ -17816,7 +17859,7 @@ async fn an_invitation_in_a_conversation_of_two(encrypted: bool) {
     } else {
         ("invtwogus", "invtwohal")
     };
-    let (writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+    let (writer, reader, _reader_sub, mut reader_rooms) = Box::pin(writer_and_reader(
         &lab,
         (&store, &store),
         names,
@@ -17855,7 +17898,8 @@ async fn an_invitation_in_a_conversation_of_two(encrypted: bool) {
         move |all: &Vec<Ring>| all.iter().any(|r| r.event_id == event_id).then_some(())
     };
 
-    // The one who calls is in the call, and invites the reader.
+    // The one who calls opens the room's call slot, is in the call, and invites the reader.
+    room_call_slot(&room, true).await;
     in_call_by_state(&room, writer.id.as_str()).await;
     let given_up = send_invitation(&room, invitation(&for_reader, epoch_ms(), 90_000)).await;
     if !sticky {
@@ -17910,6 +17954,11 @@ async fn an_invitation_in_a_conversation_of_two(encrypted: bool) {
     assert!(ring.rings, "{what}: {ring:?}");
     assert_eq!(ring.caller.user_id, writer.id.as_str(), "{what}");
     assert_eq!(ring.room_name, "Bellows", "{what}");
+    // The room list shows it as the room's latest, as a ring of the first form ("Call").
+    wait_for(&mut reader_rooms, "the invitation as the latest", |all| {
+        (latest_text(all, &writer.room).as_deref() == Some("Call")).then_some(())
+    })
+    .await;
     wait_for(&mut items, "its word: the call on", |all| {
         (call_standing(all, &given_up) == Some(CallStanding::Ongoing)).then_some(())
     })
@@ -18064,6 +18113,7 @@ async fn room_of_three(
 /// sticky events, nothing (see [`an_invitation_in_a_conversation_of_two`]), while a word of
 /// the first form after it is told of.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn an_invitation_in_a_group_is_told_of_not_rung() {
     use smaltino_core::{CallStanding, Ring};
     let Some(lab) = lab_url() else { return };
@@ -18098,6 +18148,7 @@ async fn an_invitation_in_a_group_is_told_of_not_rung() {
         }
     };
 
+    room_call_slot(&room, true).await;
     in_call_by_state(&room, &writer_id).await;
     let told = send_invitation(&room, invitation(&everyone, epoch_ms(), 90_000)).await;
     if !sticky {
@@ -18289,6 +18340,7 @@ async fn a_decline_in_the_form_msc4075_has_now() {
         }
     };
 
+    room_call_slot(&room, true).await;
     in_call_by_state(&room, writer.id.as_str()).await;
     if sticky {
         // Declined by its ring: the reader's other device stops ringing, and has no missed call.
@@ -18430,6 +18482,15 @@ async fn woken_for_an_invitation() {
             _rooms: writer_sub,
             ..
         } = writer;
+        // The room's call slot, opened by the one who made the room.
+        room_call_slot(
+            &writer_app
+                .client()
+                .get_room(&matrix_sdk::ruma::RoomId::parse(&room_id).unwrap())
+                .unwrap(),
+            true,
+        )
+        .await;
         let (caller, caller_id, _still_syncing, session, woken_id) = if encrypted {
             reader
                 .client()
@@ -18475,6 +18536,30 @@ async fn woken_for_an_invitation() {
         let back = send_invitation(&room, serde_json::json!({ "sticky_key": "m.call#ROOM" })).await;
         let woken = woken_for(&session, None, &room_id, &back, what).await;
         assert_eq!(woken, Woken::Nothing, "{what}: a withdrawal");
+        // The same shape under the older name, its unstable one: the same, though the SDK
+        // cannot read it as the first form.
+        let older =
+            send_older_invitation(&room, older_invitation(&mentions, epoch_ms(), 60_000)).await;
+        let woken = woken_for(&session, None, &room_id, &older, what).await;
+        if sticky {
+            let (ring, _) = rung_by(woken);
+            assert!(ring.rings, "{what}, under the older name: {ring:?}");
+            assert_eq!(ring.event_id, older, "{what}");
+            assert_eq!(ring.caller.user_id, caller_id.as_str(), "{what}");
+        } else {
+            assert_eq!(
+                woken,
+                Woken::Nothing,
+                "{what}: an ordinary invitation, older name"
+            );
+        }
+        let back = send_older_invitation(
+            &room,
+            serde_json::json!({ "msc4354_sticky_key": "m.call#ROOM" }),
+        )
+        .await;
+        let woken = woken_for(&session, None, &room_id, &back, what).await;
+        assert_eq!(woken, Woken::Nothing, "{what}: a withdrawal, older name");
         // What became of a ring taken back, where that can be read.
         if sticky && !encrypted {
             in_call_by_state(&room, caller_id.as_str()).await;
@@ -18495,6 +18580,47 @@ async fn woken_for_an_invitation() {
                 "read only after {:?}",
                 taken.elapsed()
             );
+            // Redacted by the one who called: taken back as well (MSC4075).
+            let rung = send_invitation(&room, invitation(&mentions, epoch_ms(), 60_000)).await;
+            let looking = {
+                let (session, room_id, rung) = (session.clone(), room_id.clone(), rung.clone());
+                tokio::spawn(async move {
+                    ring_end(&session, &room_id, &rung, Duration::from_secs(20)).await
+                })
+            };
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert!(!looking.is_finished(), "over before it was redacted");
+            room.redact(
+                <&matrix_sdk::ruma::EventId>::try_from(rung.as_str()).unwrap(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            let taken = std::time::Instant::now();
+            assert_eq!(looking.await.unwrap(), RingEnd::GivenUp, "redacted");
+            assert!(
+                taken.elapsed() < Duration::from_secs(5),
+                "the redaction read only after {:?}",
+                taken.elapsed()
+            );
+            // Its slot closed: no longer active.
+            let rung = send_invitation(&room, invitation(&mentions, epoch_ms(), 60_000)).await;
+            let looking = {
+                let (session, room_id, rung) = (session.clone(), room_id.clone(), rung.clone());
+                tokio::spawn(async move {
+                    ring_end(&session, &room_id, &rung, Duration::from_secs(20)).await
+                })
+            };
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert!(!looking.is_finished(), "over before its slot closed");
+            room_call_slot(&room, false).await;
+            assert_eq!(looking.await.unwrap(), RingEnd::GivenUp, "its slot closed");
+            // Not active while it is closed.
+            let closed = send_invitation(&room, invitation(&mentions, epoch_ms(), 60_000)).await;
+            let woken = woken_for(&session, None, &room_id, &closed, what).await;
+            assert_eq!(woken, Woken::Nothing, "{what}: its slot closed");
+            room_call_slot(&room, true).await;
             out_of_call_by_state(&room, caller_id.as_str()).await;
         }
         drop(caller);
@@ -18515,8 +18641,11 @@ async fn woken_for_an_invitation() {
         .get_room(&matrix_sdk::ruma::RoomId::parse(&room_id).unwrap())
         .unwrap();
     let everyone = serde_json::json!({ "room": true });
+    room_call_slot(&room, true).await;
     let told = send_invitation(&room, invitation(&everyone, epoch_ms(), 60_000)).await;
     let woken = woken_for(&session, None, &room_id, &told, "room of three").await;
+    let older = send_older_invitation(&room, older_invitation(&everyone, epoch_ms(), 60_000)).await;
+    let woken_older = woken_for(&session, None, &room_id, &older, "room of three, older").await;
     if sticky {
         let (ring, _) = rung_by(woken);
         assert!(
@@ -18524,11 +18653,429 @@ async fn woken_for_an_invitation() {
             "an invitation rings in a room of three: {ring:?}"
         );
         assert_eq!(ring.event_id, told);
+        let (ring, _) = rung_by(woken_older);
+        assert!(
+            !ring.rings,
+            "an invitation under the older name rings in a room of three: {ring:?}"
+        );
+        assert_eq!(ring.event_id, older);
     } else {
+        assert_eq!(
+            woken_older,
+            Woken::Nothing,
+            "an ordinary invitation under the older name in a room of three"
+        );
         assert_eq!(
             woken,
             Woken::Nothing,
             "an ordinary invitation in a room of three"
         );
     }
+}
+
+/// The text the room list shows under the name of the room `room_id`, from its latest event.
+fn latest_text(rooms: &[RoomSummary], room_id: &str) -> Option<String> {
+    find(rooms, room_id).and_then(|room| room.latest.as_ref().map(|latest| latest.text.clone()))
+}
+
+/// The event of `event_id` in the history of `room` as `token`'s account reads it, once it is
+/// there and `found` says it is the one, polling.
+async fn in_history(
+    lab: &str,
+    token: &str,
+    room: &str,
+    what: &str,
+    found: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let started = std::time::Instant::now();
+    loop {
+        let history: serde_json::Value = reqwest::Client::new()
+            .get(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/messages?dir=b&limit=50"
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("lab server reachable")
+            .json()
+            .await
+            .expect("a JSON response");
+        if let Some(event) = history["chunk"]
+            .as_array()
+            .and_then(|chunk| chunk.iter().find(|event| found(event)).cloned())
+        {
+            return event;
+        }
+        assert!(
+            started.elapsed() < common::TIMEOUT,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// MSC4075's invitation in the shape it has now under the older name, which is its unstable
+/// name until the MSC is accepted (`org.matrix.msc4075.rtc.notification`, sticky, keyed on its
+/// slot, without `notification_type`), is an invitation as under the stable name: in a
+/// conversation of two it rings, its word tells of the call and the room list shows it as the
+/// room's latest ("Call"); given up, taken back under the same name, or redacted, it is a
+/// missed call; declined by its ring, the caller has MSC4075's decline under its unstable name
+/// (MSC4310's), sticky with the invitation as its sticky key. None of it is announced as a
+/// message, and what takes it back is no item at all. (Before, it said "notification" by
+/// saying nothing: it did not ring, and the SDK could not read it.) Where the homeserver
+/// keeps no sticky events, it is an ordinary event that counts for nothing, as under the
+/// stable name.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn an_invitation_under_the_older_name_rings_as_an_invitation() {
+    use smaltino_core::{CallStanding, Ring};
+    let Some(lab) = lab_url() else { return };
+    let sticky = common::has_sticky_events(&lab).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (writer, reader, _reader_sub, mut reader_rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("rfoldann", "rfoldbea"),
+        "Treadle",
+        false,
+    ))
+    .await;
+    let (to_rings, mut rings) = collecting::<Vec<Ring>>();
+    let _ringing = reader.subscribe_rings(to_rings);
+    let (to_missed, mut missed) = collecting::<Ring>();
+    let _missing = reader.subscribe_missed_calls(to_missed);
+    let (on_news, news) = collecting::<Announcement>();
+    let _news = reader.subscribe_announcements(on_news);
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = reader.open_timeline(&writer.room, on_items).await.unwrap();
+    let room_id = matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap();
+    let room = writer.app.client().get_room(&room_id).unwrap();
+    let reader_id = reader.user_id().to_owned();
+    let for_reader = serde_json::json!({ "user_ids": [reader_id] });
+    let ringing = |event_id: &str| {
+        let event_id = event_id.to_owned();
+        move |all: &Vec<Vec<Ring>>| all.last()?.iter().find(|r| r.event_id == event_id).cloned()
+    };
+    let gone = |event_id: &str| {
+        let event_id = event_id.to_owned();
+        move |all: &Vec<Vec<Ring>>| {
+            all.last()
+                .filter(|on| !on.iter().any(|r| r.event_id == event_id))
+                .map(|_| ())
+        }
+    };
+    let was_missed = |event_id: &str| {
+        let event_id = event_id.to_owned();
+        move |all: &Vec<Ring>| all.iter().any(|r| r.event_id == event_id).then_some(())
+    };
+    let shows = |text: &'static str| {
+        let room = writer.room.clone();
+        move |all: &Vec<RoomSummary>| {
+            (latest_text(all, &room).as_deref() == Some(text)).then_some(())
+        }
+    };
+
+    room.send_raw(
+        "m.room.message",
+        serde_json::json!({ "msgtype": "m.text", "body": "kettle on" }),
+    )
+    .await
+    .unwrap();
+    wait_for(
+        &mut reader_rooms,
+        "the message as the latest",
+        shows("kettle on"),
+    )
+    .await;
+    in_call_by_state(&room, writer.id.as_str()).await;
+    let given_up =
+        send_older_invitation(&room, older_invitation(&for_reader, epoch_ms(), 90_000)).await;
+    if !sticky {
+        // An ordinary event, which a ring of the first form after it overtakes.
+        let first = room
+            .send_raw(
+                "org.matrix.msc4075.rtc.notification",
+                word_of_a_call("ring", &for_reader, epoch_ms(), 90_000),
+            )
+            .await
+            .unwrap()
+            .response
+            .event_id
+            .to_string();
+        wait_for(&mut rings, "the ring of the first form", ringing(&first)).await;
+        wait_for(&mut items, "the first form's word", |all| {
+            call_standing(all, &first).map(|_| ())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(
+            !ever_rang(&rings.borrow(), &given_up),
+            "an ordinary invitation under the older name rang"
+        );
+        assert_eq!(call_standing(&items.borrow(), &given_up), None);
+        out_of_call_by_state(&room, writer.id.as_str()).await;
+        return;
+    }
+    let ring = wait_for(
+        &mut rings,
+        "the invitation under the older name ringing",
+        ringing(&given_up),
+    )
+    .await;
+    assert!(ring.rings, "{ring:?}");
+    assert_eq!(ring.caller.user_id, writer.id.as_str());
+    wait_for(&mut items, "its word: the call on", |all| {
+        (call_standing(all, &given_up) == Some(CallStanding::Ongoing)).then_some(())
+    })
+    .await;
+    wait_for(
+        &mut reader_rooms,
+        "the invitation as the latest",
+        shows("Call"),
+    )
+    .await;
+    // The one who called gives up: missed, and its word says so.
+    out_of_call_by_state(&room, writer.id.as_str()).await;
+    wait_for(&mut missed, "the invitation missed", was_missed(&given_up)).await;
+    wait_for(&mut items, "its word: missed", |all| {
+        (call_standing(all, &given_up) == Some(CallStanding::Missed)).then_some(())
+    })
+    .await;
+
+    // Taken back under the same name, the one who called still in the call: missed.
+    in_call_by_state(&room, writer.id.as_str()).await;
+    let taken_back =
+        send_older_invitation(&room, older_invitation(&for_reader, epoch_ms(), 90_000)).await;
+    wait_for(
+        &mut rings,
+        "the second invitation ringing",
+        ringing(&taken_back),
+    )
+    .await;
+    let back = send_older_invitation(
+        &room,
+        serde_json::json!({ "msc4354_sticky_key": "m.call#ROOM" }),
+    )
+    .await;
+    wait_for(&mut missed, "taken back, missed", was_missed(&taken_back)).await;
+    wait_for(&mut rings, "its ring gone", gone(&taken_back)).await;
+
+    // Redacted by the one who called: missed as well (MSC4075).
+    let redacted =
+        send_older_invitation(&room, older_invitation(&for_reader, epoch_ms(), 90_000)).await;
+    wait_for(
+        &mut rings,
+        "the third invitation ringing",
+        ringing(&redacted),
+    )
+    .await;
+    room.redact(
+        <&matrix_sdk::ruma::EventId>::try_from(redacted.as_str()).unwrap(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    wait_for(&mut missed, "redacted, missed", was_missed(&redacted)).await;
+    wait_for(&mut rings, "its ring gone", gone(&redacted)).await;
+
+    // Declined by its ring: MSC4075's decline under its unstable name.
+    let declined =
+        send_older_invitation(&room, older_invitation(&for_reader, epoch_ms(), 90_000)).await;
+    wait_for(
+        &mut rings,
+        "the fourth invitation ringing",
+        ringing(&declined),
+    )
+    .await;
+    reader.decline_ring(&writer.room).await.unwrap();
+    let writers_token = token(&writer.app);
+    let decline = in_history(&lab, &writers_token, &writer.room, "the decline", |event| {
+        event["type"] == "org.matrix.msc4310.rtc.decline"
+            && event["content"]["m.relates_to"]["event_id"] == declined.as_str()
+    })
+    .await;
+    eprintln!("the decline: {decline}");
+    assert_eq!(decline["sender"], reader_id.as_str(), "{decline}");
+    assert_eq!(
+        decline["content"]["msc4354_sticky_key"], declined,
+        "{decline}"
+    );
+    assert_eq!(
+        decline["content"]["m.relates_to"]["rel_type"], "m.reference",
+        "{decline}"
+    );
+    let duration = ["sticky", "msc4354_sticky"]
+        .iter()
+        .find_map(|field| decline[*field]["duration_ms"].as_u64());
+    assert!(
+        duration.is_some_and(|ms| ms >= 90_000),
+        "not sticky for as long as the invitation holds: {decline}"
+    );
+    wait_for(&mut rings, "the declined ring gone", gone(&declined)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !missed.borrow().iter().any(|r| r.event_id == declined),
+        "a declined invitation was missed"
+    );
+    out_of_call_by_state(&room, writer.id.as_str()).await;
+
+    // What takes an invitation back is no item at all ("Unsupported message" before), and none
+    // of it was announced as a message.
+    assert!(
+        !items.borrow().iter().any(|item| matches!(
+            item,
+            TimelineItem::Event { event_id: Some(id), .. } if *id == back
+        )),
+        "the withdrawal is an item"
+    );
+    let said: Vec<_> = news.borrow().iter().map(|n| n.event_id.clone()).collect();
+    for invited in [&given_up, &taken_back, &back, &redacted, &declined] {
+        assert!(
+            !said
+                .iter()
+                .any(|id| id.as_deref() == Some(invited.as_str())),
+            "an invitation announced as a message: {said:?}"
+        );
+    }
+}
+
+/// MSC4075's invitation of the newer shape is active only while the room's state has its
+/// slot open (`m.rtc.slot`, here under MSC4143's unstable name, with `status` `open`): one for
+/// a closed slot does not ring, under either name, and one ringing ends as a missed call when
+/// its slot closes. Under the stable name the slot has to be there; under the older name a
+/// slot without an event counts as open, as the reference client calls without one. A ring
+/// of the first form goes by the call's memberships alone, and rings with its slot closed.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn an_invitation_rings_only_while_its_slot_is_open() {
+    use smaltino_core::Ring;
+    let Some(lab) = lab_url() else { return };
+    let sticky = common::has_sticky_events(&lab).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (writer, reader, _reader_sub, _) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("rfslotcid", "rfslotdot"),
+        "Kiln",
+        false,
+    ))
+    .await;
+    let (to_rings, mut rings) = collecting::<Vec<Ring>>();
+    let _ringing = reader.subscribe_rings(to_rings);
+    let (to_missed, mut missed) = collecting::<Ring>();
+    let _missing = reader.subscribe_missed_calls(to_missed);
+    let room_id = matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap();
+    let room = writer.app.client().get_room(&room_id).unwrap();
+    let reader_id = reader.user_id().to_owned();
+    let for_reader = serde_json::json!({ "user_ids": [reader_id] });
+    let ringing = |event_id: &str| {
+        let event_id = event_id.to_owned();
+        move |all: &Vec<Vec<Ring>>| all.last()?.iter().find(|r| r.event_id == event_id).cloned()
+    };
+    let gone = |event_id: &str| {
+        let event_id = event_id.to_owned();
+        move |all: &Vec<Vec<Ring>>| {
+            all.last()
+                .filter(|on| !on.iter().any(|r| r.event_id == event_id))
+                .map(|_| ())
+        }
+    };
+    let elsewhere = |content: serde_json::Value, key: &str| {
+        let mut content = content;
+        content["slot_id"] = "m.call#elsewhere".into();
+        content[key] = "m.call#elsewhere".into();
+        content
+    };
+
+    in_call_by_state(&room, writer.id.as_str()).await;
+    room_call_slot(&room, false).await;
+    // The first form, naming the room's call as its slot: it rings all the same.
+    let mut first_word = word_of_a_call("ring", &for_reader, epoch_ms(), 90_000);
+    first_word["slot_id"] = "m.call#ROOM".into();
+    let first = room
+        .send_raw("org.matrix.msc4075.rtc.notification", first_word)
+        .await
+        .unwrap()
+        .response
+        .event_id
+        .to_string();
+    wait_for(&mut rings, "the first form ringing", ringing(&first)).await;
+    reader.decline_ring(&writer.room).await.unwrap();
+    wait_for(&mut rings, "the first form declined", gone(&first)).await;
+    if !sticky {
+        eprintln!(
+            "SKIPPED the rest: every invitation of the newer shape is an ordinary event here"
+        );
+        out_of_call_by_state(&room, writer.id.as_str()).await;
+        return;
+    }
+
+    // Opened: it rings; closed while it rings: missed.
+    room_call_slot(&room, true).await;
+    let open = send_invitation(&room, invitation(&for_reader, epoch_ms(), 90_000)).await;
+    wait_for(&mut rings, "the invitation ringing", ringing(&open)).await;
+    room_call_slot(&room, false).await;
+    wait_for(&mut missed, "the slot closed, missed", |all: &Vec<Ring>| {
+        all.iter().any(|r| r.event_id == open).then_some(())
+    })
+    .await;
+    wait_for(&mut rings, "its ring gone", gone(&open)).await;
+
+    // Its slot closed (and not opened again: within its time it would be active then): not
+    // under either name.
+    let closed_stable = send_invitation(&room, invitation(&for_reader, epoch_ms(), 90_000)).await;
+    let closed_older =
+        send_older_invitation(&room, older_invitation(&for_reader, epoch_ms(), 90_000)).await;
+    // A slot without an event: not under the stable name; under the older name it rings.
+    let missing_stable = send_invitation(
+        &room,
+        elsewhere(invitation(&for_reader, epoch_ms(), 90_000), "sticky_key"),
+    )
+    .await;
+    let missing_older = send_older_invitation(
+        &room,
+        elsewhere(
+            older_invitation(&for_reader, epoch_ms(), 90_000),
+            "msc4354_sticky_key",
+        ),
+    )
+    .await;
+    eprintln!(
+        "first {first}, open {open}, closed {closed_stable} {closed_older}, missing \
+         {missing_stable} {missing_older}"
+    );
+    wait_for(
+        &mut rings,
+        "the older name ringing for a slot without an event",
+        ringing(&missing_older),
+    )
+    .await;
+    reader.decline_ring(&writer.room).await.unwrap();
+    wait_for(&mut rings, "that one declined", gone(&missing_older)).await;
+    // (A ring looks for its slot for two seconds before it gives up on it.)
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    for (inactive, what) in [
+        (&closed_stable, "for a closed slot"),
+        (&closed_older, "under the older name, for a closed slot"),
+        (&missing_stable, "for a slot without an event"),
+    ] {
+        assert!(
+            !ever_rang(&rings.borrow(), inactive),
+            "an invitation {what} rang"
+        );
+        assert!(
+            !missed.borrow().iter().any(|r| r.event_id == *inactive),
+            "an invitation {what} was missed"
+        );
+    }
+    out_of_call_by_state(&room, writer.id.as_str()).await;
 }

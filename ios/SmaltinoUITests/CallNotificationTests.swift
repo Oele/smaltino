@@ -600,6 +600,9 @@ final class CallNotificationTests: RoomTest {
         try await eventually("the ring gone, given up", seconds: 60) { !self.element("ring").exists }
         XCTAssertTrue(notification("Missed call").waitForExistence(timeout: 30), "the missed call, over the app")
         XCTAssertTrue(notification("invf\(run)").exists, "who called, on the missed call")
+        // The room list shows it as the room's latest, as a ring of the first form.
+        let row = app.buttons["room invf\(run)"]
+        try await eventually("the room's latest: a call", seconds: 30) { row.label.contains("invf\(run): Call") }
     }
 
     /// An invitation of the form MSC4075 has now, declined from its notification before the
@@ -869,11 +872,16 @@ extension Someone {
 
     /// Invites the others of the room to the call this account is in, in the form MSC4075 has
     /// now (`m.rtc.invite`): everyone in it, good for `seconds`, sticky for two minutes where
-    /// the homeserver keeps sticky events (MSC4354; elsewhere an ordinary event).
+    /// the homeserver keeps sticky events (MSC4354; elsewhere an ordinary event). The room's
+    /// call slot is opened first (MSC4143, under its unstable name): the invitation is active
+    /// only while it is.
     @discardableResult
     func invite(in roomId: String, for seconds: Int) async throws -> String {
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         let room = roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
+        _ = try await lab.call("PUT", "/_matrix/client/v3/rooms/\(room)/state/org.matrix.msc4143.rtc.slot/m.call%23ROOM", [
+            "status": "open", "application": ["type": "m.call"],
+        ], token: token)
         let path = "/_matrix/client/v3/rooms/\(room)/send/m.rtc.invite/\(UUID().uuidString)?org.matrix.msc4354.sticky_duration_ms=120000"
         let answer = try await lab.call("PUT", path, [
             "slot_id": "m.call#ROOM", "sticky_key": "m.call#ROOM", "m.mentions": ["room": true],

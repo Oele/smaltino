@@ -512,6 +512,7 @@ class NotifyTest : AppTest() {
         var sent = 0
         fun invite(room: String, mentions: JSONObject): String {
             sent += 1
+            openCallSlot(room, token)
             val word = JSONObject()
                 .put("slot_id", "m.call#ROOM")
                 .put("sticky_key", "m.call#ROOM")
@@ -565,6 +566,80 @@ class NotifyTest : AppTest() {
         waitFor("to join, not to answer", hasContentDescription("Join the call"))
         assertTrue("no ringing for a call told of", app.onAllNodes(hasContentDescription("Answer")).fetchSemanticsNodes().isEmpty())
         waitUntil("the call over") { rings() == 0 }
+        Thread.sleep(2_000)
+        assertEquals("missed calls", one, missed())
+    }
+
+    /**
+     * Opens the room's call slot (MSC4143, under its unstable name) as the account of `token`,
+     * as a call app that invites in the form MSC4075 has now does: such an invitation is active
+     * only while its slot is open.
+     */
+    private fun openCallSlot(room: String, token: String) {
+        val slot = JSONObject()
+            .put("status", "open")
+            .put("application", JSONObject().put("type", "m.call"))
+        val path = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/state/org.matrix.msc4143.rtc.slot/" +
+            URLEncoder.encode("m.call#ROOM", "UTF-8")
+        send("PUT", path, slot, token)
+    }
+
+    /**
+     * MSC4075's invitation in the shape it has now under the older name, its unstable one
+     * (`org.matrix.msc4075.rtc.notification`, sticky, keyed on its slot, without
+     * `notification_type`), is the same invitation as under the stable name: in a conversation
+     * of two it rings, the room list shows it as the room's latest ("Call"), and given up it is
+     * a missed call. Where the homeserver keeps no sticky events (the lab's Synapse), it is an
+     * ordinary event that rings nowhere, while a ring of the first form after it rings.
+     */
+    @Test
+    fun aCallInvitationOfTheNewerShapeUnderTheOlderNameRingsInAConversationOfTwo() {
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ann = register("oldann$run", "ann-secret-1")
+        register("oldbob$run", "bob-secret-1")
+        val bob = peer("oldbob$run", "bob-secret-1")
+        val token = JSONObject(bob.session()).getString("access_token")
+        val sticky = JSONObject(send("GET", "/_matrix/client/versions", "", null))
+            .optJSONObject("unstable_features")?.optBoolean("org.matrix.msc4354") == true
+        signIn("oldann$run", "ann-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val annsHere = account.everyone().single()
+        val treadle = runBlocking { bob.createRoom("Treadle", listOf(ann), false, null) }
+        waitUntil("ann in Treadle") { runBlocking { runCatching { annsHere.joinRoom(treadle) }.isSuccess } }
+        waitFor("Treadle in the list", hasText("Treadle"))
+        val room = URLEncoder.encode(treadle, "UTF-8")
+        val forAnn = JSONObject().put("user_ids", JSONArray().put(ann))
+        openCallSlot(treadle, token)
+        val invitation = JSONObject()
+            .put("slot_id", "m.call#ROOM")
+            .put("msc4354_sticky_key", "m.call#ROOM")
+            .put("m.mentions", forAnn)
+            .put("sender_ts", System.currentTimeMillis())
+            .put("lifetime", 60_000)
+        send(
+            "PUT",
+            "/_matrix/client/v3/rooms/$room/send/org.matrix.msc4075.rtc.notification/old$run?org.matrix.msc4354.sticky_duration_ms=120000",
+            invitation,
+            token,
+        )
+        fun rings() = app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().size
+        val one = listOf("Missed call" to "oldbob$run in Treadle")
+        if (!sticky) {
+            Thread.sleep(5_000)
+            assertEquals("an ordinary invitation, ringing", 0, rings())
+            val word = JSONObject()
+                .put("m.mentions", forAnn)
+                .put("notification_type", "ring")
+                .put("m.call.intent", "audio")
+                .put("sender_ts", System.currentTimeMillis())
+                .put("lifetime", 60_000)
+            send("PUT", "/_matrix/client/v3/rooms/$room/send/org.matrix.msc4075.rtc.notification/ring$run", word, token)
+        }
+        waitFor("the ring", hasTestTag("ring-told") and hasText("oldbob$run is calling, in Treadle"))
+        waitFor("rung, to answer", hasContentDescription("Answer"))
+        waitFor("the room's latest: a call", hasText("oldbob$run: Call", substring = true))
+        waitUntil("the ring given up") { rings() == 0 }
+        waitUntil("the missed call said") { missed() == one }
         Thread.sleep(2_000)
         assertEquals("missed calls", one, missed())
     }
