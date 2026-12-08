@@ -41,6 +41,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -409,12 +413,32 @@ internal fun Action(drawing: Drawing, label: String, danger: Boolean = false, mo
     ListRow(label, modifier, leading = Leading.Icon(drawing), danger = danger, onClick = onClick)
 }
 
-/** Whether a message of one's own is on its way or with the server: the mark Element has. */
+/**
+ * Whether a message of one's own is on its way or with the server: the mark Element has.
+ * With [words], they are written before it and say it (a picture's "Sent", as on the web).
+ */
 @Composable
-fun Receipt(sent: Boolean, modifier: Modifier = Modifier) {
+fun Receipt(sent: Boolean, modifier: Modifier = Modifier, words: String? = null) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
-    val label = if (sent) t("Sent") else t("Sending…")
-    Canvas(modifier.size(14.dp).semantics { contentDescription = label }) {
+    if (words == null) {
+        val label = if (sent) t("Sent") else t("Sending…")
+        ReceiptMark(sent, color, modifier.testTag("receipt").semantics { contentDescription = label })
+        return
+    }
+    Row(
+        modifier.testTag("receipt").semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+    ) {
+        Text(words, style = MaterialTheme.typography.labelSmall, color = color, modifier = Modifier.weight(1f, fill = false))
+        ReceiptMark(sent, color, Modifier)
+    }
+}
+
+/** The mark itself: an open circle on the way to the server, a ticked one once it is there. */
+@Composable
+private fun ReceiptMark(sent: Boolean, color: Color, modifier: Modifier) {
+    Canvas(modifier.size(14.dp)) {
         // Drawn on a grid of 16, like the web client's.
         val unit = size.minDimension / 16f
         val stroke = Stroke(width = 1.4f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -427,6 +451,49 @@ fun Receipt(sent: Boolean, modifier: Modifier = Modifier) {
             }
             drawPath(check, color, style = stroke)
         }
+    }
+}
+
+/** How long a picture may be on its way before the user is told it still is. As on the web. */
+private const val SLOW_SEND = 10_000L
+
+/**
+ * Where a picture of one's own stands while it is on its way: "Sending…", after a while that
+ * it still is, and a way to stop it, asked first ([onStop]). The send queue has the upload;
+ * the message is taken out by its item, and where it reached the server meanwhile the server
+ * is asked to remove it. As the web's PendingPicture.
+ */
+@Composable
+fun PendingPicture(onStop: () -> Unit, modifier: Modifier = Modifier) {
+    val slow by produceState(false) {
+        delay(SLOW_SEND)
+        value = true
+    }
+    var asking by remember { mutableStateOf(false) }
+    Row(modifier.testTag("pending-picture"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        Receipt(
+            sent = false,
+            words = if (slow) t("Still sending. Check your connection.") else t("Sending…"),
+            modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        TextButton(onClick = { asking = true }, modifier = Modifier.testTag("stop-sending")) { Text(t("Stop sending")) }
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text(t("Stop sending this attachment?")) },
+            text = { Text(t("If it was already sent, Smaltino will ask the server to remove it from the conversation.")) },
+            confirmButton = {
+                DangerTextButton(
+                    onClick = {
+                        asking = false
+                        onStop()
+                    },
+                    modifier = Modifier.testTag("stop-sending-confirm"),
+                ) { Text(t("Stop sending")) }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text(t("Cancel")) } },
+        )
     }
 }
 

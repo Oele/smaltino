@@ -197,6 +197,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import android.os.SystemClock
@@ -2743,11 +2744,14 @@ private fun EventRow(
             }
             // Where the message stands, under it on the right, off its ground, as in Element X:
             // who has read up to it, else whether it is on its way or with
-            // the server.
+            // the server. A picture of one's own says so in words, and on its way it can be
+            // stopped (as on the web).
+            val ownPicture = item.isOwn && media?.media == MediaKind.IMAGE
             val standing: (@Composable () -> Unit)? = when {
                 item.readBy.isNotEmpty() -> ({ Readers(client, item.readBy) })
+                item.sendState is SendState.Sending && ownPicture -> ({ PendingPicture(onStop = { onUnsent(false) }, Modifier.widthIn(max = widest)) })
                 item.sendState is SendState.Sending -> ({ Receipt(sent = false) })
-                item.isOwn && latest -> ({ Receipt(sent = true) })
+                item.isOwn && latest -> ({ Receipt(sent = true, words = if (ownPicture) t("Sent") else null) })
                 else -> null
             }
             // Its place grows and shrinks as it comes and goes, rather than at once: as who has
@@ -2930,36 +2934,101 @@ private fun Attached(
         return
     }
     val source = body.thumbnail ?: body.source
-    val picture by produceState(Pictures.mediaAtHand(source), client, source) {
-        value = Pictures.mediaAtHand(source) ?: Pictures.media(client, source)
-    }
-    val shown = picture
+    // Slow or not to be had, it can be tried again by itself; its original looked at, where
+    // only its small version failed (as on the web).
+    val picture = rememberPicture(client, source)
+    val shown = (picture.load as? PictureLoad.Ready)?.picture
     // A GIF plays where it stands, once the whole of it is there; its still version until then.
-    val moving by produceState<Drawable?>(null, client, body.source) {
-        value = Pictures.moving(client, body.source, body.mime)
+    // (Tried again, it is fetched anew as well.)
+    val moving by produceState<Drawable?>(null, client, body.source, picture.tries) {
+        value = Pictures.moving(client, body.source, body.mime, fresh = picture.tries > 0)
     }
     val playing = moving
+    val problem = playing == null && (picture.load is PictureLoad.Slow || picture.load is PictureLoad.Failed)
     // Its shape as its sender gave it, else as it came, if it was here already when it came on
     // screen. Where neither was known then, its place has a usual photo's height from the
     // start and keeps it when the picture comes: only the width follows the picture's shape,
     // so that nothing above or below it moves. (The next time, it has its own shape at once.)
     val given = shapeOf(body.width, body.height)
-    val known = remember(source, given) { given ?: shown?.let { shapeOf(it.width.toUInt(), it.height.toUInt()) } }
-    val ratio = known ?: shown?.let { shapeOf(it.width.toUInt(), it.height.toUInt()) } ?: PHOTO
+    val came = shown?.let { shapeOf(it.width.toUInt(), it.height.toUInt()) }
+    val known = remember(source, given) { given ?: came }
+    val ratio = known ?: came ?: PHOTO
     val high = if (known == null) minOf(wide, PICTURE_TALLEST * PHOTO) / PHOTO else null
+    // A wide, shallow one (a screenshot of a line of text) has its time under it rather than
+    // on it, where it would cover the words along its edge (as on the web).
+    val panoramic = (given ?: came)?.let { it >= PANORAMIC } == true
+    val under = on != null && panoramic
     val named = t("Picture: {name}", "name" to (body.text.ifEmpty { body.filename }))
-    Pictured(ratio, wide, on, Modifier.clickable(onClickLabel = t("Look at it by itself"), onClick = onOpen).then(also), high = high) {
-        if (playing != null) {
-            Moving(playing, named, Modifier.matchParentSize())
-        } else if (shown != null) {
-            Image(shown, contentDescription = named, contentScale = ContentScale.Fit, modifier = Modifier.matchParentSize())
-        } else {
-            Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surfaceVariant).padding(Space.m)) {
-                Text(t("Picture: {name}", "name" to body.filename), style = MaterialTheme.typography.bodySmall)
+    Column(horizontalAlignment = Alignment.End) {
+        Pictured(
+            ratio,
+            wide,
+            if (under) null else on,
+            // (A problem has its own buttons: the place is no button then.)
+            if (problem) Modifier.testTag("picture-problem").then(also) else Modifier.clickable(onClickLabel = t("Look at it by itself"), onClick = onOpen).then(also),
+            high = high,
+            bare = on != null,
+            grow = problem,
+        ) {
+            if (playing != null) {
+                Moving(playing, named, Modifier.matchParentSize())
+            } else if (shown != null) {
+                Image(shown, contentDescription = named, contentScale = ContentScale.Fit, modifier = Modifier.matchParentSize())
+            } else if (problem) {
+                Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surfaceVariant))
+                PictureRetry(
+                    slow = picture.load is PictureLoad.Slow,
+                    onRetry = picture.retry,
+                    onOpenOriginal = if (source != body.source) onOpen else null,
+                    // (Clear of the time on it, where it has one.)
+                    modifier = Modifier.align(Alignment.Center).padding(top = Space.s, bottom = if (on != null && !under) Space.xxl else Space.s),
+                )
+            } else {
+                Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surfaceVariant))
+                LoadingPicture(Modifier.align(Alignment.Center))
             }
+        }
+        if (under) {
+            Box(
+                Modifier
+                    .padding(top = Space.xxs)
+                    .background(MaterialTheme.colorScheme.background, RoundedCornerShape(Radius.full))
+                    .padding(horizontal = Space.xs)
+                    .testTag("time-under-picture"),
+            ) { on?.invoke(MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }
+
+/**
+ * Said in a picture's place while it is on its way: after a moment, so that one that comes
+ * at once does not flash it (as on the web), and there for a screen reader from the start.
+ */
+@Composable
+private fun LoadingPicture(modifier: Modifier) {
+    val after by produceState(false) {
+        delay(Motion.medium.toLong())
+        value = true
+    }
+    val seen by animateFloatAsState(if (after) 1f else 0f, tween(Motion.short), label = "loading picture")
+    Row(
+        modifier.padding(Space.s).graphicsLayer { alpha = seen }.semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s),
+    ) {
+        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(t("Loading picture…"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Width over height from which a picture is a panorama, whose time goes under it: as on the web. */
+private const val PANORAMIC = 3f
+
+/** The least height of a picture's place, however wide and shallow the picture: one that can be touched. */
+private val PICTURE_LOWEST = 48.dp
+
+/** The least width of a picture's place that says it could not be had, with its buttons: as on the web. */
+private val PROBLEM_NARROWEST = 192.dp
 
 /** A usual photo's shape, width over height: a picture's until its own is known. */
 private const val PHOTO = 4f / 3f
@@ -2971,11 +3040,13 @@ private fun shapeOf(width: UInt?, height: UInt?): Float? =
 /**
  * The place of a picture or a video in a message: of its [ratio] (width over height), as
  * wide as [wide] unless that would make it taller than [PICTURE_TALLEST], its corners
- * rounded. With [on], it stands by itself, as Element X shows one:
- * rounded as a message's ground is, with the message's time in a dark pill in its bottom
- * right corner, drawn by [on] in the colour it is given. With [high], it is that high
- * whatever its shape, and as wide as the shape makes it up to [wide] (what it holds is then
- * fitted inside).
+ * rounded; never lower than [PICTURE_LOWEST] (a panorama is fitted inside). [bare], it
+ * stands by itself, as Element X shows one: rounded as a message's ground is, and with [on],
+ * with the message's time in a dark pill in its bottom right corner, drawn by [on] in the
+ * colour it is given. With [high], it is that high whatever its shape, and as wide as the
+ * shape makes it up to [wide] (what it holds is then fitted inside). With [grow], it is at
+ * least that large, and larger where what it holds needs more room (a problem and its
+ * buttons, at least [PROBLEM_NARROWEST] wide).
  */
 @Composable
 private fun Pictured(
@@ -2984,21 +3055,35 @@ private fun Pictured(
     on: (@Composable (Color) -> Unit)?,
     modifier: Modifier,
     high: Dp? = null,
+    bare: Boolean = on != null,
+    grow: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(
         Modifier
-            .padding(vertical = if (on != null) 0.dp else Space.xs)
+            .padding(vertical = if (bare) 0.dp else Space.xs)
             // (A width it asks for, not only one it may take: a message's ground is as wide
             // as what it holds says it would like to be.)
             .then(
                 if (high != null) {
-                    Modifier.width(minOf(wide, high * ratio)).height(high)
+                    val across = minOf(wide, high * ratio)
+                    if (grow) {
+                        Modifier.width(maxOf(across, minOf(wide, PROBLEM_NARROWEST))).heightIn(min = high)
+                    } else {
+                        Modifier.width(across).height(high)
+                    }
                 } else {
-                    Modifier.width(minOf(wide, PICTURE_TALLEST * ratio)).aspectRatio(ratio)
+                    val across = minOf(wide, PICTURE_TALLEST * ratio)
+                    when {
+                        grow -> maxOf(across, minOf(wide, PROBLEM_NARROWEST)).let { w ->
+                            Modifier.width(w).heightIn(min = maxOf(PICTURE_LOWEST, minOf(PICTURE_TALLEST, w / ratio)))
+                        }
+                        across / ratio < PICTURE_LOWEST -> Modifier.width(across).height(PICTURE_LOWEST)
+                        else -> Modifier.width(across).aspectRatio(ratio)
+                    }
                 },
             )
-            .clip(RoundedCornerShape(if (on != null) GROUND_CORNER else Radius.s))
+            .clip(RoundedCornerShape(if (bare) GROUND_CORNER else Radius.s))
             .then(modifier),
     ) {
         content()

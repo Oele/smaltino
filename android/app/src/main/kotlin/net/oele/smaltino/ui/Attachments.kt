@@ -629,15 +629,17 @@ fun PictureViewer(
     onShare: (() -> Unit)? = null,
     details: ((ImageBitmap?) -> List<Pair<String, String>>)? = null,
 ) {
-    val moving by produceState<Drawable?>(null, client, source) { value = Pictures.moving(client, source, mime) }
+    // Slow to come or not to be had, the whole picture can be tried again from here (as on
+    // the web, and as in the conversation).
+    val loading = rememberPicture(client, source)
+    val whole = (loading.load as? PictureLoad.Ready)?.picture
+    val delayed = loading.load is PictureLoad.Slow || loading.load is PictureLoad.Failed
+    val moving by produceState<Drawable?>(null, client, source, loading.tries) {
+        value = Pictures.moving(client, source, mime, fresh = loading.tries > 0)
+    }
     var detailing by remember { mutableStateOf(false) }
     // A small version stands in until the whole picture is there, and if it never comes.
     val small = thumbnail?.let(Pictures::mediaAtHand) ?: standIn
-    var failed by remember(source) { mutableStateOf(false) }
-    val whole by produceState(Pictures.mediaAtHand(source), client, source) {
-        value = Pictures.mediaAtHand(source) ?: Pictures.media(client, source)
-        failed = value == null
-    }
     val scope = rememberCoroutineScope()
     var scale by remember { mutableFloatStateOf(1f) }
     var moved by remember { mutableStateOf(Offset.Zero) }
@@ -781,11 +783,23 @@ fun PictureViewer(
                         Image(shown, contentDescription = t("{name}, full size", "name" to name), contentScale = ContentScale.Fit, modifier = drawn)
                     }
                 }
-            } else {
-                Text(
-                    if (failed) t("This picture could not be loaded.") else t("Loading…"),
-                    color = Color.White,
-                    modifier = Modifier.align(Alignment.Center),
+            } else if (!delayed) {
+                Text(t("Loading picture…"), color = Color.White, modifier = Modifier.align(Alignment.Center))
+            }
+            // Slow or not to be had: said at the foot, over what stands in, with a way to try again.
+            if (delayed) {
+                PictureRetry(
+                    slow = loading.load is PictureLoad.Slow,
+                    onRetry = loading.retry,
+                    onOpenOriginal = null,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .safeDrawingPadding()
+                        .padding(start = Space.l, end = Space.l, bottom = Space.l)
+                        .clip(RoundedCornerShape(Radius.s))
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .padding(vertical = Space.s),
+                    ink = MaterialTheme.colorScheme.onSurface,
                 )
             }
             ViewerBar(

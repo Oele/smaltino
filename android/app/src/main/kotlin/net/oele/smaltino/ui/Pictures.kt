@@ -39,8 +39,26 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.annotation.VisibleForTesting
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.t
 
 /**
  * Pictures the core fetches (and decrypts), decoded once and kept while there is room.
@@ -64,12 +82,13 @@ object Pictures {
      * A picture that moves (a GIF, or a WebP that does), ready to be played; null for one
      * that stands still, that could not be fetched, or on an Android before 9, which
      * cannot play them. Each caller gets a drawing of its own: one cannot be in two places.
+     * With `fresh`, asked of the server anew (see [media]).
      */
-    suspend fun moving(client: Client, source: String, mime: String?): Drawable? {
+    suspend fun moving(client: Client, source: String, mime: String?, fresh: Boolean = false): Drawable? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !mayMove(mime)) return null
         return withContext(Dispatchers.Default) {
             try {
-                val bytes = client.media(source)
+                val bytes = client.media(source, fresh)
                 ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) as? AnimatedImageDrawable
             } catch (_: ClientException) {
                 null
@@ -84,17 +103,116 @@ object Pictures {
 
     fun mediaAtHand(source: String): ImageBitmap? = kept.get("media $source")
 
-    /** A picture from a message; `source` is what the core gave for it. */
-    suspend fun media(client: Client, source: String): ImageBitmap? = fetched("media $source") { client.media(source) }
+    /**
+     * A picture from a message; `source` is what the core gave for it. With `fresh` it is
+     * asked of the server anew, not of what the core kept, which it then replaces: for one
+     * that is tried again ([rememberPicture]).
+     */
+    suspend fun media(client: Client, source: String, fresh: Boolean = false): ImageBitmap? =
+        fetched("media $source", fresh) { client.media(source, fresh) }
 
-    private suspend fun fetched(key: String, fetch: suspend () -> ByteArray): ImageBitmap? {
-        kept.get(key)?.let { return it }
+    /** Lets go of the pictures kept here, so that the next ones come from the core again. */
+    @VisibleForTesting
+    internal fun forget() = kept.evictAll()
+
+    private suspend fun fetched(key: String, fresh: Boolean = false, fetch: suspend () -> ByteArray): ImageBitmap? {
+        if (!fresh) kept.get(key)?.let { return it }
         return withContext(Dispatchers.Default) {
             try {
                 val bytes = fetch()
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()?.also { kept.put(key, it) }
             } catch (_: ClientException) {
                 null
+            }
+        }
+    }
+}
+
+/**
+ * Where a picture of a message stands: on its way; slow to come, [SLOW_PICTURE] after it was
+ * asked for (it may still come, until it is tried again); not to be had, or not to be shown
+ * (what came is no picture); or there.
+ */
+sealed interface PictureLoad {
+    data object Loading : PictureLoad
+    data object Slow : PictureLoad
+    data object Failed : PictureLoad
+    class Ready(val picture: ImageBitmap) : PictureLoad
+}
+
+/** How long a picture may take before the user is told, and offered to try again: as on the web. */
+const val SLOW_PICTURE = 10_000L
+
+/** A picture of a message as it stands, how often it was tried again, and how to ([rememberPicture]). */
+class PictureState(val load: PictureLoad, val tries: Int, val retry: () -> Unit)
+
+/**
+ * The picture at `source` (none: [PictureLoad.Loading] for good), fetched as long as this
+ * stays on screen. Tried again, the attempt under way is called off, and with it its answer:
+ * one that comes late cannot undo the new one, neither here nor in what the core keeps.
+ * The new one asks the server, not what the core kept, which may be what could not be shown.
+ * As the web's `usePictureMedia` (media.ts).
+ */
+@Composable
+fun rememberPicture(client: Client, source: String?): PictureState {
+    var tries by remember(client, source) { mutableIntStateOf(0) }
+    val load by produceState<PictureLoad>(
+        source?.let(Pictures::mediaAtHand)?.let(PictureLoad::Ready) ?: PictureLoad.Loading,
+        client,
+        source,
+        tries,
+    ) {
+        if (source == null) return@produceState
+        if (tries == 0) {
+            Pictures.mediaAtHand(source)?.let {
+                value = PictureLoad.Ready(it)
+                return@produceState
+            }
+        }
+        value = PictureLoad.Loading
+        val slow = launch {
+            delay(SLOW_PICTURE)
+            value = PictureLoad.Slow
+        }
+        val got = Pictures.media(client, source, fresh = tries > 0)
+        slow.cancel()
+        value = got?.let(PictureLoad::Ready) ?: PictureLoad.Failed
+    }
+    return PictureState(load, tries) { tries++ }
+}
+
+/**
+ * What stands in a picture's place that is slow to come ([slow]) or could not be had: said
+ * so, with a way to try again, and where only its small version failed, a way to look at the
+ * original by itself ([onOpenOriginal]). In [ink], an error in [error]. As the web's
+ * PictureRetry.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PictureRetry(
+    slow: Boolean,
+    onRetry: () -> Unit,
+    onOpenOriginal: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    ink: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    error: Color = MaterialTheme.colorScheme.error,
+) {
+    Column(
+        modifier.padding(horizontal = Space.s).testTag("picture-retry"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Space.xxs),
+    ) {
+        Text(
+            if (slow) t("This picture is taking longer to load.") else t("This picture could not be loaded."),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (slow) ink else error,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally)) {
+            TextButton(onClick = onRetry, modifier = Modifier.testTag("picture-try-again")) { Text(t("Try again")) }
+            if (onOpenOriginal != null) {
+                TextButton(onClick = onOpenOriginal, modifier = Modifier.testTag("picture-open-original")) { Text(t("Open original")) }
             }
         }
     }
