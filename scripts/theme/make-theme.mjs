@@ -12,10 +12,12 @@
 //   grey. The conversation follows the scheme too: Solarized does not feel like Solarized with
 //   a white conversation in it.
 //
-// Every theme holds to the pairs in pairs.json (words 4.5:1, a lone edge 3:1): where a scheme's
-// own colour falls short, its tone is moved within its own hue until it holds, and the change
-// is said; one that cannot be made to hold stops the run. scripts/check-theme.py checks what
-// was made again.
+// Every theme holds to the pairs in pairs.json (words 4.5:1, a lone edge 3:1, a marked message's
+// ground 1.2:1 from the conversation's): where a scheme's own colour falls short, its tone is
+// moved within its own hue until it holds, and the change is said; one that cannot be made to
+// hold stops the run. Where words fall short on the ground of a message that is marked (one a
+// search led to, one that names the user), that ground moves and not the words, which keep the
+// scheme's own colour. scripts/check-theme.py checks what was made again.
 //
 // Writes web/src/theme.css (custom properties, --md-sys-color-* and the conversation's
 // --in-chat-*, a block for each theme, chosen by data-palette and data-accent on <html>),
@@ -332,37 +334,55 @@ const write = (scheme, role, value) => {
   else scheme.roles[role] = value;
 };
 const failures = (scheme) =>
-  [...PAIRS.text.map((pair) => [...pair, 4.5]), ...PAIRS.edge.map((pair) => [...pair, 3])].flatMap(([fore, grounds, least]) =>
+  [...PAIRS.text.map((pair) => [...pair, 4.5]), ...PAIRS.edge.map((pair) => [...pair, 3]), ...PAIRS.apart.map((pair) => [...pair, 1.2])].flatMap(([fore, grounds, least]) =>
     grounds.map((ground) => ({ fore, ground, least, ratio: contrast(read(scheme, fore), read(scheme, ground)) })).filter((pair) => pair.ratio < least),
   );
+/** The grounds that move where words on them fall short (pairs.json's `moving`). */
+const MOVING = new Set(PAIRS.moving);
+/** What is written on a filled colour or a container: made for it, it moves and not its ground. */
+const ownWords = (fore) => /^on(Primary|Secondary|Tertiary|Error)/.test(fore);
+/**
+ * The role that moves for a pair that falls short: a ground that moves (unless what falls short
+ * on it is its own words), else what is on it.
+ */
+const mover = (pair) => (MOVING.has(pair.ground) && !ownWords(pair.fore) ? pair.ground : pair.fore);
 
 /**
  * Moves each role that falls short of a pair: its tone away from the grounds it lies on (to
  * the light where they are dark), its hue kept, until every pair holds. Says what it moved.
- * Roles that the conversation takes from the theme move with it.
+ * Roles that the conversation takes from the theme move with it. A ground that moves (a found
+ * or a mention message's) goes away from the words that fall short on it instead (darker under
+ * light words), as far as it must and no further, still apart from the conversation's ground.
+ * A round moves one role, so there are as many rounds as there are pairs.
  */
 function holding(label, scheme, said) {
-  for (let round = 0; round < 8; round++) {
+  for (let round = 0; round < PAIRS.text.length + PAIRS.edge.length + PAIRS.apart.length; round++) {
     const short = failures(scheme);
     if (short.length === 0) return scheme;
-    const fore = short[0].fore;
-    const grounds = short.filter((pair) => pair.fore === fore).map((pair) => pair.ground);
+    // The words first, on the grounds that stay; then the grounds that move.
+    const role = short.map(mover).find((one) => !MOVING.has(one)) ?? mover(short[0]);
+    if (MOVING.has(role)) {
+      groundHolding(label, scheme, role, short, said);
+      continue;
+    }
+    const fore = role;
+    const grounds = short.filter((pair) => mover(pair) === fore).map((pair) => pair.ground);
     const darkGrounds = grounds.every((ground) => luminance(read(scheme, ground)) < 0.18);
     const before = read(scheme, fore);
     const holds = (colour) => {
       const trial = { roles: { ...scheme.roles }, inChat: { ...scheme.inChat } };
       write(trial, fore, colour);
-      return !failures(trial).some((pair) => pair.fore === fore);
+      return !failures(trial).some((pair) => mover(pair) === fore);
     };
     // What is written on a filled colour or a container takes the scheme's own ground or words
     // first, where one of them holds; else, as any other role (the words and the quiet words on
     // the grounds too, which stay apart), its tone is moved.
-    let now = /^on(Primary|Secondary|Tertiary|Error)/.test(fore) ? [scheme.roles.surface, scheme.roles.onSurface].find(holds) : undefined;
+    let now = ownWords(fore) ? [scheme.roles.surface, scheme.roles.onSurface].find(holds) : undefined;
     for (let step = 1; !now && step <= 100; step++) {
       const trial = toned(before, darkGrounds ? step : -step);
       if (holds(trial) || step === 100) now = trial;
     }
-    const worst = Math.min(...short.filter((pair) => pair.fore === fore).map((pair) => pair.ratio));
+    const worst = Math.min(...short.filter((pair) => mover(pair) === fore).map((pair) => pair.ratio));
     write(scheme, fore, now);
     // A known scheme's conversation is the scheme: the same role there moves too.
     if (!fore.startsWith("in.") && scheme.inChat[fore] === before) scheme.inChat[fore] = now;
@@ -376,6 +396,35 @@ function holding(label, scheme, said) {
     process.exit(1);
   }
   return scheme;
+}
+
+/**
+ * Moves `ground`, one of the grounds that move, until every pair it is in holds: its tone away
+ * from the words that fall short on it (darker where they are lighter), or, where only its
+ * distance from the conversation's ground falls short, away from that; its hue kept. Says
+ * what it moved; one that cannot be made to hold is left for `holding` to stop the run.
+ */
+function groundHolding(label, scheme, ground, short, said) {
+  const involved = (pair) => pair.ground === ground || pair.fore === ground;
+  const mine = short.filter((pair) => mover(pair) === ground);
+  const before = read(scheme, ground);
+  const on = mine.filter((pair) => pair.ground === ground);
+  const from = on.length > 0 ? read(scheme, on[0].fore) : read(scheme, mine[0].ground);
+  const darker = luminance(from) > luminance(before);
+  const holds = (colour) => {
+    const trial = { roles: { ...scheme.roles }, inChat: { ...scheme.inChat } };
+    write(trial, ground, colour);
+    return !failures(trial).some(involved);
+  };
+  let now;
+  for (let step = 1; !now && step <= 100; step++) {
+    const trial = toned(before, darker ? -step : step);
+    if (holds(trial)) now = trial;
+  }
+  if (!now) return;
+  write(scheme, ground, now);
+  const what = mine.map((pair) => `${pair.fore === ground ? pair.ground : pair.fore} ${pair.ratio.toFixed(2)} → ${contrast(read(scheme, pair.fore), read(scheme, pair.ground)).toFixed(2)}`);
+  said.push(`${label}: ${ground} ${before} → ${now} (${what.join(", ")}; from ${read(scheme, "in.surface")} ${contrast(before, read(scheme, "in.surface")).toFixed(2)} → ${contrast(now, read(scheme, "in.surface")).toFixed(2)})`);
 }
 
 const adjusted = [];
@@ -392,9 +441,10 @@ for (const theme of KNOWN) {
     scheme.known = true;
     const label = theme.names[variant === "light" || theme.names.length === 1 ? 0 : 1];
     const held = holding(label, scheme, adjusted);
-    // What stands for another role is that role as it was made to hold.
+    // What stands for another role is that role as it was made to hold. (The mention's
+    // ground as it was moved to hold, where it was: in the conversation alone.)
     Object.assign(held.roles, { background: held.roles.surface, onBackground: held.roles.onSurface, surfaceTint: held.roles.primary });
-    held.inChat = withChat({ roles: held.roles }).inChat;
+    held.inChat = { ...withChat({ roles: held.roles }).inChat, mention: held.inChat.mention };
     delete held.known;
     if (failures(held).length > 0) holding(label, held, adjusted);
     return held;

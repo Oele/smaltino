@@ -66,7 +66,7 @@
     --md-sys-color-on-secondary-container: #fadebc;
     --md-sys-color-tertiary: #b7cea2;
     --md-sys-color-on-tertiary: #233516;
-    --md-sys-color-tertiary-container: #394c2b;
+    --md-sys-color-tertiary-container: #374a29;
     --md-sys-color-on-tertiary-container: #d3eabd;
     --md-sys-color-background: #131313;
     --md-sys-color-on-background: #e2e2e2;
@@ -120,7 +120,7 @@
   --md-sys-color-on-secondary-container: #fadebc;
   --md-sys-color-tertiary: #b7cea2;
   --md-sys-color-on-tertiary: #233516;
-  --md-sys-color-tertiary-container: #394c2b;
+  --md-sys-color-tertiary-container: #374a29;
   --md-sys-color-on-tertiary-container: #d3eabd;
   --md-sys-color-background: #131313;
   --md-sys-color-on-background: #e2e2e2;
@@ -189,7 +189,7 @@
     --md-sys-color-on-secondary-container: #ffdbc8;
     --md-sys-color-tertiary: #ccc992;
     --md-sys-color-on-tertiary: #333209;
-    --md-sys-color-tertiary-container: #4a491e;
+    --md-sys-color-tertiary-container: #48471c;
     --md-sys-color-on-tertiary-container: #e8e5ac;
     --md-sys-color-surface-tint: #ffb68b;
     --in-chat-mention: #43220a;
@@ -207,7 +207,7 @@
   --md-sys-color-on-secondary-container: #ffdbc8;
   --md-sys-color-tertiary: #ccc992;
   --md-sys-color-on-tertiary: #333209;
-  --md-sys-color-tertiary-container: #4a491e;
+  --md-sys-color-tertiary-container: #48471c;
   --md-sys-color-on-tertiary-container: #e8e5ac;
   --md-sys-color-surface-tint: #ffb68b;
   --in-chat-mention: #43220a;
@@ -240,7 +240,7 @@
     --md-sys-color-on-secondary-container: #ffd9e1;
     --md-sys-color-tertiary: #edbd92;
     --md-sys-color-on-tertiary: #472a0a;
-    --md-sys-color-tertiary-container: #61401e;
+    --md-sys-color-tertiary-container: #5e3e1c;
     --md-sys-color-on-tertiary-container: #ffdcbf;
     --md-sys-color-surface-tint: #ffb1c4;
     --in-chat-mention: #431f29;
@@ -258,7 +258,7 @@
   --md-sys-color-on-secondary-container: #ffd9e1;
   --md-sys-color-tertiary: #edbd92;
   --md-sys-color-on-tertiary: #472a0a;
-  --md-sys-color-tertiary-container: #61401e;
+  --md-sys-color-tertiary-container: #5e3e1c;
   --md-sys-color-on-tertiary-container: #ffdcbf;
   --md-sys-color-surface-tint: #ffb1c4;
   --in-chat-mention: #431f29;
@@ -291,7 +291,7 @@
     --md-sys-color-on-secondary-container: #ecddf7;
     --md-sys-color-tertiary: #f2b7c0;
     --md-sys-color-on-tertiary: #4b252c;
-    --md-sys-color-tertiary-container: #653b42;
+    --md-sys-color-tertiary-container: #623940;
     --md-sys-color-on-tertiary-container: #ffd9de;
     --md-sys-color-surface-tint: #d8bafa;
     --in-chat-mention: #322344;
@@ -309,7 +309,7 @@
   --md-sys-color-on-secondary-container: #ecddf7;
   --md-sys-color-tertiary: #f2b7c0;
   --md-sys-color-on-tertiary: #4b252c;
-  --md-sys-color-tertiary-container: #653b42;
+  --md-sys-color-tertiary-container: #623940;
   --md-sys-color-on-tertiary-container: #ffd9de;
   --md-sys-color-surface-tint: #d8bafa;
   --in-chat-mention: #322344;
@@ -342,7 +342,7 @@
     --md-sys-color-on-secondary-container: #dce2f9;
     --md-sys-color-tertiary: #e0bbdd;
     --md-sys-color-on-tertiary: #412742;
-    --md-sys-color-tertiary-container: #593d59;
+    --md-sys-color-tertiary-container: #573b57;
     --md-sys-color-on-tertiary-container: #fdd7fa;
     --md-sys-color-surface-tint: #b0c6ff;
     --in-chat-mention: #1c2948;
@@ -360,7 +360,7 @@
   --md-sys-color-on-secondary-container: #dce2f9;
   --md-sys-color-tertiary: #e0bbdd;
   --md-sys-color-on-tertiary: #412742;
-  --md-sys-color-tertiary-container: #593d59;
+  --md-sys-color-tertiary-container: #573b57;
   --md-sys-color-on-tertiary-container: #fdd7fa;
   --md-sys-color-surface-tint: #b0c6ff;
   --in-chat-mention: #1c2948;
@@ -393,7 +393,7 @@
     --md-sys-color-on-secondary-container: #cce8e7;
     --md-sys-color-tertiary: #b3c8e8;
     --md-sys-color-on-tertiary: #1c314b;
-    --md-sys-color-tertiary-container: #334863;
+    --md-sys-color-tertiary-container: #314661;
     --md-sys-color-on-tertiary-container: #d3e4ff;
     --md-sys-color-surface-tint: #80d5d4;
     --in-chat-mention: #002f30;
@@ -411,7 +411,7 @@
   --md-sys-color-on-secondary-container: #cce8e7;
   --md-sys-color-tertiary: #b3c8e8;
   --md-sys-color-on-tertiary: #1c314b;
-  --md-sys-color-tertiary-container: #334863;
+  --md-sys-color-tertiary-container: #314661;
   --md-sys-color-on-tertiary-container: #d3e4ff;
   --md-sys-color-surface-tint: #80d5d4;
   --in-chat-mention: #002f30;
@@ -444,7 +444,7 @@
     --md-sys-color-on-secondary-container: #d5e8cf;
     --md-sys-color-tertiary: #a0cfd4;
     --md-sys-color-on-tertiary: #00363b;
-    --md-sys-color-tertiary-container: #1f4d52;
+    --md-sys-color-tertiary-container: #1c4b50;
     --md-sys-color-on-tertiary-container: #bcebf0;
     --md-sys-color-surface-tint: #a1d39a;
     --in-chat-mention: #153016;
@@ -462,7 +462,7 @@
   --md-sys-color-on-secondary-container: #d5e8cf;
   --md-sys-color-tertiary: #a0cfd4;
   --md-sys-color-on-tertiary: #00363b;
-  --md-sys-color-tertiary-container: #1f4d52;
+  --md-sys-color-tertiary-container: #1c4b50;
   --md-sys-color-on-tertiary-container: #bcebf0;
   --md-sys-color-surface-tint: #a1d39a;
   --in-chat-mention: #153016;
@@ -534,7 +534,7 @@
     --md-sys-color-on-secondary-container: #eee8d5;
     --md-sys-color-tertiary: #859900;
     --md-sys-color-on-tertiary: #002b36;
-    --md-sys-color-tertiary-container: #2b4e25;
+    --md-sys-color-tertiary-container: #22451d;
     --md-sys-color-on-tertiary-container: #bfc475;
     --md-sys-color-background: #002b36;
     --md-sys-color-on-background: #eee8d5;
@@ -573,7 +573,7 @@
     --in-chat-surface-bright: #1b444f;
     --in-chat-surface-dim: #002b36;
     --in-chat-own: #1b444f;
-    --in-chat-mention: #0c4a68;
+    --in-chat-mention: #004360;
   }
 }
 :root[data-palette="solarized"][data-theme="dark"] {
@@ -588,7 +588,7 @@
   --md-sys-color-on-secondary-container: #eee8d5;
   --md-sys-color-tertiary: #859900;
   --md-sys-color-on-tertiary: #002b36;
-  --md-sys-color-tertiary-container: #2b4e25;
+  --md-sys-color-tertiary-container: #22451d;
   --md-sys-color-on-tertiary-container: #bfc475;
   --md-sys-color-background: #002b36;
   --md-sys-color-on-background: #eee8d5;
@@ -627,7 +627,7 @@
   --in-chat-surface-bright: #1b444f;
   --in-chat-surface-dim: #002b36;
   --in-chat-own: #1b444f;
-  --in-chat-mention: #0c4a68;
+  --in-chat-mention: #004360;
 }
 /* Gruvbox Light and Gruvbox Dark. */
 :root[data-palette="gruvbox"] {
@@ -681,7 +681,7 @@
   --in-chat-surface-bright: #fbf1c7;
   --in-chat-surface-dim: #e0d0aa;
   --in-chat-own: #e0d0aa;
-  --in-chat-mention: #eac99c;
+  --in-chat-mention: #edcc9f;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-palette="gruvbox"]:not([data-theme="light"]) {
@@ -696,7 +696,7 @@
     --md-sys-color-on-secondary-container: #ebdbb2;
     --md-sys-color-tertiary: #b8bb26;
     --md-sys-color-on-tertiary: #282828;
-    --md-sys-color-tertiary-container: #565727;
+    --md-sys-color-tertiary-container: #434416;
     --md-sys-color-on-tertiary-container: #d4cd73;
     --md-sys-color-background: #282828;
     --md-sys-color-on-background: #ebdbb2;
@@ -735,7 +735,7 @@
     --in-chat-surface-bright: #46413e;
     --in-chat-surface-dim: #282828;
     --in-chat-own: #46413e;
-    --in-chat-mention: #6c4423;
+    --in-chat-mention: #5f3919;
   }
 }
 :root[data-palette="gruvbox"][data-theme="dark"] {
@@ -750,7 +750,7 @@
   --md-sys-color-on-secondary-container: #ebdbb2;
   --md-sys-color-tertiary: #b8bb26;
   --md-sys-color-on-tertiary: #282828;
-  --md-sys-color-tertiary-container: #565727;
+  --md-sys-color-tertiary-container: #434416;
   --md-sys-color-on-tertiary-container: #d4cd73;
   --md-sys-color-background: #282828;
   --md-sys-color-on-background: #ebdbb2;
@@ -789,7 +789,7 @@
   --in-chat-surface-bright: #46413e;
   --in-chat-surface-dim: #282828;
   --in-chat-own: #46413e;
-  --in-chat-mention: #6c4423;
+  --in-chat-mention: #5f3919;
 }
 /* Catppuccin Latte and Catppuccin Mocha. */
 :root[data-palette="catppuccin"] {
@@ -858,7 +858,7 @@
     --md-sys-color-on-secondary-container: #cdd6f4;
     --md-sys-color-tertiary: #a6e3a1;
     --md-sys-color-on-tertiary: #11111b;
-    --md-sys-color-tertiary-container: #4a5d53;
+    --md-sys-color-tertiary-container: #3a4c43;
     --md-sys-color-on-tertiary-container: #bbdccf;
     --md-sys-color-background: #1e1e2e;
     --md-sys-color-on-background: #cdd6f4;
@@ -897,7 +897,7 @@
     --in-chat-surface-bright: #45475a;
     --in-chat-surface-dim: #1e1e2e;
     --in-chat-own: #45475a;
-    --in-chat-mention: #554a6e;
+    --in-chat-mention: #4e4367;
   }
 }
 :root[data-palette="catppuccin"][data-theme="dark"] {
@@ -912,7 +912,7 @@
   --md-sys-color-on-secondary-container: #cdd6f4;
   --md-sys-color-tertiary: #a6e3a1;
   --md-sys-color-on-tertiary: #11111b;
-  --md-sys-color-tertiary-container: #4a5d53;
+  --md-sys-color-tertiary-container: #3a4c43;
   --md-sys-color-on-tertiary-container: #bbdccf;
   --md-sys-color-background: #1e1e2e;
   --md-sys-color-on-background: #cdd6f4;
@@ -951,7 +951,7 @@
   --in-chat-surface-bright: #45475a;
   --in-chat-surface-dim: #1e1e2e;
   --in-chat-own: #45475a;
-  --in-chat-mention: #554a6e;
+  --in-chat-mention: #4e4367;
 }
 /* Nord (dark only). */
 :root[data-palette="nord"] {
@@ -1020,7 +1020,7 @@
   --md-sys-color-on-secondary-container: #f8f8f2;
   --md-sys-color-tertiary: #50fa7b;
   --md-sys-color-on-tertiary: #282a36;
-  --md-sys-color-tertiary-container: #356d4c;
+  --md-sys-color-tertiary-container: #1b5436;
   --md-sys-color-on-tertiary-container: #acf9bc;
   --md-sys-color-background: #282a36;
   --md-sys-color-on-background: #f8f8f2;
@@ -1059,7 +1059,7 @@
   --in-chat-surface-bright: #44475a;
   --in-chat-surface-dim: #282a36;
   --in-chat-own: #44475a;
-  --in-chat-mention: #584c74;
+  --in-chat-mention: #51456d;
 }
 /* One Dark (dark only). */
 :root[data-palette="one-dark"] {
@@ -1074,7 +1074,7 @@
   --md-sys-color-on-secondary-container: #d7dae0;
   --md-sys-color-tertiary: #98c379;
   --md-sys-color-on-tertiary: #282c34;
-  --md-sys-color-tertiary-container: #4c5c4a;
+  --md-sys-color-tertiary-container: #435241;
   --md-sys-color-on-tertiary-container: #d7dae0;
   --md-sys-color-background: #282c34;
   --md-sys-color-on-background: #d7dae0;
@@ -1113,7 +1113,7 @@
   --in-chat-surface-bright: #4a505d;
   --in-chat-surface-dim: #282c34;
   --in-chat-own: #4a505d;
-  --in-chat-mention: #3a5670;
+  --in-chat-mention: #35516b;
 }
 /* Tokyo Night (dark only). */
 :root[data-palette="tokyo-night"] {
@@ -1128,7 +1128,7 @@
   --md-sys-color-on-secondary-container: #c0caf5;
   --md-sys-color-tertiary: #9ece6a;
   --md-sys-color-on-tertiary: #1a1b26;
-  --md-sys-color-tertiary-container: #44543c;
+  --md-sys-color-tertiary-container: #303f29;
   --md-sys-color-on-tertiary-container: #b1ccb6;
   --md-sys-color-background: #1a1b26;
   --md-sys-color-on-background: #c0caf5;
@@ -1167,5 +1167,5 @@
   --in-chat-surface-bright: #2d3249;
   --in-chat-surface-dim: #1a1b26;
   --in-chat-own: #2d3249;
-  --in-chat-mention: #394669;
+  --in-chat-mention: #2d3b5d;
 }

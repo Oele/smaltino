@@ -72,7 +72,7 @@
     "onSecondaryContainer": "#FADEBC",
     "tertiary": "#B7CEA2",
     "onTertiary": "#233516",
-    "tertiaryContainer": "#394C2B",
+    "tertiaryContainer": "#374A29",
     "onTertiaryContainer": "#D3EABD",
     "background": "#131313",
     "onBackground": "#E2E2E2",
@@ -190,7 +190,7 @@
     "onSecondaryContainer": "#FFDBC8",
     "tertiary": "#CCC992",
     "onTertiary": "#333209",
-    "tertiaryContainer": "#4A491E",
+    "tertiaryContainer": "#48471C",
     "onTertiaryContainer": "#E8E5AC",
     "background": "#131313",
     "onBackground": "#E2E2E2",
@@ -308,7 +308,7 @@
     "onSecondaryContainer": "#FFD9E1",
     "tertiary": "#EDBD92",
     "onTertiary": "#472A0A",
-    "tertiaryContainer": "#61401E",
+    "tertiaryContainer": "#5E3E1C",
     "onTertiaryContainer": "#FFDCBF",
     "background": "#131313",
     "onBackground": "#E2E2E2",
@@ -426,7 +426,7 @@
     "onSecondaryContainer": "#ECDDF7",
     "tertiary": "#F2B7C0",
     "onTertiary": "#4B252C",
-    "tertiaryContainer": "#653B42",
+    "tertiaryContainer": "#623940",
     "onTertiaryContainer": "#FFD9DE",
     "background": "#131313",
     "onBackground": "#E2E2E2",
@@ -544,7 +544,7 @@
     "onSecondaryContainer": "#DCE2F9",
     "tertiary": "#E0BBDD",
     "onTertiary": "#412742",
-    "tertiaryContainer": "#593D59",
+    "tertiaryContainer": "#573B57",
     "onTertiaryContainer": "#FDD7FA",
     "background": "#131313",
     "onBackground": "#E2E2E2",
@@ -662,7 +662,7 @@
     "onSecondaryContainer": "#CCE8E7",
     "tertiary": "#B3C8E8",
     "onTertiary": "#1C314B",
-    "tertiaryContainer": "#334863",
+    "tertiaryContainer": "#314661",
     "onTertiaryContainer": "#D3E4FF",
     "background": "#131313",
     "onBackground": "#E2E2E2",
@@ -780,7 +780,7 @@
     "onSecondaryContainer": "#D5E8CF",
     "tertiary": "#A0CFD4",
     "onTertiary": "#00363B",
-    "tertiaryContainer": "#1F4D52",
+    "tertiaryContainer": "#1C4B50",
     "onTertiaryContainer": "#BCEBF0",
     "background": "#131313",
     "onBackground": "#E2E2E2",
@@ -898,7 +898,7 @@
     "onSecondaryContainer": "#EEE8D5",
     "tertiary": "#859900",
     "onTertiary": "#002B36",
-    "tertiaryContainer": "#2B4E25",
+    "tertiaryContainer": "#22451D",
     "onTertiaryContainer": "#BFC475",
     "background": "#002B36",
     "onBackground": "#EEE8D5",
@@ -939,7 +939,7 @@
     "surfaceBright": "#1B444F",
     "surfaceDim": "#002B36",
     "own": "#1B444F",
-    "mention": "#0C4A68"
+    "mention": "#004360"
    }
   }
  },
@@ -1000,7 +1000,7 @@
     "surfaceBright": "#FBF1C7",
     "surfaceDim": "#E0D0AA",
     "own": "#E0D0AA",
-    "mention": "#EAC99C"
+    "mention": "#EDCC9F"
    }
   },
   "dark": {
@@ -1016,7 +1016,7 @@
     "onSecondaryContainer": "#EBDBB2",
     "tertiary": "#B8BB26",
     "onTertiary": "#282828",
-    "tertiaryContainer": "#565727",
+    "tertiaryContainer": "#434416",
     "onTertiaryContainer": "#D4CD73",
     "background": "#282828",
     "onBackground": "#EBDBB2",
@@ -1057,7 +1057,7 @@
     "surfaceBright": "#46413E",
     "surfaceDim": "#282828",
     "own": "#46413E",
-    "mention": "#6C4423"
+    "mention": "#5F3919"
    }
   }
  },
@@ -1134,7 +1134,7 @@
     "onSecondaryContainer": "#CDD6F4",
     "tertiary": "#A6E3A1",
     "onTertiary": "#11111B",
-    "tertiaryContainer": "#4A5D53",
+    "tertiaryContainer": "#3A4C43",
     "onTertiaryContainer": "#BBDCCF",
     "background": "#1E1E2E",
     "onBackground": "#CDD6F4",
@@ -1175,7 +1175,7 @@
     "surfaceBright": "#45475A",
     "surfaceDim": "#1E1E2E",
     "own": "#45475A",
-    "mention": "#554A6E"
+    "mention": "#4E4367"
    }
   }
  },
@@ -1256,7 +1256,7 @@
     "onSecondaryContainer": "#F8F8F2",
     "tertiary": "#50FA7B",
     "onTertiary": "#282A36",
-    "tertiaryContainer": "#356D4C",
+    "tertiaryContainer": "#1B5436",
     "onTertiaryContainer": "#ACF9BC",
     "background": "#282A36",
     "onBackground": "#F8F8F2",
@@ -1297,7 +1297,7 @@
     "surfaceBright": "#44475A",
     "surfaceDim": "#282A36",
     "own": "#44475A",
-    "mention": "#584C74"
+    "mention": "#51456D"
    }
   }
  },
@@ -1317,7 +1317,7 @@
     "onSecondaryContainer": "#D7DAE0",
     "tertiary": "#98C379",
     "onTertiary": "#282C34",
-    "tertiaryContainer": "#4C5C4A",
+    "tertiaryContainer": "#435241",
     "onTertiaryContainer": "#D7DAE0",
     "background": "#282C34",
     "onBackground": "#D7DAE0",
@@ -1358,7 +1358,7 @@
     "surfaceBright": "#4A505D",
     "surfaceDim": "#282C34",
     "own": "#4A505D",
-    "mention": "#3A5670"
+    "mention": "#35516B"
    }
   }
  },
@@ -1378,7 +1378,7 @@
     "onSecondaryContainer": "#C0CAF5",
     "tertiary": "#9ECE6A",
     "onTertiary": "#1A1B26",
-    "tertiaryContainer": "#44543C",
+    "tertiaryContainer": "#303F29",
     "onTertiaryContainer": "#B1CCB6",
     "background": "#1A1B26",
     "onBackground": "#C0CAF5",
@@ -1419,7 +1419,7 @@
     "surfaceBright": "#2D3249",
     "surfaceDim": "#1A1B26",
     "own": "#2D3249",
-    "mention": "#394669"
+    "mention": "#2D3B5D"
    }
   }
  }

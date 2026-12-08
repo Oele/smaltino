@@ -770,7 +770,7 @@ final class MessageActionTests: RoomTest {
         let picture = XCUIScreen.main.screenshot().image
         let frame = said.frame
         let y = frame.maxY - 8
-        let marks = [(0xD3, 0xEA, 0xBD), (0x39, 0x4C, 0x2B)]
+        let marks = [(0xD3, 0xEA, 0xBD), (0x37, 0x4A, 0x29)]
         var on = 0
         for x in stride(from: frame.minX, to: frame.maxX, by: 2) {
             let seen = colour(at: CGPoint(x: x, y: y), in: picture)

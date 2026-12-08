@@ -1,8 +1,8 @@
 {
-  "about": "The colour pairs every theme must hold to, in light and in dark: words on their grounds at 4.5:1 or more (WCAG AA for text), an edge that stands alone (a field's, the box's, the ring round what has the keyboard's focus) at 3:1 or more. Read by make-theme.mjs, which moves a role's tone within its own hue until each pair holds (and says so), and by scripts/check-theme.py, which checks what was made. A role of the conversation's own is named in.<role>; own and mention are the grounds of one's own messages and of one that names the user.",
+  "about": "The colour pairs every theme must hold to, in light and in dark: words on their grounds at 4.5:1 or more (WCAG AA for text), an edge that stands alone (a field's, the box's, the ring round what has the keyboard's focus) at 3:1 or more; the ground of a marked message (apart: one that names the user, in.mention, and one a search led to, tertiaryContainer) at 1.2:1 or more from the conversation's ground, so that the mark does not go. Read by make-theme.mjs, which moves a role's tone within its own hue until each pair holds (and says so), and by scripts/check-theme.py, which checks what was made. Where words fall short on one of the moving grounds, the ground moves and not the words (darker under light words, lighter under dark ones). A role of the conversation's own is named in.<role>; own and mention are the grounds of one's own messages and of one that names the user.",
   "text": [
     ["onSurface", ["surface", "surfaceContainerLowest", "surfaceContainerLow", "surfaceContainer", "surfaceContainerHigh", "surfaceContainerHighest"]],
-    ["onSurfaceVariant", ["surface", "surfaceContainerLow", "surfaceContainer", "surfaceContainerHigh", "surfaceContainerHighest"]],
+    ["onSurfaceVariant", ["surface", "surfaceContainerLow", "surfaceContainer", "surfaceContainerHigh", "surfaceContainerHighest", "tertiaryContainer"]],
     ["primary", ["surface", "surfaceContainerLow", "surfaceContainer", "surfaceContainerHigh"]],
     ["error", ["surface", "surfaceContainer", "surfaceContainerHigh"]],
     ["onPrimary", ["primary"]],
@@ -16,12 +16,17 @@
     ["inverseOnSurface", ["inverseSurface"]],
     ["inversePrimary", ["inverseSurface"]],
     ["in.onSurface", ["in.surface", "in.surfaceContainerHigh", "in.surfaceContainerHighest", "in.own", "in.mention", "tertiaryContainer"]],
-    ["in.onSurfaceVariant", ["in.surface", "in.surfaceContainerHigh", "in.own"]],
+    ["in.onSurfaceVariant", ["in.surface", "in.surfaceContainerHigh", "in.own", "in.mention", "tertiaryContainer"]],
     ["primary", ["in.surface", "in.surfaceContainerHigh", "in.own"]]
   ],
   "edge": [
     ["outline", ["surface", "surfaceContainer", "surfaceContainerHigh"]],
     ["secondary", ["surface", "surfaceContainer", "surfaceContainerHigh"]],
     ["in.outline", ["in.surface"]]
-  ]
+  ],
+  "apart": [
+    ["in.mention", ["in.surface"]],
+    ["tertiaryContainer", ["in.surface"]]
+  ],
+  "moving": ["in.mention", "tertiaryContainer"]
 }

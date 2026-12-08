@@ -291,7 +291,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0x56442A, dark: 0xFADEBC),
         tertiary: Color(light: 0x506441, dark: 0xB7CEA2),
         onTertiary: Color(light: 0xFFFFFF, dark: 0x233516),
-        tertiaryContainer: Color(light: 0xD3EABD, dark: 0x394C2B),
+        tertiaryContainer: Color(light: 0xD3EABD, dark: 0x374A29),
         onTertiaryContainer: Color(light: 0x394C2B, dark: 0xD3EABD),
         background: Color(light: 0xF9F9F9, dark: 0x131313),
         onBackground: Color(light: 0x1B1B1B, dark: 0xE2E2E2),
@@ -345,7 +345,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0x5C4131, dark: 0xFFDBC8),
         tertiary: Color(light: 0x626033, dark: 0xCCC992),
         onTertiary: Color(light: 0xFFFFFF, dark: 0x333209),
-        tertiaryContainer: Color(light: 0xE8E5AC, dark: 0x4A491E),
+        tertiaryContainer: Color(light: 0xE8E5AC, dark: 0x48471C),
         onTertiaryContainer: Color(light: 0x4A491E, dark: 0xE8E5AC),
         background: Color(light: 0xF9F9F9, dark: 0x131313),
         onBackground: Color(light: 0x1B1B1B, dark: 0xE2E2E2),
@@ -399,7 +399,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0x5B3F46, dark: 0xFFD9E1),
         tertiary: Color(light: 0x7B5733, dark: 0xEDBD92),
         onTertiary: Color(light: 0xFFFFFF, dark: 0x472A0A),
-        tertiaryContainer: Color(light: 0xFFDCBF, dark: 0x61401E),
+        tertiaryContainer: Color(light: 0xFFDCBF, dark: 0x5E3E1C),
         onTertiaryContainer: Color(light: 0x61401E, dark: 0xFFDCBF),
         background: Color(light: 0xF9F9F9, dark: 0x131313),
         onBackground: Color(light: 0x1B1B1B, dark: 0xE2E2E2),
@@ -453,7 +453,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0x4D4357, dark: 0xECDDF7),
         tertiary: Color(light: 0x805159, dark: 0xF2B7C0),
         onTertiary: Color(light: 0xFFFFFF, dark: 0x4B252C),
-        tertiaryContainer: Color(light: 0xFFD9DE, dark: 0x653B42),
+        tertiaryContainer: Color(light: 0xFFD9DE, dark: 0x623940),
         onTertiaryContainer: Color(light: 0x653B42, dark: 0xFFD9DE),
         background: Color(light: 0xF9F9F9, dark: 0x131313),
         onBackground: Color(light: 0x1B1B1B, dark: 0xE2E2E2),
@@ -507,7 +507,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0x404659, dark: 0xDCE2F9),
         tertiary: Color(light: 0x725572, dark: 0xE0BBDD),
         onTertiary: Color(light: 0xFFFFFF, dark: 0x412742),
-        tertiaryContainer: Color(light: 0xFDD7FA, dark: 0x593D59),
+        tertiaryContainer: Color(light: 0xFDD7FA, dark: 0x573B57),
         onTertiaryContainer: Color(light: 0x593D59, dark: 0xFDD7FA),
         background: Color(light: 0xF9F9F9, dark: 0x131313),
         onBackground: Color(light: 0x1B1B1B, dark: 0xE2E2E2),
@@ -561,7 +561,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0x324B4B, dark: 0xCCE8E7),
         tertiary: Color(light: 0x4B607C, dark: 0xB3C8E8),
         onTertiary: Color(light: 0xFFFFFF, dark: 0x1C314B),
-        tertiaryContainer: Color(light: 0xD3E4FF, dark: 0x334863),
+        tertiaryContainer: Color(light: 0xD3E4FF, dark: 0x314661),
         onTertiaryContainer: Color(light: 0x334863, dark: 0xD3E4FF),
         background: Color(light: 0xF9F9F9, dark: 0x131313),
         onBackground: Color(light: 0x1B1B1B, dark: 0xE2E2E2),
@@ -615,7 +615,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0x3B4B38, dark: 0xD5E8CF),
         tertiary: Color(light: 0x38656A, dark: 0xA0CFD4),
         onTertiary: Color(light: 0xFFFFFF, dark: 0x00363B),
-        tertiaryContainer: Color(light: 0xBCEBF0, dark: 0x1F4D52),
+        tertiaryContainer: Color(light: 0xBCEBF0, dark: 0x1C4B50),
         onTertiaryContainer: Color(light: 0x1F4D52, dark: 0xBCEBF0),
         background: Color(light: 0xF9F9F9, dark: 0x131313),
         onBackground: Color(light: 0x1B1B1B, dark: 0xE2E2E2),
@@ -669,7 +669,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0x073642, dark: 0xEEE8D5),
         tertiary: Color(light: 0x859900, dark: 0x859900),
         onTertiary: Color(light: 0x2A281C, dark: 0x002B36),
-        tertiaryContainer: Color(light: 0xE3E2B1, dark: 0x2B4E25),
+        tertiaryContainer: Color(light: 0xE3E2B1, dark: 0x22451D),
         onTertiaryContainer: Color(light: 0x406324, dark: 0xBFC475),
         background: Color(light: 0xFDF6E3, dark: 0x002B36),
         onBackground: Color(light: 0x073642, dark: 0xEEE8D5),
@@ -708,7 +708,7 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFDF6E3, dark: 0x1B444F),
         inChatSurfaceDim: Color(light: 0xD7D6C8, dark: 0x002B36),
         inChatOwn: Color(light: 0xD7D6C8, dark: 0x1B444F),
-        inChatMention: Color(light: 0xCEDEDF, dark: 0x0C4A68)
+        inChatMention: Color(light: 0xCEDEDF, dark: 0x004360)
     )
 
     static let gruvbox = ThemeRoles(
@@ -723,7 +723,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0x3C3836, dark: 0xEBDBB2),
         tertiary: Color(light: 0x79740E, dark: 0xB8BB26),
         onTertiary: Color(light: 0xFFF9EA, dark: 0x282828),
-        tertiaryContainer: Color(light: 0xDED69E, dark: 0x565727),
+        tertiaryContainer: Color(light: 0xDED69E, dark: 0x434416),
         onTertiaryContainer: Color(light: 0x575324, dark: 0xD4CD73),
         background: Color(light: 0xFBF1C7, dark: 0x282828),
         onBackground: Color(light: 0x3C3836, dark: 0xEBDBB2),
@@ -762,7 +762,7 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFBF1C7, dark: 0x46413E),
         inChatSurfaceDim: Color(light: 0xE0D0AA, dark: 0x282828),
         inChatOwn: Color(light: 0xE0D0AA, dark: 0x46413E),
-        inChatMention: Color(light: 0xEAC99C, dark: 0x6C4423)
+        inChatMention: Color(light: 0xEDCC9F, dark: 0x5F3919)
     )
 
     static let catppuccin = ThemeRoles(
@@ -777,7 +777,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0x4C4F69, dark: 0xCDD6F4),
         tertiary: Color(light: 0x40A02B, dark: 0xA6E3A1),
         onTertiary: Color(light: 0x232629, dark: 0x11111B),
-        tertiaryContainer: Color(light: 0xC9DFC9, dark: 0x4A5D53),
+        tertiaryContainer: Color(light: 0xC9DFC9, dark: 0x3A4C43),
         onTertiaryContainer: Color(light: 0x4C4F69, dark: 0xBBDCCF),
         background: Color(light: 0xEFF1F5, dark: 0x1E1E2E),
         onBackground: Color(light: 0x4C4F69, dark: 0xCDD6F4),
@@ -816,7 +816,7 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xEFF1F5, dark: 0x45475A),
         inChatSurfaceDim: Color(light: 0xCCD0DA, dark: 0x1E1E2E),
         inChatOwn: Color(light: 0xCCD0DA, dark: 0x45475A),
-        inChatMention: Color(light: 0xD8C9F4, dark: 0x554A6E)
+        inChatMention: Color(light: 0xD8C9F4, dark: 0x4E4367)
     )
 
     static let nord = ThemeRoles(
@@ -885,7 +885,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0xF8F8F2, dark: 0xF8F8F2),
         tertiary: Color(light: 0x50FA7B, dark: 0x50FA7B),
         onTertiary: Color(light: 0x282A36, dark: 0x282A36),
-        tertiaryContainer: Color(light: 0x356D4C, dark: 0x356D4C),
+        tertiaryContainer: Color(light: 0x1B5436, dark: 0x1B5436),
         onTertiaryContainer: Color(light: 0xACF9BC, dark: 0xACF9BC),
         background: Color(light: 0x282A36, dark: 0x282A36),
         onBackground: Color(light: 0xF8F8F2, dark: 0xF8F8F2),
@@ -924,7 +924,7 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0x44475A, dark: 0x44475A),
         inChatSurfaceDim: Color(light: 0x282A36, dark: 0x282A36),
         inChatOwn: Color(light: 0x44475A, dark: 0x44475A),
-        inChatMention: Color(light: 0x584C74, dark: 0x584C74)
+        inChatMention: Color(light: 0x51456D, dark: 0x51456D)
     )
 
     static let oneDark = ThemeRoles(
@@ -939,7 +939,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0xD7DAE0, dark: 0xD7DAE0),
         tertiary: Color(light: 0x98C379, dark: 0x98C379),
         onTertiary: Color(light: 0x282C34, dark: 0x282C34),
-        tertiaryContainer: Color(light: 0x4C5C4A, dark: 0x4C5C4A),
+        tertiaryContainer: Color(light: 0x435241, dark: 0x435241),
         onTertiaryContainer: Color(light: 0xD7DAE0, dark: 0xD7DAE0),
         background: Color(light: 0x282C34, dark: 0x282C34),
         onBackground: Color(light: 0xD7DAE0, dark: 0xD7DAE0),
@@ -978,7 +978,7 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0x4A505D, dark: 0x4A505D),
         inChatSurfaceDim: Color(light: 0x282C34, dark: 0x282C34),
         inChatOwn: Color(light: 0x4A505D, dark: 0x4A505D),
-        inChatMention: Color(light: 0x3A5670, dark: 0x3A5670)
+        inChatMention: Color(light: 0x35516B, dark: 0x35516B)
     )
 
     static let tokyoNight = ThemeRoles(
@@ -993,7 +993,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0xC0CAF5, dark: 0xC0CAF5),
         tertiary: Color(light: 0x9ECE6A, dark: 0x9ECE6A),
         onTertiary: Color(light: 0x1A1B26, dark: 0x1A1B26),
-        tertiaryContainer: Color(light: 0x44543C, dark: 0x44543C),
+        tertiaryContainer: Color(light: 0x303F29, dark: 0x303F29),
         onTertiaryContainer: Color(light: 0xB1CCB6, dark: 0xB1CCB6),
         background: Color(light: 0x1A1B26, dark: 0x1A1B26),
         onBackground: Color(light: 0xC0CAF5, dark: 0xC0CAF5),
@@ -1032,6 +1032,6 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0x2D3249, dark: 0x2D3249),
         inChatSurfaceDim: Color(light: 0x1A1B26, dark: 0x1A1B26),
         inChatOwn: Color(light: 0x2D3249, dark: 0x2D3249),
-        inChatMention: Color(light: 0x394669, dark: 0x394669)
+        inChatMention: Color(light: 0x2D3B5D, dark: 0x2D3B5D)
     )
 }

@@ -5,7 +5,8 @@ scripts/make-theme.sh makes the themes (smaltino's own with each of its accents,
 colour schemes), light and dark, and writes every role of every one of them into
 scripts/theme/themes.json. This reads that again, with its own sums, and checks each pair that
 scripts/theme/pairs.json names: words on their grounds at 4.5:1 or more, an edge that stands
-alone at 3:1 or more (WCAG's contrast ratio). It also checks that the files made from the same
+alone at 3:1 or more, a marked message's ground at 1.2:1 or more from the conversation's
+(WCAG's contrast ratio). It also checks that the files made from the same
 run say the same: each theme is in the web's theme.css, Android's Colors.kt and iOS's
 Theme.swift, with its ground and accent. Exits 1 at the first theme that falls short.
 """
@@ -43,9 +44,11 @@ def role(scheme: dict, name: str) -> str:
 def main() -> int:
     themes = json.loads(THEMES.read_text())
     pairs = json.loads(PAIRS.read_text())
-    wanted = [(fore, grounds, 4.5) for fore, grounds in pairs["text"]] + [
-        (fore, grounds, 3.0) for fore, grounds in pairs["edge"]
-    ]
+    wanted = (
+        [(fore, grounds, 4.5) for fore, grounds in pairs["text"]]
+        + [(fore, grounds, 3.0) for fore, grounds in pairs["edge"]]
+        + [(fore, grounds, 1.2) for fore, grounds in pairs["apart"]]
+    )
     css = (ROOT / "web" / "src" / "theme.css").read_text().lower()
     kotlin = (ROOT / "android" / "app" / "src" / "main" / "kotlin" / "net" / "oele" / "smaltino" / "ui" / "Colors.kt").read_text()
     swift = (ROOT / "ios" / "Smaltino" / "Theme.swift").read_text()
