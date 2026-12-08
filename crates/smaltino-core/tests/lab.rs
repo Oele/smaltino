@@ -16684,6 +16684,356 @@ async fn a_calling_app_sees_the_modern_answerer_in_the_active_call() {
     Box::pin(mixed_call_members(false)).await;
 }
 
+/// Two of smaltino's devices in a call whose memberships are stable sticky events
+/// (`m.rtc.member`, MSC4143), in an encrypted room, hand each other their media keys under
+/// the stable name, `m.rtc.encryption_key`, and not under the older
+/// `io.element.call.encryption_keys`: a member by the stable name reads keys by that name, as
+/// matrix-js-sdk does since 45.3 and Element Call 0.30 with it. (vermiculatum since 836f8c7;
+/// before, the key went in the older form alone, which those clients do not read from such a
+/// member.) Each takes the other's key for the identity the other has on the SFU, with the
+/// bytes the other encrypts with now: they hear each other.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn two_stable_members_hand_each_other_keys_by_the_stable_name() {
+    use std::sync::{Arc, Mutex};
+
+    use futures_util::StreamExt;
+    use matrix_sdk::{
+        deserialized_responses::EncryptionInfo,
+        ruma::{
+            events::AnyToDeviceEvent,
+            serde::{
+                Base64,
+                base64::{Standard, UrlSafe},
+            },
+        },
+    };
+    use vermiculatum::{Format, Slot, call::Event, keys, sticky, upkeep::Status};
+
+    /// The to-device messages a device took in: type, sender, whether they came encrypted
+    /// with Olm, and content.
+    type ToDevice = Arc<Mutex<Vec<(String, String, bool, serde_json::Value)>>>;
+
+    /// One of the two in the call, and everything its call told it so far.
+    struct InCall {
+        who: &'static str,
+        user_id: String,
+        device_id: String,
+        call: vermiculatum_matrix_sdk::Call,
+        told: Vec<Event>,
+    }
+
+    impl InCall {
+        /// Takes in what the call tells for the next `span`.
+        async fn listen(&mut self, span: Duration) {
+            let until = tokio::time::Instant::now() + span;
+            while let Ok(next) = tokio::time::timeout_at(until, self.call.events().next()).await {
+                match next {
+                    Some(Event::Status(Status::Failed(kind))) => {
+                        panic!("{}'s call failed: {kind:?}", self.who)
+                    }
+                    Some(event) => self.told.push(event),
+                    None => panic!("{}'s call ended", self.who),
+                }
+            }
+        }
+
+        /// The members as the call told them last.
+        fn members(&self) -> &[vermiculatum::Member] {
+            self.told
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    Event::Members(members) => Some(members.as_slice()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        }
+
+        /// The key this device encrypts its media with now.
+        fn own_key(&self) -> Option<&vermiculatum::keys::MediaKey> {
+            self.told.iter().rev().find_map(|event| match event {
+                Event::Key(key) if key.own => Some(key),
+                _ => None,
+            })
+        }
+
+        /// The latest key of `other`'s that this device was given.
+        fn key_of(&self, other: &Self) -> Option<&vermiculatum::keys::MediaKey> {
+            self.told.iter().rev().find_map(|event| match event {
+                Event::Key(key) if !key.own && key.user_id == other.user_id => Some(key),
+                _ => None,
+            })
+        }
+
+        /// Whether this device holds the key that `other` encrypts with now.
+        fn holds_key_of(&self, other: &Self) -> bool {
+            other.own_key().is_some_and(|own| {
+                self.told.iter().any(|event| {
+                    matches!(event, Event::Key(key)
+                        if !key.own && key.user_id == other.user_id
+                            && key.index == own.index && key.key == own.key)
+                })
+            })
+        }
+    }
+
+    let Some(lab) = lab_url() else { return };
+    if !common::advertises(&lab, "org.matrix.msc4143.stable").await {
+        eprintln!("SKIPPED: this homeserver does not advertise stable MatrixRTC");
+        return;
+    }
+    // (The lab Synapse advertises stable MatrixRTC with sticky events off.)
+    if !common::has_sticky_events(&lab).await {
+        eprintln!("SKIPPED: this homeserver has no sticky events");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (xena_name, yuri_name) = (format!("stablekeyxena{run}"), format!("stablekeyyuri{run}"));
+    let xena_id = register(&lab, &xena_name, "xena-secret-1").await;
+    let yuri_id = register(&lab, &yuri_name, "yuri-secret-1").await;
+    let (xena_app, _xena_sub, mut xena_rooms) =
+        syncing(&store, &lab, &xena_name, "xena-secret-1").await;
+    let (yuri_app, _yuri_sub, mut yuri_rooms) =
+        syncing(&store, &lab, &yuri_name, "yuri-secret-1").await;
+    if !common::offers_calls(&xena_app).await {
+        eprintln!("SKIPPED: this homeserver offers no calls");
+        return;
+    }
+    let room_id = xena_app
+        .create_room(Some("Cobalt"), &[yuri_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut yuri_rooms, "the invitation at yuri", |rooms| {
+        find(rooms, &room_id).map(|_| ())
+    })
+    .await;
+    yuri_app.join_room(&room_id).await.unwrap();
+    wait_for(&mut yuri_rooms, "the encrypted room at yuri", |rooms| {
+        find(rooms, &room_id)
+            .filter(|r| r.membership == Membership::Joined && r.is_encrypted)
+            .map(|_| ())
+    })
+    .await;
+    wait_for(&mut xena_rooms, "yuri in the room, at xena", |rooms| {
+        find(rooms, &room_id)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    // A room whose calls go by stable sticky memberships: its slot is open, for media
+    // encrypted with a key per member.
+    reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/rooms/{room_id}/state/{}/m.call%23room",
+            vermiculatum::STABLE_SLOT_EVENT_TYPE
+        ))
+        .bearer_auth(token(&xena_app))
+        .json(&serde_json::json!({
+            "status": "open",
+            "application": { "type": "m.call" },
+            "encryption": { "type": vermiculatum::PER_MEMBER_ENCRYPTION },
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // Every to-device message that reaches either device, from before there is a call.
+    let to_device = |app: &App| {
+        let seen = ToDevice::default();
+        let handle = app.client().add_event_handler({
+            let seen = seen.clone();
+            move |raw: Raw<AnyToDeviceEvent>, info: Option<EncryptionInfo>| {
+                let seen = seen.clone();
+                async move {
+                    let event: serde_json::Value =
+                        raw.deserialize_as_unchecked().unwrap_or_default();
+                    seen.lock().unwrap().push((
+                        event["type"].as_str().unwrap_or_default().to_owned(),
+                        event["sender"].as_str().unwrap_or_default().to_owned(),
+                        info.is_some(),
+                        event["content"].clone(),
+                    ));
+                }
+            }
+        });
+        (seen, app.client().event_handler_drop_guard(handle))
+    };
+    let (at_xena, _xena_guard) = to_device(&xena_app);
+    let (at_yuri, _yuri_guard) = to_device(&yuri_app);
+
+    let join = async |app: &App, who: &'static str| {
+        let room = app
+            .client()
+            .get_room(<&matrix_sdk::ruma::RoomId>::try_from(room_id.as_str()).unwrap())
+            .expect("the room");
+        let mut config = vermiculatum_matrix_sdk::default_config(&room)
+            .await
+            .unwrap();
+        assert!(config.keys.is_some(), "an encrypted room's call");
+        config.membership = Format::Sticky;
+        config.sticky_event_type = vermiculatum_matrix_sdk::StickyEventType::Stable;
+        let call = vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config))
+            .await
+            .unwrap_or_else(|e| panic!("{who} could not join the call: {e}"));
+        InCall {
+            who,
+            user_id: app.user_id().to_owned(),
+            device_id: app.session().matrix.meta.device_id.to_string(),
+            call,
+            told: Vec::new(),
+        }
+    };
+    let mut xena = join(&xena_app, "xena").await;
+    assert_eq!(xena.user_id, xena_id.as_str());
+    let started = std::time::Instant::now();
+    while !(xena.told.contains(&Event::Status(Status::Joined))
+        && xena.members().iter().any(|m| m.user_id == xena.user_id))
+    {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "xena in her call: {:?}",
+            xena.told
+        );
+        xena.listen(Duration::from_millis(200)).await;
+    }
+    let mut yuri = join(&yuri_app, "yuri").await;
+    assert_eq!(yuri.user_id, yuri_id.as_str());
+
+    // Both see both, each by a stable sticky membership.
+    let started = std::time::Instant::now();
+    while xena.members().len() != 2 || yuri.members().len() != 2 {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "both in the call: at xena {:?}, at yuri {:?}",
+            xena.members(),
+            yuri.members()
+        );
+        xena.listen(Duration::from_millis(200)).await;
+        yuri.listen(Duration::from_millis(200)).await;
+    }
+    for at in [&xena, &yuri] {
+        for of in [&xena, &yuri] {
+            let member = at
+                .members()
+                .iter()
+                .find(|m| m.user_id == of.user_id)
+                .unwrap_or_else(|| panic!("{} at {}", of.who, at.who));
+            assert_eq!(member.format, Format::Sticky, "{member:?}");
+            assert_eq!(member.event_type, sticky::STABLE_EVENT_TYPE, "{member:?}");
+            assert_eq!(member.member_id, of.call.member_id(), "{member:?}");
+            assert_eq!(member.device_id, of.device_id, "{member:?}");
+        }
+    }
+
+    // Each comes to hold the key the other encrypts with now, and still does a moment later.
+    let started = std::time::Instant::now();
+    while !(xena.holds_key_of(&yuri) && yuri.holds_key_of(&xena)) {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "each other's keys: xena's own {:?}, yuri's at xena {:?}; yuri's own {:?}, xena's at \
+             yuri {:?}",
+            xena.own_key(),
+            xena.key_of(&yuri),
+            yuri.own_key(),
+            yuri.key_of(&xena)
+        );
+        xena.listen(Duration::from_millis(200)).await;
+        yuri.listen(Duration::from_millis(200)).await;
+    }
+    xena.listen(Duration::from_secs(2)).await;
+    yuri.listen(Duration::from_secs(2)).await;
+    assert!(xena.holds_key_of(&yuri) && yuri.holds_key_of(&xena));
+
+    // For the identity the other has on the SFU, which both get into at the same address.
+    let identity = |jwt: &str| {
+        let claims = jwt.split('.').nth(1).expect("a token");
+        let claims: serde_json::Value =
+            serde_json::from_slice(Base64::<UrlSafe>::parse(claims).unwrap().as_bytes()).unwrap();
+        claims["sub"].as_str().expect("an identity").to_owned()
+    };
+    for (at, other) in [(&xena, &yuri), (&yuri, &xena)] {
+        let theirs = other.call.own_sfu().await.expect("a way into the SFU");
+        let key = at.key_of(other).unwrap();
+        assert!(
+            key.livekit_identities.contains(&identity(&theirs.jwt)),
+            "{}'s key at {}: {key:?}, but on the SFU {} is {}",
+            other.who,
+            at.who,
+            other.who,
+            identity(&theirs.jwt)
+        );
+        let member = at
+            .members()
+            .iter()
+            .find(|m| m.user_id == other.user_id)
+            .unwrap();
+        let there = at.call.sfu_of(member).await.unwrap().expect("their SFU");
+        assert_eq!(there.url, theirs.url);
+    }
+
+    // On the wire: the stable name alone, encrypted, as MSC4143 and matrix-js-sdk have it.
+    for (at, seen, other) in [(&xena, &at_xena, &yuri), (&yuri, &at_yuri, &xena)] {
+        let seen = seen.lock().unwrap();
+        let of = |kind: &str| {
+            seen.iter()
+                .filter(|(t, sender, _, _)| t == kind && *sender == other.user_id)
+                .collect::<Vec<_>>()
+        };
+        let stable = of(keys::STABLE_EVENT_TYPE);
+        assert!(
+            !stable.is_empty(),
+            "no {} from {} at {}",
+            keys::STABLE_EVENT_TYPE,
+            other.who,
+            at.who
+        );
+        assert!(
+            of(keys::EVENT_TYPE).is_empty(),
+            "{} sent {} the older kind as well",
+            other.who,
+            at.who
+        );
+        for (_, _, encrypted, content) in &stable {
+            assert!(*encrypted, "a key in the clear: {content}");
+            assert_eq!(content["room_id"], room_id.as_str(), "{content}");
+            assert_eq!(content["member_id"], other.call.member_id(), "{content}");
+            assert_eq!(
+                content["member"]["claimed_device_id"],
+                other.device_id.as_str(),
+                "{content}"
+            );
+            let key = content["media_key"]["key"].as_str().unwrap();
+            assert!(!key.ends_with('='), "padded: {content}");
+        }
+        let own = other.own_key().unwrap();
+        let carried = stable.iter().any(|(_, _, _, content)| {
+            content["media_key"]["index"] == own.index
+                && content["media_key"]["key"]
+                    .as_str()
+                    .and_then(|key| Base64::<Standard>::parse(key).ok())
+                    .is_some_and(|key| key.as_bytes() == own.key.as_slice())
+        });
+        assert!(
+            carried,
+            "none of {}'s {} at {} carries the key it encrypts with",
+            other.who,
+            keys::STABLE_EVENT_TYPE,
+            at.who
+        );
+    }
+
+    yuri.call.leave().await.expect("yuri leaves");
+    xena.call.leave().await.expect("xena leaves");
+}
+
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum OutgoingCallPermission {
     Both,
