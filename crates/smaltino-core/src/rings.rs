@@ -34,7 +34,7 @@ use matrix_sdk::{
     event_cache::RedecryptorReport,
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-        UserId,
+        TransactionId, UserId,
         events::{AnySyncTimelineEvent, rtc::decline::RtcDeclineEventContent},
         serde::Raw,
         time::Instant,
@@ -641,6 +641,65 @@ async fn keep_rung_in_full(mut rings: watch::Receiver<Vec<Ring>>, full_rooms: Ar
             break;
         }
     }
+}
+
+/// Sends MSC4075's decline of the invitation `event_id` in `room` (`m.rtc.decline`, a sticky
+/// event whose sticky key is the invitation's ID), as the transaction `txn_id`.
+///
+/// Ruma takes `m.rtc.decline` for another name of MSC4310's `org.matrix.msc4310.rtc.decline`,
+/// and the SDK sends an event under ruma's name of its type: sent through it in a room
+/// without encryption, the decline went out as MSC4310's, which is not what MSC4075 asks for.
+/// So there it is sent here, with the SDK's HTTP client and access token. In an encrypted room
+/// the type is said inside what is encrypted, as it is given, and the SDK sends it.
+async fn decline_invitation(room: &Room, event_id: &EventId, txn_id: &TransactionId) -> Result<()> {
+    let content = serde_json::json!({
+        "m.relates_to": { "rel_type": "m.reference", "event_id": event_id },
+        "sticky_key": event_id,
+    });
+    if room.latest_encryption_state().await?.is_encrypted() {
+        room.send_raw(DECLINE_TYPE, content)
+            .with_transaction_id(txn_id)
+            .with_sticky_duration(Duration::from_millis(DECLINE_STICKY_MS))
+            .await?;
+        return Ok(());
+    }
+    let client = room.client();
+    let token = client.access_token().ok_or(crate::Error::NotSignedIn)?;
+    let mut url = client.homeserver();
+    url.path_segments_mut()
+        .map_err(|()| crate::Error::Call("a homeserver address without a path".to_owned()))?
+        .pop_if_empty()
+        .extend([
+            "_matrix",
+            "client",
+            "v3",
+            "rooms",
+            room.room_id().as_str(),
+            "send",
+        ])
+        .extend([DECLINE_TYPE, txn_id.as_str()]);
+    // (The name of the duration that the SDK sends, which homeservers of sticky events take.)
+    url.query_pairs_mut().append_pair(
+        "org.matrix.msc4354.sticky_duration_ms",
+        &DECLINE_STICKY_MS.to_string(),
+    );
+    let answer = client
+        .http_client()
+        .raw()
+        .put(url)
+        .bearer_auth(token)
+        .header("content-type", "application/json")
+        .body(content.to_string())
+        .send()
+        .await
+        .map_err(|e| crate::Error::Call(e.without_url().to_string()))?;
+    if !answer.status().is_success() {
+        return Err(crate::Error::Call(format!(
+            "the homeserver did not take the decline: {}",
+            answer.status()
+        )));
+    }
+    Ok(())
 }
 
 /// Puts a ring on for what was heard, unless that event rang before. One answered from its
@@ -1314,19 +1373,15 @@ impl App {
     async fn send_decline(&self, room_id: &str, event_id: &str) -> Result<()> {
         let event_id = <&EventId>::try_from(event_id)?.to_owned();
         let invite = self.is_invite(room_id, &event_id).await;
+        // (One transaction for every try: a decline that went out once is not sent twice.)
+        let txn_id = TransactionId::new();
         let until = Instant::now() + DECLINE_TRIED_FOR;
         let mut wait = Duration::from_millis(500);
         loop {
             let sent = async {
                 let room = self.room(room_id)?;
                 if invite {
-                    let content = serde_json::json!({
-                        "m.relates_to": { "rel_type": "m.reference", "event_id": event_id },
-                        "sticky_key": event_id,
-                    });
-                    room.send_raw(DECLINE_TYPE, content)
-                        .with_sticky_duration(Duration::from_millis(DECLINE_STICKY_MS))
-                        .await?;
+                    decline_invitation(&room, &event_id, &txn_id).await?;
                 } else {
                     room.send(RtcDeclineEventContent::new(event_id.clone()))
                         .await?;
