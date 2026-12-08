@@ -286,8 +286,8 @@ async fn make_a_store_fixture() {
     }
     // Each one sent, and back from the server: in the event cache, in the order they were
     // said. (A sync answer that brings only the first of one's own quick messages puts it
-    // below the later ones until the next answer: docs/upstream/sdk-own-message-moves-below-
-    // a-later-one.md. A fixture made in that moment keeps them in that order.)
+    // below the later ones until the next answer: matrix-org/matrix-rust-sdk#6398. A fixture
+    // made in that moment keeps them in that order.)
     let sent = wait_for(&mut items, "the messages, in order", |items| {
         let sent: Vec<(String, String)> = items
             .iter()

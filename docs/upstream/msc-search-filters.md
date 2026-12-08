@@ -1,5 +1,7 @@
 # Experimental server-side search filters
 
+**Status 2026-12-08** (checked against matrix-rust-sdk `main` 7e06889 and its issues): No MSC yet. Related: matrix-org/matrix-spec#759 (open, 2021) and #251 (open, 2017, filter messages by date and author); Sander's element-hq/synapse#20092 (substring search, open) is adjacent. Sander opens the MSC pull request himself. Priority: medium.
+
 Smaltino and Asaroton implement an experimental Matrix extension for filtering
 message searches by date, type and links. The client checks the homeserver's
 advertised capabilities before using the extension. The proposal below describes

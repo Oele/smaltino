@@ -1508,7 +1508,7 @@ fn snapshot(
 /// with other messages of the user's own, the SDK takes it out and adds it again at the
 /// end. A message that the server took after it, and that sync has not brought yet, is
 /// then above it: two messages written right after each other change places until the
-/// next sync answer (docs/upstream/sdk-own-message-moves-below-a-later-one.md). Our copy of
+/// next sync answer (matrix-org/matrix-rust-sdk#6398, fix pending in #7418). Our copy of
 /// the SDK keeps them in order since 2026-12-02 (vendor/README.md); this stays as a second
 /// guard, and is how a message is known to be sent from here (`note_sent_here`).
 #[derive(Default)]

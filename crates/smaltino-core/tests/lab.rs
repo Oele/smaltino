@@ -1609,7 +1609,7 @@ async fn emoji_verification_between_devices() {
 /// message keys for: it stays verified, and its recovery turns incomplete. Comparing emoji
 /// with a device that holds the new key completes it again: the SDK as released does not
 /// ask for a key in place of one it holds, and the copy of its crypto crate in `vendor/`
-/// does (docs/upstream/sdk-replaced-backup-key-is-not-asked-for.md).
+/// does (matrix-org/matrix-rust-sdk#7493).
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn a_backup_replaced_by_another_client() {
@@ -1755,7 +1755,7 @@ async fn a_backup_replaced_by_another_client() {
 /// itself, as some apps do. This device answers that beginning, in a verification it
 /// asked for, and does not make one of its own in the other's way: a beginning made in
 /// the instant the other device's comes in has the SDK end both, and then the other
-/// device waits for good (docs/upstream/sdk-start-made-as-the-others-start-arrives.md).
+/// device waits for good (matrix-org/matrix-rust-sdk#7494).
 /// So it goes with the other app's device first and last in the order that decides
 /// between two beginnings, and with an app that begins at once and one that takes a
 /// moment. (Twelve of these at a time is what brings the instant about: before the core

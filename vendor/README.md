@@ -169,7 +169,7 @@ change as a diff: about fifty lines in `src/backups/mod.rs`, `src/store/mod.rs` 
 Why it is needed: a device whose backup was replaced from elsewhere keeps the old backup's
 key, and after a verification the SDK asks the other device for the backup's key only if it
 holds none, so comparing emoji with a device that has the new key changed nothing
-(`docs/upstream/sdk-replaced-backup-key-is-not-asked-for.md`). The stores cannot delete a
+(matrix-org/matrix-rust-sdk#7493). The stores cannot delete a
 backup key. So the change marks the stored key, with a custom value in the crypto store,
 when the backup it belongs to is switched off; takes the mark away when a key is saved; and
 counts a marked key as missing when a finished verification asks for secrets. The SDK then
@@ -616,7 +616,7 @@ room, this one the room's whole state.
 
 Why it is needed: `Room::forget` forgets a room the user has left, and `Room::leave` an
 invitation it declines; a room forgotten like that and joined again later had no conversation
-(Element X crashed on it; `docs/upstream/sdk-forgotten-room-cannot-be-reopened.md`). The core
+(Element X crashed on it; matrix-org/matrix-rust-sdk#7442, fixed upstream by #7511 after 0.20.0). The core
 had kept away from both since November: `App::leave_room` declined with a plain `/leave`, and
 `App::forget_room` sent `/forget` itself and only marked the room on the device, so the device
 kept what it held of the room. Both use the SDK's calls now: a declined invitation is
@@ -740,8 +740,7 @@ Ours, added on 2026-12-02, in `src/event_cache/caches/room/state.rs`,
 `src/event_cache/caches/room/mod.rs` and `src/event_cache/caches/room/pagination.rs` of
 `matrix-sdk/` (each says so at its top); about a hundred lines in `matrix-sdk.patch`. Not
 upstream: it is matrix-org/matrix-rust-sdk#6398 ("Sending a message in the timeline makes it
-'bounce' on screen", open), which 0.20.0 has as 0.19.1 did
-(`docs/upstream/sdk-own-message-moves-below-a-later-one.md`).
+'bounce' on screen", open; fix pending in #7418), which 0.20.0 has as 0.19.1 did.
 
 Why it is needed: the send queue puts each event it sent into the room's event cache, at the
 end, as soon as the server has taken it (`insert_sent_event_from_send_queue`), and the sync
