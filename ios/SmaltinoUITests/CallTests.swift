@@ -670,10 +670,12 @@ final class CallTests: RoomTest {
         try await atBob.eventually("her camera, at bob", seconds: 90, in: self) { atBob.state?.pictures.count == 1 }
         try await together("after the homeserver restarted")
 
-        // It dies and comes straight back: ann is told, and both are back by themselves.
-        // Through the new SFU, her camera, turned off and on again, reaches bob.
+        // It dies and comes straight back: both are back by themselves. Through the new SFU,
+        // her camera, turned off and on again, reaches bob. (That ann is told is not looked
+        // for here: since LiveKit's Swift SDK 2.21.0 the library joins the new SFU again within
+        // a second of the old one's death, and the words are gone again before the lab proxy
+        // has answered. With the server gone for a while, below, she is told.)
         try await restartLab(proxy, ["restart-server", "kill"])
-        try await eventually("ann told", seconds: 60) { told.exists && told.label.contains(reconnecting) }
         try await together("after the SFU came straight back")
         element("call-camera").tap()
         try await atBob.eventually("her camera gone, at bob", in: self) { atBob.state?.pictures.isEmpty == true }
