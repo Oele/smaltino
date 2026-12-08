@@ -94,6 +94,10 @@ private final class CallConnection {
     /// Whether LiveKit's library says it is getting the connection back: from the start of
     /// its reconnect to its end, whichever way that went.
     var reconnecting = false
+    /// The identities whose sound or pictures came through it and could be decrypted, until
+    /// they are gone from it: kept also for those the core has not told of yet, whose sound
+    /// may well be decrypted first (the library says so once a track, not again).
+    var decrypted: Set<String> = []
 
     /// Whether the library is busy getting the connection back. Its `connectionState` says
     /// so only of a full reconnect (a new join): while it first tries to resume the
@@ -321,10 +325,22 @@ final class CallSession {
         case .status(let status):
             change { $0.status = status }
         case let .members(members, left):
+            // Heard as well: a member whose sound was decrypted before the core told of them,
+            // or who was away from the core's list for a moment (as a homeserver that restarts
+            // may have them) while their sound went on coming.
+            let kept = state.heard.filter { id in members.contains { $0.memberId == id } }
+            var through: [String: ObjectIdentifier] = [:]
+            for member in members where !member.own && !kept.contains(member.memberId) {
+                if let connection = connections.first(where: { !$0.decrypted.isDisjoint(with: member.identities) }) {
+                    through[member.memberId] = ObjectIdentifier(connection.room)
+                }
+            }
+            for (id, room) in through { heardThrough[id] = room }
+            if !through.isEmpty { NSLog("smaltino-call: %d heard once the core told of them", through.count) }
             change {
                 $0.members = members
                 $0.left = left
-                $0.heard = $0.heard.filter { id in members.contains { $0.memberId == id } }
+                $0.heard = kept.union(through.keys)
             }
             // Members of another homeserver publish on an SFU of their own: their sound is
             // fetched there.
@@ -405,12 +421,17 @@ final class CallSession {
         guard connections.contains(where: { $0 === connection }) else { return }
         switch event {
         case .decrypted(let identity):
-            guard let member = memberOf(identity) else { return }
+            connection.decrypted.insert(identity)
+            guard let member = memberOf(identity) else {
+                NSLog("smaltino-call: sound or pictures decrypted of someone the core has not told of yet")
+                return
+            }
             heardThrough[member.memberId] = ObjectIdentifier(connection.room)
             if !state.heard.contains(member.memberId) { change { $0.heard.insert(member.memberId) } }
         case .gone(let identity):
             // Heard is what is heard now: someone who is gone from the SFU (as everyone is for
             // a moment when the library joins again) is heard again when their sound comes back.
+            connection.decrypted.remove(identity)
             guard let member = memberOf(identity), heardThrough[member.memberId] == ObjectIdentifier(connection.room) else { return }
             heardThrough[member.memberId] = nil
             change { $0.heard.remove(member.memberId) }
