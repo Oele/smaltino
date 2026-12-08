@@ -19,8 +19,9 @@
 //! - the room's state, for who is in the call by a membership there (as smaltino's own calls
 //!   and the reference client's are kept, MSC3401), read by vermiculatum as the app reads it;
 //! - the room's latest events, for the memberships that are sticky events (MSC4354) and can
-//!   be read (a leave is sent in the clear), and for a decline of the ring (MSC4310) by the
-//!   user, encrypted or not: its relation to the ring is in the clear either way.
+//!   be read (a leave is sent in the clear), for a decline of the ring (MSC4310) by the
+//!   user, encrypted or not: its relation to the ring is in the clear either way; and, for an
+//!   invitation (`m.rtc.invite`) in a room without encryption, for its sender taking it back.
 //!
 //! It does not sync. A sync of the device's own would take what the app is to be sent (the
 //! keys of encrypted messages come once, to whichever sync of the device asks first), and
@@ -29,7 +30,7 @@
 //!
 //! The ring ends as the app's ends ([`crate::rings`]): given up once the one who called is
 //! seen in the call no longer and sent a membership since the ring that this device reads
-//! (their leave); answered once the user is in the call, from any device; declined once the
+//! (their leave), or took their invitation back; answered once the user is in the call, from any device; declined once the
 //! user declined it elsewhere. A membership that cannot be read (encrypted, before its key)
 //! says nothing either way.
 
@@ -44,7 +45,10 @@ use vermiculatum::{
     sticky::{self, StickyEvent},
 };
 
-use crate::{Session, rings::now_ms};
+use crate::{
+    Session,
+    rings::{DECLINE_TYPES, INVITE_TYPE, is_withdrawal, now_ms},
+};
 
 /// How often the homeserver is asked.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -56,9 +60,6 @@ const LATEST: &str = "30";
 /// The longest one question to the homeserver may take: one that takes longer is asked
 /// again at the next look, within the time there is.
 const ONE_QUESTION: Duration = Duration::from_secs(8);
-
-/// The types of a decline of a ring (MSC4310), while unstable and once stable.
-const DECLINE_TYPES: [&str; 2] = ["org.matrix.msc4310.rtc.decline", "m.rtc.decline"];
 
 /// What became of a ring, as far as a woken process could see within its time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -126,8 +127,20 @@ async fn look_until_over(
     let sent = ring["origin_server_ts"]
         .as_u64()
         .ok_or("the ring has no time")?;
+    // The sticky key of an invitation that can be read: one of the caller's with that key and
+    // nothing else takes it back.
+    let key = (ring["type"] == INVITE_TYPE)
+        .then(|| ring["content"]["sticky_key"].as_str())
+        .flatten()
+        .map(str::to_owned);
+    let ring = Looked {
+        event_id,
+        caller: &caller,
+        sent,
+        key: key.as_deref(),
+    };
     loop {
-        match look(&server, room_id, event_id, own, &caller, sent).await {
+        match look(&server, room_id, own, &ring).await {
             Ok(Some(end)) => return Ok(end),
             Ok(None) => {}
             // (Asked again at the next look: one question can fail on a moment's trouble.)
@@ -141,16 +154,29 @@ async fn look_until_over(
     }
 }
 
-/// One look at the room: what ended the ring `event_id` that `caller` sent at `sent`, for
-/// the user `own`; `None` while it is on.
+/// The ring looked at: its event, who sent it and when, and its sticky key where it is an
+/// invitation that can be read.
+#[derive(Clone, Copy)]
+struct Looked<'a> {
+    event_id: &'a str,
+    caller: &'a str,
+    sent: u64,
+    key: Option<&'a str>,
+}
+
+/// One look at the room: what ended the ring, for the user `own`; `None` while it is on.
 async fn look(
     server: &Server,
     room_id: &str,
-    event_id: &str,
     own: &str,
-    caller: &str,
-    sent: u64,
+    ring: &Looked<'_>,
 ) -> Result<Option<RingEnd>, Failed> {
+    let Looked {
+        event_id,
+        caller,
+        sent,
+        key,
+    } = *ring;
     let (state_path, latest_path) = (["rooms", room_id, "state"], ["rooms", room_id, "messages"]);
     let backwards = [("dir", "b"), ("limit", LATEST)];
     let (state, latest) = tokio::join!(
@@ -197,6 +223,18 @@ async fn look(
     });
     if declined {
         return Ok(Some(RingEnd::Declined));
+    }
+    let taken_back = key.is_some_and(|key| {
+        since.iter().any(|event| {
+            event["sender"] == caller
+                && event["type"] == INVITE_TYPE
+                && event["event_id"] != event_id
+                && event["content"]["sticky_key"] == key
+                && is_withdrawal(&event["content"])
+        })
+    });
+    if taken_back {
+        return Ok(Some(RingEnd::GivenUp));
     }
     // The latest sticky membership of each that can be read: whether it puts them in the call.
     let latest_sticky = |who: &str| {

@@ -324,7 +324,7 @@ fn sift(
             // A ring is said by itself (`rings.rs`). Announced as a message too ("Call"),
             // that stood beside "Missed call" once the ring was over (the web, 4 December
             // 2026; Android the same), where a device woken for it shows the ring alone.
-            if rings::rings_for(&raw, own_user) {
+            if rings::rings_for(&raw, room) {
                 return None;
             }
             let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
@@ -405,6 +405,15 @@ pub(crate) fn preview(event: &AnySyncTimelineEvent) -> String {
             standing: crate::CallStanding::Started,
         }
         .preview(),
+        // The word of a call in the form MSC4075 has now, which ruma does not know.
+        AnySyncTimelineEvent::MessageLike(event)
+            if event.event_type().to_string() == rings::INVITE_TYPE =>
+        {
+            EventBody::Call {
+                standing: crate::CallStanding::Started,
+            }
+            .preview()
+        }
         AnySyncTimelineEvent::MessageLike(
             AnySyncMessageLikeEvent::PollStart(_) | AnySyncMessageLikeEvent::UnstablePollStart(_),
         ) => "Poll".to_owned(),
@@ -429,11 +438,16 @@ async fn describe(news: News, room: &Room) -> Option<Announcement> {
                 // Now that it can be read it may turn out to be nothing to announce: a
                 // reaction, an edit; or a ring, which is said by itself (see `sift`).
                 if !its_actions.iter().any(Action::should_notify)
-                    || rings::rings_for(&read, room.own_user_id())
+                    || rings::rings_for(&read, room)
+                    || rings::ordinary_invite(&read, &room.client()).await
                 {
                     return None;
                 }
                 (*event, actions) = (readable, its_actions);
+            }
+            // An invitation to a call that counts for nothing here is not told of either.
+            if rings::ordinary_invite(&raw, &room.client()).await {
+                return None;
             }
             let told = RoomTold::of(room).await;
             let sender = Person::in_room(room, event.sender()).await;

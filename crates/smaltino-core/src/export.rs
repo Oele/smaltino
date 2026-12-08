@@ -96,10 +96,14 @@ impl App {
         };
         let me = self.client.user_id().ok_or(Error::NotSignedIn)?.to_owned();
         let ignored = self.ignored.clone();
+        let invitations = crate::rings::sticky_events_kept(&room.client()).await;
         // A timeline of its own, with what was said in threads among the rest, and without
-        // what the user chose not to see (an ignored person's).
+        // what the user chose not to see (an ignored person's), as the conversation's
+        // (`timeline::build`).
         let builder = room.timeline_builder().event_filter(move |event, rules| {
-            (default_event_filter(event, rules) || timeline::effect_message(event))
+            (default_event_filter(event, rules)
+                || timeline::effect_message(event)
+                || (invitations && timeline::call_invitation(event)))
                 && ignored.shows(event)
         });
         // Focused on the stretch's last event, the timeline has a store of its own, which it

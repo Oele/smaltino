@@ -523,6 +523,17 @@ pub(crate) fn effect_of(msgtype: &MessageType) -> Option<Effect> {
         .map(|(_, effect)| effect)
 }
 
+/// Whether an event is MSC4075's invitation to a call (`m.rtc.invite`), which ruma does not
+/// know, and so the SDK's filter leaves out: shown as the word of a call, as the first form
+/// is (`rings.rs`), where the homeserver keeps sticky events. Where it keeps none, every
+/// invitation is an ordinary event that counts for nothing, and is left out. (One that takes
+/// an invitation back is no item: the SDK makes none of it.)
+pub(crate) fn call_invitation(event: &matrix_sdk::ruma::events::AnySyncTimelineEvent) -> bool {
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    matches!(event, AnySyncTimelineEvent::MessageLike(message)
+        if message.event_type().to_string() == crate::rings::INVITE_TYPE)
+}
+
 /// Whether an event is one of Element's messages for an effect. The SDK leaves out the
 /// messages of types it does not know, and these are words to be read, as an ordinary
 /// message. (Not an edit of one: that changes the message it edits.)
@@ -3123,13 +3134,17 @@ async fn build(
     // In the browser nothing here is `Send`, and nothing needs to be: there is one
     // thread. `Arc` is kept there too, so that both targets run the same code.
     let ignored = ignored.clone();
+    let invitations = crate::rings::sticky_events_kept(&room.client()).await;
     #[allow(clippy::arc_with_non_send_sync)]
     let timeline = Arc::new(
         room.timeline_builder()
             .with_focus(focus)
             // (Not an ignored person's, whatever the server sends: see `ignored`.)
             .event_filter(move |event, rules| {
-                (default_event_filter(event, rules) || effect_message(event)) && ignored.shows(event)
+                (default_event_filter(event, rules)
+                    || effect_message(event)
+                    || (invitations && call_invitation(event)))
+                    && ignored.shows(event)
             })
             .build()
             .await?,

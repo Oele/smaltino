@@ -503,6 +503,65 @@ diff -ruN a/src/timeline/date_dividers.rs b/src/timeline/date_dividers.rs
      );
  
      Date { month: date.month(), year: date.year(), day: date.day() }
+diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
+--- a/src/timeline/event_handler.rs
++++ b/src/timeline/event_handler.rs
+@@ -11,6 +11,11 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-08: MSC4075's call invitation (`m.rtc.invite`), which ruma
++// does not know, is an item as the `m.rtc.notification` it replaces is; one that takes an
++// invitation back is none (`rtc_invitation`). See vendor/README.md and
++// vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ use std::{borrow::Cow, sync::Arc};
+ 
+@@ -219,6 +224,19 @@
+     },
+ }
+ 
++/// smaltino: the type of MSC4075's invitation to a call, which ruma does not know yet.
++const RTC_INVITATION: &str = "m.rtc.invite";
++
++/// smaltino: whether an `m.rtc.invite` invites (it names whom, in `m.mentions`), rather than
++/// takes an invitation back (it holds nothing but its `sticky_key`).
++fn rtc_invitation(raw_event: &Raw<AnySyncTimelineEvent>) -> bool {
++    raw_event
++        .get_field::<serde_json::Value>("content")
++        .ok()
++        .flatten()
++        .is_some_and(|content| content["m.mentions"].is_object())
++}
++
+ impl TimelineAction {
+     /// Create a new [`TimelineEventKind::AddItem`].
+     fn add_item(content: TimelineItemContent) -> Self {
+@@ -265,6 +283,23 @@
+                 }
+             }
+ 
++            // smaltino: MSC4075's invitation, as the `m.rtc.notification` it replaces.
++            AnySyncTimelineEvent::MessageLike(ev)
++                if ev.original_content().is_some()
++                    && ev.event_type().to_string() == RTC_INVITATION =>
++            {
++                rtc_invitation(raw_event)
++                    .then(|| {
++                        Self::add_item(TimelineItemContent::RtcNotification {
++                            call_intent: None,
++                            declined_by: Vec::new(),
++                            active_call_info: None,
++                        })
++                    })
++                    .into_iter()
++                    .collect()
++            }
++
+             AnySyncTimelineEvent::MessageLike(ev) => match ev.original_content() {
+                 Some(AnyMessageLikeEventContent::RoomEncrypted(content)) => {
+                     // An event which is still encrypted.
 diff -ruN a/src/timeline/mod.rs b/src/timeline/mod.rs
 --- a/src/timeline/mod.rs
 +++ b/src/timeline/mod.rs

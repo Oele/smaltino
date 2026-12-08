@@ -543,10 +543,19 @@ async fn find(
     if !rules.announces(room.as_ref(), is_invitation) {
         return Ok(Woken::Nothing);
     }
-    // The word that a call has started, for the user: a ring, not a message.
+    // The word that a call has started, for the user: a ring, not a message. (Rung as the
+    // room is, where the word does not say: see `rings.rs`.)
     if let RawNotificationEvent::Timeline(raw) = &item.raw_event
-        && let Some(heard) = rings::heard_of(raw, &session.matrix.meta.user_id)
+        && let Some(heard) = rings::heard_of(
+            raw,
+            &session.matrix.meta.user_id,
+            room.as_ref().is_none_or(rings::in_two),
+        )
     {
+        // An invitation that is an ordinary event here counts for nothing.
+        if !heard.counts(client).await {
+            return Ok(Woken::Nothing);
+        }
         let caller = Person {
             user_id: heard.caller.to_string(),
             display_name: item.sender_display_name.map(crate::bidi::cleaned),
@@ -561,6 +570,12 @@ async fn find(
                 caller,
             ),
         });
+    }
+    // Any other invitation is nothing to tell of: one taken back, or not for the user.
+    if let RawNotificationEvent::Timeline(raw) = &item.raw_event
+        && raw.get_field::<String>("type").ok().flatten().as_deref() == Some(rings::INVITE_TYPE)
+    {
+        return Ok(Woken::Nothing);
     }
     Ok(Woken::Announce {
         noisy: item.is_noisy.unwrap_or(false),
@@ -600,9 +615,16 @@ async fn call_passed_over(
             return Ok(Woken::Nothing);
         }
     };
-    let Some(heard) = rings::heard_of(event.raw(), &session.matrix.meta.user_id) else {
+    let Some(heard) = rings::heard_of(
+        event.raw(),
+        &session.matrix.meta.user_id,
+        rings::in_two(&room),
+    ) else {
         return Ok(Woken::Nothing);
     };
+    if !heard.counts(client).await {
+        return Ok(Woken::Nothing);
+    }
     // (Where the SDK passed it over for its sender, it stays passed over.)
     if client.is_user_ignored(&heard.caller).await {
         return Ok(Woken::Nothing);

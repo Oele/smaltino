@@ -8,6 +8,19 @@
 //!
 //! A ring that is declined is answered with an event of its own (MSC4310), which tells the
 //! one who called, and the user's other devices, which stop ringing.
+//!
+//! The word comes in two forms. The first, `org.matrix.msc4075.rtc.notification`, is an
+//! ordinary event that says itself whether it rings (`notification_type`); smaltino sends
+//! it, and Element X rings only for it. The form MSC4075 has now, `m.rtc.invite`, says no
+//! such thing: it is a sticky event (MSC4354) whose sticky key is the call's slot, and how
+//! it is shown is for the one who gets it. Here it rings in a conversation of two (a room of
+//! at most two, as smaltino's own calls ring there: `calls.rs`) and is told of elsewhere,
+//! as the MSC suggests. It is declined in its own form (`m.rtc.decline`, sticky as well),
+//! and its sender can take it back: an invitation with nothing but its sticky key (a
+//! withdrawal), which ends its ring as a missed call. Where the homeserver keeps no sticky
+//! events, an invitation that comes without its `sticky` field is an ordinary event, in no
+//! client's map of sticky events and so never active (MSC4075): it counts for nothing, as
+//! a membership of that form counts for nothing there (`call_items.rs`).
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -61,11 +74,72 @@ pub struct Ring {
     pub event_id: String,
 }
 
-/// The type the word has while its MSC is not part of Matrix, and the one it gets then.
-const EVENT_TYPES: [&str; 2] = [notification::EVENT_TYPE, "m.rtc.notification"];
+/// The types of the word in its first form: unstable, and the name ruma gives it as stable.
+pub(crate) const EVENT_TYPES: [&str; 2] = [notification::EVENT_TYPE, "m.rtc.notification"];
 
-/// The same for the answer that a ring is declined (MSC4310).
-const DECLINE_TYPES: [&str; 2] = ["org.matrix.msc4310.rtc.decline", "m.rtc.decline"];
+/// The type of the word in the form MSC4075 has now, a sticky event (see the top).
+pub(crate) const INVITE_TYPE: &str = "m.rtc.invite";
+
+/// The types of the answer that a ring is declined: MSC4310's unstable name, and the one
+/// MSC4075 gives it (which declines an `m.rtc.invite`).
+pub(crate) const DECLINE_TYPES: [&str; 2] = ["org.matrix.msc4310.rtc.decline", DECLINE_TYPE];
+
+/// The decline of an `m.rtc.invite`, a sticky event whose sticky key is the invitation's ID.
+const DECLINE_TYPE: &str = "m.rtc.decline";
+
+/// For how long a decline of an `m.rtc.invite` is sticky: no shorter than the invitation
+/// holds (MSC4075), which is two minutes at the most.
+const DECLINE_STICKY_MS: u64 = notification::MAX_LIFETIME_MS;
+
+/// Whether an event is the word that a call has started, in either form.
+pub(crate) fn is_word_of_a_call(kind: &str) -> bool {
+    EVENT_TYPES.contains(&kind) || kind == INVITE_TYPE
+}
+
+/// Whether the content of an `m.rtc.invite` takes an invitation back (a withdrawal): it
+/// holds nothing but its sticky key (MSC4075).
+pub(crate) fn is_withdrawal(content: &serde_json::Value) -> bool {
+    content
+        .as_object()
+        .is_some_and(|fields| fields.keys().all(|key| key == "sticky_key"))
+}
+
+/// Whether the word of a call in `room` rings, where it does not say so itself (an
+/// `m.rtc.invite`): in a conversation of two, a room of at most two, as smaltino's own calls
+/// ring there (`calls.rs`). One whose members are not known (yet) rings.
+pub(crate) fn in_two(room: &Room) -> bool {
+    room.active_members_count() <= 2
+}
+
+/// Whether the homeserver keeps sticky events (MSC4354), by what it said it offers
+/// (`call_answer::has_sticky_events`); where that cannot be told, it is taken to, as
+/// `call_items.rs` takes it.
+pub(crate) async fn sticky_events_kept(client: &Client) -> bool {
+    crate::call_answer::unstable_features(client)
+        .await
+        .map_or(true, |features| {
+            crate::call_answer::has_sticky_events(&features)
+        })
+}
+
+/// Whether an `m.rtc.invite` in `raw` is an ordinary event that counts for nothing: one
+/// without its `sticky` field where the homeserver keeps no sticky events (see the top).
+/// No other event is.
+pub(crate) async fn ordinary_invite(raw: &Raw<AnySyncTimelineEvent>, client: &Client) -> bool {
+    raw.get_field::<String>("type").ok().flatten().as_deref() == Some(INVITE_TYPE)
+        && !came_sticky(raw)
+        && !sticky_events_kept(client).await
+}
+
+/// Whether an event came with its `sticky` field (MSC4354), in either spelling.
+fn came_sticky(raw: &Raw<AnySyncTimelineEvent>) -> bool {
+    ["sticky", "msc4354_sticky"].iter().any(|field| {
+        raw.get_field::<serde_json::Value>(field)
+            .ok()
+            .flatten()
+            .is_some_and(|sticky| !sticky.is_null())
+    })
+}
 
 /// Someone declined a ring that this account sent.
 #[derive(Clone, Debug)]
@@ -126,6 +200,8 @@ pub(crate) struct Ringer {
     lately: Lately,
     /// The rings taken away by their event before they rang (see [`Taken`]).
     taken: Taken,
+    /// The form of each word of a call heard, the latest of them (see [`Forms`]).
+    forms: Forms,
     /// Stirs the rings on to look at once (see [`Ears::stirred`]).
     stirred: watch::Sender<()>,
     /// When a ring last looked whether it is still wanted (see [`Ears::looked`]).
@@ -153,6 +229,43 @@ type Lately = Arc<Mutex<HashMap<OwnedRoomId, Rung>>>;
 /// The rings taken away by their event (answered or declined from their notification),
 /// the latest of them: one that was still looking for the one who called does not ring.
 type Taken = Arc<Mutex<VecDeque<OwnedEventId>>>;
+
+/// The words of calls heard, the latest of them, each with whether it is an `m.rtc.invite`:
+/// a ring is declined in the form of its word.
+type Forms = Arc<Mutex<VecDeque<(OwnedEventId, bool)>>>;
+
+/// The invitations (`m.rtc.invite`) taken back by their senders, the latest of them.
+type Withdrawn = Arc<Mutex<VecDeque<Withdrawal>>>;
+
+/// An invitation taken back: an `m.rtc.invite` of `sender` in `room_id` with nothing but its
+/// sticky key, sent at `at` by the homeserver's clock. It takes back theirs of that key.
+#[derive(Clone, Debug)]
+struct Withdrawal {
+    room_id: OwnedRoomId,
+    sender: OwnedUserId,
+    key: String,
+    at: u64,
+}
+
+/// Whether the invitation `form` that `caller` sent in `room_id` at `sent` was taken back
+/// since. (The first form cannot be.)
+fn taken_back(
+    withdrawn: &Withdrawn,
+    room_id: &RoomId,
+    (caller, sent): (&UserId, u64),
+    form: &Form,
+) -> bool {
+    let Form::Invite { key, .. } = form else {
+        return false;
+    };
+    withdrawn
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|back| {
+            back.room_id == room_id && back.sender == caller && back.key == *key && back.at >= sent
+        })
+}
 
 /// A ring that a call joined in its room answers.
 #[derive(Clone, Debug)]
@@ -261,6 +374,8 @@ struct Ears {
     missed: broadcast::Sender<Ring>,
     lately: Lately,
     taken: Taken,
+    forms: Forms,
+    withdrawn: Withdrawn,
     unread: UnreadSticky,
     /// Told of every event sync brings, once it is stored: the rings on look at once
     /// whether they are still wanted, rather than at their next [`LOOK_EVERY`].
@@ -288,7 +403,7 @@ impl Ears {
 
     /// A ring of our own, which may be declined later; or a ring declined. Declined on
     /// another device of ours, it stops ringing here; declined by someone else, the call
-    /// it was for is told.
+    /// it was for is told. Or an invitation taken back, whose ring is then a missed call.
     fn notice(&self, raw: &Raw<AnySyncTimelineEvent>, room: &Room) {
         let (Ok(Some(kind)), Ok(Some(sender))) = (
             raw.get_field::<String>("type"),
@@ -297,6 +412,12 @@ impl Ears {
             return;
         };
         let own = sender == room.own_user_id();
+        if kind == INVITE_TYPE {
+            if !own {
+                self.withdrawal(raw, room, sender);
+            }
+            return;
+        }
         if own && EVENT_TYPES.contains(&kind.as_str()) {
             let (Ok(Some(event_id)), Ok(Some(sent))) = (
                 raw.get_field::<OwnedEventId>("event_id"),
@@ -356,6 +477,35 @@ impl Ears {
             });
         }
     }
+
+    /// Keeps an `m.rtc.invite` of `sender` that takes theirs back (see [`Withdrawal`]).
+    fn withdrawal(&self, raw: &Raw<AnySyncTimelineEvent>, room: &Room, sender: OwnedUserId) {
+        let (Ok(Some(content)), Ok(Some(at))) = (
+            raw.get_field::<serde_json::Value>("content"),
+            raw.get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts"),
+        ) else {
+            return;
+        };
+        let Some(key) = content["sticky_key"]
+            .as_str()
+            .filter(|_| is_withdrawal(&content))
+        else {
+            return;
+        };
+        let mut withdrawn = self
+            .withdrawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if withdrawn.len() == REMEMBERED {
+            withdrawn.pop_front();
+        }
+        withdrawn.push_back(Withdrawal {
+            room_id: room.room_id().to_owned(),
+            sender,
+            key: key.to_owned(),
+            at: at.get().into(),
+        });
+    }
 }
 
 /// What an event said, once it is known to ask for this user.
@@ -368,6 +518,28 @@ pub(crate) struct Heard {
     kind: Kind,
     /// When it stops holding: milliseconds since 1970.
     pub(crate) until: u64,
+    pub(crate) form: Form,
+}
+
+/// The form of a word of a call (see the top of this file).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// `org.matrix.msc4075.rtc.notification`, an ordinary event, which says whether it rings.
+    Notification,
+    /// `m.rtc.invite`: its sticky key (the call's slot), and whether it came with its `sticky`
+    /// field.
+    Invite { key: String, sticky: bool },
+}
+
+impl Heard {
+    /// Whether it counts at all: not an invitation that is an ordinary event (see
+    /// [`ordinary_invite`]).
+    pub(crate) async fn counts(&self, client: &Client) -> bool {
+        match self.form {
+            Form::Notification | Form::Invite { sticky: true, .. } => true,
+            Form::Invite { sticky: false, .. } => sticky_events_kept(client).await,
+        }
+    }
 }
 
 impl Heard {
@@ -408,6 +580,7 @@ impl Ringer {
         let heard_before = HeardBefore::default();
         let lately = Lately::default();
         let taken = Taken::default();
+        let forms = Forms::default();
         let (stirred, _) = watch::channel(());
         let (looked, _) = watch::channel(Instant::now());
         let ears = Ears {
@@ -419,6 +592,8 @@ impl Ringer {
             missed: missed.clone(),
             lately: lately.clone(),
             taken: taken.clone(),
+            forms: forms.clone(),
+            withdrawn: Withdrawn::default(),
             unread: UnreadSticky::default(),
             stirred: stirred.clone(),
             looked: looked.clone(),
@@ -441,6 +616,7 @@ impl Ringer {
             heard_before,
             lately,
             taken,
+            forms,
             stirred,
             looked,
             _late: late,
@@ -470,6 +646,18 @@ async fn keep_rung_in_full(mut rings: watch::Receiver<Vec<Ring>>, full_rooms: Ar
 /// Puts a ring on for what was heard, unless that event rang before. One answered from its
 /// notification before it was heard here learns who called (see [`Lately`]).
 fn take_up(heard: Heard, room: Room, ears: &Ears) {
+    {
+        let mut forms = ears.forms.lock().unwrap_or_else(PoisonError::into_inner);
+        if !forms.iter().any(|(id, _)| *id == heard.event_id) {
+            if forms.len() == REMEMBERED {
+                forms.pop_front();
+            }
+            forms.push_back((
+                heard.event_id.clone(),
+                matches!(heard.form, Form::Invite { .. }),
+            ));
+        }
+    }
     {
         let mut lately = ears.lately.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(rung) = lately.get_mut(room.room_id())
@@ -534,25 +722,29 @@ async fn hear_late(client: Client, ears: Ears) {
 /// holding: and then what it says. (Not one that has run out: the latest events of every
 /// room come by again at each start.)
 fn hear(raw: &Raw<AnySyncTimelineEvent>, room: &Room) -> Option<Heard> {
-    heard_of(raw, room.own_user_id()).filter(|heard| now_ms() < heard.until)
+    heard_of(raw, room.own_user_id(), in_two(room)).filter(|heard| now_ms() < heard.until)
 }
 
-/// Whether an event is the word that a call has started that rings for `own` now: the ring
-/// is its notice, and what became of it is said when it ends ("Missed call", or nothing
-/// where it was answered), so it is not announced as a message as well (`announcements.rs`),
-/// as a device woken for it does not (`woken.rs`). One that only tells of a call does not
-/// ring, nor one whose time is up.
-pub(crate) fn rings_for(raw: &Raw<AnySyncTimelineEvent>, own: &UserId) -> bool {
-    heard_of(raw, own).is_some_and(|heard| heard.kind == Kind::Ring && now_ms() < heard.until)
+/// Whether an event is the word that a call has started that rings for the user in `room`
+/// now: the ring is its notice, and what became of it is said when it ends ("Missed call",
+/// or nothing where it was answered), so it is not announced as a message as well
+/// (`announcements.rs`), as a device woken for it does not (`woken.rs`). One that only
+/// tells of a call does not ring, nor one whose time is up.
+pub(crate) fn rings_for(raw: &Raw<AnySyncTimelineEvent>, room: &Room) -> bool {
+    heard_of(raw, room.own_user_id(), in_two(room))
+        .is_some_and(|heard| heard.kind == Kind::Ring && now_ms() < heard.until)
 }
 
 /// Whether an event is the word that a call has started, meant for `own`: from someone
 /// else, and for them by name or as one of the room. And then what it says, whether it
 /// still holds or not (`until`): a device woken for it after its time has a call to say
-/// was missed (`woken.rs`).
-pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId) -> Option<Heard> {
+/// was missed (`woken.rs`). `two` is whether the room is a conversation of two
+/// ([`in_two`]), where an `m.rtc.invite` rings. (Whether an invitation counts at all is
+/// [`Heard::counts`].)
+pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId, two: bool) -> Option<Heard> {
     let kind: String = raw.get_field("type").ok()??;
-    if !EVENT_TYPES.contains(&kind.as_str()) {
+    let invite = kind == INVITE_TYPE;
+    if !invite && !EVENT_TYPES.contains(&kind.as_str()) {
         return None;
     }
     let content: serde_json::Value = raw.get_field("content").ok()??;
@@ -563,19 +755,48 @@ pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId) -> Option<
         .ok()??
         .get()
         .into();
+    // (A withdrawal has no `m.mentions`, and is no word: see `Ears::notice`.)
     let said = Notification::parse(&content).ok()?;
     let mentioned =
         said.mentions.room || said.mentions.user_ids.iter().any(|id| id == own.as_str());
     if caller == own || !mentioned {
         return None;
     }
+    let (kind, form, until) = if invite {
+        let key = content["sticky_key"]
+            .as_str()
+            .or(said.slot_id.as_deref())
+            .unwrap_or_default()
+            .to_owned();
+        // Its time runs from when its sender made it, or from when the homeserver took it
+        // where that is earlier (MSC4075; the first form allows the sender twenty seconds).
+        let held = Notification {
+            sender_ts: said.sender_ts.min(sent),
+            ..said
+        };
+        (
+            if two { Kind::Ring } else { Kind::Notification },
+            Form::Invite {
+                key,
+                sticky: came_sticky(raw),
+            },
+            held.expires_ts(sent, now_ms()),
+        )
+    } else {
+        (
+            said.kind().unwrap_or(Kind::Notification),
+            Form::Notification,
+            said.expires_ts(sent, now_ms()),
+        )
+    };
     Some(Heard {
         event_id,
-        membership: ring_membership(&content, said.kind()),
+        membership: ring_membership(&content, (!invite).then_some(kind)),
         caller,
         sent,
-        kind: said.kind().unwrap_or(Kind::Notification),
-        until: said.expires_ts(sent, now_ms()),
+        kind,
+        until,
+        form,
     })
 }
 
@@ -600,6 +821,10 @@ fn ring_membership(content: &serde_json::Value, kind: Option<Kind>) -> Option<Ow
 /// missed at once, and never rang here (see [`before_ringing`]).
 async fn ring(heard: Heard, room: Room, ears: Ears) {
     let event_id = heard.event_id.clone();
+    if !heard.counts(&room.client()).await {
+        tracing::debug!(%event_id, "an invitation that is an ordinary event here: nothing");
+        return;
+    }
     if was_over(&room, &event_id).await {
         tracing::debug!(%event_id, "a ring over before the app started: not again");
         return;
@@ -665,7 +890,7 @@ async fn keep_over(room: &Room, event_id: &EventId) {
 /// [`ring`], once it is known not to have been over before.
 async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
     let (event_id, caller_id, sent) = (heard.event_id.clone(), heard.caller.clone(), heard.sent);
-    let membership = heard.membership.clone();
+    let (membership, form) = (heard.membership.clone(), heard.form.clone());
     let caller = Person::in_room(&room, &heard.caller).await;
     let ring = heard.ring(
         room.room_id(),
@@ -679,6 +904,7 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
         missed,
         lately,
         taken,
+        withdrawn,
         unread,
         stirred,
         looked,
@@ -686,7 +912,10 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
     } = ears;
     let mut stirred = stirred.subscribe();
     let own = room.own_user_id().to_owned();
-    match before_ringing(&ring, (&caller_id, sent), &room, &taken, &unread).await {
+    // Taken back by the one who called: they gave up.
+    let given_up = || taken_back(&withdrawn, room.room_id(), (&caller_id, sent), &form);
+    let (calling, over) = ((&*caller_id, sent), (&taken, &given_up));
+    match before_ringing(&ring, calling, &room, over, &unread).await {
         Before::Ring => {}
         Before::Missed => return said_missed(&ring, &missed, &lately, room.room_id()),
         Before::Nothing => return,
@@ -722,6 +951,9 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
             .any(|other| other.event_id == ring.event_id)
         {
             return;
+        }
+        if given_up() {
+            break true;
         }
         let now = now_ms();
         // Who is in the call cannot be read while the app is paused: then only its time
@@ -779,15 +1011,15 @@ enum Before {
 
 /// Looks for the one who called (`caller`, who rang at `sent`) in the call, before `ring`
 /// rings: as long as the call cannot be read (the app paused), and for
-/// [`FIRST_LOOKS_FOR_MS`] once it can. Seen there, it rings; left since the ring, it is a
-/// missed call, without ringing; neither, it rings all the same, and is given up as before
-/// once they stay away ([`CALLER_MAY_LAG_MS`]): their membership may not have come, or not
-/// be readable here, and a ring is not lost for that.
+/// [`FIRST_LOOKS_FOR_MS`] once it can. Seen there, it rings; left since the ring, or taken
+/// back by them (`given_up`), it is a missed call, without ringing; neither, it rings all
+/// the same, and is given up as before once they stay away ([`CALLER_MAY_LAG_MS`]): their
+/// membership may not have come, or not be readable here, and a ring is not lost for that.
 async fn before_ringing(
     ring: &Ring,
     (caller, sent): (&UserId, u64),
     room: &Room,
-    taken: &Taken,
+    (taken, given_up): (&Taken, &impl Fn() -> bool),
     unread: &UnreadSticky,
 ) -> Before {
     let own = room.own_user_id();
@@ -802,7 +1034,7 @@ async fn before_ringing(
             return Before::Nothing;
         }
         let now = now_ms();
-        if now >= ring.until {
+        if now >= ring.until || given_up() {
             return Before::Missed;
         }
         // (Not readable while the app is paused: looked at again once it is.)
@@ -1076,15 +1308,29 @@ impl App {
     /// Sends the word that the ring `event_id` in `room_id` is declined, trying again for
     /// [`DECLINE_TRIED_FOR`] where it does not go out: a decline that is lost leaves the one
     /// who called ringing (an iPhone opened from the ring's notification, 2 December 2026).
+    /// In the form of the ring's word: an `m.rtc.invite` is declined with a sticky
+    /// `m.rtc.decline` whose sticky key is the invitation's ID (MSC4075), the first form as
+    /// before.
     async fn send_decline(&self, room_id: &str, event_id: &str) -> Result<()> {
         let event_id = <&EventId>::try_from(event_id)?.to_owned();
+        let invite = self.is_invite(room_id, &event_id).await;
         let until = Instant::now() + DECLINE_TRIED_FOR;
         let mut wait = Duration::from_millis(500);
         loop {
             let sent = async {
                 let room = self.room(room_id)?;
-                room.send(RtcDeclineEventContent::new(event_id.clone()))
-                    .await?;
+                if invite {
+                    let content = serde_json::json!({
+                        "m.relates_to": { "rel_type": "m.reference", "event_id": event_id },
+                        "sticky_key": event_id,
+                    });
+                    room.send_raw(DECLINE_TYPE, content)
+                        .with_sticky_duration(Duration::from_millis(DECLINE_STICKY_MS))
+                        .await?;
+                } else {
+                    room.send(RtcDeclineEventContent::new(event_id.clone()))
+                        .await?;
+                }
                 Ok::<_, crate::Error>(())
             }
             .await;
@@ -1098,6 +1344,30 @@ impl App {
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    /// Whether the ring `event_id` of `room_id` is an `m.rtc.invite`: as it was heard here, or
+    /// else as the homeserver has it (one declined from its notification before this device
+    /// heard it). The first form where that cannot be told.
+    async fn is_invite(&self, room_id: &str, event_id: &EventId) -> bool {
+        let heard = self
+            .ringer
+            .forms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(id, _)| id == event_id)
+            .map(|(_, invite)| *invite);
+        if let Some(invite) = heard {
+            return invite;
+        }
+        let Ok(room) = self.room(room_id) else {
+            return false;
+        };
+        let fetched =
+            matrix_sdk::timeout::timeout(room.event(event_id, None), Duration::from_secs(3)).await;
+        matches!(fetched, Ok(Ok(event))
+            if event.raw().get_field::<String>("type").ok().flatten().as_deref() == Some(INVITE_TYPE))
     }
 
     /// Takes the ring of a room away, as when it is answered, without a word to anyone: a
@@ -1150,7 +1420,193 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    const ME: &str = "@me:x";
+    const THEM: &str = "@them:x";
+
+    fn raw(event: &serde_json::Value) -> Raw<AnySyncTimelineEvent> {
+        Raw::new(event).unwrap().cast_unchecked()
+    }
+
+    /// An `m.rtc.invite` from them, sent at `sent`, with `content` over the rest.
+    fn invite(sent: u64, content: &serde_json::Value) -> serde_json::Value {
+        let mut event = json!({
+            "type": "m.rtc.invite", "event_id": "$invite", "sender": THEM,
+            "origin_server_ts": sent,
+            "content": {
+                "slot_id": "m.call#ROOM", "sticky_key": "m.call#ROOM", "sender_ts": sent,
+                "lifetime": 90_000, "m.mentions": { "user_ids": [ME] },
+            },
+            "sticky": { "duration_ms": 120_000 },
+        });
+        for (key, value) in content.as_object().unwrap() {
+            event["content"][key] = value.clone();
+        }
+        event
+    }
+
+    #[test]
+    fn an_invitation_rings_in_a_conversation_of_two_and_is_told_of_elsewhere() {
+        let me = UserId::parse(ME).unwrap();
+        let event = raw(&invite(now_ms() - 1_000, &json!({})));
+        let in_two = heard_of(&event, &me, true).expect("an invitation for me");
+        assert_eq!(in_two.kind, Kind::Ring);
+        assert_eq!(in_two.caller, THEM);
+        assert_eq!(in_two.membership, None);
+        assert_eq!(
+            in_two.form,
+            Form::Invite {
+                key: "m.call#ROOM".to_owned(),
+                sticky: true
+            }
+        );
+        let in_more = heard_of(&event, &me, false).expect("an invitation for me");
+        assert_eq!(in_more.kind, Kind::Notification);
+        // For the room, as for the user by name.
+        let everyone = raw(&invite(
+            now_ms() - 1_000,
+            &json!({ "m.mentions": { "room": true } }),
+        ));
+        assert_eq!(heard_of(&everyone, &me, true).unwrap().kind, Kind::Ring);
+        // Not for someone else, nor from the user.
+        let others = raw(&invite(
+            now_ms() - 1_000,
+            &json!({ "m.mentions": { "user_ids": [THEM] } }),
+        ));
+        assert!(heard_of(&others, &me, true).is_none());
+        let them = UserId::parse(THEM).unwrap();
+        assert!(heard_of(&everyone, &them, true).is_none());
+        // A `notification_type` it should not have says nothing: the room does.
+        let typed = raw(&invite(
+            now_ms() - 1_000,
+            &json!({ "notification_type": "ring" }),
+        ));
+        assert_eq!(
+            heard_of(&typed, &me, false).unwrap().kind,
+            Kind::Notification
+        );
+    }
+
+    #[test]
+    fn an_invitation_holds_from_its_making_and_no_later_than_the_server_took_it() {
+        let me = UserId::parse(ME).unwrap();
+        let sent = now_ms() - 10_000;
+        let held = heard_of(&raw(&invite(sent, &json!({}))), &me, true).unwrap();
+        assert_eq!(held.until, sent + 90_000);
+        // Made by a clock five seconds ahead: from when the server took it (the first form
+        // allowed twenty seconds).
+        let ahead = raw(&invite(sent, &json!({ "sender_ts": sent + 5_000 })));
+        assert_eq!(heard_of(&ahead, &me, true).unwrap().until, sent + 90_000);
+        // Never more than two minutes.
+        let long = raw(&invite(sent, &json!({ "lifetime": 600_000 })));
+        assert_eq!(heard_of(&long, &me, true).unwrap().until, sent + 120_000);
+    }
+
+    #[test]
+    fn a_withdrawal_is_no_word_of_a_call() {
+        let me = UserId::parse(ME).unwrap();
+        let mut back = invite(now_ms() - 1_000, &json!({}));
+        back["content"] = json!({ "sticky_key": "m.call#ROOM" });
+        assert!(is_withdrawal(&back["content"]));
+        assert!(heard_of(&raw(&back), &me, true).is_none());
+        assert!(!is_withdrawal(
+            &invite(now_ms() - 1_000, &json!({}))["content"]
+        ));
+        assert!(is_withdrawal(&json!({})));
+        assert!(!is_withdrawal(&json!("sticky_key")));
+    }
+
+    #[test]
+    fn an_invitation_says_whether_it_came_sticky() {
+        let me = UserId::parse(ME).unwrap();
+        let mut plain = invite(now_ms() - 1_000, &json!({}));
+        plain.as_object_mut().unwrap().remove("sticky");
+        let form = |event: serde_json::Value| heard_of(&raw(&event), &me, true).unwrap().form;
+        assert_eq!(
+            form(plain.clone()),
+            Form::Invite {
+                key: "m.call#ROOM".to_owned(),
+                sticky: false
+            }
+        );
+        let mut unstable = plain.clone();
+        unstable["msc4354_sticky"] = json!({ "duration_ms": 120_000 });
+        assert!(matches!(form(unstable), Form::Invite { sticky: true, .. }));
+        // A key it does not give is its slot's.
+        plain["content"]
+            .as_object_mut()
+            .unwrap()
+            .remove("sticky_key");
+        assert!(matches!(form(plain), Form::Invite { key, .. } if key == "m.call#ROOM"));
+    }
+
+    #[test]
+    fn the_first_form_says_itself_whether_it_rings() {
+        let me = UserId::parse(ME).unwrap();
+        let sent = now_ms() - 1_000;
+        let word = |kind: &str| {
+            raw(&json!({
+                "type": notification::EVENT_TYPE, "event_id": "$ring", "sender": THEM,
+                "origin_server_ts": sent, "content": {
+                    "m.mentions": { "room": true }, "notification_type": kind,
+                    "sender_ts": sent, "lifetime": 30_000,
+                },
+            }))
+        };
+        // Whatever the room.
+        assert_eq!(
+            heard_of(&word("ring"), &me, false).unwrap().kind,
+            Kind::Ring
+        );
+        assert_eq!(
+            heard_of(&word("notification"), &me, true).unwrap().kind,
+            Kind::Notification
+        );
+        assert_eq!(
+            heard_of(&word("ring"), &me, true).unwrap().form,
+            Form::Notification
+        );
+    }
+
+    #[test]
+    fn a_withdrawal_takes_back_the_invitation_of_its_sender_and_key_since() {
+        let withdrawn = Withdrawn::default();
+        let room = RoomId::parse("!r:x").unwrap();
+        let them = UserId::parse(THEM).unwrap();
+        let me = UserId::parse(ME).unwrap();
+        let form = Form::Invite {
+            key: "m.call#ROOM".to_owned(),
+            sticky: true,
+        };
+        withdrawn.lock().unwrap().push_back(Withdrawal {
+            room_id: room.clone(),
+            sender: them.clone(),
+            key: "m.call#ROOM".to_owned(),
+            at: 2_000,
+        });
+        assert!(taken_back(&withdrawn, &room, (&them, 1_000), &form));
+        assert!(taken_back(&withdrawn, &room, (&them, 2_000), &form));
+        // Not a later invitation, nor another's, another key's, another room's; nor the first
+        // form, which cannot be taken back.
+        assert!(!taken_back(&withdrawn, &room, (&them, 3_000), &form));
+        assert!(!taken_back(&withdrawn, &room, (&me, 1_000), &form));
+        let other_key = Form::Invite {
+            key: "m.call#other".to_owned(),
+            sticky: true,
+        };
+        assert!(!taken_back(&withdrawn, &room, (&them, 1_000), &other_key));
+        let other_room = RoomId::parse("!s:x").unwrap();
+        assert!(!taken_back(&withdrawn, &other_room, (&them, 1_000), &form));
+        assert!(!taken_back(
+            &withdrawn,
+            &room,
+            (&them, 1_000),
+            &Form::Notification
+        ));
+    }
 
     #[test]
     fn only_a_ringing_reference_identifies_which_membership_to_answer() {

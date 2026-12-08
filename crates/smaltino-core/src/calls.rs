@@ -22,7 +22,7 @@ use vermiculatum_matrix_sdk::SfuAccess;
 
 use crate::{
     App, Callback, Error, Result, Subscription,
-    rings::{Rung, heard_of, now_ms},
+    rings::{Rung, heard_of, in_two, now_ms},
     rooms::{call_members_as_read, in_call, membership_since},
 };
 
@@ -612,7 +612,7 @@ async fn who_rang(room: &matrix_sdk::Room, mut rung: Rung) -> Rung {
         matrix_sdk::timeout::timeout(room.event(&rung.event_id, None), Duration::from_secs(3))
             .await;
     if let Ok(Ok(event)) = fetched
-        && let Some(heard) = heard_of(event.raw(), room.own_user_id())
+        && let Some(heard) = heard_of(event.raw(), room.own_user_id(), in_two(room))
         && heard.event_id == rung.event_id
         && rung
             .caller

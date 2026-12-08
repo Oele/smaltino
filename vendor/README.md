@@ -734,6 +734,24 @@ JavaScript), or the timeline no longer asks for it at every comparison. Upstream
 neither. `date_dividers.rs` in matrix-rust-sdk's `main` of 2026-12-03 is as in 0.20.0; jiff 1.1.0
 (2026-12-02) is its newest release, and no issue about this was found in jiff's tracker.
 
+## matrix-sdk-ui 0.20.0 + MSC4075's call invitation is an item
+
+Ours, added on 2026-12-08, in `src/timeline/event_handler.rs` (which says so at its top); some
+thirty lines in `matrix-sdk-ui.patch`. Not upstream, not reported.
+
+Why it is needed: MSC4075 now names the word that a call has started `m.rtc.invite`, a sticky
+event without `notification_type`, `m.call.intent` or a relation. ruma 0.36 knows only the first
+form (`org.matrix.msc4075.rtc.notification`, with `m.rtc.notification` as its stable alias), so the
+timeline made an `m.rtc.invite` an item of an unknown kind ("Unsupported message"), or none behind
+the default filter. Now one that invites (it has `m.mentions`) is an `RtcNotification` item, as
+the first form is, which the core's words of calls (`call_items.rs`) take up; one that takes an
+invitation back (nothing but its `sticky_key`) is no item. Whether such an item is shown at all is
+the core's filter's to say (`timeline::call_invitation`): not where the homeserver keeps no sticky
+events.
+
+When it can go: when ruma knows `m.rtc.invite` and the SDK makes an item of it. Upstream on
+2026-12-08: neither; ruma 0.36's `rtc` module has only `notification` and `decline`.
+
 ## matrix-sdk 0.20.0 + what the send queue put in stays behind what the sync brings
 
 Ours, added on 2026-12-02, in `src/event_cache/caches/room/state.rs`,
