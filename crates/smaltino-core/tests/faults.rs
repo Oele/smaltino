@@ -6544,12 +6544,13 @@ async fn session_end_device_deleted_is_signed_out_and_asks_nothing_more() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn session_end_a_server_out_of_reach_or_failing_signs_nobody_out() {
     let Some(lab) = lab_url() else { return };
     let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
     let name = format!("otis{}", common::run());
-    register(&lab, &name, "otis-secret-1").await;
+    let user = register(&lab, &name, "otis-secret-1").await;
     let (otis, _otis_list, mut otis_rooms) =
         syncing(&store_in(&dir), proxy.url(), &name, "otis-secret-1").await;
     let (on_state, mut states) = collecting::<SyncState>();
@@ -6563,55 +6564,87 @@ async fn session_end_a_server_out_of_reach_or_failing_signs_nobody_out() {
     let kept = token(&otis);
 
     // Her requests answered 503, 502 and 500, then too busy (429), then not at all (out of
-    // reach): one after another, each fault for the next request, as the SDK tries again
-    // and the sync starts again. (Not each for a while: the client waits longer between
-    // tries the longer it fails, half a minute and more by the end.)
-    let since = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
-    let mut faults = Vec::new();
-    for fault in [
-        json!({ "action": "fail", "status": 503 }),
-        json!({ "action": "fail", "status": 502 }),
-        json!({ "action": "fail", "status": 500 }),
-        json!({
-            "action": "answer",
-            "status": 429,
-            "json": { "errcode": "M_LIMIT_EXCEEDED", "error": "Too many requests", "retry_after_ms": 500 },
-        }),
-        json!({ "action": "fail" }),
-        json!({ "action": "fail" }),
+    // reach): one fault at a time, for her next request, and each time a sync answered again
+    // before the next fault. (All in a row, with no answer between, the client waits longer
+    // before every start, up to a minute: on Synapse the last of six came after more than
+    // 150 s.) Meanwhile another sign-in of hers changes her account data now and then, so that
+    // a sync waiting at the server answers at once.
+    let elsewhere = api_login(&lab, &name, "otis-secret-1").await;
+    let http = reqwest::Client::new();
+    let nudge_url =
+        format!("{lab}/_matrix/client/v3/user/{user}/account_data/net.oele.smaltino.test.nudge");
+    let mut nudges = 0u32;
+    for (what, fault) in [
+        ("503", json!({ "action": "fail", "status": 503 })),
+        ("502", json!({ "action": "fail", "status": 502 })),
+        ("500", json!({ "action": "fail", "status": 500 })),
+        (
+            "429",
+            json!({
+                "action": "answer",
+                "status": 429,
+                "json": { "errcode": "M_LIMIT_EXCEEDED", "error": "Too many requests", "retry_after_ms": 500 },
+            }),
+        ),
+        ("out of reach", json!({ "action": "fail" })),
     ] {
-        faults.push(
-            proxy
-                .add(&with(&fault, json!({ "token": kept, "times": 1 })))
-                .await,
-        );
-    }
-    let started = std::time::Instant::now();
-    loop {
-        let seen = proxy.log(&json!({ "since": since })).await;
-        let met = faults
-            .iter()
-            .filter(|fault| seen.iter().any(|p| p.rule == Some(**fault)))
-            .count();
-        if met == faults.len() {
-            break;
+        let since = proxy
+            .log(&json!({ "token": kept }))
+            .await
+            .last()
+            .map_or(0, |p| p.id);
+        let rule = proxy
+            .add(&with(&fault, json!({ "token": kept, "times": 1 })))
+            .await;
+        let started = std::time::Instant::now();
+        let mut met = None;
+        loop {
+            let seen = proxy.log(&json!({ "since": since, "token": kept })).await;
+            met = met.or_else(|| seen.iter().find(|p| p.rule == Some(rule)).map(|p| p.id));
+            if let Some(met) = met {
+                let answered = seen.iter().any(|p| {
+                    p.id > met
+                        && p.path.contains("/sync")
+                        && p.state == "done"
+                        && p.status == Some(200)
+                });
+                if answered {
+                    break;
+                }
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "{what}: {}",
+                if met.is_some() {
+                    "no sync answered after it"
+                } else {
+                    "never met"
+                }
+            );
+            nudges += 1;
+            let answer = http
+                .put(&nudge_url)
+                .bearer_auth(&elsewhere)
+                .json(&json!({ "n": nudges }))
+                .send()
+                .await
+                .expect("lab server reachable");
+            assert!(answer.status().is_success(), "nudge: {}", answer.status());
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(150),
-            "only {met} of the {} faults were met",
-            faults.len()
+        eprintln!(
+            "{:>6} ms  {what}, and answered again",
+            started.elapsed().as_millis()
         );
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !states
+                .borrow()
+                .iter()
+                .any(|s| matches!(s, SyncState::SignedOut | SyncState::SignInAgain)),
+            "{what}: {:?}",
+            *states.borrow()
+        );
     }
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(
-        !states
-            .borrow()
-            .iter()
-            .any(|s| matches!(s, SyncState::SignedOut | SyncState::SignInAgain)),
-        "{:?}",
-        *states.borrow()
-    );
 
     // Back: what happens meanwhile comes in, with the same session.
     let since = states.borrow().len();
