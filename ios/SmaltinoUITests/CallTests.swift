@@ -280,6 +280,99 @@ final class CallTests: RoomTest {
         try await eventually("no call any more", seconds: 30) { !element("call-bar").exists }
     }
 
+    /// A camera that comes through the SFU before the core has told whose it is: the core
+    /// lets its list of who is in the call settle a moment, and a sync may come late, as from
+    /// a homeserver that restarted. Until the core tells of them it is someone's camera; from
+    /// then on it is theirs, by name. Here the app's syncs are held back at the lab proxy
+    /// while bob, in a call already, shows his camera, and ann comes into the call (starting
+    /// it, for all her core knows). As Android's and the web's test of the same.
+    func testACameraThatComesBeforeTheCoreTellsOfItsMemberIsTheirsOnceItDoes() async throws {
+        try needsAnSfu()
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "picann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        try await lab.register("picbob\(run)", "bob-secret-1")
+        let bob = try await Peer.signIn(lab, "picbob\(run)", "bob-secret-1")
+        let room = "Easel \(run)"
+        let roomId = try await bob.client.createRoom(name: room, invite: [mine.userId], encrypted: true, space: nil)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(Lab(through: proxy), me, "ann-secret-1")
+        let start = element("call-start")
+        expandSection("Invites")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        tap(accept, until: start, "the conversation, with the way into a call")
+
+        // From here on the app's core hears nothing new: the proxy holds every answer to its
+        // syncs, also one under way. The one sync that joining a call asks for by itself, of
+        // the sticky events of the room (a GET of /v3/sync, which the call waits for), is
+        // answered meanwhile, with nothing of the room. (The first rule that fits is applied.
+        // The app's session is the one that joined this room through the proxy; the join's
+        // answer names the room.)
+        let joins = try await askProxy(proxy, "POST", "/_proxy/log", [
+            "method": "POST", "path": #"/(?:rooms/[^/?]+/join|join/[^/?]+)(?:\?.*)?$"#,
+            "response": #""room_id"\s*:\s*"# + NSRegularExpression.escapedPattern(for: "\"\(roomId)\""),
+        ]) as? [[String: Any]]
+        let tokens = Set((joins ?? []).compactMap { $0["token"] as? String }.filter { !$0.isEmpty })
+        let token = try XCTUnwrap(tokens.count == 1 ? tokens.first : nil, "the app's session, which joined the room")
+        var held: [Int] = []
+        for rule: [String: Any] in [
+            ["action": "answer", "token": token, "path": #"/v3/sync\?"#, "json": ["next_batch": "held"]],
+            ["action": "hold", "token": token, "path": "/sync"],
+        ] {
+            let created = try await askProxy(proxy, "POST", "/_proxy/rules", rule) as? [String: Any]
+            let id = try XCTUnwrap(created?["id"] as? Int, "the proxy's rule")
+            held.append(id)
+            addTeardownBlock { Self.removeRule(proxy, id) }
+        }
+
+        // Bob begins a call, and shows his camera.
+        let atBob = CallSeen()
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        try await atBob.eventually("bob in the call, his SFU reached", seconds: 60, in: self) { atBob.state?.connected == true }
+        bobs.film(true)
+        try await atBob.eventually("bob's camera on", in: self) { atBob.state?.camera == true }
+
+        // Ann, told of no call, starts one: she is in bob's. His camera reaches her through
+        // the SFU before her core has told of him: someone's.
+        start.tap()
+        let someones = picture("Camera of Someone")
+        try await eventually("his camera, someone's", seconds: 30) { someones.exists }
+        let told = element("call-told")
+        XCTAssertFalse(told.exists && told.label.contains("picbob"), "bob told of already: \(told.label)")
+
+        // Her syncs let go: her core tells of bob, and the camera is his.
+        for id in held { Self.removeRule(proxy, id) }
+        try await says(told, "In the call with picbob\(run).", "the call, with bob in it")
+        let his = picture("Camera of picbob\(run)")
+        try await eventually("his camera, his", seconds: 30) { his.exists }
+        XCTAssertFalse(someones.exists, "a camera of someone left")
+        // And what he sends could be decrypted, once her core had his key.
+        try await eventually("bob heard, at ann", seconds: 60) { self.value(of: told).contains("heard") }
+        shot("call-camera-told-late")
+
+        let out = element("call-leave")
+        still(out)
+        out.tap()
+        bobs.leave()
+        try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
+    }
+
+    /// Takes a rule of the lab proxy away again, and lets go of what it holds. (Waited for
+    /// without the main actor: also in a teardown block, which XCTest runs on the main thread
+    /// after a failed assertion, where waiting for the main actor waits for ever.)
+    private nonisolated static func removeRule(_ proxy: String, _ id: Int) {
+        var request = URLRequest(url: URL(string: proxy + "/_proxy/rules/\(id)")!)
+        request.httpMethod = "DELETE"
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { _, _, _ in done.signal() }.resume()
+        _ = done.wait(timeout: .now() + 10)
+    }
+
     /// The call's buttons are drawn, not written, as Android draws them; the way out too, a
     /// red circle with no text to wrap on narrow screens. On the call's own screen all of them round, alike and on it; in the bar over
     /// the conversation the way out round and on it.

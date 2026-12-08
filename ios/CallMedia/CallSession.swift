@@ -69,13 +69,17 @@ struct CallState {
 struct CallPicture: Identifiable {
     /// Tells it apart from the others, for as long as it lasts.
     let id: String
-    /// Whose it is: the id a member goes by, or `CallPicture.own` for ours.
-    let of: String
+    /// Whose it is: the id a member goes by, or `CallPicture.own` for ours. (Of someone the
+    /// core has not told of yet, the identity it came from on the SFU, until it has.)
+    fileprivate(set) var of: String
     let track: VideoTrack
     /// Whether it is their screen, rather than their camera.
     var screen = false
     /// The room of LiveKit's it came through.
     fileprivate let through: ObjectIdentifier
+    /// The identity it came from on the SFU, by which whose it is is asked again whenever the
+    /// core tells of the members; none for our own.
+    fileprivate var identity: String?
 
     static let own = "own"
 }
@@ -337,10 +341,25 @@ final class CallSession {
             }
             for (id, room) in through { heardThrough[id] = room }
             if !through.isEmpty { NSLog("smaltino-call: %d heard once the core told of them", through.count) }
+            // Whose each picture is, as the core now tells it: one that came before the core
+            // told of its member (as it may well, while the core lets its list settle, or from
+            // an SFU that is back before the homeserver) is theirs from now on, by name.
+            var late = 0
+            let pictures = state.pictures.map { picture -> CallPicture in
+                guard let identity = picture.identity else { return picture }
+                let of = Self.member(in: members, goingBy: identity)?.memberId ?? identity
+                guard of != picture.of else { return picture }
+                if picture.of == identity { late += 1 }
+                var owned = picture
+                owned.of = of
+                return owned
+            }
+            if late > 0 { NSLog("smaltino-call: %d picture(s) named once the core told of their member", late) }
             change {
                 $0.members = members
                 $0.left = left
                 $0.heard = kept.union(through.keys)
+                $0.pictures = pictures
             }
             // Members of another homeserver publish on an SFU of their own: their sound is
             // fetched there.
@@ -436,8 +455,12 @@ final class CallSession {
             heardThrough[member.memberId] = nil
             change { $0.heard.remove(member.memberId) }
         case let .seen(id, identity, track, screen):
-            let picture = CallPicture(id: id, of: memberOf(identity)?.memberId ?? identity, track: track, screen: screen,
-                                      through: ObjectIdentifier(connection.room))
+            // Whose it is is asked again whenever the core tells of the members (see hear): it
+            // may well come before the core has told of them.
+            let member = memberOf(identity)
+            if member == nil { NSLog("smaltino-call: a picture of someone the core has not told of yet") }
+            let picture = CallPicture(id: id, of: member?.memberId ?? identity, track: track, screen: screen,
+                                      through: ObjectIdentifier(connection.room), identity: identity)
             NSLog("smaltino-call: a %@ to see came (%@)", screen ? "screen" : "camera", id)
             change { $0.pictures = $0.pictures.filter { $0.id != id } + [picture] }
         case .unseen(let id):
@@ -467,7 +490,12 @@ final class CallSession {
 
     /// The member that goes by an identity on the SFU: the core knows which it may have there.
     private func memberOf(_ identity: String) -> CallMember? {
-        state.members.first { !$0.own && $0.identities.contains(identity) }
+        Self.member(in: state.members, goingBy: identity)
+    }
+
+    /// Of these members, the one that goes by an identity on the SFU, if any: never ourselves.
+    private static func member(in members: [CallMember], goingBy identity: String) -> CallMember? {
+        members.first { !$0.own && $0.identities.contains(identity) }
     }
 
     /// Our own SFU, if it is reached: what we say goes there.
