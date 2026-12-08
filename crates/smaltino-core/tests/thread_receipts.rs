@@ -25,7 +25,8 @@
 //! last group the newest rooms, which the first answer brings (default `30x30`, thirty rooms
 //! of thirty threads each; `29x1+1x600` has one room of six hundred threads at the top, as in
 //! the upstream report). `SMALTINO_THREAD_RUNS` is how many times each account signs in and
-//! is restored (default 5), after one round that is not counted.
+//! is restored (default 5), after one round that is not counted; `0` only makes the rooms and
+//! says the two accounts, for the apps on a device to sign in to.
 //!
 //! Measured on 2026-12-08, built for release, on the desktop the lab servers run on (medians
 //! of five, with the thread receipts against without): thirty rooms of thirty read threads
@@ -499,6 +500,16 @@ async fn first_room_list_with_own_thread_receipts() {
     }
     let (reader_api, other_api) = (Api::new(&lab, &reader).await, Api::new(&lab, &other).await);
     let mut rooms = fill(&writing, &reader_api, &other_api, &threads).await;
+    // No runs: the rooms are left for another client to sign in to, as the apps on a device
+    // (the Android measurement in docs/upstream/sdk-own-thread-receipts-slow-sync.md). No
+    // device of the core signs in to either account first.
+    if runs == 0 {
+        eprintln!(
+            "NOTED: fixture at {lab}, {shape}: with thread receipts {reader}, without {other}, \
+             password {PASSWORD}"
+        );
+        return;
+    }
 
     let accounts = [("with", reader.as_str()), ("without", other.as_str())];
     let mut measured: Vec<(&str, Times)> = Vec::new();
