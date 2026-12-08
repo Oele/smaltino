@@ -337,11 +337,14 @@ pub(crate) fn typed_sticky_memberships(
         .into_iter()
         .filter(|event| is_call_membership(&event.key.event_type))
         .filter_map(move |event| {
+            let event_type =
+                vermiculatum::sticky::EventType::of(&event.key.event_type.to_string())?;
             let read: StickyMembership = event.raw().deserialize_as_unchecked().ok()?;
             let sticky_until = u64::from(event.expires_at.get());
             let started = read.origin_server_ts.min(now);
             let membership = vermiculatum::sticky::StickyEvent {
                 event_id: event.event_id.to_string(),
+                event_type,
                 sender: event.key.sender.to_string(),
                 origin_server_ts: read.origin_server_ts,
                 // An event that was decrypted no longer says how long it asked for: what

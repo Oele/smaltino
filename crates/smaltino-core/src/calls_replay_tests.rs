@@ -75,6 +75,7 @@ fn remote(event_id: &str, member_id: &str, ts: u64) -> (Member, Value) {
         sticky::join_content(OTHER, "SAME-DEVICE", member_id, &slot, &[], Some("m.audio"));
     let event = sticky::StickyEvent {
         event_id: event_id.to_owned(),
+        event_type: sticky::EventType::Stable,
         sender: OTHER.to_owned(),
         origin_server_ts: ts,
         sticky_duration_ms: 60_000,

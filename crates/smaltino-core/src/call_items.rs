@@ -431,6 +431,9 @@ impl Read {
         match kind {
             room_state::EVENT_TYPE => self.state(event),
             sticky::EVENT_TYPE | sticky::STABLE_EVENT_TYPE => {
+                let Some(event_type) = sticky::EventType::of(kind) else {
+                    return;
+                };
                 // One without its `sticky` field, where the homeserver keeps no sticky events,
                 // is an ordinary event that puts nobody in the call (Synapse 1.166 advertises
                 // the accepted format, `org.matrix.msc4143.stable`, with `org.matrix.msc4354`
@@ -449,6 +452,7 @@ impl Read {
                 self.sticky(&StickyEvent {
                     sticky_until: event.origin_server_ts.saturating_add(duration),
                     event_id: event.event_id,
+                    event_type,
                     sender: event.sender,
                     origin_server_ts: event.origin_server_ts,
                     sticky_duration_ms: duration,
@@ -964,6 +968,7 @@ mod tests {
             leave["slot_id"] = serde_json::json!(slot_id);
             read.sticky(&StickyEvent {
                 event_id: "$join".to_owned(),
+                event_type: sticky::EventType::Stable,
                 sender: ANN.to_owned(),
                 origin_server_ts: 1_000_000,
                 sticky_duration_ms: 3_600_000,
@@ -973,6 +978,7 @@ mod tests {
             let id = word(&mut read, ANN, 1_000_050, false);
             read.sticky(&StickyEvent {
                 event_id: "$leave".to_owned(),
+                event_type: sticky::EventType::Stable,
                 sender: ANN.to_owned(),
                 origin_server_ts: 1_007_000,
                 sticky_duration_ms: 3_600_000,

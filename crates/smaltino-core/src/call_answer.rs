@@ -248,6 +248,7 @@ mod tests {
             .remove("msc4354_sticky_key");
         StickyEvent {
             event_id: "$join".to_owned(),
+            event_type: sticky::EventType::Stable,
             sender: CALLER.to_owned(),
             origin_server_ts: 100,
             sticky_duration_ms: 60_000,

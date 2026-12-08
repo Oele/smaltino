@@ -235,12 +235,10 @@ fn member_event(event: &Value) -> Option<MemberEvent> {
 /// reads them. How long it stays sticky does not matter here: only what it says, of someone
 /// who sent it since the ring.
 pub(crate) fn sticky_event(event: &Value) -> Option<StickyEvent> {
-    let kind = event["type"].as_str()?;
-    if kind != sticky::EVENT_TYPE && kind != sticky::STABLE_EVENT_TYPE {
-        return None;
-    }
+    let event_type = sticky::EventType::of(event["type"].as_str()?)?;
     Some(StickyEvent {
         event_id: event["event_id"].as_str()?.to_owned(),
+        event_type,
         sender: event["sender"].as_str()?.to_owned(),
         origin_server_ts: event["origin_server_ts"].as_u64()?,
         sticky_duration_ms: sticky::MAX_STICKY_MS,
