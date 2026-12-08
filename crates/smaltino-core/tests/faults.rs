@@ -6597,13 +6597,18 @@ async fn session_end_a_server_out_of_reach_or_failing_signs_nobody_out() {
             .add(&with(&fault, json!({ "token": kept, "times": 1 })))
             .await;
         let started = std::time::Instant::now();
-        let mut met = None;
+        // Met by her next request, or by one that was already under way when its answer
+        // comes (the proxy decides a failure then as well): so looked for in the whole log.
+        // From the moment it is seen, a sync of hers that asks anew is to be answered.
+        let mut after = None;
         loop {
-            let seen = proxy.log(&json!({ "since": since, "token": kept })).await;
-            met = met.or_else(|| seen.iter().find(|p| p.rule == Some(rule)).map(|p| p.id));
-            if let Some(met) = met {
+            let seen = proxy.log(&json!({ "token": kept })).await;
+            if after.is_none() && seen.iter().any(|p| p.rule == Some(rule)) {
+                after = seen.last().map(|p| p.id);
+            }
+            if let Some(after) = after {
                 let answered = seen.iter().any(|p| {
-                    p.id > met
+                    p.id > after
                         && p.path.contains("/sync")
                         && p.state == "done"
                         && p.status == Some(200)
@@ -6612,10 +6617,29 @@ async fn session_end_a_server_out_of_reach_or_failing_signs_nobody_out() {
                     break;
                 }
             }
+            if started.elapsed() >= Duration::from_secs(60) {
+                // What did pass meanwhile (without the tokens): whose, where, how it ended.
+                for p in proxy
+                    .log(&json!({ "since": since.saturating_sub(10) }))
+                    .await
+                {
+                    let path = p.path.split('?').next().unwrap_or_default().to_owned();
+                    let whose = if p.token.as_deref() == Some(kept.as_str()) {
+                        "hers"
+                    } else {
+                        "other"
+                    };
+                    eprintln!(
+                        "  #{} {} {} {path} {} {:?} rule {:?} at {}",
+                        p.id, whose, p.method, p.state, p.status, p.rule, p.at
+                    );
+                }
+                eprintln!("  rule {rule}; states {:?}", *states.borrow());
+            }
             assert!(
                 started.elapsed() < Duration::from_secs(60),
                 "{what}: {}",
-                if met.is_some() {
+                if after.is_some() {
                     "no sync answered after it"
                 } else {
                     "never met"
