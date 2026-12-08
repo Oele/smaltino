@@ -20,7 +20,6 @@ import android.graphics.BitmapFactory
 import net.oele.smaltino.Ringing
 import net.oele.smaltino.Calls
 import net.oele.smaltino.t
-import net.oele.smaltino.Sharing
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.RoomListListener
 import android.graphics.drawable.Drawable
@@ -233,6 +232,8 @@ import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.SendState
 import net.oele.smaltino.core.SyncState
 import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.core.SentTo
+import net.oele.smaltino.SentToListener
 import net.oele.smaltino.onMain
 
 /** How many older messages are asked for at a time. */
@@ -1065,6 +1066,44 @@ private fun ConversationAt(
             }
         }
     }
+    // Messages forwarded to several conversations at once: where, and how it went in each so
+    // far, while that is shown (SendTo.kt). To one, a toast says where it went, unless it did not.
+    var sending by remember(client, roomId, thread) { mutableStateOf<SendingTo?>(null) }
+    fun forwardTo(ids: List<String>, to: List<RoomSummary>) {
+        val open = timeline ?: return
+        if (ids.isEmpty() || to.isEmpty()) return
+        val quiet = object : SentToListener {
+            override fun onSent(sent: SentTo) {}
+        }
+        val run = SendingTo(to) { room, was ->
+            if (was.waiting.isNotEmpty()) client.sendAgain(room.id, was.waiting) else open.forwardToRooms(ids, listOf(room.id), quiet).first()
+        }
+        val one = to.singleOrNull()
+        if (one == null) sending = run
+        // In its place among what is sent in each of the rooms (SendOrder.kt).
+        SendOrder.launchAfter(scope, to.map { it.id }) {
+            try {
+                val all = open.forwardToRooms(ids, to.map { it.id }, run.listener)
+                val first = all.firstOrNull()
+                if (one != null && first != null) {
+                    val name = one.name.ifEmpty { t("Unnamed room") }
+                    if (first.sent) {
+                        told.value = Told(if (ids.size == 1) t("Forwarded to {room}.", "room" to name) else t("{n} forwarded to {room}.", "n" to ids.size, "room" to name))
+                    } else {
+                        run.outcomes[first.roomId] = first
+                        sending = run
+                    }
+                }
+            } catch (e: ClientException) {
+                // (To several: said in each that was not heard of yet.)
+                if (one != null) {
+                    refuse(e.message)
+                } else {
+                    to.filter { it.id !in run.outcomes }.forEach { run.outcomes[it.id] = SentTo(it.id, false, e.message, emptyList()) }
+                }
+            }
+        }
+    }
     // A reaction given, from under the message or from its actions, is felt; one taken back
     // is not (Tokens.kt, Haptics).
     val feel = LocalHapticFeedback.current
@@ -1094,7 +1133,7 @@ private fun ConversationAt(
             client.subscribeRooms(
                 object : RoomListListener {
                     override fun onUpdate(list: RoomList) = onMain {
-                        known.value = list.rooms.filter { it.membership == Membership.JOINED && it.id != roomId }
+                        known.value = destinations(list.rooms, roomId)
                     }
                 },
             )
@@ -1215,8 +1254,7 @@ private fun ConversationAt(
                             val all = chosen.orEmpty()
                             val ids = items.filterIsInstance<TimelineItem.Event>().filter { it.id in all }.sortedBy { it.timestamp }.map { it.id }
                             chosen = null
-                            val name = to.name.ifEmpty { t("Unnamed room") }
-                            ask(t("{n} forwarded to {room}.", "n" to ids.size, "room" to name)) { open -> for (id in ids) open.forward(id, to.id) }
+                            forwardTo(ids, to)
                         },
                         onCancel = { chosen = null },
                     )
@@ -1271,6 +1309,13 @@ private fun ConversationAt(
             }
         }
     }
+    // How forwarding to several conversations went, in each (SendTo.kt).
+    sending?.let { run ->
+        SentSummary(client, run, onOpen = { id ->
+            sending = null
+            onOpenRoom(id)
+        }, onDismiss = { sending = null })
+    }
     acting?.let { item ->
         MessageActions(
             client,
@@ -1286,7 +1331,7 @@ private fun ConversationAt(
             source = timeline?.takeIf { Developer.on }?.let { open -> suspend { open.eventSource(item.id) } },
             onChoose = if (forwardable(item) && elsewhere.isNotEmpty()) ({ chosen = setOf(item.id) }) else null,
             rooms = elsewhere,
-            onForward = { to -> ask(t("Forwarded to {room}.", "room" to to.name.ifEmpty { t("Unnamed room") })) { it.forward(item.id, to.id) } },
+            onForward = { to -> forwardTo(listOf(item.id), to) },
             onReport = { why -> ask(t("Reported.")) { it.report(item.id, why) } },
             onThread = item.eventId?.let { under -> onThread?.let { open -> { open(under) } } },
             // Whether it is pinned, for those who may change that; and the changing.
@@ -3634,23 +3679,6 @@ private fun Composer(
     var polling by remember { mutableStateOf(false) }
     // Whether a place is being chosen to be sent.
     var locating by remember { mutableStateOf(false) }
-    // What was shared from another app comes into this conversation's box, as written or
-    // as a picked file: nothing is sent before "Send".
-    LaunchedEffect(box) {
-        val shared = Sharing.waiting.value ?: return@LaunchedEffect
-        Sharing.waiting.value = null
-        shared.text?.let { words -> box.edit { append(words) } }
-        shared.file?.let { file ->
-            try {
-                if (!givenByAnotherApp(file)) throw SecurityException("not the sharer's to give: $file")
-                picked = picked + read(file)
-            } catch (_: IOException) {
-                problem = t("What was shared could not be read.")
-            } catch (_: SecurityException) {
-                problem = t("What was shared could not be read.")
-            }
-        }
-    }
     // A voice message being recorded, and for how long; a few times a second its loudness
     // is noted. Leaving the conversation throws it away.
     var recording by remember { mutableStateOf<Recording?>(null) }

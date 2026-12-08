@@ -109,7 +109,7 @@ fun MessageActions(
     permalink: (suspend () -> String)?,
     /** The rooms it can be sent on to, and the sending. */
     rooms: List<RoomSummary>,
-    onForward: (RoomSummary) -> Unit,
+    onForward: (List<RoomSummary>) -> Unit,
     /** Called with the reason given for reporting it, if any. */
     onReport: (String?) -> Unit,
     /** Opens the thread under the message; none where that cannot be done. */
@@ -203,20 +203,11 @@ fun MessageActions(
     }
 
     if (forwarding) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text(t("Forward to")) },
-            text = {
-                // Each room by its picture and name, as on the web.
-                ForwardList(client, rooms) { room ->
-                    onForward(room)
-                    onDismiss()
-                }
-            },
-            // (Choosing a room is the action: the way out alone, where a way out goes.)
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = onDismiss) { Text(t("Cancel")) } },
-        )
+        // To one conversation or several, as on the web (SendTo.kt).
+        ChooseRooms(client, rooms, SendingWay.FORWARD, onChosen = { to ->
+            onForward(to)
+            onDismiss()
+        }, onDismiss = onDismiss)
         return
     }
 
@@ -525,26 +516,6 @@ fun ReadersList(client: Client, readers: List<Reader>, onPerson: (String) -> Uni
                     },
                 )
             }
-        }
-    }
-}
-
-/**
- * The rooms a message can be forwarded to, in a dialog: each by its picture and name, in a
- * compact row. (For one message, and for those chosen.)
- */
-@Composable
-fun ForwardList(client: Client, rooms: List<RoomSummary>, onPick: (RoomSummary) -> Unit) {
-    LazyColumn {
-        items(rooms, key = { it.id }) { room ->
-            val name = room.name.ifEmpty { t("Unnamed room") }
-            ListRow(
-                name,
-                Modifier.outset(),
-                leading = Leading.Picture(client, room.id, room.avatarUrl, name),
-                density = RowDensity.Compact,
-                onClick = { onPick(room) },
-            )
         }
     }
 }

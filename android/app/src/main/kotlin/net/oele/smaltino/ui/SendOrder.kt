@@ -38,4 +38,18 @@ object SendOrder {
         }
         return job
     }
+
+    /**
+     * Runs [send], which sends in each of [roomIds] (forwarding to several conversations at
+     * once), in [scope] once everything sent in those rooms before it has reached the core. The
+     * core keeps the order from there (turns.rs); what is sent after it does not wait for it
+     * here, as nothing of it is made ready in the app (as the web does, sendOrder.ts).
+     */
+    fun launchAfter(scope: CoroutineScope, roomIds: List<String>, send: suspend () -> Unit): Job {
+        val before = roomIds.mapNotNull { last[it] }
+        return scope.launch {
+            for (one in before) one.await()
+            send()
+        }
+    }
 }

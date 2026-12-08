@@ -330,9 +330,9 @@ class ChatTest : AppTest() {
         app.onNodeWithContentDescription("Back to rooms").performClick()
         waitFor("the room in the list again", hasText("You: Poll: Which day?"))
 
-        // "Share" in another app, with smaltino chosen: the words wait for a conversation,
-        // and come into the box of the one that is opened; nothing is sent by that. They
-        // are taken in smaltino's own window: none of smaltino is left in the other app's.
+        // "Share" in another app, with smaltino chosen: the conversations to send the words
+        // to, over the list, in smaltino's own window (none of smaltino is left in the other
+        // app's); nothing goes before one is ticked and sent to, and "Cancel" sends nothing.
         val smaltino = instrumentation.targetContext.packageName
         instrumentation.targetContext.startActivity(
             Intent()
@@ -343,20 +343,15 @@ class ChatTest : AppTest() {
                 // (A window of its own each time, as the one before may still be there.)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
-        waitFor("word that something waits to be shared", hasText("Choose the conversation to share to."))
-        shotInEach("banner-share")
+        waitFor("the conversations to share to", hasText("Share to"))
         waitUntil("one window of smaltino, not another in the other app's") { smaltinoWindows().size == 1 }
-        app.onNodeWithText("Plans").performClick()
-        waitFor("the conversation, to share in", hasTestTag("composer"))
-        waitUntil("the shared words in the box") { inTheBox() == "seen on the way here" }
-        app.onNodeWithTag("composer").performTextReplacement("")
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithTag("send-to").assertIsNotEnabled()
+        app.onNodeWithText("Cancel").performClick()
+        waitUntil("the choice gone") { app.onAllNodes(hasTestTag("choose-rooms")).fetchSemanticsNodes().isEmpty() }
         waitFor("the room in the list, nothing shared", hasText("You: Poll: Which day?"))
-        waitUntil("no more word of sharing") {
-            app.onAllNodes(hasText("Choose the conversation to share to.")).fetchSemanticsNodes().isEmpty()
-        }
         // A file of the other app's, shared the same way: smaltino may still read it in its
-        // own window, as the permission to read it goes along with it.
+        // own window, as the permission to read it goes along with it; sent to the one
+        // conversation chosen, which opens.
         instrumentation.targetContext.startActivity(
             Intent()
                 .setClassName(instrumentation.context.packageName, OtherApp::class.java.name)
@@ -366,22 +361,23 @@ class ChatTest : AppTest() {
                 // (A window of its own each time, as the one before may still be there.)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
-        waitFor("word that a file waits to be shared", hasText("Choose the conversation to share to."))
+        waitFor("the conversations to share the file to", hasText("Share to"))
         waitUntil("still one window of smaltino") { smaltinoWindows().size == 1 }
-        app.onNodeWithText("Plans").performClick()
-        waitFor("the shared file in the box, read", hasText("plans.txt", substring = true))
+        app.onNode(hasTestTag("choose-room") and hasText("Plans")).performClick()
+        waitFor("how many, on the way to send", hasTestTag("send-to") and hasText("Send to 1 conversation"))
+        app.onNodeWithTag("send-to").performClick()
+        waitFor("the conversation chosen, open", hasTestTag("composer"))
+        waitFor("the shared file, sent there", hasText("plans.txt", substring = true))
         assertTrue(
             "nothing unreadable",
             app.onAllNodes(hasText("What was shared could not be read.")).fetchSemanticsNodes().isEmpty(),
         )
-        app.onNodeWithContentDescription("Remove").performClick()
-        waitUntil("the file taken out") { app.onAllNodes(hasText("plans.txt", substring = true)).fetchSemanticsNodes().isEmpty() }
         app.onNodeWithContentDescription("Back to rooms").performClick()
-        waitFor("the room in the list, the file not sent", hasText("You: Poll: Which day?"))
+        waitFor("the room in the list again", hasText("Plans"))
 
         // And started again from the list, it shows the list.
         startAgain()
-        waitFor("the list after a new start", hasText("You: Poll: Which day?"))
+        waitFor("the list after a new start", hasText("Plans"))
         assertTrue("no conversation open", app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty())
 
         // One's own picture and name over the list lead to the account.
@@ -432,10 +428,10 @@ class ChatTest : AppTest() {
                     .putExtra(OtherApp.STREAM, android.net.Uri.fromFile(own).toString())
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
             )
-            waitFor("word that a file waits to be shared", hasText("Choose the conversation to share to."))
-            app.onNodeWithText("Kiln").performClick()
-            waitFor("the conversation, to share in", hasTestTag("composer"))
-            waitFor("word that it could not be read", hasText("What was shared could not be read."))
+            waitFor("the conversations to share the file to", hasText("Share to"))
+            app.onNode(hasTestTag("choose-room") and hasText("Kiln")).performClick()
+            app.onNodeWithTag("send-to").performClick()
+            waitFor("word that it could not be read", hasText("Not sent: What was shared could not be read."))
             assertTrue(
                 "nothing of smaltino's own laid ready",
                 app.onAllNodes(hasText("not-for-sharing.txt", substring = true)).fetchSemanticsNodes().isEmpty(),
@@ -443,6 +439,76 @@ class ChatTest : AppTest() {
         } finally {
             own.delete()
         }
+    }
+
+    /**
+     * Words and a file shared from another app go to several conversations at once (as
+     * Element X shares to several rooms): sought by name, each ticked, "Send to 2
+     * conversations"; then how it went in each, and a touch on one opens it. One of the two
+     * is encrypted; each has the file with the words under it, once.
+     */
+    @Test
+    fun aShareGoesToSeveralConversationsAtOnce() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val jon = peer("jon$run", "jon-secret-1")
+        val (kiln, shed) = runBlocking {
+            jon.createRoom("Kiln", listOf(ida), false, null) to jon.createRoom("Shed", listOf(ida), true, null)
+        }
+        val herself = peer("ida$run", "ida-secret-1")
+        runBlocking {
+            herself.joinRoom(kiln)
+            herself.joinRoom(shed)
+        }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("the rooms", hasText("Kiln"))
+        waitFor("the rooms", hasText("Shed"))
+        instrumentation.targetContext.startActivity(
+            Intent()
+                .setClassName(instrumentation.context.packageName, OtherApp::class.java.name)
+                .putExtra(OtherApp.PACKAGE, instrumentation.targetContext.packageName)
+                .putExtra(OtherApp.ACTIVITY, ShareActivity::class.java.name)
+                .putExtra(Intent.EXTRA_TEXT, "the plans for Friday")
+                .putExtra(OtherApp.FILE, "plans.txt")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        waitFor("the conversations to share to", hasText("Share to"))
+        // Sought by name: only the one that has it.
+        app.onNodeWithTag("rooms-search").performTextInput("ki")
+        waitUntil("the shed, not by that name") {
+            app.onAllNodes(hasTestTag("choose-room") and hasText("Shed")).fetchSemanticsNodes().isEmpty()
+        }
+        app.onNode(hasTestTag("choose-room") and hasText("Kiln")).performClick()
+        waitFor("one chosen", hasTestTag("send-to") and hasText("Send to 1 conversation"))
+        app.onNodeWithTag("rooms-search").performTextReplacement("")
+        app.onNode(hasTestTag("choose-room") and hasText("Shed")).performClick()
+        waitFor("two chosen", hasTestTag("send-to") and hasText("Send to 2 conversations"))
+        shotInEach("share-picker")
+        app.onNodeWithTag("send-to").performClick()
+        waitFor("how it went in each", hasText("Sent to 2 conversations"))
+        assertEquals("a line for each", 2, app.onAllNodes(hasTestTag("sent-to-room")).fetchSemanticsNodes().size)
+        shotInEach("share-summary")
+        // There, in each, once: the file with the words under it.
+        for (room in listOf(kiln, shed)) {
+            val seen = AtomicReference<List<TimelineItem>>(emptyList())
+            runBlocking {
+                jon.openTimeline(
+                    room,
+                    object : TimelineListener {
+                        override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                    },
+                )
+            }
+            waitUntil("the file with the words, in $room") {
+                seen.get().filterIsInstance<TimelineItem.Event>().count { item ->
+                    (item.body as? EventBody.Media)?.let { it.filename == "plans.txt" && it.text == "the plans for Friday" } == true
+                } == 1
+            }
+        }
+        // A touch on one opens it.
+        app.onNode(hasTestTag("sent-to-room") and hasText("Shed", substring = true)).performClick()
+        waitFor("the shed, open", hasTestTag("composer"))
+        waitFor("the file there", hasText("plans.txt", substring = true))
     }
 
     /**
@@ -525,8 +591,8 @@ class ChatTest : AppTest() {
         instrumentation.waitForIdleSync()
         waitFor("the room list, still there", hasText("No conversations yet."))
         assertTrue(
-            "nothing laid ready to share",
-            app.onAllNodes(hasText("Choose the conversation to share to.")).fetchSemanticsNodes().isEmpty(),
+            "nothing waiting to be shared",
+            app.onAllNodes(hasText("Share to")).fetchSemanticsNodes().isEmpty(),
         )
     }
 
@@ -1111,6 +1177,8 @@ class ChatTest : AppTest() {
         app.onNodeWithTag("forward-chosen").performClick()
         waitFor("where to", hasText("Forward to"))
         app.onNodeWithText("Notes").performClick()
+        waitFor("how many, on the way", hasTestTag("send-to") and hasText("Forward to 1 conversation"))
+        app.onNodeWithTag("send-to").performClick()
         waitFor("said so", hasText("2 forwarded to Notes."))
         waitFor("the box again", hasTestTag("composer"))
         // There, in the order they were said: the first above the third.

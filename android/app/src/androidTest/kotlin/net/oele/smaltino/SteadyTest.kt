@@ -177,6 +177,7 @@ class SteadyTest : AppTest() {
             app.onNodeWithText("Forward").performClick()
             waitFor("where to", hasText("Forward to"))
             app.onNodeWithText("Notes").performClick()
+            app.onNodeWithTag("send-to").performClick()
             waitFor("said so", hasText("Forwarded to Notes."))
             app.waitForIdle()
         }

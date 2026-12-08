@@ -3,6 +3,7 @@ package net.oele.smaltino
 import androidx.core.content.IntentCompat
 import android.net.Uri
 import net.oele.smaltino.ui.RoomPreviewCard
+import net.oele.smaltino.ui.ShareToRooms
 import net.oele.smaltino.ui.LocalMatrixLinks
 import net.oele.smaltino.ui.pictureRulesOf
 import net.oele.smaltino.ui.LocalPictureRules
@@ -343,8 +344,9 @@ private fun Chat(signedIn: Account, client: Client) {
     }
     // A touched notification leads to its room, whatever is on screen; and what was said
     // about the room that is on screen is seen.
-    // Something shared from another app waits for a conversation: the list is shown,
-    // whatever was on screen, to choose one from.
+    // Something shared from another app waits for the conversations it is for: the list is
+    // shown, whatever was on screen, under the dialog to choose them in (ui/SendTo.kt), which
+    // opens the one it went to, if one.
     val shared by Sharing.waiting.collectAsStateWithLifecycle()
     LaunchedEffect(shared) {
         if (shared == null) return@LaunchedEffect
@@ -355,6 +357,7 @@ private fun Chat(signedIn: Account, client: Client) {
         details = false
         open = null
     }
+    ShareToRooms(client, onOpen = ::go)
     val notifier = (LocalContext.current.applicationContext as SmaltinoApplication).notifier
     val wanted by notifier.wanted.collectAsStateWithLifecycle()
     LaunchedEffect(wanted) {

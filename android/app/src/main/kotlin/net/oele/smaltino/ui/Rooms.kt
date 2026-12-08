@@ -9,7 +9,6 @@ import net.oele.smaltino.t
 import net.oele.smaltino.core.PublicRoom
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.rememberScrollState
-import net.oele.smaltino.Sharing
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.LaunchedEffect
 import net.oele.smaltino.InternalException
@@ -268,16 +267,6 @@ fun RoomsScreen(
                     },
                     icon = Drawing.Verified,
                     actions = listOf(BannerAction(t("Respond"), onAccount, main = true)),
-                )
-            }
-            // Something shared from another app waits for the conversation it is for.
-            val shared by Sharing.waiting.collectAsStateWithLifecycle()
-            Band(shared != null) {
-                Banner(
-                    Tone.Info,
-                    t("Choose the conversation to share to."),
-                    icon = Drawing.Share,
-                    actions = listOf(BannerAction(t("Cancel"), { Sharing.waiting.value = null })),
                 )
             }
             // What the user should do about the account's safety: something to act on.

@@ -101,7 +101,7 @@ fun Choosable(item: TimelineItem.Event, row: @Composable () -> Unit) {
  * forward them, to a room picked from those the user is in, or to stop choosing.
  */
 @Composable
-fun ChoosingBar(client: Client, count: Int, rooms: List<RoomSummary>, onForward: (RoomSummary) -> Unit, onCancel: () -> Unit) {
+fun ChoosingBar(client: Client, count: Int, rooms: List<RoomSummary>, onForward: (List<RoomSummary>) -> Unit, onCancel: () -> Unit) {
     var picking by remember { mutableStateOf(false) }
     Banner(
         Tone.Info,
@@ -114,18 +114,10 @@ fun ChoosingBar(client: Client, count: Int, rooms: List<RoomSummary>, onForward:
         placement = Placement.Foot,
     )
     if (picking) {
-        AlertDialog(
-            onDismissRequest = { picking = false },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { picking = false }) { Text(t("Cancel")) } },
-            title = { Text(t("Forward to")) },
-            text = {
-                // As for one message: each room by its picture and name.
-                ForwardList(client, rooms) { room ->
-                    picking = false
-                    onForward(room)
-                }
-            },
-        )
+        // As for one message: to one conversation or several (SendTo.kt).
+        ChooseRooms(client, rooms, SendingWay.FORWARD, onChosen = { to ->
+            picking = false
+            onForward(to)
+        }, onDismiss = { picking = false })
     }
 }
