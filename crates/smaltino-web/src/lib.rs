@@ -642,6 +642,17 @@ impl Client {
         )
     }
 
+    /// "Try again" for a room where sending to several went wrong: what waits there of it
+    /// (`SentTo.waiting`) is sent once more, in its place; resolves to a `SentTo`.
+    #[wasm_bindgen(js_name = sendAgain)]
+    pub async fn send_again(
+        &self,
+        room_id: String,
+        waiting: Vec<String>,
+    ) -> Result<JsValue, JsError> {
+        to_js(&self.app.send_again(&room_id, &waiting).await)
+    }
+
     /// Resolves to a room's conversation over `period` as JSON.
     #[wasm_bindgen(js_name = exportRoomJson)]
     pub async fn export_room_json(
@@ -2153,6 +2164,24 @@ impl Timeline {
             .forward(&id, &to_room_id)
             .await
             .map_err(js_error)
+    }
+
+    /// Forwards messages, in the order given, to each of several rooms, side by side;
+    /// resolves to a `SentTo` for each room, in the order of `room_ids`, and `on_sent` is
+    /// called with each as it comes (`TimelineHandle::forward_to_rooms`).
+    #[wasm_bindgen(js_name = forwardToRooms)]
+    pub async fn forward_to_rooms(
+        &self,
+        ids: Vec<String>,
+        room_ids: Vec<String>,
+        on_sent: Function,
+    ) -> Result<JsValue, JsError> {
+        to_js(
+            &self
+                .handle()?
+                .forward_to_rooms(&ids, &room_ids, callback(on_sent))
+                .await,
+        )
     }
 
     /// Reports a message to those who run the homeserver.

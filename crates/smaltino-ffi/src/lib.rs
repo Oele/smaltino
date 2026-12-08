@@ -279,6 +279,12 @@ pub trait ExportListener: Send + Sync {
     fn on_progress(&self, progress: smaltino_core::ExportProgress);
 }
 
+/// Told how sending went in each room, as each one's outcome comes (`smaltino_core::SentTo`).
+#[uniffi::export(with_foreign)]
+pub trait SentToListener: Send + Sync {
+    fn on_sent(&self, sent: smaltino_core::SentTo);
+}
+
 /// One QR sign-in, from either side: see `smaltino_core::QrLogin`.
 #[derive(uniffi::Object)]
 pub struct QrLogin(smaltino_core::QrLogin);
@@ -1058,6 +1064,33 @@ impl Client {
         timestamp: u64,
     ) -> Result<Option<String>, ClientError> {
         in_runtime(async { Ok(self.app.event_at(&room_id, timestamp).await?) }).await
+    }
+
+    /// Sends words, a file, or a file with words under it to each of several rooms, side by
+    /// side: `listener` is told how it went in each, as each one's outcome comes; all of them
+    /// at the end, in the order of `room_ids` (`App::send_to_rooms`).
+    pub async fn send_to_rooms(
+        &self,
+        room_ids: Vec<String>,
+        what: smaltino_core::Outgoing,
+        listener: Arc<dyn SentToListener>,
+    ) -> Result<Vec<smaltino_core::SentTo>, ClientError> {
+        in_runtime(async {
+            let told: smaltino_core::Callback<smaltino_core::SentTo> =
+                Box::new(move |sent| listener.on_sent(sent));
+            Ok(self.app.send_to_rooms(&room_ids, &what, told).await)
+        })
+        .await
+    }
+
+    /// "Try again" for a room where sending to several went wrong: what waits there of it
+    /// (`SentTo.waiting`) is sent once more, in its place (`App::send_again`).
+    pub async fn send_again(
+        &self,
+        room_id: String,
+        waiting: Vec<String>,
+    ) -> Result<smaltino_core::SentTo, ClientError> {
+        in_runtime(async { Ok(self.app.send_again(&room_id, &waiting).await) }).await
     }
 
     /// A room's conversation from its start, oldest first, to export; `listener` is told
@@ -2417,6 +2450,23 @@ impl Timeline {
     /// Sends a message on to another room the user is in.
     pub async fn forward(&self, id: String, to_room_id: String) -> Result<(), ClientError> {
         in_runtime(async { Ok(self.handle.forward(&id, &to_room_id).await?) }).await
+    }
+
+    /// Forwards messages, in the order given, to each of several rooms, side by side:
+    /// `listener` is told how it went in each, as each one's outcome comes; all of them at the
+    /// end, in the order of `room_ids` (`TimelineHandle::forward_to_rooms`).
+    pub async fn forward_to_rooms(
+        &self,
+        ids: Vec<String>,
+        room_ids: Vec<String>,
+        listener: Arc<dyn SentToListener>,
+    ) -> Result<Vec<smaltino_core::SentTo>, ClientError> {
+        in_runtime(async {
+            let told: smaltino_core::Callback<smaltino_core::SentTo> =
+                Box::new(move |sent| listener.on_sent(sent));
+            Ok(self.handle.forward_to_rooms(&ids, &room_ids, told).await)
+        })
+        .await
     }
 
     /// Reports a message to those who run the homeserver.

@@ -68,6 +68,7 @@ mod security;
 mod session;
 mod session_end;
 mod settings;
+mod several;
 mod sources;
 mod status;
 mod stickers;
@@ -124,6 +125,7 @@ pub use search::{SearchAbilities, SearchFilter, SearchHit, SearchKind, SearchRes
 pub use security::{DeviceTrust, IdentityReset, RecoveryStatus, Security, SignOutRisk};
 pub use session::Session;
 pub use settings::{History, Joining, Levels, RoomSettings};
+pub use several::{Outgoing, SentTo};
 pub use sources::{AccountDataSource, EventSource, RoomSources, StateSource};
 pub use status::Status;
 pub use stickers::{ImagePack, PackImage, PackUse};

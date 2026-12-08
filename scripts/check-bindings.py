@@ -49,6 +49,9 @@ ONLY_MOBILE = {
     # brought the ring (iOS); the browser's notification of a ring has no actions.
     ("Client", "decline_ring_event"): "a ring declined from its notification, by its event",
     ("Client", "dismiss_ring_event"): "a ring answered from its notification, by its event",
+    # What another app shared, sent to the conversations chosen; a browser receives nothing
+    # from "Share" (forwarding, which the web has, is Timeline::forward_to_rooms).
+    ("Client", "send_to_rooms"): "what another app shares, sent to several conversations",
 }
 
 # The clients a row of the feature table answers for, in the order of its columns.

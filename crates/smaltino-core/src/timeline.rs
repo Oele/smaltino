@@ -2438,6 +2438,95 @@ pub struct Attachment {
     pub voice: Option<Vec<f32>>,
 }
 
+/// A file as the SDK's send queue takes it: what kind it is, what it says of itself, its
+/// small version and the words under it, a name written there with an "@" pointing at its
+/// person. For a conversation's own file and for one sent to several rooms at once
+/// (`several.rs`), which each read the names of their own room.
+pub(crate) struct FileParts {
+    pub(crate) filename: String,
+    pub(crate) mime: mime::Mime,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) info: AttachmentInfo,
+    pub(crate) thumbnail: Option<SdkThumbnail>,
+    pub(crate) caption: Option<TextMessageEventContent>,
+    pub(crate) mentions: Option<Mentions>,
+}
+
+impl FileParts {
+    pub(crate) async fn of(file: Attachment, room: &Room) -> Result<Self> {
+        let Attachment {
+            filename,
+            mime,
+            bytes,
+            width,
+            height,
+            duration,
+            caption,
+            thumbnail,
+            voice,
+        } = file;
+        let mime: mime::Mime = mime.parse().map_err(|_| Error::BadMime(mime.clone()))?;
+        let thumbnail = thumbnail
+            .map(|small| -> Result<SdkThumbnail> {
+                let content_type = small
+                    .mime
+                    .parse()
+                    .map_err(|_| Error::BadMime(small.mime.clone()))?;
+                Ok(SdkThumbnail {
+                    size: UInt::try_from(small.bytes.len()).unwrap_or(UInt::MAX),
+                    data: small.bytes,
+                    content_type,
+                    height: small.height.into(),
+                    width: small.width.into(),
+                })
+            })
+            .transpose()?;
+        let size = UInt::try_from(bytes.len()).ok();
+        let duration = duration.map(Duration::from_millis);
+        let info = match mime.type_() {
+            mime::IMAGE => AttachmentInfo::Image(BaseImageInfo {
+                width: width.map(UInt::from),
+                height: height.map(UInt::from),
+                size,
+                ..Default::default()
+            }),
+            mime::VIDEO => AttachmentInfo::Video(BaseVideoInfo {
+                width: width.map(UInt::from),
+                height: height.map(UInt::from),
+                duration,
+                size,
+                ..Default::default()
+            }),
+            mime::AUDIO => {
+                let info = BaseAudioInfo {
+                    duration,
+                    size,
+                    waveform: voice.clone(),
+                };
+                if voice.is_some() {
+                    AttachmentInfo::Voice(info)
+                } else {
+                    AttachmentInfo::Audio(info)
+                }
+            }
+            _ => AttachmentInfo::File(BaseFileInfo { size }),
+        };
+        let caption = caption.as_deref().map_or_default(str::trim);
+        // A name written with an "@" under a picture points at its person too.
+        let people = nameable_for(caption, room).await;
+        let (caption, named) = caption_with_names(caption, &people);
+        Ok(Self {
+            filename,
+            mime,
+            bytes,
+            info,
+            thumbnail,
+            caption,
+            mentions: (!named.is_empty()).then(|| Mentions::with_user_ids(named)),
+        })
+    }
+}
+
 /// An open room timeline. Updates stop when it is dropped.
 #[derive(Debug)]
 pub struct TimelineHandle {
@@ -3058,6 +3147,15 @@ fn forwarded_here() -> &'static tokio::sync::watch::Sender<()> {
     FORWARDED.get_or_init(|| tokio::sync::watch::channel(()).0)
 }
 
+/// Notes that the server took `event` from this device, sent into its room from outside the
+/// room's conversation (forwarded, or sent to several rooms at once): an open conversation of
+/// that room may have it among its events already, not known yet to be sent from here then.
+pub(crate) fn sent_from_outside(event: &EventId) {
+    note_sent_here(event);
+    // (It may have come back through sync before the server's answer did.)
+    forwarded_here().send_replace(());
+}
+
 fn sent_here(event: &EventId) -> bool {
     SENT_HERE
         .lock()
@@ -3510,40 +3608,10 @@ impl TimelineHandle {
     /// It is queued there as a message written there is: in its place among what is sent
     /// in that room (`turns.rs`), shown there at once, and sent in the background.
     pub async fn forward(&self, id: &str, to_room_id: &str) -> Result<()> {
-        let to = <&RoomId>::try_from(to_room_id)?;
-        let _turn = self.turn.of(to).take(&self.pausing).await;
-        let item = self.item(id).await?;
-        let msgtype = item
-            .content()
-            .as_message()
-            .ok_or(Error::UnknownMessage)?
-            .msgtype()
-            .clone();
-        let from = self.timeline().room().clone();
-        let room = from
-            .client()
-            .get_room(to)
-            .ok_or_else(|| Error::UnknownRoom(to_room_id.to_owned()))?;
-        let mut content = serde_json::to_value(RoomMessageEventContent::new(msgtype))?;
-        if let (Some(origin), Some(fields)) = (
-            crate::forwards::origin_for_forward(&item, &from).await,
-            content.as_object_mut(),
-        ) {
-            fields.insert(
-                crate::forwards::UNSTABLE.to_owned(),
-                serde_json::to_value(origin)?,
-            );
-        }
-        settle(&room).await;
+        let room = self.room_to_forward_to(to_room_id)?;
         // Once the server has it, it is a message sent from here (`own_read`).
         let mut updates = room.client().send_queue().subscribe();
-        let content = Raw::from_json(serde_json::value::to_raw_value(&content)?);
-        let queued = room
-            .send_queue()
-            .send_raw(content, "m.room.message".to_owned())
-            .await
-            .map_err(matrix_sdk_ui::timeline::Error::from)?;
-        let transaction = queued.transaction_id().to_owned();
+        let transaction = self.queue_forward(id, &room).await?;
         matrix_sdk::executor::spawn(async move {
             loop {
                 match updates.recv().await {
@@ -3555,9 +3623,7 @@ impl TimelineHandle {
                             },
                         ..
                     }) if transaction_id == transaction => {
-                        note_sent_here(&event_id);
-                        // (It may have come back through sync before the server's answer did.)
-                        forwarded_here().send_replace(());
+                        sent_from_outside(&event_id);
                         break;
                     }
                     Ok(SendQueueUpdate {
@@ -3570,6 +3636,48 @@ impl TimelineHandle {
             }
         });
         Ok(())
+    }
+
+    /// The room a message is to be forwarded to, by its ID: one this client knows.
+    pub(crate) fn room_to_forward_to(&self, to_room_id: &str) -> Result<Room> {
+        let to = <&RoomId>::try_from(to_room_id)?;
+        self.timeline()
+            .room()
+            .client()
+            .get_room(to)
+            .ok_or_else(|| Error::UnknownRoom(to_room_id.to_owned()))
+    }
+
+    /// Queues the message with the item ID `id` in `room`, forwarded (see `forward`), in
+    /// that room's turn; the transaction it is sent under.
+    pub(crate) async fn queue_forward(&self, id: &str, room: &Room) -> Result<OwnedTransactionId> {
+        let _turn = self.turn.of(room.room_id()).take(&self.pausing).await;
+        let item = self.item(id).await?;
+        let msgtype = item
+            .content()
+            .as_message()
+            .ok_or(Error::UnknownMessage)?
+            .msgtype()
+            .clone();
+        let from = self.timeline().room().clone();
+        let mut content = serde_json::to_value(RoomMessageEventContent::new(msgtype))?;
+        if let (Some(origin), Some(fields)) = (
+            crate::forwards::origin_for_forward(&item, &from).await,
+            content.as_object_mut(),
+        ) {
+            fields.insert(
+                crate::forwards::UNSTABLE.to_owned(),
+                serde_json::to_value(origin)?,
+            );
+        }
+        settle(room).await;
+        let content = Raw::from_json(serde_json::value::to_raw_value(&content)?);
+        let queued = room
+            .send_queue()
+            .send_raw(content, "m.room.message".to_owned())
+            .await
+            .map_err(matrix_sdk_ui::timeline::Error::from)?;
+        Ok(queued.transaction_id().to_owned())
     }
 
     /// Reports a message to those who run the user's homeserver, with a reason if one is
@@ -3730,84 +3838,27 @@ impl TimelineHandle {
     /// Queues a file with the same explicit reply and thread semantics as a text reply.
     pub async fn send_file_to(&self, file: Attachment, to: Option<&str>) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
-        let Attachment {
-            filename,
-            mime,
-            bytes,
-            width,
-            height,
-            duration,
-            caption,
-            thumbnail,
-            voice,
-        } = file;
-        let mime: mime::Mime = mime.parse().map_err(|_| Error::BadMime(mime.clone()))?;
-        let thumbnail = thumbnail
-            .map(|small| -> Result<SdkThumbnail> {
-                let content_type = small
-                    .mime
-                    .parse()
-                    .map_err(|_| Error::BadMime(small.mime.clone()))?;
-                Ok(SdkThumbnail {
-                    size: UInt::try_from(small.bytes.len()).unwrap_or(UInt::MAX),
-                    data: small.bytes,
-                    content_type,
-                    height: small.height.into(),
-                    width: small.width.into(),
-                })
-            })
-            .transpose()?;
-        let size = UInt::try_from(bytes.len()).ok();
-        let duration = duration.map(Duration::from_millis);
-        let info = match mime.type_() {
-            mime::IMAGE => AttachmentInfo::Image(BaseImageInfo {
-                width: width.map(UInt::from),
-                height: height.map(UInt::from),
-                size,
-                ..Default::default()
-            }),
-            mime::VIDEO => AttachmentInfo::Video(BaseVideoInfo {
-                width: width.map(UInt::from),
-                height: height.map(UInt::from),
-                duration,
-                size,
-                ..Default::default()
-            }),
-            mime::AUDIO => {
-                let info = BaseAudioInfo {
-                    duration,
-                    size,
-                    waveform: voice.clone(),
-                };
-                if voice.is_some() {
-                    AttachmentInfo::Voice(info)
-                } else {
-                    AttachmentInfo::Audio(info)
-                }
-            }
-            _ => AttachmentInfo::File(BaseFileInfo { size }),
-        };
-        let caption = caption.as_deref().map_or_default(str::trim);
-        // A name written with an "@" under a picture points at its person too.
-        let people = nameable_for(caption, self.timeline().room()).await;
-        let (caption, named) = caption_with_names(caption, &people);
+        let parts = FileParts::of(file, self.timeline().room()).await?;
         let in_reply_to = match to {
             Some(to) => Some(self.reply_event_id(to).await?),
             None => None,
         };
         let config = AttachmentConfig {
             in_reply_to,
-            info: Some(info),
-            thumbnail,
-            caption,
-            mentions: (!named.is_empty()).then(|| Mentions::with_user_ids(named)),
+            info: Some(parts.info),
+            thumbnail: parts.thumbnail,
+            caption: parts.caption,
+            mentions: parts.mentions,
             ..Default::default()
         };
         settle(self.timeline().room()).await;
         self.recipients.refresh(self.timeline().room()).await;
-        let source = AttachmentSource::Data { bytes, filename };
+        let source = AttachmentSource::Data {
+            bytes: parts.bytes,
+            filename: parts.filename,
+        };
         self.timeline()
-            .send_attachment(source, mime, config)
+            .send_attachment(source, parts.mime, config)
             .use_send_queue()
             .await?;
         Ok(())

@@ -131,6 +131,10 @@ pub enum Error {
     EncryptionUnconfirmed(String),
     #[error("room {0} is not known to this client")]
     UnknownRoom(String),
+    #[error("you are not in this room")]
+    NotInRoom,
+    #[error("there is nothing to send")]
+    NothingToSend,
     #[error(
         "/{0} is not a command here. To send it as a message, start it with two slashes: //{0}"
     )]

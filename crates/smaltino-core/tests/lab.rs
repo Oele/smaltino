@@ -6455,6 +6455,277 @@ async fn a_forwarded_message_says_where_it_was_first_written() {
     assert!(from.link.is_some());
 }
 
+/// The messages of `items` that are on the server and say `wanted`, as words or under a
+/// file: how many there are.
+fn on_server_saying(items: &[TimelineItem], wanted: &str) -> usize {
+    items
+        .iter()
+        .filter(|item| match item {
+            TimelineItem::Event {
+                event_id: Some(_),
+                body: EventBody::Text { text, .. } | EventBody::Media { text, .. },
+                ..
+            } => text == wanted,
+            _ => false,
+        })
+        .count()
+}
+
+/// Words, a picture with words under it, and forwarded messages go to several rooms at once,
+/// and each room says how it went, as it comes and at the end: an encrypted room and one that
+/// is not have them, one the user has left says why not, and the others go on regardless.
+/// Where the server refuses them for good (the user may not write there), the room says so
+/// and what waits there; "Try again", once they may write, sends that once more, and it comes
+/// once.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn sending_to_several_rooms_says_how_it_went_in_each() {
+    use matrix_sdk::{RoomState, room::power_levels::RoomPowerLevelChanges};
+    use smaltino_core::{Outgoing, SentTo};
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (pieke_name, quirijn_name) = (format!("pieke{run}"), format!("quirijn{run}"));
+    register(&lab, &pieke_name, "pieke-secret-1").await;
+    register(&lab, &quirijn_name, "quirijn-secret-1").await;
+    let (pieke, _pieke_sub, mut pieke_rooms) =
+        syncing(&store, &lab, &pieke_name, "pieke-secret-1").await;
+    let (quirijn, _quirijn_sub, mut quirijn_rooms) =
+        syncing(&store, &lab, &quirijn_name, "quirijn-secret-1").await;
+
+    // The sealed room is encrypted, the open one is not, and Pieke left the gone one.
+    let sealed = room_of_two(&pieke, &quirijn, &mut quirijn_rooms, "Sealed", true).await;
+    let open = room_of_two(&pieke, &quirijn, &mut quirijn_rooms, "Open", false).await;
+    let gone = room_of_two(&pieke, &quirijn, &mut quirijn_rooms, "Gone", false).await;
+    pieke.leave_room(&gone).await.unwrap();
+    let gone_id = <&matrix_sdk::ruma::RoomId>::try_from(gone.as_str()).unwrap();
+    for _ in 0..100 {
+        if pieke.client().get_room(gone_id).map(|r| r.state()) != Some(RoomState::Joined) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let reads = |room: &str| {
+        let (quirijn, room) = (&quirijn, room.to_owned());
+        async move {
+            let (on_items, items) = channel::<Vec<TimelineItem>>();
+            let timeline = quirijn.open_timeline(&room, on_items).await.unwrap();
+            (timeline, items)
+        }
+    };
+    let (_sealed_read, mut sealed_items) = reads(&sealed).await;
+    let (_open_read, mut open_items) = reads(&open).await;
+
+    // Words to all three: two have them, the third says why not, and each is told.
+    let words = format!("to all of you at once {run}");
+    let (on_sent, told) = collecting::<SentTo>();
+    let rooms = vec![sealed.clone(), open.clone(), gone.clone()];
+    let sent = pieke
+        .send_to_rooms(
+            &rooms,
+            &Outgoing {
+                text: Some(words.clone()),
+                file: None,
+            },
+            on_sent,
+        )
+        .await;
+    eprintln!("words: {sent:?}");
+    assert_eq!(
+        sent.iter().map(|s| s.room_id.as_str()).collect::<Vec<_>>(),
+        rooms.iter().map(String::as_str).collect::<Vec<_>>(),
+        "one for each room, in the order asked"
+    );
+    assert!(sent[0].sent && sent[0].problem.is_none(), "{sent:?}");
+    assert!(sent[1].sent && sent[1].problem.is_none(), "{sent:?}");
+    assert!(!sent[2].sent, "{sent:?}");
+    assert_eq!(
+        sent[2].problem.as_deref(),
+        Some("you are not in this room"),
+        "{sent:?}"
+    );
+    assert!(sent[2].waiting.is_empty(), "nothing was queued: {sent:?}");
+    let mut heard = told.borrow().clone();
+    heard.sort_by(|a, b| a.room_id.cmp(&b.room_id));
+    let mut all = sent.clone();
+    all.sort_by(|a, b| a.room_id.cmp(&b.room_id));
+    assert_eq!(heard, all, "each room told as it came");
+    for (items, room) in [(&mut sealed_items, "sealed"), (&mut open_items, "open")] {
+        wait_for(items, &format!("the words in the {room} room"), |items| {
+            (on_server_saying(items, &words) == 1).then_some(())
+        })
+        .await;
+    }
+
+    // A picture, with the words that came with it under it, to the two rooms: encrypted in the
+    // one, and read there.
+    let under = format!("a picture for both {run}");
+    let sent = pieke
+        .send_to_rooms(
+            &[sealed.clone(), open.clone()],
+            &Outgoing {
+                text: Some(under.clone()),
+                file: Some(Attachment {
+                    filename: "glass.png".to_owned(),
+                    mime: "image/png".to_owned(),
+                    bytes: PICTURE.to_vec(),
+                    width: Some(64),
+                    height: Some(48),
+                    duration: None,
+                    caption: None,
+                    thumbnail: None,
+                    voice: None,
+                }),
+            },
+            Box::new(|_| {}),
+        )
+        .await;
+    eprintln!("picture: {sent:?}");
+    assert!(sent.iter().all(|s| s.sent), "{sent:?}");
+    for (items, room) in [(&mut sealed_items, "sealed"), (&mut open_items, "open")] {
+        wait_for(items, &format!("the picture in the {room} room"), |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    event_id: Some(_),
+                    body:
+                        EventBody::Media {
+                            media: MediaKind::Image,
+                            text,
+                            filename,
+                            ..
+                        },
+                    ..
+                } if *text == under && filename == "glass.png" => Some(()),
+                _ => None,
+            })
+        })
+        .await;
+    }
+
+    // Quirijn's hall, where only the moderators may write: the server refuses Pieke's words
+    // for good, and the sealed room has them all the same.
+    let hall = room_of_two(&quirijn, &pieke, &mut pieke_rooms, "Hall", false).await;
+    let hall_room = quirijn
+        .client()
+        .get_room(<&matrix_sdk::ruma::RoomId>::try_from(hall.as_str()).unwrap())
+        .unwrap();
+    let mut only_moderators = RoomPowerLevelChanges::new();
+    only_moderators.events_default = Some(50);
+    hall_room
+        .apply_power_level_changes(only_moderators)
+        .await
+        .unwrap();
+    let (_hall_read, mut hall_items) = reads(&hall).await;
+    let refused = format!("may I say this {run}");
+    let sent = pieke
+        .send_to_rooms(
+            &[hall.clone(), sealed.clone()],
+            &Outgoing {
+                text: Some(refused.clone()),
+                file: None,
+            },
+            Box::new(|_| {}),
+        )
+        .await;
+    eprintln!("refused: {sent:?}");
+    assert!(!sent[0].sent, "{sent:?}");
+    assert!(sent[0].problem.is_some(), "{sent:?}");
+    assert_eq!(
+        sent[0].waiting.len(),
+        1,
+        "the refused message waits: {sent:?}"
+    );
+    assert!(sent[1].sent, "{sent:?}");
+    wait_for(
+        &mut sealed_items,
+        "the refused words in the sealed room",
+        |items| (on_server_saying(items, &refused) == 1).then_some(()),
+    )
+    .await;
+
+    // Allowed to write, "Try again" sends what waits, once.
+    let mut everyone = RoomPowerLevelChanges::new();
+    everyone.events_default = Some(0);
+    hall_room.apply_power_level_changes(everyone).await.unwrap();
+    let again = pieke.send_again(&hall, &sent[0].waiting).await;
+    eprintln!("again: {again:?}");
+    assert!(again.sent, "{again:?}");
+    assert!(again.waiting.is_empty(), "{again:?}");
+    wait_for(&mut hall_items, "the words in the hall, once", |items| {
+        (on_server_saying(items, &refused) == 1).then_some(())
+    })
+    .await;
+
+    // Two messages of the sealed room forwarded to the open room and the hall, in order; the
+    // gone room says why not.
+    let (on_items, mut pieke_sealed_items) = channel::<Vec<TimelineItem>>();
+    let pieke_sealed = pieke.open_timeline(&sealed, on_items).await.unwrap();
+    let ids = wait_for(
+        &mut pieke_sealed_items,
+        "the words and the picture at pieke",
+        |items| {
+            let id = |wanted: &str| {
+                items.iter().find_map(|item| match item {
+                    TimelineItem::Event {
+                        id,
+                        actionable: true,
+                        body: EventBody::Text { text, .. } | EventBody::Media { text, .. },
+                        ..
+                    } if text == wanted => Some(id.clone()),
+                    _ => None,
+                })
+            };
+            Some(vec![id(&words)?, id(&under)?])
+        },
+    )
+    .await;
+    let (on_sent, told) = collecting::<SentTo>();
+    let sent = pieke_sealed
+        .forward_to_rooms(&ids, &[open.clone(), hall.clone(), gone.clone()], on_sent)
+        .await;
+    eprintln!("forwarded: {sent:?}");
+    assert!(sent[0].sent && sent[1].sent, "{sent:?}");
+    assert!(!sent[2].sent && sent[2].waiting.is_empty(), "{sent:?}");
+    assert_eq!(told.borrow().len(), 3);
+    for (items, room) in [(&mut open_items, "open"), (&mut hall_items, "hall")] {
+        wait_for(
+            items,
+            &format!("the forwards in the {room} room"),
+            |items| {
+                let words_at = items.iter().position(|item| {
+                    matches!(
+                        item,
+                        TimelineItem::Event {
+                            forwarded_from: Some(_),
+                            event_id: Some(_),
+                            ..
+                        }
+                    ) && text_of(item) == Some(words.as_str())
+                })?;
+                let picture_at = items.iter().position(|item| {
+                    matches!(
+                        item,
+                        TimelineItem::Event {
+                            forwarded_from: Some(_),
+                            event_id: Some(_),
+                            body: EventBody::Media { text, .. },
+                            ..
+                        } if *text == under
+                    )
+                })?;
+                (words_at < picture_at).then_some(())
+            },
+        )
+        .await;
+    }
+}
+
 /// One's place shared as it changes (live location): started for a while in a room anyone in
 /// it may share in (as smaltino makes them), each new place arriving on the one item, stopped,
 /// and over there; the device knows where it shares, to go on with it after a restart.
