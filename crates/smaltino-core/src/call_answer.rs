@@ -136,12 +136,21 @@ async fn stable_room(room: &Room) -> Result<bool> {
         .deserialize_as_unchecked::<Value>()?;
     let encryption = room.latest_encryption_state().await?;
     let flags = room.client().unstable_features().await?;
+    let has = |flag: &str| flags.contains(&FeatureFlag::from(flag));
     eligible_room(
         &slot,
         &encryption,
-        flags.contains(&FeatureFlag::from("org.matrix.msc4143.stable")),
-        flags.contains(&FeatureFlag::from("org.matrix.msc4195.stable")),
+        has("org.matrix.msc4143.stable") && has_sticky_events(has),
+        has("org.matrix.msc4195.stable"),
     )
+}
+
+/// Whether the homeserver keeps sticky events (MSC4354), without which a stable membership
+/// (MSC4143) puts nobody in a call. `org.matrix.msc4143.stable` does not say so by itself:
+/// the lab's Synapse 1.166 advertises it with `org.matrix.msc4354` false, and takes an
+/// `m.rtc.member` with a sticky duration as an ordinary event that no client counts.
+fn has_sticky_events(has: impl Fn(&str) -> bool) -> bool {
+    has("org.matrix.msc4354") || has("org.matrix.msc4354.stable")
 }
 
 fn eligible_room(
@@ -188,11 +197,9 @@ impl Join {
             .members(&vermiculatum::Slot::room_call(), event.origin_server_ts)
             .into_iter()
             .next()?;
-        if key.is_empty()
-            || member.user_id != caller.as_str()
-            || member.device_id.is_empty()
-            || member.member_id.is_empty()
-        {
+        // (No device is fine: the accepted MSC4143 names none, only `member.id`, which is
+        // new for every join. Where one is named, a renewal has to name the same.)
+        if key.is_empty() || member.user_id != caller.as_str() || member.member_id.is_empty() {
             return None;
         }
         Some(Self {
@@ -286,6 +293,42 @@ mod tests {
         for other in [joined("PHONE", "other"), joined("LAPTOP", "one")] {
             assert!(!Join::read(&other, caller()).unwrap().continues(&origin));
         }
+    }
+
+    #[test]
+    fn a_join_in_the_accepted_format_needs_no_device() {
+        let mut evt = joined("PHONE", "one");
+        evt.content["member"]
+            .as_object_mut()
+            .unwrap()
+            .remove("device_id");
+        let origin = Join::live(sticky::STABLE_EVENT_TYPE, &evt, caller(), 100).unwrap();
+        assert_eq!(origin.device, "");
+        let mut renewed = evt.clone();
+        renewed.event_id = "$refresh".to_owned();
+        renewed.origin_server_ts += 1;
+        assert!(Join::read(&renewed, caller()).unwrap().continues(&origin));
+        for other in [joined("PHONE", "one"), {
+            let mut other = renewed.clone();
+            other.content["member"]["id"] = json!("other");
+            other.content["sticky_key"] = json!("other");
+            other
+        }] {
+            assert!(!Join::read(&other, caller()).unwrap().continues(&origin));
+        }
+        evt.content["member"]["id"] = json!("");
+        evt.content["sticky_key"] = json!("");
+        assert!(Join::read(&evt, caller()).is_none());
+    }
+
+    #[test]
+    fn stable_membership_needs_sticky_events_on_the_homeserver() {
+        let flags = |on: &'static [&'static str]| move |flag: &str| on.contains(&flag);
+        assert!(has_sticky_events(flags(&["org.matrix.msc4354"])));
+        assert!(has_sticky_events(flags(&["org.matrix.msc4354.stable"])));
+        // What the lab's Synapse 1.166 says: stable MatrixRTC, sticky events off.
+        assert!(!has_sticky_events(flags(&["org.matrix.msc4143.stable"])));
+        assert!(!has_sticky_events(flags(&[])));
     }
 
     #[test]

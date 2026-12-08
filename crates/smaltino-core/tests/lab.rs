@@ -15956,6 +15956,10 @@ async fn an_invitee_can_answer_a_modern_ring_without_state_write_permission() {
             return;
         }
     }
+    if !common::has_sticky_events(&lab).await {
+        eprintln!("SKIPPED: this homeserver has no sticky events");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let store = StoreConfig {
         base: dir.path().to_str().unwrap().to_owned(),
@@ -16045,6 +16049,168 @@ async fn an_invitee_can_answer_a_modern_ring_without_state_write_permission() {
     );
     answer.leave();
     caller.leave().await.unwrap();
+}
+
+/// The accepted MSC4143 names no device in a membership, only `member.id`. A caller who
+/// rings from such a stable membership, where room state is reserved for moderators, is
+/// answered in the stable format all the same, and is seen in the active call.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn an_invitee_answers_a_stable_caller_whose_membership_names_no_device() {
+    use smaltino_core::CallUpdate;
+
+    let Some(lab) = lab_url() else { return };
+    for flag in ["org.matrix.msc4143.stable", "org.matrix.msc4195.stable"] {
+        if !common::advertises(&lab, flag).await {
+            eprintln!("SKIPPED: server does not advertise {flag}");
+            return;
+        }
+    }
+    if !common::has_sticky_events(&lab).await {
+        eprintln!("SKIPPED: this homeserver has no sticky events");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (writer, invitee, _sub, _rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        ("devicelesscaller", "devicelessanswerer"),
+        "No device named",
+        false,
+    ))
+    .await;
+    configure_call_memberships(&lab, &writer, 50, 0, true).await;
+    let (on_rings, mut rings) = collecting::<Vec<smaltino_core::Ring>>();
+    let _ringer = invitee.subscribe_rings(on_rings);
+    let http = reqwest::Client::new();
+    let send = |kind: &str, content: serde_json::Value, sticky: bool| {
+        let url = format!(
+            "{lab}/_matrix/client/v3/rooms/{}/send/{kind}/{}{}",
+            writer.room,
+            vermiculatum::sticky::new_member_id(),
+            if sticky {
+                "?sticky_duration_ms=60000"
+            } else {
+                ""
+            }
+        );
+        let request = http.put(url).bearer_auth(token(&writer.app)).json(&content);
+        async move {
+            let answer: serde_json::Value = request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            answer["event_id"].as_str().unwrap().to_owned()
+        }
+    };
+    // The caller's join as the accepted MSC4143 writes it: a member id, no device.
+    let member = vermiculatum::sticky::new_member_id();
+    let join = send(
+        vermiculatum::sticky::STABLE_EVENT_TYPE,
+        serde_json::json!({
+            "slot_id": "m.call#room",
+            "member": { "id": member, "membership": "join" },
+            "application": { "type": "m.call" },
+            "transports": { "published": [], "can_subscribe": ["m.livekit"] },
+            "sticky_key": member,
+        }),
+        true,
+    )
+    .await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    send(
+        vermiculatum::notification::EVENT_TYPE,
+        serde_json::json!({
+            "slot_id": "m.call#room",
+            "m.mentions": { "room": true },
+            "notification_type": "ring",
+            "sender_ts": u64::try_from(now).unwrap(),
+            "lifetime": 60_000,
+            "m.relates_to": { "rel_type": "m.reference", "event_id": join },
+        }),
+        false,
+    )
+    .await;
+    let ring = wait_for(&mut rings, "incoming ring", |updates| {
+        updates
+            .last()?
+            .iter()
+            .find(|r| r.rings && r.caller.user_id == writer.id.as_str())
+            .cloned()
+    })
+    .await;
+    invitee
+        .dismiss_ring_event(&writer.room, &ring.event_id)
+        .unwrap();
+    let (on_call, mut updates) = collecting::<CallUpdate>();
+    let answer = invitee.join_call(&writer.room, on_call).await.unwrap();
+    wait_for(
+        &mut updates,
+        "the caller and the answering device in the active call",
+        |updates| {
+            if let Some(CallUpdate::Ended { problem }) = updates.last() {
+                panic!("the answer ended: {problem:?}");
+            }
+            updates
+                .iter()
+                .rev()
+                .find_map(|update| match update {
+                    CallUpdate::Members { members, .. } => Some(members),
+                    _ => None,
+                })
+                .filter(|members| {
+                    members
+                        .iter()
+                        .any(|m| m.own && m.user_id == invitee.user_id())
+                        && members
+                            .iter()
+                            .any(|m| !m.own && m.user_id == writer.id.as_str())
+                })
+                .map(|_| ())
+        },
+    )
+    .await;
+    let room = writer
+        .app
+        .client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap())
+        .unwrap();
+    let answered_stably = || {
+        room.sticky_events().live().iter().any(|event| {
+            event.key.event_type.to_string() == vermiculatum::sticky::STABLE_EVENT_TYPE
+                && event.key.sender.as_str() == invitee.user_id()
+        })
+    };
+    tokio::time::timeout(TIMEOUT, async {
+        while !answered_stably() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the invitee's membership on the wire is stable");
+    answer.leave();
+    send(
+        vermiculatum::sticky::STABLE_EVENT_TYPE,
+        serde_json::json!({
+            "slot_id": "m.call#room",
+            "member": { "id": member, "membership": "leave" },
+            "sticky_key": member,
+        }),
+        true,
+    )
+    .await;
 }
 
 /// A stable-only caller is visible in the list until their sticky leave arrives.
@@ -16334,6 +16500,10 @@ async fn outgoing_call_with_levels(policy: OutgoingCallPermission) {
             eprintln!("SKIPPED: server does not advertise {flag}");
             return;
         }
+    }
+    if !common::has_sticky_events(&lab).await {
+        eprintln!("SKIPPED: this homeserver has no sticky events");
+        return;
     }
     let dir = tempfile::tempdir().unwrap();
     let store = StoreConfig {
