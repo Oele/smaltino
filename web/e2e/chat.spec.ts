@@ -16017,6 +16017,37 @@ async function twoRooms(browser: Browser, run: string, before?: (page: Page) => 
   return { ann, ben, annToken, benToken, kiln, shed, b };
 }
 
+test("a room left on another device while the last tab is closed appears in the archive on reopening", async ({ browser }) => {
+  const run = runId();
+  const { benToken, kiln, shed, b } = await twoRooms(browser, run);
+  const saved = await keptSession(b);
+  const profile = b.context();
+  await b.close();
+  expect(profile.pages()).toHaveLength(0);
+
+  const leave = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(shed)}/leave`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${benToken}`, "content-type": "application/json" },
+    body: "{}",
+  });
+  expect(leave.status).toBe(200);
+  const joined = await joinedRooms(benToken);
+  expect(joined).toContain(kiln);
+  expect(joined).not.toContain(shed);
+
+  const reopened = await openPage(browser, b);
+  await reopened.goto("/");
+  await expect(row(reopened, `Kiln ${run}`)).toBeVisible();
+  expect((await keptSession(reopened)).access_token === saved.access_token).toBe(true);
+  await expect(row(reopened, `Shed ${run}`)).toHaveCount(0);
+  await reopened.getByRole("button", { name: "Rooms you left (1)" }).click();
+  const archive = reopened.getByRole("dialog", { name: "Rooms you left" });
+  await expect(archive.getByRole("list", { name: "Rooms you left" }).getByText(`Shed ${run}`, { exact: true })).toBeVisible();
+  await archive.getByRole("button", { name: "Close" }).click();
+  await openRow(reopened, `Kiln ${run}`);
+  await expect(composer(reopened)).toBeVisible();
+});
+
 // The rooms left (under the list, "Rooms you left") are asked for when the rooms in the list
 // change: one left goes from it, one joined again comes. They were asked for at every move of
 // the list, which is every message anywhere, three times each (now, and twice later for a
