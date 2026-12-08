@@ -110,6 +110,9 @@ git diff --exit-code --stat -- web/src/core/generated \
 
 # The Kotlin bindings must generate; no Android app is built from them yet.
 scripts/build-bindings.sh
+# The bindings' own tests (that every async call runs in the core's runtime): no server, and
+# here, after the build above, only their test program is left to compile.
+cargo test -q -p smaltino-ffi
 
 # The browser tests: one development server for all of them, and every lab server's run
 # beside the others, each with its own folder for traces and screenshots.
