@@ -1456,9 +1456,12 @@ impl Client {
         in_runtime(async { Ok(self.app.search_all(&text, &filter, more.as_deref()).await?) }).await
     }
 
-    /// The bytes of an attachment; `source` comes from a media item of a timeline.
-    pub async fn media(&self, source: String) -> Result<Vec<u8>, ClientError> {
-        in_runtime(async { Ok(self.app.media(&source).await?) }).await
+    /// The bytes of an attachment; `source` comes from a media item of a timeline. With
+    /// `fresh`, as the web's `media` has it, they are fetched anew and replace the kept copy
+    /// once they have come: for a picture that could not be shown and is tried again.
+    #[uniffi::method(default(fresh = false))]
+    pub async fn media(&self, source: String, fresh: bool) -> Result<Vec<u8>, ClientError> {
+        in_runtime(async { Ok(self.app.media_with_refresh(&source, fresh).await?) }).await
     }
 
     /// The bytes of a small square version of an `mxc://` picture, such as an avatar.
