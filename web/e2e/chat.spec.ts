@@ -1487,10 +1487,18 @@ test("wide screenshots keep the text at both edges clear of the message time", a
   await page.mouse.move(0, 0);
   const tile = (filename: string) => page.getByRole("button", { name: `Show picture: ${filename}`, exact: true });
   const stamp = (picture: Locator) => messages(page).getByRole("listitem").filter({ has: picture }).locator(".tail");
+  // Every picture in, and drawn, before any is measured: the view of a reader at the end
+  // follows what comes, and a picture measured before the last one came was elsewhere by the
+  // time its edges were looked at (above the window, or a pixel of something else: 2026-12-08).
+  for (const filename of ["edges.png", "normal.png", "unsized.png"]) {
+    const img = tile(filename).locator("img");
+    await expect(img).toBeVisible();
+    await expect.poll(() => img.evaluate((one: HTMLImageElement) => one.complete && one.naturalWidth > 0)).toBe(true);
+  }
   for (const filename of ["edges.png", "unsized.png"]) {
     const picture = tile(filename);
-    await expect(picture.locator("img")).toBeVisible();
     await picture.scrollIntoViewIfNeeded();
+    await standsStill(page);
     const r = (await picture.boundingBox())!;
     // Sample the painted edge markers. WebKit's screenshot tool itself injects inline CSS.
     if (browser.browserType().name() !== "webkit") {
