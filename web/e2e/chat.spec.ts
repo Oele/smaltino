@@ -9021,7 +9021,9 @@ test("one account's session ending leaves the browser's other accounts as they a
   await page.goto("/");
   await expect(page.getByLabel("Password")).toBeVisible();
   await expect(page.getByRole("alert")).toContainText("This device was signed out");
-  await page.getByRole("button", { name: `Back to ${ann.name}` }).click();
+  // (By her name, or by her user ID where the app had not learned her name yet: a check
+  // under load, 8 December.)
+  await page.getByRole("button", { name: new RegExp(`^Back to @?${ann.name}`) }).click();
   await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
   await expect(row(page, "Ann's kiln")).toBeVisible();
   expect((await keptSession(page)).access_token === annSession.access_token).toBe(true);
@@ -9039,7 +9041,7 @@ test("one account's session ending leaves the browser's other accounts as they a
   await page.goto("/");
   await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
   await expect(page.getByLabel("Username")).toHaveValue(ben.userId);
-  await page.getByRole("button", { name: `Back to ${ann.name}` }).click();
+  await page.getByRole("button", { name: new RegExp(`^Back to @?${ann.name}`) }).click();
   await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
   await expect(row(page, "Ann's kiln")).toBeVisible();
   expect((await keptSession(page)).access_token === annSession.access_token).toBe(true);

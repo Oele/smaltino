@@ -6366,30 +6366,30 @@ async fn session_end_soft_logout_asks_nothing_more_and_signs_in_again_as_the_dev
     let Some(lab) = lab_url() else { return };
     let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
-    let name = format!("vera{}", common::run());
-    register(&lab, &name, "vera-secret-1").await;
-    let (vera, vera_list, mut vera_rooms) =
-        syncing(&store_in(&dir), proxy.url(), &name, "vera-secret-1").await;
+    let name = format!("sora{}", common::run());
+    register(&lab, &name, "sora-secret-1").await;
+    let (sora, sora_list, mut sora_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "sora-secret-1").await;
     let (on_state, mut states) = collecting::<SyncState>();
-    let state_sub = vera.subscribe_sync_state(on_state);
-    let room = vera
+    let state_sub = sora.subscribe_sync_state(on_state);
+    let room = sora
         .create_room(Some("Glaze notes"), &[], true, None)
         .await
         .unwrap();
-    wait_for(&mut vera_rooms, "the room, encrypted", |rooms| {
+    wait_for(&mut sora_rooms, "the room, encrypted", |rooms| {
         find(rooms, &room).filter(|r| r.is_encrypted).map(|_| ())
     })
     .await;
     let (on_items, mut items) = channel::<Vec<TimelineItem>>();
-    let timeline = vera.open_timeline(&room, on_items).await.unwrap();
+    let timeline = sora.open_timeline(&room, on_items).await.unwrap();
     timeline.send_text("fired at cone six").await.unwrap();
     wait_for(&mut items, "the message sent", |i| {
         is_sent(i, "fired at cone six")
     })
     .await;
-    let before = vera.session().clone();
-    let refused = token(&vera);
-    let looker = api_login(&lab, &name, "vera-secret-1").await;
+    let before = sora.session().clone();
+    let refused = token(&sora);
+    let looker = api_login(&lab, &name, "sora-secret-1").await;
     let key = device_key(&lab, &looker, &before).await;
     assert!(key.is_some(), "the device's keys at the server");
 
@@ -6413,12 +6413,12 @@ async fn session_end_soft_logout_asks_nothing_more_and_signs_in_again_as_the_dev
     );
     asks_nothing_more(&proxy, &refused, "after the soft logout").await;
     // Nor when the app is told to sync, or comes back to the foreground, or sends.
-    vera.start_sync().await;
+    sora.start_sync().await;
     timeline.send_text("written after the end").await.unwrap();
     asks_nothing_more(&proxy, &refused, "told to sync and to send").await;
     // One that listens from now on hears of it at once (an app that starts after it).
     let (on_late, mut late) = collecting::<SyncState>();
-    let late_sub = vera.subscribe_sync_state(on_late);
+    let late_sub = sora.subscribe_sync_state(on_late);
     assert!(
         matches!(
             late.borrow_and_update().as_slice(),
@@ -6427,8 +6427,8 @@ async fn session_end_soft_logout_asks_nothing_more_and_signs_in_again_as_the_dev
         "{:?}",
         *late.borrow()
     );
-    drop((timeline, state_sub, vera_list, late_sub));
-    drop(vera);
+    drop((timeline, state_sub, sora_list, late_sub));
+    drop(sora);
 
     // Again as the device: a wrong password fails, and changes nothing.
     assert!(
@@ -6436,7 +6436,7 @@ async fn session_end_soft_logout_asks_nothing_more_and_signs_in_again_as_the_dev
             .await
             .is_err()
     );
-    let again = App::login_again(before.clone(), None, "vera-secret-1")
+    let again = App::login_again(before.clone(), None, "sora-secret-1")
         .await
         .unwrap();
     assert_eq!(
@@ -6473,7 +6473,7 @@ async fn session_end_soft_logout_asks_nothing_more_and_signs_in_again_as_the_dev
     })
     .await;
     // The device's keys are what they were, as everyone else is given them.
-    let looker = api_login(&lab, &name, "vera-secret-1").await;
+    let looker = api_login(&lab, &name, "sora-secret-1").await;
     assert_eq!(
         device_key(&lab, &looker, &before).await,
         key,
@@ -6548,19 +6548,19 @@ async fn session_end_a_server_out_of_reach_or_failing_signs_nobody_out() {
     let Some(lab) = lab_url() else { return };
     let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
-    let name = format!("xena{}", common::run());
-    register(&lab, &name, "xena-secret-1").await;
-    let (xena, _xena_list, mut xena_rooms) =
-        syncing(&store_in(&dir), proxy.url(), &name, "xena-secret-1").await;
+    let name = format!("otis{}", common::run());
+    register(&lab, &name, "otis-secret-1").await;
+    let (otis, _otis_list, mut otis_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "otis-secret-1").await;
     let (on_state, mut states) = collecting::<SyncState>();
-    let _state_sub = xena.subscribe_sync_state(on_state);
+    let _state_sub = otis.subscribe_sync_state(on_state);
     wait_for(&mut states, "syncing", |seen| {
         seen.iter()
             .any(|s| matches!(s, SyncState::Running))
             .then_some(())
     })
     .await;
-    let kept = token(&xena);
+    let kept = token(&otis);
 
     // Her requests answered 503, 502 and 500, then too busy (429), then not at all (out of
     // reach): one after another, each fault for the next request, as the SDK tries again
@@ -6615,19 +6615,19 @@ async fn session_end_a_server_out_of_reach_or_failing_signs_nobody_out() {
 
     // Back: what happens meanwhile comes in, with the same session.
     let since = states.borrow().len();
-    let room = xena
+    let room = otis
         .create_room(Some("Back online"), &[], false, None)
         .await
         .unwrap();
     // (After the wait the client set itself, which grew with every failure.)
     wait_within(
         Duration::from_secs(90),
-        &mut xena_rooms,
+        &mut otis_rooms,
         "a room made after the outage",
         |rooms| find(rooms, &room).map(|_| ()),
     )
     .await;
-    assert_eq!(token(&xena), kept);
+    assert_eq!(token(&otis), kept);
     let after: Vec<SyncState> = states.borrow().iter().skip(since).cloned().collect();
     assert!(
         !after
