@@ -263,6 +263,13 @@ private class Keys : KeyProvider {
  */
 private class Connection(val url: String, val room: Room, val keys: Keys?, val own: Boolean) {
     var up = false
+
+    /**
+     * The identities whose sound or pictures came through it and could be decrypted, until
+     * they are gone from it: kept also for those the core has not told of yet, whose sound
+     * may well be decrypted first (the library says so once a track, not again).
+     */
+    val decrypted = mutableSetOf<String>()
 }
 
 /**
@@ -359,7 +366,19 @@ internal class CallSession(
             is CallUpdate.Status -> change { copy(status = update.status) }
             is CallUpdate.Members -> {
                 val now = update.members
-                change { copy(members = now, left = update.left, heard = heard.filterTo(HashSet()) { id -> now.any { it.memberId == id } }) }
+                // Heard as well: a member whose sound was decrypted before the core told of
+                // them, or who was away from the core's list for a moment (as a homeserver
+                // that restarts may have them) while their sound went on coming.
+                val kept = state.heard.filterTo(HashSet()) { id -> now.any { it.memberId == id } }
+                val through = mutableMapOf<String, Room>()
+                for (member in now) {
+                    if (member.own || member.memberId in kept) continue
+                    connections.firstOrNull { connection -> member.identities.any { it in connection.decrypted } }
+                        ?.let { through[member.memberId] = it.room }
+                }
+                heardThrough.putAll(through)
+                if (through.isNotEmpty()) Log.i(TAG, "${through.size} heard once the core told of them")
+                change { copy(members = now, left = update.left, heard = kept + through.keys) }
                 // Members of another homeserver publish on an SFU of their own: their
                 // sound is fetched there.
                 for (member in now) {
@@ -507,17 +526,27 @@ internal class CallSession(
             }
             // Sound or pictures of someone that could be decrypted: their key reached us.
             is RoomEvent.TrackE2EEStateEvent -> if (event.state == E2EEState.OK && event.participant !is LocalParticipant) {
-                memberOf(event.participant.identity?.value)?.let { member ->
-                    heardThrough[member.memberId] = room
-                    change { copy(heard = heard + member.memberId) }
+                val identity = event.participant.identity?.value ?: return
+                connection.decrypted += identity
+                val member = memberOf(identity)
+                if (member == null) {
+                    // Heard once the core tells of them (see hear).
+                    Log.i(TAG, "sound or pictures decrypted of someone the core has not told of yet")
+                    return
                 }
+                heardThrough[member.memberId] = room
+                if (member.memberId !in state.heard) change { copy(heard = heard + member.memberId) }
             }
             // Heard is what is heard now: someone who is gone from the SFU (as everyone is for
             // a moment when the library joins again) is heard again when their sound comes back.
-            is RoomEvent.ParticipantDisconnected -> memberOf(event.participant.identity?.value)?.let { member ->
-                if (heardThrough[member.memberId] === room) {
-                    heardThrough.remove(member.memberId)
-                    change { copy(heard = heard - member.memberId) }
+            is RoomEvent.ParticipantDisconnected -> {
+                val identity = event.participant.identity?.value
+                if (identity != null) connection.decrypted -= identity
+                memberOf(identity)?.let { member ->
+                    if (heardThrough[member.memberId] === room) {
+                        heardThrough.remove(member.memberId)
+                        change { copy(heard = heard - member.memberId) }
+                    }
                 }
             }
             // LiveKit's library gets a connection back by itself when it can: by resuming it,
