@@ -254,7 +254,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (intent?.action == Intent.ACTION_SEND) {
             val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
             val file = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            if (text != null || file != null) Sharing.waiting.value = Shared(text, file)
+            if (text != null || file != null) {
+                // (A newer share takes the place of one still laid ready for a conversation.)
+                Sharing.laid.value = null
+                Sharing.waiting.value = Shared(text, file)
+            }
             // Taken once: turning the screen must not bring it back.
             intent.action = Intent.ACTION_MAIN
             return

@@ -5,7 +5,10 @@ import UIKit
 /// What was shared to the app from another one ("Share" there, smaltino chosen), while it
 /// waits for the user to say which conversations it is for. As on Android (Sharing.kt): the
 /// rooms' screen shows the list, whatever was open, with the conversations to send it to
-/// over it, several of which can be chosen (SendTo.swift, `SharesToRooms`).
+/// over it, several of which can be chosen (SendTo.swift, `SharesToRooms`). To several, it
+/// is sent at once; to one, that conversation opens with it laid ready (`lay`): the words in
+/// its box, the file as one picked for the next message, where it can still be changed or
+/// left unsent (`TakesShared`).
 ///
 /// The app's extension for sharing (ios/SmaltinoShare) hands it over in the folder the two
 /// share (`AppGroup`): a folder `shared`, with the file and a note of what came (its
@@ -33,6 +36,9 @@ final class ShareInbox {
 
     /// What waits for a conversation.
     private(set) var waiting: Waiting?
+    /// What waits in the box of the one conversation chosen for it, by its room ID, until
+    /// that conversation is open and takes it (`TakesShared`).
+    @ObservationIgnored private var laid: (roomId: String, waiting: Waiting)?
     /// How many shares came: at each, the rooms' screen shows the list.
     private(set) var arrivals = 0
     /// The looking for what the app was opened for, while it has not come yet.
@@ -104,6 +110,8 @@ final class ShareInbox {
         awaiting = nil
         // A newer share takes the place of one that still waited, as on Android.
         waiting?.done()
+        laid?.waiting.done()
+        laid = nil
         let file = handed.file.map { mine.appending(path: ($0 as NSString).lastPathComponent) }
         waiting = Waiting(text: handed.text, file: file, folder: mine)
         arrivals += 1
@@ -127,6 +135,22 @@ final class ShareInbox {
         guard let taken = waiting else { return nil }
         waiting = nil
         return taken
+    }
+
+    /// One conversation was chosen: what waits is laid ready in its box, for the
+    /// conversation to take once it is open (`takeLaid`).
+    func lay(in roomId: String) {
+        guard let taken = take() else { return }
+        laid?.waiting.done()
+        laid = (roomId, taken)
+    }
+
+    /// The conversation `roomId` is open: it takes what was laid ready for it, if anything;
+    /// it calls `done` once it has read it.
+    func takeLaid(for roomId: String) -> Waiting? {
+        guard let laid, laid.roomId == roomId else { return nil }
+        self.laid = nil
+        return laid.waiting
     }
 
     #if DEBUG
@@ -187,4 +211,35 @@ final class ShareInbox {
         }
     }
     #endif
+}
+
+/// A conversation takes what was shared from another app and laid ready for it, once it is
+/// chosen alone for it (`ShareInbox.lay`): the words into its box (after what is there), the
+/// file as one picked for the next message; nothing goes before "Send". Not in a thread,
+/// which is not a conversation chosen from the list.
+struct TakesShared: ViewModifier {
+    let roomId: String
+    let enabled: Bool
+    @Binding var words: String
+    @Binding var picked: [Picked]
+    @Binding var preparing: Int
+    let tell: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content.onAppear {
+            guard enabled, let shared = ShareInbox.shared.takeLaid(for: roomId) else { return }
+            if let text = shared.text { words += text }
+            guard let file = shared.file else { return shared.done() }
+            preparing += 1
+            Task {
+                if let read = await readPicked(file) {
+                    picked.append(read)
+                } else {
+                    tell(t("What was shared could not be read."))
+                }
+                shared.done()
+                preparing -= 1
+            }
+        }
+    }
 }

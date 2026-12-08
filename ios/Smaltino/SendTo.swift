@@ -7,7 +7,9 @@ import SwiftUI
 // many on the answer that sends ("Send to 3 conversations"), which is the confirmation; then
 // how it went in each, as it comes: sent, or not and why, with "Try again". A touch on one
 // that has it opens it. The core sends to each as a message written there goes, and one that
-// fails holds up none of the others (several.rs).
+// fails holds up none of the others (several.rs). What another app shared, to one
+// conversation alone, is not sent at once: that conversation opens with it laid ready in its
+// box ("Open in conversation"), as before several could be chosen (ShareInbox.swift).
 
 /// The conversations something can be sent to: those the user is in, not spaces, not one
 /// another took the place of, and not `here`.
@@ -27,7 +29,8 @@ enum SendingWay {
         case (.forward, 1): t("Forward to 1 conversation")
         case (.forward, _): t("Forward to {n} conversations", ["n": count])
         case (.share, 0): t("Send")
-        case (.share, 1): t("Send to 1 conversation")
+        // (To one, what was shared waits in its box: `SharesToRooms`.)
+        case (.share, 1): t("Open in conversation")
         case (.share, _): t("Send to {n} conversations", ["n": count])
         }
     }
@@ -246,9 +249,10 @@ struct SentSummary: View {
 }
 
 /// What was shared from another app (`ShareInbox`), while it waits: the conversations to
-/// send it to, chosen several at once (`ChooseRooms`), over the list; then it is sent to each.
-/// With one, that conversation opens, and only a failure is said, as with several, in
-/// `SentSummary`, in the same sheet. As on Android (`ShareToRooms`).
+/// send it to, chosen several at once (`ChooseRooms`), over the list; then it is sent to each,
+/// and how it went in each is said in `SentSummary`, in the same sheet. With one, nothing is
+/// sent: that conversation opens with what was shared laid ready in its box (`TakesShared`),
+/// to be changed or added to before "Send". As on Android (`ShareToRooms`).
 struct SharesToRooms: ViewModifier {
     let session: Session
     /// Opens a conversation.
@@ -294,20 +298,23 @@ struct SharesToRooms: ViewModifier {
             }
     }
 
-    /// Sends what waits to the conversations chosen.
+    /// Sends what waits to the conversations chosen; to one, lays it ready there instead.
     private func send(to rooms: [RoomSummary]) {
-        // (Several: the summary takes the picker's place in the sheet, before what waits is
-        // taken, so that the sheet stays.)
+        if rooms.count == 1 {
+            ShareInbox.shared.lay(in: rooms[0].id)
+            open(rooms[0].id)
+            return
+        }
+        // (The summary takes the picker's place in the sheet, before what waits is taken, so
+        // that the sheet stays.)
         let run = SendingTo(rooms: rooms) { room, was in try await again(room, was) }
-        if rooms.count > 1 { sending = run }
+        sending = run
         guard let shared = ShareInbox.shared.take() else { return }
-        if rooms.count == 1 { open(rooms[0].id) }
         Task {
             guard let what = await read(shared) else {
                 shared.done()
                 prepared = .unreadable
                 run.failRest(.unreadable, nil)
-                if rooms.count == 1 { sending = run }
                 return
             }
             prepared = .read(what)
@@ -318,8 +325,6 @@ struct SharesToRooms: ViewModifier {
             } catch {
                 run.failRest(.other, said(error))
             }
-            // To one: said only where it did not go.
-            if rooms.count == 1, run.outcomes.values.contains(where: { !$0.sent }) { sending = run }
         }
     }
 

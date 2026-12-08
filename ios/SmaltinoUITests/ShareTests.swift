@@ -4,8 +4,9 @@ import XCTest
 /// the app comes with the list of conversations and, over it, those to send it to, whatever
 /// was open (also when the share starts the app, which comes back to the conversation open
 /// before at any other start); several can be ticked, and "Send to 2 conversations" sends
-/// it to each: to one, that conversation opens; to several, how it went in each is said, and
-/// a touch on one opens it. Nothing goes before that. As on Android. Through other apps (Safari, and
+/// it to each, how it went in each is said, and a touch on one opens it. One alone ticked:
+/// "Open in conversation" opens it with the words in its box and the file laid ready above
+/// it, and nothing goes before "Send". As on Android. Through other apps (Safari, and
 /// Photos with a HEIC photo and a Live Photo of ours: scripts/ios.sh puts them in every
 /// simulator), and through iOS's own sheet offered by the app itself (`--share-link`,
 /// `--share-words`, `--share-picture`, and `--share-slowly` for what is handed over only
@@ -80,11 +81,27 @@ final class ShareTests: AppTest {
     private func sendShared(to rooms: [String], _ picture: String? = nil) {
         for room in rooms { tap(element("share-to \(room)"), until: element("send-to"), "\(room), ticked") }
         let send = element("send-to")
-        let words = rooms.count == 1 ? "Send to 1 conversation" : "Send to \(rooms.count) conversations"
+        let words = "Send to \(rooms.count) conversations"
         let saying = app.buttons.matching(NSPredicate(format: "identifier == 'send-to' AND label == %@", words)).firstMatch
         XCTAssertTrue(saying.waitForExistence(timeout: 10), "how many, on the way to send")
         if let picture { shot(picture) }
         send.tap()
+    }
+
+    /// Ticks the one conversation where what was shared is to go, and opens it, with what
+    /// was shared waiting there: nothing is sent yet.
+    private func openShared(in room: String, _ picture: String? = nil) {
+        tap(element("share-to \(room)"), until: element("send-to"), "\(room), ticked")
+        let saying = app.buttons.matching(NSPredicate(format: "identifier == 'send-to' AND label == %@", "Open in conversation")).firstMatch
+        XCTAssertTrue(saying.waitForExistence(timeout: 10), "that it opens there, on the way")
+        if let picture { shot(picture) }
+        element("send-to").tap()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation chosen, open")
+    }
+
+    /// What the box of the open conversation holds.
+    private func boxSays() -> String {
+        (element("composer").value as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// The content of the latest event the room has of `type`, as Ben sees it.
@@ -170,9 +187,9 @@ final class ShareTests: AppTest {
         XCTAssertTrue(refused.waitForNonExistence(timeout: 15), "what it said, put away")
     }
 
-    func testALinkGivenAlsoAsWordsIsSentOnce() async throws {
+    func testALinkGivenAlsoAsWordsIsLaidReadyOnce() async throws {
         let lab = try Lab()
-        let (ben, studio, studioId, yard, yardId) = try await twoRooms(lab)
+        let (ben, studio, studioId, yard, _) = try await twoRooms(lab)
 
         // The page as a link and as words that are nothing but its address again: the link once.
         app.terminate()
@@ -181,30 +198,34 @@ final class ShareTests: AppTest {
         XCTAssertTrue(app.buttons["room \(studio)"].waitForExistence(timeout: 60), "the rooms, after a new start")
         chooseSmaltino(in: app, "share-link-sheet")
         waitsForConversations("share-link-waits")
-        sendShared(to: [studio])
-        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation chosen, open")
-        try await eventually("the link once, at the lab", seconds: 60) {
+        openShared(in: studio, "share-open-one")
+        try await eventually("the link, in the box") { self.boxSays().contains("example.org") }
+        shot("share-link-once")
+        XCTAssertEqual(boxSays(), marked, "the box, with the link once")
+        try await Task.sleep(for: .seconds(2))
+        let early = try await latest("m.text", in: studioId, as: ben)?["body"] as? String
+        XCTAssertEqual(early, "Anything for the studio?", "something sent before Send")
+        app.buttons["send"].tap()
+        try await eventually("the link, at the lab", seconds: 60) {
             try await self.latest("m.text", in: studioId, as: ben)?["body"] as? String == self.marked
         }
-        shot("share-link-once")
 
-        // Words that say more than the link, and hold it: the words, with the link once.
+        // Words that say more than the link, and hold it: the words, with the link once
+        // (dark, for the pictures).
         let words = "Read this one: \(unmarked)"
         app.terminate()
-        app.launchArguments = ["--mute", "--share-link", marked, "--share-words", words]
+        app.launchArguments = ["--mute", "-brightness", "dark", "--share-link", marked, "--share-words", words]
         app.launch()
         XCTAssertTrue(element("composer").waitForExistence(timeout: 60), "the conversation, open again after a new start")
         chooseSmaltino(in: app, "share-words-sheet")
         waitsForConversations("share-words-waits")
-        sendShared(to: [yard])
-        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation chosen, open")
-        try await eventually("the words with the link once, at the lab", seconds: 60) {
-            try await self.latest("m.text", in: yardId, as: ben)?["body"] as? String == words
-        }
-        shot("share-words-with-link")
+        openShared(in: yard, "share-open-one-dark")
+        try await eventually("the words, in the box") { self.boxSays().contains("Read this one") }
+        shot("share-words-with-link-dark")
+        XCTAssertEqual(boxSays(), words, "the box, with the words and the link in them once")
     }
 
-    func testALinkSharedFromSafariIsSentToTheConversationChosen() async throws {
+    func testALinkSharedFromSafariIsLaidReadyInTheConversationChosen() async throws {
         let lab = try Lab()
         let (ben, studio, studioId, yard, _) = try await twoRooms(lab)
         let link = lab.url + "/_matrix/client/versions?for=\(Lab.run)"
@@ -227,17 +248,19 @@ final class ShareTests: AppTest {
         chooseSmaltino(in: safari, "share-from-safari")
         waitsForConversations("share-safari-waits")
 
-        sendShared(to: [studio])
-        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation chosen, open")
-        shot("share-link-sent")
-        try await eventually("the link once, at the lab", seconds: 60) {
+        openShared(in: studio)
+        try await eventually("the link, in the box") { self.boxSays().contains(link) }
+        shot("share-link-laid-ready")
+        XCTAssertEqual(boxSays(), link, "the box, with the link once")
+        app.buttons["send"].tap()
+        try await eventually("the link, at the lab", seconds: 60) {
             try await self.latest("m.text", in: studioId, as: ben)?["body"] as? String == link
         }
     }
 
-    func testPhotosSharedFromPhotosAreSentOrCancelled() async throws {
+    func testPhotosSharedFromPhotosAreLaidReadyOrCancelled() async throws {
         let lab = try Lab()
-        let (ben, studio, studioId, yard, yardId) = try await twoRooms(lab)
+        let (ben, studio, studioId, yard, _) = try await twoRooms(lab)
 
         // The app not running, a conversation open when it last ran, and a HEIC photo shared:
         // the share starts the app, which shows the list and not that conversation; the photo
@@ -246,9 +269,10 @@ final class ShareTests: AppTest {
         app.terminate()
         sharePhoto(Self.heic, "share-heic-from-photos")
         waitsForConversations("share-heic-waits", timeout: 60)
-        sendShared(to: [studio])
-        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation chosen, open")
-        shot("share-heic-sent")
+        openShared(in: studio)
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 30), "the photo, ready above the box")
+        shot("share-heic-laid-ready")
+        app.buttons["send"].tap()
         try await eventually("the photo, at the lab", seconds: 60) {
             try await self.latest("m.image", in: studioId, as: ben) != nil
         }
@@ -256,14 +280,12 @@ final class ShareTests: AppTest {
         XCTAssertEqual((sent["info"] as? [String: Any])?["mimetype"] as? String, "image/jpeg", "the photo, as a JPEG")
 
         // A Live Photo, with that conversation open in the app out of sight: the list again,
-        // and the picture of it sent to the conversation chosen.
+        // and the picture of it laid ready in the conversation chosen.
         sharePhoto(Self.live, "share-live-from-photos")
         waitsForConversations("share-live-waits")
-        sendShared(to: [yard])
-        try await eventually("the Live Photo's picture, at the lab", seconds: 60) {
-            try await self.latest("m.image", in: yardId, as: ben) != nil
-        }
-        shot("share-live-sent")
+        openShared(in: yard)
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 30), "the Live Photo's picture, ready above the box")
+        shot("share-live-laid-ready")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["room \(studio)"].waitForExistence(timeout: 30), "the rooms again")
 
@@ -279,7 +301,8 @@ final class ShareTests: AppTest {
         }
         if choosing.exists { shot("share-photo-not-cancelled") }
         XCTAssertFalse(choosing.exists, "the choice, cancelled")
-        try await Task.sleep(for: .seconds(3))
+        tap(app.buttons["room \(studio)"], until: element("composer"), "a conversation, after cancelling")
+        XCTAssertFalse(element("picked").waitForExistence(timeout: 5), "a photo laid ready after cancelling")
         let after = try await ben.events(in: studioId).count
         XCTAssertEqual(after, before, "something sent after cancelling")
     }

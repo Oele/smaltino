@@ -351,8 +351,8 @@ class ChatTest : AppTest() {
         waitUntil("the choice gone") { app.onAllNodes(hasTestTag("choose-rooms")).fetchSemanticsNodes().isEmpty() }
         waitFor("the room in the list, nothing shared", hasText("You: Poll: Which day?"))
         // A file of the other app's, shared the same way: smaltino may still read it in its
-        // own window, as the permission to read it goes along with it; sent to the one
-        // conversation chosen, which opens.
+        // own window, as the permission to read it goes along with it; laid ready in the one
+        // conversation chosen, which opens, and nothing is sent by that.
         instrumentation.targetContext.startActivity(
             Intent()
                 .setClassName(instrumentation.context.packageName, OtherApp::class.java.name)
@@ -365,20 +365,22 @@ class ChatTest : AppTest() {
         waitFor("the conversations to share the file to", hasText("Share to"))
         waitUntil("still one window of smaltino") { smaltinoWindows().size == 1 }
         app.onNode(hasTestTag("choose-room") and hasText("Plans")).performClick()
-        waitFor("how many, on the way to send", hasTestTag("send-to") and hasText("Send to 1 conversation"))
+        waitFor("that it opens there, on the way", hasTestTag("send-to") and hasText("Open in conversation"))
         app.onNodeWithTag("send-to").performClick()
         waitFor("the conversation chosen, open", hasTestTag("composer"))
-        waitFor("the shared file, sent there", hasText("plans.txt", substring = true))
+        waitFor("the shared file in the box, read", hasText("plans.txt", substring = true))
         assertTrue(
             "nothing unreadable",
             app.onAllNodes(hasText("What was shared could not be read.")).fetchSemanticsNodes().isEmpty(),
         )
+        app.onNodeWithContentDescription("Remove").performClick()
+        waitUntil("the file taken out") { app.onAllNodes(hasText("plans.txt", substring = true)).fetchSemanticsNodes().isEmpty() }
         app.onNodeWithContentDescription("Back to rooms").performClick()
-        waitFor("the room in the list again", hasText("Plans"))
+        waitFor("the room in the list, the file not sent", hasText("You: Poll: Which day?"))
 
         // And started again from the list, it shows the list.
         startAgain()
-        waitFor("the list after a new start", hasText("Plans"))
+        waitFor("the list after a new start", hasText("You: Poll: Which day?"))
         assertTrue("no conversation open", app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty())
 
         // One's own picture and name over the list lead to the account.
@@ -432,6 +434,7 @@ class ChatTest : AppTest() {
             waitFor("the conversations to share the file to", hasText("Share to"))
             app.onNode(hasTestTag("choose-room") and hasText("Kiln")).performClick()
             app.onNodeWithTag("send-to").performClick()
+            waitFor("the conversation, to share in", hasTestTag("composer"))
             waitFor("word that it could not be read", hasText("What was shared could not be read."))
             assertTrue(
                 "nothing of smaltino's own laid ready",
@@ -485,7 +488,7 @@ class ChatTest : AppTest() {
             app.onAllNodes(hasTestTag("choose-room") and hasText("Shed")).fetchSemanticsNodes().isEmpty()
         }
         app.onNode(hasTestTag("choose-room") and hasText("Kiln")).performClick()
-        waitFor("one chosen", hasTestTag("send-to") and hasText("Send to 1 conversation"))
+        waitFor("one chosen", hasTestTag("send-to") and hasText("Open in conversation"))
         app.onNodeWithTag("rooms-search").performTextReplacement("")
         app.onNode(hasTestTag("choose-room") and hasText("Shed")).performClick()
         waitFor("two chosen", hasTestTag("send-to") and hasText("Send to 2 conversations"))
@@ -526,6 +529,87 @@ class ChatTest : AppTest() {
         app.onNode(hasTestTag("sent-to-room") and hasText("Shed", substring = true)).performClick()
         waitFor("the shed, open", hasTestTag("composer"))
         waitFor("the file there", hasText("plans.txt", substring = true))
+    }
+
+    /**
+     * Words and a file shared from another app, to one conversation alone: "Open in
+     * conversation", and nothing is sent by that. It opens with the words in its box and the
+     * file laid ready above it, as before several could be chosen; the words can still be
+     * changed, and "Send" sends the file with them under it, once.
+     */
+    @Test
+    fun aShareToOneConversationWaitsInItsBox() {
+        val una = register("una$run", "una-secret-1")
+        register("vic$run", "vic-secret-1")
+        val vic = peer("vic$run", "vic-secret-1")
+        val (kiln, shed) = runBlocking {
+            vic.createRoom("Kiln", listOf(una), false, null) to vic.createRoom("Shed", listOf(una), false, null)
+        }
+        val herself = peer("una$run", "una-secret-1")
+        runBlocking {
+            herself.joinRoom(kiln)
+            herself.joinRoom(shed)
+        }
+        signIn("una$run", "una-secret-1")
+        waitFor("the rooms", hasText("Kiln"))
+        waitFor("the rooms", hasText("Shed"))
+        // (Kept to the end: Vic's view of the kiln, which hears what comes there.)
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        val vics = runBlocking {
+            vic.openTimeline(
+                kiln,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                },
+            )
+        }
+        fun shared() = seen.get().filterIsInstance<TimelineItem.Event>().filter { (it.body as? EventBody.Media)?.filename == "plans.txt" }
+        instrumentation.targetContext.startActivity(
+            Intent()
+                .setClassName(instrumentation.context.packageName, OtherApp::class.java.name)
+                .putExtra(OtherApp.PACKAGE, instrumentation.targetContext.packageName)
+                .putExtra(OtherApp.ACTIVITY, ShareActivity::class.java.name)
+                .putExtra(Intent.EXTRA_TEXT, "the kiln at noon")
+                .putExtra(OtherApp.FILE, "plans.txt")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        waitFor("the conversations to share to", hasText("Share to"))
+        app.onNode(hasTestTag("choose-room") and hasText("Kiln")).performClick()
+        waitFor("that it opens there, on the way", hasTestTag("send-to") and hasText("Open in conversation"))
+        shotInEach("share-open-one")
+        app.onNodeWithTag("send-to").performClick()
+        waitFor("the conversation chosen, open", hasTestTag("composer"))
+        fun inTheBox() = app.onNodeWithTag("composer").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        waitUntil("the shared words in the box") { inTheBox() == "the kiln at noon" }
+        waitFor("the shared file, laid ready above the box", hasText("plans.txt", substring = true))
+        assertTrue(
+            "nothing unreadable",
+            app.onAllNodes(hasText("What was shared could not be read.")).fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue("no word of how it went: nothing was sent", app.onAllNodes(hasTestTag("sent-to")).fetchSemanticsNodes().isEmpty())
+        // The words changed, after them: still in the box, and nothing sent yet.
+        app.onNodeWithTag("composer").performTextInputSelection(TextRange("the kiln at noon".length))
+        app.onNodeWithTag("composer").performTextInput(", not at ten")
+        waitUntil("the words, changed in the box") { inTheBox() == "the kiln at noon, not at ten" }
+        shotInEach("share-laid-ready")
+        Thread.sleep(2000)
+        assertTrue("sent before Send", shared().isEmpty())
+        // Sent: the file, with the words under it as changed, once.
+        keyboardSettled()
+        send()
+        waitUntil("the box, empty again") { inTheBox().isEmpty() }
+        waitFor("the file, in the conversation", hasText("plans.txt", substring = true))
+        try {
+            waitUntil("the file with the changed words, at Vic's") {
+                shared().count { (it.body as EventBody.Media).text == "the kiln at noon, not at ten" } == 1
+            }
+        } catch (e: AssertionError) {
+            throw AssertionError("${e.message}; Vic sees ${seen.get().filterIsInstance<TimelineItem.Event>().map { it.body }}", e)
+        }
+        Thread.sleep(2000)
+        assertEquals("sent once", 1, shared().size)
+        // (Vic's view, reached to the end, so that it is not let go of on the way.)
+        vics.leftAt()
     }
 
     /**

@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.RoomListListener
+import net.oele.smaltino.Laid
 import net.oele.smaltino.SentToListener
 import net.oele.smaltino.Shared
 import net.oele.smaltino.Sharing
@@ -50,7 +51,9 @@ import net.oele.smaltino.t
 // many on the button that sends ("Send to 3 conversations"), which is the confirmation; then
 // how it went in each, as it comes: sent, or not and why, with "Try again". A touch on one
 // that has it opens it. The core sends to each as a message written there goes, and one that
-// fails holds up none of the others (`several.rs`).
+// fails holds up none of the others (`several.rs`). What another app shared, to one
+// conversation alone, is not sent at once: that conversation opens with it laid ready in its
+// box ("Open in conversation"), as before several could be chosen ([Sharing.laid]).
 
 /** The conversations something can be sent to: those the user is in, not spaces, and not [here]. */
 fun destinations(rooms: List<RoomSummary>, here: String? = null): List<RoomSummary> =
@@ -70,7 +73,8 @@ private fun sendWords(way: SendingWay, count: Int): String = when (way) {
     }
     SendingWay.SHARE -> when (count) {
         0 -> t("Send")
-        1 -> t("Send to 1 conversation")
+        // (To one, what was shared waits in its box: [ShareToRooms].)
+        1 -> t("Open in conversation")
         else -> t("Send to {n} conversations", "n" to count)
     }
 }
@@ -253,10 +257,11 @@ private suspend fun readShared(context: Context, file: Uri) = try {
 
 /**
  * What was shared from another app ([Sharing]), while it waits: the conversations to send it
- * to, chosen several at once ([ChooseRooms]); then it is sent to each. With one, that
- * conversation opens ([onOpen]), and only a failure is said, as with several, in
- * [SentSummary]. Always there while signed in, so that what goes on is heard whatever is
- * on screen meanwhile.
+ * to, chosen several at once ([ChooseRooms]); then it is sent to each, and how it went in
+ * each is said in [SentSummary]. With one, nothing is sent: that conversation opens
+ * ([onOpen]) with what was shared laid ready in its box ([Sharing.laid]), to be changed or
+ * added to before "Send". Always there while signed in, so that what goes on is heard
+ * whatever is on screen meanwhile.
  */
 @Composable
 fun ShareToRooms(client: Client, onOpen: (String) -> Unit) {
@@ -280,18 +285,12 @@ fun ShareToRooms(client: Client, onOpen: (String) -> Unit) {
         val run = SendingTo(to) { room, was ->
             if (was.waiting.isNotEmpty()) client.sendAgain(room.id, was.waiting) else sendTo(listOf(room), quiet).first()
         }
-        val one = to.singleOrNull()
-        if (one != null) onOpen(one.id) else sending = run
+        sending = run
         scope.launch {
-            val all = try {
+            try {
                 sendTo(to, run.listener)
             } catch (e: ClientException) {
-                to.map { SentTo(it.id, false, NotSent.OTHER, e.message, emptyList()) }
-            }
-            // To one: said only where it did not go.
-            if (one != null && all.any { !it.sent }) {
-                all.forEach { run.outcomes[it.roomId] = it }
-                sending = run
+                to.filter { it.id !in run.outcomes }.forEach { run.outcomes[it.id] = SentTo(it.id, false, NotSent.OTHER, e.message, emptyList()) }
             }
         }
     }
@@ -302,7 +301,14 @@ fun ShareToRooms(client: Client, onOpen: (String) -> Unit) {
             SendingWay.SHARE,
             onChosen = { to ->
                 Sharing.waiting.value = null
-                send(what, to)
+                val one = to.singleOrNull()
+                if (one != null) {
+                    // (Laid ready before it opens, for its box to find.)
+                    Sharing.laid.value = Laid(one.id, what)
+                    onOpen(one.id)
+                } else {
+                    send(what, to)
+                }
             },
             onDismiss = { Sharing.waiting.value = null },
         )

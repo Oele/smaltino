@@ -207,7 +207,7 @@ final class SweepTests: RoomTest {
 
     /// A file of the app's own, in the folder it shares with its extensions, named by its
     /// address in what another app shares, is not taken in: that app could not read it, and
-    /// the share extension could. The words that came with it are, and nothing else.
+    /// the share extension could. The words that came with it are.
     func testAFileOfTheAppsOwnNamedInAShareIsNotTakenIn() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -224,10 +224,12 @@ final class SweepTests: RoomTest {
         tap(element("share-to \(room)"), until: element("send-to"), "the conversation chosen")
         element("send-to").tap()
         XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation chosen, open")
-        XCTAssertTrue(message("From another app").waitForExistence(timeout: 30), "the words, sent")
+        try await eventually("the words, in the box") {
+            (self.element("composer").value as? String ?? "").contains("From another app")
+        }
         Thread.sleep(forTimeInterval: 2)
         shot("sweep-share-own-file")
-        XCTAssertFalse(message("kept-\(run).db").exists, "the app's own file, sent")
+        XCTAssertFalse(element("picked").exists, "the app's own file, taken in to be sent")
     }
 
     /// The address the share extension opens the app at, opened by anyone else (a page, an

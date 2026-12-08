@@ -20,6 +20,7 @@ import android.graphics.BitmapFactory
 import net.oele.smaltino.Ringing
 import net.oele.smaltino.Calls
 import net.oele.smaltino.t
+import net.oele.smaltino.Sharing
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.RoomListListener
 import android.graphics.drawable.Drawable
@@ -3680,6 +3681,25 @@ private fun Composer(
     var polling by remember { mutableStateOf(false) }
     // Whether a place is being chosen to be sent.
     var locating by remember { mutableStateOf(false) }
+    // What was shared from another app, with this conversation alone chosen for it, comes
+    // into its box, as written or as a picked file: nothing is sent before "Send". Not in a
+    // thread, which is not a conversation chosen for it.
+    LaunchedEffect(box) {
+        val laid = Sharing.laid.value?.takeIf { thread == null && it.roomId == roomId } ?: return@LaunchedEffect
+        Sharing.laid.value = null
+        val shared = laid.shared
+        shared.text?.let { words -> box.edit { append(words) } }
+        shared.file?.let { file ->
+            try {
+                if (!givenByAnotherApp(file)) throw SecurityException("not the sharer's to give: $file")
+                picked = picked + read(file)
+            } catch (_: IOException) {
+                problem = t("What was shared could not be read.")
+            } catch (_: SecurityException) {
+                problem = t("What was shared could not be read.")
+            }
+        }
+    }
     // A voice message being recorded, and for how long; a few times a second its loudness
     // is noted. Leaving the conversation throws it away.
     var recording by remember { mutableStateOf<Recording?>(null) }

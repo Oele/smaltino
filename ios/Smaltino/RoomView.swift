@@ -781,6 +781,9 @@ struct RoomView: View {
             Push.shared.seen(roomId)
             Push.shared.showing(roomId, of: session.userId, in: onScreen)
         }
+        // What another app shared, laid ready here when this conversation alone was chosen
+        // for it (ShareInbox.swift).
+        .modifier(TakesShared(roomId: roomId, enabled: thread == nil, words: $words, picked: $picked, preparing: $preparing) { conversation.tell($0) })
         .onDisappear {
             Push.shared.notShowing(onScreen)
             conversation.leave()
