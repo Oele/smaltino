@@ -8,7 +8,8 @@
 //! app. (The SDK's own `get_recent_emojis` reads them in the same order, as Element X offers
 //! them; but its `add_recent_emoji` writes the list back in that order, losing the order they
 //! were picked in, which decides between those picked as often.) One picked here is counted
-//! here at once, before the account's copy comes back with sync.
+//! here at once, before the account's copy comes back with sync; also where the copy written
+//! for an earlier pick comes back after it.
 
 use matrix_sdk::ruma::{UInt, events::GlobalAccountDataEventType, serde::Raw};
 use serde::Deserialize;
@@ -30,40 +31,84 @@ type Entry = (String, UInt);
 
 /// What was picked on this device before the account's copy, as sync brings it, had it.
 #[derive(Default)]
-pub(crate) struct PickedHere(std::sync::Mutex<Option<Ahead>>);
+pub(crate) struct PickedHere(std::sync::Mutex<Picks>);
+
+#[derive(Default)]
+struct Picks {
+    /// What was picked here that the account's list may not have yet.
+    ahead: Option<Ahead>,
+    /// How many were picked here: each pick's number, to tell the lists written for them apart.
+    counted: u64,
+}
 
 struct Ahead {
     /// The account's list as this device held it when one was last picked here.
     held: Vec<Entry>,
     /// That list with what was picked here since counted in, as the account will keep it.
     made: Vec<Entry>,
+    /// The number of the last pick counted in `made`.
+    last: u64,
+    /// The lists written to the account for the picks counted in `made`, each with its pick's
+    /// number.
+    written: Vec<(u64, Vec<Entry>)>,
+}
+
+impl Ahead {
+    /// Whether `held`, the account's list as this device holds it now, is behind what was
+    /// made here: the list held when one was last picked here, or one written here for a pick
+    /// before the last, which came back with sync after that (by then, on a busy machine, a
+    /// second or more after it was written). The list written for the last pick has them all.
+    fn behind(&self, held: &[Entry]) -> bool {
+        self.held == held
+            || self
+                .written
+                .iter()
+                .any(|(pick, list)| *pick < self.last && list == held)
+    }
 }
 
 impl PickedHere {
     /// The list to offer from, given the account's list as this device holds it now: that
-    /// list, or, while it is still the one an emoji was picked on here, what was made of it.
+    /// list, or, while it is still behind what was picked here, what was made of it.
     fn over(&self, held: Vec<Entry>) -> Vec<Entry> {
-        let mut ahead = self.0.lock().unwrap();
-        match ahead.as_ref() {
-            Some(ahead) if ahead.held == held => ahead.made.clone(),
+        let mut picks = self.0.lock().unwrap();
+        match picks.ahead.as_ref() {
+            Some(ahead) if ahead.behind(&held) => ahead.made.clone(),
             _ => {
                 // Sync brought a newer list, which has what was picked here (or another
                 // device's pick since, which was made on top of it).
-                *ahead = None;
+                picks.ahead = None;
                 held
             }
         }
     }
 
-    /// `emoji` was picked here: counted once more here, from now on.
-    fn picked(&self, held: Vec<Entry>, emoji: &str) {
-        let mut ahead = self.0.lock().unwrap();
-        let mut made = match ahead.take() {
-            Some(ahead) if ahead.held == held => ahead.made,
-            _ => held.clone(),
+    /// `emoji` was picked here: counted once more here, from now on. Returns the pick's
+    /// number, for [`Self::writing`].
+    fn picked(&self, held: Vec<Entry>, emoji: &str) -> u64 {
+        let mut picks = self.0.lock().unwrap();
+        picks.counted += 1;
+        let last = picks.counted;
+        let (mut made, written) = match picks.ahead.take() {
+            Some(ahead) if ahead.behind(&held) => (ahead.made, ahead.written),
+            _ => (held.clone(), Vec::new()),
         };
         picked_once_more(&mut made, emoji);
-        *ahead = Some(Ahead { held, made });
+        picks.ahead = Some(Ahead {
+            held,
+            made,
+            last,
+            written,
+        });
+        last
+    }
+
+    /// `list` is being written to the account for the pick numbered `pick`: when it comes
+    /// back while a later pick is not in it, it is behind.
+    fn writing(&self, pick: u64, list: Vec<Entry>) {
+        if let Some(ahead) = self.0.lock().unwrap().ahead.as_mut() {
+            ahead.written.push((pick, list));
+        }
     }
 }
 
@@ -133,7 +178,7 @@ impl App {
     /// rest in the order of how often they were picked.)
     pub async fn emoji_picked(&self, emoji: &str) -> Result<()> {
         let held = self.held_recent_emoji().await?;
-        self.emoji_picked_here.picked(held, emoji);
+        let pick = self.emoji_picked_here.picked(held, emoji);
         let account = self.client.account();
         // What the server holds now, which another device may have changed.
         let mut recent = account
@@ -141,6 +186,7 @@ impl App {
             .await?
             .map_or_default(|raw| entries(raw.json().get()));
         picked_once_more(&mut recent, emoji);
+        self.emoji_picked_here.writing(pick, recent.clone());
         account
             .set_account_data_raw(
                 GlobalAccountDataEventType::from(EVENT_TYPE),
@@ -242,5 +288,38 @@ mod tests {
         let newer = listed(&[("🎉", 3), ("🚀", 1), ("👍", 2), ("🦊", 4)]);
         assert_eq!(here.over(newer.clone()), newer);
         assert_eq!(here.over(held.clone()), held);
+    }
+
+    /// The copy of the account's list written for one pick came back with sync after the next
+    /// pick here: it does not have that one, which still counts. (It was taken for a newer list,
+    /// and the heart picked a second time, as often as the fox and later, was offered after it
+    /// again: the web's test of the reactions one touch away, once in a full check, 2026-12-08.)
+    #[test]
+    fn a_copy_written_for_an_earlier_pick_that_comes_back_after_the_next_leaves_that_counted() {
+        let here = PickedHere::default();
+        let held = listed(&[("🦊", 2)]);
+        let first = here.picked(held.clone(), "❤️");
+        let once = listed(&[("❤️", 1), ("🦊", 2)]);
+        here.writing(first, once.clone());
+        let second = here.picked(held.clone(), "❤️");
+        let twice = listed(&[("❤️", 2), ("🦊", 2)]);
+        here.writing(second, twice.clone());
+        assert_eq!(most_often_first(here.over(held.clone())), ["❤️", "🦊"]);
+        // The first copy comes back: behind, and the second pick still counts.
+        assert_eq!(here.over(once.clone()), twice);
+        assert_eq!(most_often_first(here.over(once.clone())), ["❤️", "🦊"]);
+        // Picked once more on top of that copy: on top of what was made, not of the copy.
+        let third = here.picked(once.clone(), "🚀");
+        assert_eq!(
+            here.over(once.clone()),
+            listed(&[("🚀", 1), ("❤️", 2), ("🦊", 2)])
+        );
+        let all = listed(&[("🚀", 1), ("❤️", 2), ("🦊", 2)]);
+        here.writing(third, all.clone());
+        // The second copy comes back, behind the third pick; then the third, which has them all.
+        assert_eq!(here.over(twice.clone()), all);
+        assert_eq!(here.over(all.clone()), all);
+        // From then on the account's list is what is offered, whatever comes.
+        assert_eq!(here.over(twice.clone()), twice);
     }
 }
