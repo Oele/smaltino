@@ -398,10 +398,17 @@ final class CallSession {
         // now calls EncryptionOptions would encrypt its data channel too, which they do not.
         // (A screen is encrypted as the camera is: every track that goes out is.)
         // Two peer connections, one to send and one to receive, as before LiveKit's Swift SDK
-        // 2.21.0 made a single one its default: against musivum, the answer to the offer a
-        // single connection makes when a second member comes (or a screen is added) failed
-        // with "Incompatible receive direction", and nothing more came through or went out
-        // (the lab, 8 December 2026). Android's library uses two as well.
+        // 2.21.0 made a single one its default (as Android's library has them, with no
+        // choice). Against musivum a single one failed twice on 8 December 2026, in the lab:
+        // - before musivum 7fe5f7d, the answer to the offer it makes when a second member
+        //   comes (or a screen is added) was refused by WebRTC, "Incompatible receive
+        //   direction", and nothing more came through or went out; fixed there since;
+        // - with 7fe5f7d, a camera taken off the SFU and put on again in a call of three
+        //   went out as H264 where musivum had it down as VP8 ("could not find codec for
+        //   webrtc receiver"), and the others never saw it again
+        //   (CallTests.testAThirdComesIntoACallOfTwoAndAddsHerCameraAndScreen, which passes
+        //   with two). The web app keeps the browser library's single one: its calls of three
+        //   to six, with cameras and a screen added, pass on it (web/e2e, "people in a call").
         let options = RoomOptions(defaultScreenShareCaptureOptions: Self.screenTaken,
                                   e2eeOptions: provider.map { E2EEOptions(keyProvider: $0) },
                                   singlePeerConnection: false)

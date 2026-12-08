@@ -280,6 +280,155 @@ final class CallTests: RoomTest {
         try await eventually("no call any more", seconds: 30) { !element("call-bar").exists }
     }
 
+    /// A call of three that the app comes into last, with the others' cameras on, and then
+    /// adds to: her camera on, off and on again, and her screen; after which bob turns his
+    /// camera off and on again and cas shows his screen. Each is a new offer to the SFU over
+    /// a connection that already receives the others' sound and pictures. Each hears the
+    /// others and sees what they show, decrypted, and nobody's connection is lost on the way.
+    /// As the web's "people in a call". The others are the app's own call code (ios/CallMedia)
+    /// with the cores of two more devices, run here in the test. (Over the single peer
+    /// connection that LiveKit's Swift SDK has by default since 2.21.0, bob's camera, put on
+    /// again, went out as H264 where musivum 7fe5f7d had it down as VP8, and ann never saw it
+    /// again, two runs in two on 8 December 2026; with two connections, as the app has them
+    /// (CallSession.connect), it passes.)
+    func testAThirdComesIntoACallOfTwoAndAddsHerCameraAndScreen() async throws {
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "trioann\(run)"
+        let (bobName, casName) = ("triobob\(run)", "triocas\(run)")
+        let mine = try await lab.register(me, "ann-secret-1")
+        let bobAccount = try await lab.register(bobName, "bob-secret-1")
+        let casAccount = try await lab.register(casName, "cas-secret-1", signedIn: true)
+        let bob = try await Peer.signIn(lab, bobName, "bob-secret-1")
+        let room = "Trio \(run)"
+        let roomId = try await bob.client.createRoom(name: room, invite: [mine.userId, casAccount.userId], encrypted: true, space: nil)
+        try await casAccount.join(roomId)
+        let cas = try await Peer.signIn(lab, casName, "cas-secret-1")
+
+        // What each of the two others has of the others: cameras, screens.
+        func cameras(_ seen: CallSeen) -> Int { seen.state?.pictures.filter { $0.of != CallPicture.own && !$0.screen }.count ?? 0 }
+        func screens(_ seen: CallSeen) -> Int { seen.state?.pictures.filter { $0.of != CallPicture.own && $0.screen }.count ?? 0 }
+
+        // Bob begins the call, and cas joins it once his device sees it; both turn their
+        // cameras on, and each hears and sees the other.
+        let atBob = CallSeen()
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        try await atBob.eventually("bob in the call, his SFU reached", seconds: 60, in: self) { atBob.state?.connected == true }
+        let casRooms = PeerRooms()
+        let watching = cas.client.subscribeRooms(listener: casRooms)
+        defer { watching.cancel() }
+        try await eventually("bob's call in cas's room list", seconds: 60) {
+            casRooms.rooms.first { $0.id == roomId }?.inCall.contains { $0.userId == bobAccount.userId } == true
+        }
+        let atCas = CallSeen()
+        let cass = CallSession(client: cas.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atCas.state = $0 }
+        cass.start()
+        try await atCas.eventually("bob in the call, at cas", seconds: 60, in: self) { atCas.state?.members.count == 2 && atCas.state?.connected == true }
+        try await atBob.eventually("cas heard, at bob", seconds: 60, in: self) { atBob.state?.heard.count == 1 }
+        try await atCas.eventually("bob heard, at cas", seconds: 60, in: self) { atCas.state?.heard.count == 1 }
+        bobs.film(true)
+        cass.film(true)
+        try await atBob.eventually("cas's camera, at bob", seconds: 30, in: self) { cameras(atBob) == 1 }
+        try await atCas.eventually("bob's camera, at cas", seconds: 30, in: self) { cameras(atCas) == 1 }
+
+        // Ann comes into it from the conversation: in the call with both, both heard by her
+        // and she by both, and both cameras on her screen, decrypted and drawn (the stand-in's
+        // pictures are never dark; what cannot be decrypted is not drawn at all).
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ann-secret-1")
+        expandSection("Invites")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        let join = element("call-join")
+        tap(accept, until: join, "the conversation, with the way into the call")
+        join.tap()
+        let screen = element("call-screen")
+        try await eventually("the call's own screen", seconds: 30) { screen.exists }
+        let told = element("call-told")
+        try await eventually("the call, with both in it", seconds: 60) {
+            told.exists && told.label.hasPrefix("In the call with ") && told.label.contains(bobName) && told.label.contains(casName)
+        }
+        try await eventually("the SFU reached, and the others heard", seconds: 60) {
+            let said = self.value(of: told)
+            return said.contains("connected") && said.contains("heard")
+        }
+        try await atBob.eventually("ann in the call and heard, at bob", seconds: 60, in: self) {
+            atBob.state?.members.count == 3 && atBob.state?.heard.count == 2
+        }
+        try await atCas.eventually("ann in the call and heard, at cas", seconds: 60, in: self) {
+            atCas.state?.members.count == 3 && atCas.state?.heard.count == 2
+        }
+        func drawn(_ label: String) async throws {
+            let shown = picture(label)
+            try await eventually("\(label), at ann", seconds: 30) { shown.exists }
+            try await eventually("\(label), decrypted and drawn at ann", seconds: 30) {
+                guard shown.exists else { return false }
+                let middle = self.colour(at: CGPoint(x: shown.frame.midX, y: shown.frame.midY))
+                return max(middle.red, middle.green, middle.blue) > 60
+            }
+        }
+        try await drawn("Camera of \(bobName)")
+        try await drawn("Camera of \(casName)")
+        shot("call-of-three")
+
+        // Her camera on, off and on again: at both others each time.
+        let camera = element("call-camera")
+        for on in [true, false, true] {
+            camera.tap()
+            try await eventually("her own camera \(on ? "on" : "off")", seconds: 30) { picture("Camera of You").exists == on }
+            try await atBob.eventually("her camera \(on ? "on" : "off"), at bob", seconds: 30, in: self) { cameras(atBob) == (on ? 2 : 1) }
+            try await atCas.eventually("her camera \(on ? "on" : "off"), at cas", seconds: 30, in: self) { cameras(atCas) == (on ? 2 : 1) }
+        }
+
+        // Her screen, as the broadcast extension begins one (ScreenSharingTests): at both.
+        let played = BroadcastPlayed()
+        let share = element("call-share-screen")
+        BroadcastPlayed.tell(BroadcastPlayed.started)
+        try await eventually("her screen shown", seconds: 30) { share.label == "Stop showing your screen" }
+        try await atBob.eventually("her screen, at bob", seconds: 30, in: self) { screens(atBob) == 1 }
+        try await atCas.eventually("her screen, at cas", seconds: 30, in: self) { screens(atCas) == 1 }
+
+        // Bob's camera off and on again, and cas's screen: at ann, and at the other.
+        bobs.film(false)
+        try await eventually("bob's camera gone, at ann", seconds: 30) { !picture("Camera of \(bobName)").exists }
+        try await atCas.eventually("bob's camera gone, at cas", seconds: 30, in: self) { cameras(atCas) == 1 }
+        bobs.film(true)
+        try await drawn("Camera of \(bobName)")
+        try await atCas.eventually("bob's camera again, at cas", seconds: 30, in: self) { cameras(atCas) == 2 }
+        cass.share(true)
+        try await drawn("Screen of \(casName)")
+        try await atBob.eventually("cas's screen, at bob", seconds: 30, in: self) { screens(atBob) == 2 }
+        shot("call-of-three-with-screens")
+
+        // In the end each still hears both others and sees all there is, and nobody's
+        // connection was lost on the way.
+        try await drawn("Camera of \(casName)")
+        XCTAssertTrue(value(of: told).contains("heard"), "the others heard at ann: \(value(of: told))")
+        XCTAssertFalse(told.label.contains("Reconnecting"), "ann's call: \(told.label)")
+        try await atBob.eventually("all of it, at bob", seconds: 30, in: self) {
+            atBob.state?.heard.count == 2 && cameras(atBob) == 2 && screens(atBob) == 2 && atBob.state?.problem == nil
+        }
+        try await atCas.eventually("all of it, at cas", seconds: 30, in: self) {
+            atCas.state?.heard.count == 2 && cameras(atCas) == 2 && screens(atCas) == 1 && atCas.state?.problem == nil
+        }
+
+        // Her screen stopped from the call, and everyone leaves.
+        share.tap()
+        try await eventually("the extension asked to end the broadcast", seconds: 30) { played.stopsAsked == 1 }
+        BroadcastPlayed.tell(BroadcastPlayed.stopped)
+        try await atBob.eventually("her screen gone, at bob", seconds: 30, in: self) { screens(atBob) == 1 }
+        let out = element("call-leave")
+        still(out)
+        out.tap()
+        try await eventually("the call's bar gone", seconds: 30) { !element("in-call-bar").exists }
+        cass.leave()
+        bobs.leave()
+        try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
+        try await atCas.eventually("cas out of the call", in: self) { atCas.state?.over == true }
+    }
+
     /// A camera that comes through the SFU before the core has told whose it is: the core
     /// lets its list of who is in the call settle a moment, and a sync may come late, as from
     /// a homeserver that restarted. Until the core tells of them it is someone's camera; from
