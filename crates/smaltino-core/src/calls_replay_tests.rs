@@ -5,8 +5,9 @@ use matrix_sdk::{
     Client, Room, SessionMeta, SessionTokens,
     authentication::matrix::MatrixSession,
     config::SyncSettings,
-    ruma::{api::MatrixVersion, owned_user_id, room_id},
+    ruma::{api::MatrixVersion, owned_user_id, room_id, time::Instant},
 };
+use matrix_sdk_ui::sync_service::State;
 use serde_json::{Value, json};
 use vermiculatum::{Member, Slot, sticky};
 use wiremock::{
@@ -197,4 +198,133 @@ async fn current_room_state_confirms_a_peer_without_a_history_cursor() {
     assert_eq!(seen.members.len(), 1);
     // A genuinely ongoing remote membership predating our own start is preserved.
     assert!(beginning(&room, None).await.0.is_none());
+}
+
+/// The other's membership in the call, in room state, as of a moment ago: `content` says
+/// whether they are in it, or have left (empty).
+fn membership_of_the_other(event_id: &str, content: &Value) -> Value {
+    json!({
+        "type":"org.matrix.msc3401.call.member", "sender":OTHER,
+        "state_key":"_@other:example.org_SAME-DEVICE_m.call","event_id":event_id,
+        "origin_server_ts":crate::rings::now_ms().saturating_sub(20_000),
+        "content":content
+    })
+}
+
+fn in_the_call() -> Value {
+    json!({"application":"m.call","call_id":"","scope":"m.room","device_id":"SAME-DEVICE",
+        "expires":3_600_000,"focus_active":{"type":"livekit","focus_selection":"oldest_membership"},
+        "foci_preferred":[]})
+}
+
+/// Who is in the call, as the room's state says.
+async fn members(room: &Room) -> Vec<Member> {
+    crate::rooms::call_members_as_read(room).await.unwrap()
+}
+
+/// Has the next sync bring `event` into the room's state, and syncs. (Answered once, not by
+/// a scoped mock: wiremock sorts its mocks by priority and then takes a scoped one away by
+/// where it stood before, which left the first answer in place and took away another.)
+async fn synced(server: &MockServer, room: &Room, event: Value, batch: &str) {
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/sync"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"next_batch":batch,"rooms":{"join":{ROOM:{"state_after":{"events":[event]}}}}}),
+        ))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+    room.client()
+        .sync_once(SyncSettings::default().timeout(Duration::ZERO))
+        .await
+        .unwrap();
+}
+
+/// A homeserver that this device could not reach for a while may have ended the other's
+/// membership by their delayed leave, as it comes back; they put it back as soon as they get
+/// through again. A call of two waits for them a while once the homeserver is reached again,
+/// and ends on a leave of theirs after that as ever. (The web's `@lab-restart` test: both
+/// sides of a call of two left it after the homeserver was gone for five seconds.)
+#[tokio::test]
+async fn a_call_of_two_waits_for_the_other_after_the_homeserver_was_out_of_reach() {
+    let (server, room) = old_room().await;
+    let (_, mut company) = beginning(&room, None).await;
+    let company = company.as_mut().expect("a new call of two");
+    company.waiting = None;
+    let own = (
+        Some(room.own_user_id().to_string()),
+        Some("MINE".to_owned()),
+    );
+    let mut seen = Seen::default();
+    let mut held: Option<Held> = None;
+
+    // The other is in the call.
+    synced(
+        &server,
+        &room,
+        membership_of_the_other("$in", &in_the_call()),
+        "in",
+    )
+    .await;
+    seen.change(members(&room).await, &room, &own, Some(company), &mut held)
+        .await;
+    assert_eq!(seen.members.len(), 1);
+    assert!(!company.look(&seen.members, &room).await);
+
+    // The homeserver is out of reach, and comes back having sent their delayed leave.
+    company.reach(&State::Offline);
+    synced(
+        &server,
+        &room,
+        membership_of_the_other("$lapsed", &json!({})),
+        "lapsed",
+    )
+    .await;
+    seen.change(members(&room).await, &room, &own, Some(company), &mut held)
+        .await;
+    assert_eq!(seen.members, [] as [Member; 0]);
+    for _ in 0..3 {
+        assert!(
+            !company.look(&seen.members, &room).await,
+            "hung up while the homeserver was out of reach"
+        );
+    }
+    company.reach(&State::Running);
+    for _ in 0..3 {
+        assert!(
+            !company.look(&seen.members, &room).await,
+            "hung up before the other could put their membership back"
+        );
+    }
+
+    // They put it back.
+    synced(
+        &server,
+        &room,
+        membership_of_the_other("$back", &in_the_call()),
+        "back",
+    )
+    .await;
+    seen.change(members(&room).await, &room, &own, Some(company), &mut held)
+        .await;
+    assert_eq!(seen.members.len(), 1);
+    assert!(!company.look(&seen.members, &room).await);
+
+    // Long after the homeserver came back, they leave: the call ends, two looks later.
+    company.patient_until = Some(Instant::now());
+    synced(
+        &server,
+        &room,
+        membership_of_the_other("$left", &json!({})),
+        "left",
+    )
+    .await;
+    seen.change(members(&room).await, &room, &own, Some(company), &mut held)
+        .await;
+    assert!(!company.look(&seen.members, &room).await);
+    assert!(
+        company.look(&seen.members, &room).await,
+        "a real leave should hang up"
+    );
 }

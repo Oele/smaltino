@@ -14,6 +14,7 @@ use matrix_sdk::{
     ruma::{OwnedUserId, time::Instant},
     sleep::sleep,
 };
+use matrix_sdk_ui::sync_service::State;
 use serde::Serialize;
 use tokio::sync::{broadcast::error::RecvError, mpsc, oneshot};
 use vermiculatum::notification::Kind;
@@ -56,6 +57,19 @@ const LOOK_FOR_COMPANY_EVERY: Duration = Duration::from_secs(1);
 /// could fall between two memberships of theirs. (The first is taken as soon as the call's
 /// list loses them, the next a look later: see [`Company::lost`].)
 const GONE_FOR_LOOKS: u8 = 2;
+
+/// How long a call of two keeps waiting for the other, once this device reaches its
+/// homeserver again after it could not: the homeserver may have ended their membership by
+/// their delayed leave meanwhile, as it does when it has not heard from a device for a
+/// few seconds (vermiculatum's eight), and they put it back once they get through again:
+/// at their next try, three to five seconds apart (as this device puts its own back).
+/// Twice that, and a little more. A real leave then ends the call that much later.
+///
+/// Without it, a homeserver that was gone for five seconds ended every call of two: each
+/// side read the other's leave, sent by the homeserver as it came back, two looks before
+/// the other's membership was back, and left; then the other read that leave and left too
+/// (the web's `@lab-restart` test, 2 of 8 runs, 8 December 2026).
+const BACK_AFTER_AN_OUTAGE: Duration = Duration::from_secs(12);
 
 /// Where our own membership in a call stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -275,6 +289,9 @@ impl App {
     /// Joins the call of a room, or starts it if nobody is in one, and calls `on_update`
     /// with what happens in it from then on. The media is the caller's to see to, with
     /// the keys and the SFU it is told of.
+    // One task that hears all that the call is told, in one place: in parts, they would
+    // pass the call, its list and its company back and forth.
+    #[allow(clippy::too_many_lines)]
     pub async fn join_call(
         &self,
         room_id: &str,
@@ -301,6 +318,11 @@ impl App {
             .await
             .map_err(|e| Error::Call(e.to_string()))?;
         let (asked, mut asking) = mpsc::unbounded_channel();
+        // Whether the homeserver is out of reach, as syncing tells it (see `Company::reach`).
+        let mut syncing = self.sync.state();
+        if let Some(company) = company.as_mut() {
+            company.reach(&syncing.get());
+        }
         let running = Subscription::spawn(async move {
             // For as long as the call goes on here.
             let _in_full = in_full;
@@ -308,6 +330,7 @@ impl App {
             // The list of who is in it as the apps are to be told, while it settles.
             let mut held: Option<Held> = None;
             let mut hearing_declines = true;
+            let mut hearing_sync = true;
             let problem = loop {
                 let settles_in = held
                     .as_ref()
@@ -327,6 +350,14 @@ impl App {
                             break call.leave().await.err().map(|e| e.to_string());
                         }
                     }
+                    state = syncing.next(), if hearing_sync => match state {
+                        Some(state) => {
+                            if let Some(company) = company.as_mut() {
+                                company.reach(&state);
+                            }
+                        }
+                        None => hearing_sync = false,
+                    },
                     heard = declines.recv(), if hearing_declines => match heard {
                         Ok(no) => {
                             if no.room_id == room.room_id()
@@ -405,6 +436,11 @@ struct Company {
     /// seen in it: they are in it all the same (they rang from it), until a membership of
     /// theirs since then that this device reads says otherwise.
     presumed: Option<(OwnedUserId, u64)>,
+    /// Whether this device cannot reach its homeserver now (its sync is offline).
+    cut_off: bool,
+    /// Until when, after this device reached its homeserver again, the other's absence
+    /// does not count ([`BACK_AFTER_AN_OUTAGE`]).
+    patient_until: Option<Instant>,
 }
 
 impl Company {
@@ -422,6 +458,25 @@ impl Company {
         if self.gone_for == 0 {
             self.next_look = Instant::now();
         }
+    }
+
+    /// Syncing is in `state`: offline, the homeserver is out of reach, and when it is
+    /// reached again the other is waited for a while ([`BACK_AFTER_AN_OUTAGE`]).
+    fn reach(&mut self, state: &State) {
+        let cut_off = matches!(state, State::Offline);
+        if self.cut_off && !cut_off {
+            self.patient_until = Some(Instant::now() + BACK_AFTER_AN_OUTAGE);
+        }
+        self.cut_off = cut_off;
+    }
+
+    /// Whether the other's absence does not count now: the homeserver was out of reach,
+    /// and may have ended their membership by their delayed leave, as it did ours.
+    fn patient(&self) -> bool {
+        self.cut_off
+            || self
+                .patient_until
+                .is_some_and(|until| Instant::now() < until)
     }
 
     /// Looks whether the other is in the call: in the call's own list of who is in it
@@ -451,6 +506,11 @@ impl Company {
             self.had = true;
             self.gone_for = 0;
             self.presumed = None;
+        } else if self.patient() {
+            tracing::debug!(
+                "the other is not in the call since the homeserver was out of reach: waiting"
+            );
+            self.gone_for = 0;
         } else if let Some((caller, since)) = &self.presumed {
             if membership_since(room, caller, *since).await == Some(true) {
                 tracing::debug!(%caller, "the one whose ring was answered left the call");
@@ -605,6 +665,8 @@ async fn beginning(
         presumed: answering
             .filter(|_| !going)
             .and_then(|rung| Some((rung.caller.clone()?, rung.sent.unwrap_or_else(now_ms)))),
+        cut_off: false,
+        patient_until: None,
     });
     (notify, company)
 }
