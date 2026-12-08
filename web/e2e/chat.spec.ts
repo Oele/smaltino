@@ -3874,9 +3874,12 @@ async function signInAtMas(page: Page, name: string, password: string) {
 }
 
 /** The session a page keeps for the account it shows (core/accounts.ts), as the core wrote it. */
-async function keptSession(page: Page): Promise<{ user_id: string; access_token: string; renewals?: number }> {
-  const sessions = await page.evaluate(() => JSON.parse(localStorage.getItem("smaltino.sessions") ?? "{}") as Record<string, string>);
-  return JSON.parse(Object.values(sessions)[0]!) as { user_id: string; access_token: string; renewals?: number };
+function keptSession(page: Page): Promise<{ user_id: string; device_id: string; store: string; access_token: string; renewals?: number }> {
+  return page.evaluate(() => {
+    const sessions = JSON.parse(localStorage.getItem("smaltino.sessions") ?? "{}") as Record<string, string>;
+    const active = localStorage.getItem("smaltino.active");
+    return JSON.parse((active && sessions[active]) || Object.values(sessions)[0]!);
+  });
 }
 
 test("with no tab open, a session whose token ran out is renewed by the service worker, and the page goes on with it", async ({
@@ -8767,6 +8770,259 @@ test("commands: /topic, /invite, /kick, /nick, /part, /join and /msg", async ({ 
   await composer(o).press("Enter");
   await expect(row(o, renamed)).toHaveCount(0);
   await expect(o.getByRole("heading", { name: renamed })).toHaveCount(0);
+});
+
+// A session the server no longer takes (a tester, 7 December 2026: the page went on asking
+// with it, and showed errors, until the browser's storage was cleared by hand). The server
+// says which of two it is (M_UNKNOWN_TOKEN): signed out, the device gone, and the account is
+// let go of here; or a "soft logout", the device kept, and the user signs in again as the
+// same device, which keeps its keys and what it holds. Neither is a failure to reach the
+// server, which signs nobody out. The same on Android (SignInAgainTest) and iOS
+// (SignInAgainTests); the core's part is in tests/lab.rs (session_end_*).
+
+/** Counts the requests the page's browser profile sends with `token`: the core's worker's among them. */
+function requestsWith(page: Page, token: string): () => number {
+  let count = 0;
+  page.context().on("request", (request) => {
+    if (request.headers().authorization === `Bearer ${token}`) count++;
+  });
+  return () => count;
+}
+
+/** Waits a while, and fails if a request with the token `sent` counts went out meanwhile. */
+async function noMoreRequests(page: Page, sent: () => number) {
+  const before = sent();
+  await page.waitForTimeout(5000);
+  expect(sent(), "requests with a token the server refused").toBe(before);
+}
+
+/** Deletes a device of `user` as another device of theirs does: with the password. */
+async function deleteDevice(user: User, deviceId: string) {
+  const token = await apiToken(user);
+  const url = `${LAB}/_matrix/client/v3/devices/${encodeURIComponent(deviceId)}`;
+  const ask = (body: unknown) =>
+    fetch(url, { method: "DELETE", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  let answer = await ask({});
+  if (answer.status === 401) {
+    const { session } = (await answer.json()) as { session?: string };
+    answer = await ask({ auth: { type: "m.login.password", identifier: { type: "m.id.user", user: user.name }, password: user.password, session } });
+  }
+  expect(answer.status, await answer.clone().text()).toBe(200);
+}
+
+/** The signing key of a device of `user`, as the server gives it to everyone else. */
+async function deviceKey(user: User, token: string, deviceId: string): Promise<string | undefined> {
+  const answer = await fetch(`${LAB}/_matrix/client/v3/keys/query`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ device_keys: { [user.userId]: [deviceId] } }),
+  });
+  expect(answer.status).toBe(200);
+  const body = (await answer.json()) as { device_keys: Record<string, Record<string, { keys: Record<string, string> }>> };
+  return body.device_keys[user.userId]?.[deviceId]?.keys[`ed25519:${deviceId}`];
+}
+
+/**
+ * Has the lab server's answer to every request with `token` be a soft logout: 401
+ * M_UNKNOWN_TOKEN with `soft_logout`. Neither lab server gives that for a session without
+ * refresh tokens, as a password sign-in is: only for a token that ran out. Every other
+ * token, the one of a new sign-in among them, goes to the server as it is.
+ */
+async function signOutSoftly(page: Page, token: string): Promise<() => number> {
+  let refused = 0;
+  await page.context().route(
+    (url) => url.origin === new URL(LAB).origin,
+    (route) => {
+      if (route.request().headers().authorization !== `Bearer ${token}`) return route.continue();
+      refused++;
+      return route.fulfill({ status: 401, json: { errcode: "M_UNKNOWN_TOKEN", error: "Token expired", soft_logout: true } });
+    },
+  );
+  return () => refused;
+}
+
+test("a session whose device was deleted while the page was closed leads to the sign-in form, and nothing more is asked with it", async ({ browser }) => {
+  const user = await register(`gone${runId()}`);
+  const page = await openPage(browser);
+  await signIn(page, user);
+  const saved = await keptSession(page);
+  await page.evaluate(() => localStorage.setItem("smaltino.test-unrelated", "kept"));
+  await page.goto("about:blank");
+  await deleteDevice(user, saved.device_id);
+
+  const stale = requestsWith(page, saved.access_token);
+  await page.goto("/");
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("This device was signed out");
+  expect(stale()).toBeGreaterThan(0);
+  await noMoreRequests(page, stale);
+  // The account is let go of, and its databases with it; nothing else of the site's.
+  expect(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("smaltino.sessions") ?? "{}")))).toEqual([]);
+  expect(await page.evaluate(() => localStorage.getItem("smaltino.test-unrelated"))).toBe("kept");
+  await page.reload();
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect.poll(() => localDatabases(page).then((names) => names.filter((name) => name.includes(saved.store)))).toEqual([]);
+
+  // A new sign-in is a new device, and the old token is not heard of again.
+  await signIn(page, user);
+  expect((await keptSession(page)).device_id).not.toBe(saved.device_id);
+  await noMoreRequests(page, stale);
+});
+
+test("after a soft logout the account signs in again as the same device, with its keys and what it holds", async ({ browser }) => {
+  const user = await register(`soft${runId()}`);
+  await createEncryptedRoom(await apiToken(user), "Glaze notes", []);
+  const page = await openPage(browser);
+  await signIn(page, user);
+  await openRow(page, "Glaze notes");
+  await say(page, "fired at cone six");
+  await expect(messages(page).getByText("fired at cone six")).toBeVisible();
+  const saved = await keptSession(page);
+  const own = () => localDatabases(page).then((names) => names.filter((name) => name.includes(saved.store)).sort());
+  const databases = await own();
+  expect(databases.length).toBeGreaterThan(0);
+  const looker = await apiToken(user);
+  await expect.poll(() => deviceKey(user, looker, saved.device_id)).toBeTruthy();
+  const key = await deviceKey(user, looker, saved.device_id);
+
+  await page.goto("about:blank");
+  const refused = await signOutSoftly(page, saved.access_token);
+  await page.goto("/");
+  // The form for this account only: its server and its name are given, the password asked.
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
+  await expect(page.getByLabel("Username")).toHaveValue(user.userId);
+  await expect(page.getByLabel("Username")).not.toBeEditable();
+  expect(refused()).toBeGreaterThan(0);
+  await noMoreRequests(page, refused);
+  // Nothing was let go of, and a reload asks the server nothing with the old token.
+  expect(await own()).toEqual(databases);
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
+  await noMoreRequests(page, refused);
+
+  await page.getByLabel("Password").fill("not the password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("alert")).not.toContainText("Sign in again to go on");
+  await page.getByLabel("Password").fill(user.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  const again = await keptSession(page);
+  expect(again.device_id).toBe(saved.device_id);
+  expect(again.store).toBe(saved.store);
+  expect(again.access_token === saved.access_token).toBe(false);
+  expect(await own()).toEqual(databases);
+  // The same keys: not made anew, nor given to the server again.
+  expect(await deviceKey(user, looker, saved.device_id)).toBe(key);
+  await openRow(page, "Glaze notes");
+  await expect(messages(page).getByText("fired at cone six")).toBeVisible();
+  await say(page, "and again at cone five");
+  await expect(messages(page).getByText("and again at cone five")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await noMoreRequests(page, refused);
+});
+
+test("a server out of reach, or answering 5xx and 429, signs nobody out", async ({ browser }) => {
+  const user = await register(`outage${runId()}`);
+  const page = await openPage(browser);
+  await signIn(page, user);
+  const saved = await keptSession(page);
+  await page.goto("about:blank");
+  // Unreachable first, then failing in each of the ways a busy server fails, then back.
+  const failures = ["unreachable", "unreachable", "unreachable", "503", "502", "500", "429", "429"];
+  let failed = 0;
+  let back = false;
+  await page.context().route(
+    (url) => url.origin === new URL(LAB).origin,
+    (route) => {
+      if (back) return route.continue();
+      const how = failures[failed++ % failures.length]!;
+      if (how === "unreachable") return route.abort("internetdisconnected");
+      if (how === "429") return route.fulfill({ status: 429, headers: { "retry-after": "1" }, json: { errcode: "M_LIMIT_EXCEEDED", error: "Too many requests", retry_after_ms: 1000 } });
+      return route.fulfill({ status: Number(how), body: "Bad gateway" });
+    },
+  );
+  await page.goto("/");
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await expect.poll(() => failed).toBeGreaterThan(failures.length);
+  await page.waitForTimeout(3000);
+  await expect(page.getByLabel("Password")).toHaveCount(0);
+  back = true;
+  // What happens meanwhile comes in without a sign-in or a reload.
+  await createPlainRoom(await apiToken(user), "Back online");
+  await expect(row(page, "Back online")).toBeVisible({ timeout: 60_000 });
+  expect((await keptSession(page)).access_token === saved.access_token).toBe(true);
+  await page.reload();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await expect(row(page, "Back online")).toBeVisible();
+});
+
+/** Signs `user` in to a further account, from the account on screen. */
+async function addAccount(page: Page, user: User) {
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  await page.getByRole("button", { name: "Add account" }).click();
+  await page.getByLabel("Server").fill(LAB);
+  await page.getByLabel("Username").fill(user.name);
+  await page.getByLabel("Password").fill(user.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(user.name, { timeout: 30_000 });
+}
+
+test("one account's session ending leaves the browser's other accounts as they are", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`ann${run}`), ben = await register(`ben${run}`);
+  await createPlainRoom(await apiToken(ann), "Ann's kiln");
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  const annSession = await keptSession(page);
+  await addAccount(page, ben);
+  const benSession = await keptSession(page);
+
+  // Ben's device deleted, from elsewhere: the sign-in form, with the way back to Ann.
+  await page.goto("about:blank");
+  await deleteDevice(ben, benSession.device_id);
+  const benStale = requestsWith(page, benSession.access_token);
+  await page.goto("/");
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("This device was signed out");
+  await page.getByRole("button", { name: `Back to ${ann.name}` }).click();
+  await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
+  await expect(row(page, "Ann's kiln")).toBeVisible();
+  expect((await keptSession(page)).access_token === annSession.access_token).toBe(true);
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  await expect(page.getByRole("list", { name: "Other accounts" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Close" }).click();
+  await noMoreRequests(page, benStale);
+
+  // Ben again, and then a soft logout of his: his form, and Ann one step away all the while.
+  await addAccount(page, ben);
+  const benAgain = await keptSession(page);
+  await page.goto("about:blank");
+  const refused = await signOutSoftly(page, benAgain.access_token);
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
+  await expect(page.getByLabel("Username")).toHaveValue(ben.userId);
+  await page.getByRole("button", { name: `Back to ${ann.name}` }).click();
+  await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
+  await expect(row(page, "Ann's kiln")).toBeVisible();
+  expect((await keptSession(page)).access_token === annSession.access_token).toBe(true);
+  await noMoreRequests(page, refused);
+  // Ben is still among the accounts, and choosing him asks for his password again.
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  await page.getByRole("button", { name: `Switch to ${ben.name}` }).click();
+  await expect(page.getByLabel("Username")).toHaveValue(ben.userId);
+  await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
+  // Or he is let go of instead, and what his device held with him.
+  await page.getByRole("button", { name: "Sign out instead" }).click();
+  await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
+  expect((await keptSession(page)).access_token === annSession.access_token).toBe(true);
+  await expect.poll(() => localDatabases(page).then((names) => names.filter((name) => name.includes(benAgain.store)))).toEqual([]);
+  expect(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("smaltino.sessions") ?? "{}")))).toEqual([ann.userId]);
+  await noMoreRequests(page, refused);
 });
 
 test("devices: grouped by whether they are verified, a new sign-in vouched for, several signed out at once", async ({ browser }) => {

@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 import { useEffect, useState } from "react";
 import { Chat } from "./Chat";
-import { accounts, adding, Client, setAdding } from "./core";
+import { accounts, adding, Client, setAdding, signInAgain, type SignInAgain, switchTo } from "./core";
 import { Login } from "./Login";
 import { LoadingView } from "./Loading";
 import { claimTab, takeOverTab } from "./tab";
@@ -10,7 +10,8 @@ import { stopWebPush } from "./webPush";
 type Stage =
   | { name: "starting" }
   | { name: "elsewhere" }
-  | { name: "signed-out"; error?: string }
+  // `again`: the account on screen is to sign in again as its device (`SignInAgain`).
+  | { name: "signed-out"; error?: string; again?: SignInAgain }
   | { name: "signed-in"; client: Client };
 
 /** The session, once this tab is the one that may use it; "elsewhere" while another tab is. */
@@ -40,7 +41,12 @@ export function App() {
       (client) => {
         if (!current()) return;
         if (client === "elsewhere") setStage({ name: "elsewhere" });
-        else setStage(client ? { name: "signed-in", client } : { name: "signed-out", error: takeNotice() });
+        else if (client) setStage({ name: "signed-in", client });
+        else {
+          const again = signInAgain();
+          const notice = takeNotice() ?? (again && t("Sign in again to go on. This device keeps its messages and keys."));
+          setStage({ name: "signed-out", error: notice, again });
+        }
       },
       (error) => current() && setStage({ name: "signed-out", error: String(error) }),
     );
@@ -80,19 +86,34 @@ export function App() {
           </div>
         </main>
       );
-    case "signed-out":
+    case "signed-out": {
+      const again = stage.again;
+      // Come here to add an account, there is a way back to the one that was on screen; or
+      // to sign in again as one, to another account of this browser.
+      const back = again ? accounts().find((account) => account.userId !== again.userId) : adding() ? accounts()[0] : undefined;
       return (
         <Login
           error={stage.error}
+          again={again}
           onSignedIn={(client) => setStage({ name: "signed-in", client })}
-          // Come here to add an account: there is a way back to the one that was on screen.
-          back={adding() ? accounts()[0] : undefined}
+          back={back}
           onBack={() => {
+            if (back) switchTo(back.userId);
             setAdding(false);
             location.reload();
           }}
+          onForget={
+            again &&
+            (async () => {
+              // (Where Chat keeps the room that was open: `openKey` there.)
+              localStorage.removeItem(`smaltino.open-room.${again.userId}`);
+              await Client.forgetSignInAgain(again);
+              location.reload();
+            })
+          }
         />
       );
+    }
     case "signed-in":
       return (
         <Chat
@@ -103,10 +124,17 @@ export function App() {
             await stage.client.logout();
             location.reload();
           }}
-          onSignedOut={() => {
+          onSignedOut={async () => {
             // Ended from somewhere else: there is nothing to tell the server.
-            stage.client.forget();
+            await stage.client.forget();
             sessionStorage.setItem(NOTICE_KEY, t("This device was signed out. Sign in again to go on."));
+            // The form says so, also where other accounts stay; with the way back to them.
+            if (accounts().length > 0) setAdding(true);
+            location.reload();
+          }}
+          onSignInAgain={async () => {
+            // Ended but for the device: the same form, for this account, after the reload.
+            await stage.client.setAside();
             location.reload();
           }}
         />

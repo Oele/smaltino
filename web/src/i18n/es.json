@@ -3,6 +3,8 @@
   "smaltino is open in another tab or window of this browser. It works in one place at a time, because both would be writing to the same local data.": "smaltino está abierto en otra pestaña o ventana de este navegador. Funciona en un solo sitio a la vez, porque ambos escribirían en los mismos datos locales.",
   "Use it here": "Usarlo aquí",
   "This device was signed out. Sign in again to go on.": "Se cerró la sesión de este dispositivo. Inicia sesión de nuevo para continuar.",
+  "Sign in again to go on. This device keeps its messages and keys.": "Inicia sesión de nuevo para continuar. Este dispositivo conserva sus mensajes y claves.",
+  "Sign out instead": "Cerrar sesión en su lugar",
   "New chat, room or space": "Nuevo chat, sala o espacio",
   "Chat with someone": "Chatear con alguien",
   "New room": "Nueva sala",

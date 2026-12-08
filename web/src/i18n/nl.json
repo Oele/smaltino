@@ -3,6 +3,8 @@
   "smaltino is open in another tab or window of this browser. It works in one place at a time, because both would be writing to the same local data.": "smaltino is open in een ander tabblad of venster van deze browser. Het werkt op één plek tegelijk, omdat beide naar dezelfde lokale gegevens zouden schrijven.",
   "Use it here": "Hier gebruiken",
   "This device was signed out. Sign in again to go on.": "Dit apparaat is afgemeld. Meld je opnieuw aan om verder te gaan.",
+  "Sign in again to go on. This device keeps its messages and keys.": "Meld je opnieuw aan om verder te gaan. Dit apparaat houdt zijn berichten en sleutels.",
+  "Sign out instead": "Toch afmelden",
   "New chat, room or space": "Nieuw gesprek, kamer of space",
   "Chat with someone": "Chatten met iemand",
   "New room": "Nieuwe kamer",

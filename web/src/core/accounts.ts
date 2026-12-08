@@ -15,6 +15,11 @@ const ACTIVE_KEY = "smaltino.active";
 const NAMES_KEY = "smaltino.account-names";
 /** Set for one page load: show the sign-in form though there are accounts. */
 const ADDING_KEY = "smaltino.adding";
+/**
+ * Followed by an account's Matrix ID: the account is to sign in again as its device, whose
+ * store is named here ("soft logout": see `SignInAgain`).
+ */
+const AGAIN_KEY = "smaltino.sign-in-again.";
 
 /** An account of this browser, as the list of them shows it. */
 export interface KeptAccount {
@@ -82,13 +87,63 @@ export async function forgetKeptWithoutAccounts(): Promise<void> {
 }
 
 /** What a session says of itself, read as the core writes it (`Session` in session.rs). */
-function said(session: string): { device_id?: unknown; store?: unknown; renewals?: unknown } {
+function said(session: string): { device_id?: unknown; store?: unknown; renewals?: unknown; homeserver?: unknown; oauth_client?: unknown } {
   try {
     const parsed: unknown = JSON.parse(session);
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch {
     return {};
   }
+}
+
+/**
+ * An account whose server ended its sign-in but kept its device (a "soft logout", the core's
+ * `sign_in_again`). Its session and its databases are kept, and nothing is asked of the
+ * server with them, until the user signs in again as that device (`Client.loginAgain`),
+ * which keeps its keys and what it holds; or signs out of it here.
+ */
+export interface SignInAgain {
+  userId: string;
+  /** Where its server is, as the session has it. */
+  homeserver: string;
+  /** The session as it was kept, for the core to sign in again as its device. */
+  session: string;
+  /** The name of its device's databases. */
+  storeName: string;
+  /** Whether it signed in at the server's own page (OAuth 2.0): it signs in again there. */
+  oauth: boolean;
+}
+
+/** The account on screen, where it is to sign in again. */
+export function signInAgain(): SignInAgain | undefined {
+  if (adding()) return undefined;
+  const kept = sessions();
+  const userId = activeUser(kept);
+  return userId ? waiting(userId, kept[userId]!) : undefined;
+}
+
+/** The account `userId`, wherever it is in the list, if it is to sign in again. */
+export function signInAgainOf(userId: string): SignInAgain | undefined {
+  const session = sessions()[userId];
+  return session === undefined ? undefined : waiting(userId, session);
+}
+
+/** `userId`, kept with `session`, as an account that is to sign in again; undefined if it is not. */
+function waiting(userId: string, session: string): SignInAgain | undefined {
+  const { store, homeserver, oauth_client } = said(session);
+  // (Only for the device it was noted for: a session of another device signed in since is not.)
+  if (typeof store !== "string" || typeof homeserver !== "string" || localStorage.getItem(AGAIN_KEY + userId) !== store) return undefined;
+  return { userId, homeserver, session, storeName: store, oauth: typeof oauth_client === "string" };
+}
+
+/**
+ * Notes that an account is to sign in again as the device whose databases are `storeName`:
+ * it is not restored until then, and the service worker no longer has its session. Other
+ * accounts stay as they are.
+ */
+export function noteSignInAgain(userId: string, storeName: string): Promise<void> {
+  localStorage.setItem(AGAIN_KEY + userId, storeName);
+  return mirror(userId, undefined);
 }
 
 /** Whether two sessions are of one device: a session of a device signed out since is not taken up. */
@@ -111,6 +166,7 @@ function renewals(session: string): number {
 export function keep(userId: string, session: string) {
   localStorage.setItem(SESSIONS_KEY, JSON.stringify({ ...sessions(), [userId]: session }));
   localStorage.setItem(ACTIVE_KEY, userId);
+  localStorage.removeItem(AGAIN_KEY + userId);
   setAdding(false);
   void mirror(userId, session);
 }
@@ -118,20 +174,27 @@ export function keep(userId: string, session: string) {
 /** Keeps the renewed session of an account in place of the one before; nothing else changes. */
 export function renew(userId: string, session: string) {
   const kept = sessions();
-  if (!(userId in kept)) return;
+  // (Nor for one that is to sign in again: what the server refused is not kept anew.)
+  if (!(userId in kept) || waiting(userId, kept[userId]!)) return;
   localStorage.setItem(SESSIONS_KEY, JSON.stringify({ ...kept, [userId]: session }));
   void mirror(userId, session);
 }
 
-/** Forgets an account's session. Another account, if there is one, is shown next. */
-export function drop(userId: string) {
+/**
+ * Forgets an account's session. Another account, if there is one, is shown next. Done once
+ * the service worker has let go of it too.
+ */
+export async function drop(userId: string): Promise<void> {
   const { [userId]: _gone, ...rest } = sessions();
   localStorage.setItem(SESSIONS_KEY, JSON.stringify(rest));
-  void mirror(userId, undefined);
-  void pushedFor().then((pushed) => (pushed === userId ? setPushedFor(undefined) : undefined));
+  localStorage.removeItem(AGAIN_KEY + userId);
   const { [userId]: _name, ...names } = read(NAMES_KEY);
   localStorage.setItem(NAMES_KEY, JSON.stringify(names));
   if (localStorage.getItem(ACTIVE_KEY) === userId) localStorage.removeItem(ACTIVE_KEY);
+  await Promise.all([
+    mirror(userId, undefined),
+    pushedFor().then((pushed) => (pushed === userId ? setPushedFor(undefined) : undefined)),
+  ]);
 }
 
 /** The accounts of this browser, the one on screen first. */

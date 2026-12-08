@@ -67,11 +67,14 @@ export function Chat({
   client,
   onSignOut,
   onSignedOut,
+  onSignInAgain,
 }: {
   client: Client;
   onSignOut: () => void;
   /** The server has ended this device's session, from another device for instance. */
   onSignedOut: () => void;
+  /** The server ended the session but kept the device: the user is to sign in again as it. */
+  onSignInAgain: () => void;
 }) {
   const [list, setList] = useState<RoomList>();
   const rooms = list?.rooms;
@@ -428,13 +431,17 @@ export function Chat({
   };
 
   const signedOut = sync.state === "signed_out";
+  const signInAgain = sync.state === "sign_in_again";
   useEffect(() => {
-    if (!signedOut) return;
-    forgetOpenRoom();
-    onSignedOut();
+    if (signedOut) {
+      forgetOpenRoom();
+      onSignedOut();
+    } else if (signInAgain) {
+      onSignInAgain();
+    }
     // Once: the page is loaded again from there.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedOut]);
+  }, [signedOut, signInAgain]);
 
   // What arrives is announced by the desktop, if the user asked for that: while they are
   // elsewhere, and while they look at the page, for every room but the one on screen, as in

@@ -6,7 +6,19 @@
 // messages into answers and updates, and deals with the browser-specific parts of a
 // session: where it is remembered and how its local databases are deleted.
 
-import { adding, drop, forgetKeptWithoutAccounts, keep, newestSession, renew } from "./accounts";
+import {
+  accounts,
+  adding,
+  drop,
+  forgetKeptWithoutAccounts,
+  keep,
+  newestSession,
+  noteSignInAgain,
+  renew,
+  signInAgain,
+  signInAgainOf,
+  type SignInAgain,
+} from "./accounts";
 import { forgetDrafts, forgetLaidReady } from "../drafts";
 import { forgetOwnList } from "../emojiKept";
 import type { Announcement } from "./generated/Announcement";
@@ -261,6 +273,22 @@ export function loadCore(): Promise<void> {
   return (loading ??= ask({ op: "init", log: localStorage.getItem(LOG_KEY) }));
 }
 
+/** Has the local databases named `storeName` deleted on the next page load, when nothing holds them. */
+function deleteOnNextLoad(storeName: string) {
+  const stale: string[] = JSON.parse(localStorage.getItem(STALE_STORES_KEY) ?? "[]");
+  localStorage.setItem(STALE_STORES_KEY, JSON.stringify([...stale, storeName]));
+}
+
+/**
+ * Remembers the session of a device just signed in. Where its account was to sign in again
+ * as another device (`SignInAgain`), that device's databases go: it is replaced.
+ */
+function keepSignedIn(device: SignedIn) {
+  const before = signInAgainOf(device.userId);
+  if (before && before.storeName !== device.storeName) deleteOnNextLoad(before.storeName);
+  keep(device.userId, device.session);
+}
+
 /** Deletes the local databases of devices that were signed out in an earlier page load. */
 async function deleteStaleStores(): Promise<void> {
   const stale: string[] = JSON.parse(localStorage.getItem(STALE_STORES_KEY) ?? "[]");
@@ -508,9 +536,10 @@ export class Client {
    * Signs in at the server's own page, in a window of its own: the password is typed
    * there, not here. `show` is given the page's address as soon as it is known; the
    * promise resolves when the user has signed in there and the window has come back.
-   * `sso` is for a server that has only the older way of doing this.
+   * `sso` is for a server that has only the older way of doing this. With `again`, as the
+   * device of that account, which signs in again (see `loginAgain`).
    */
-  static async loginInBrowser(homeserver: string, sso: boolean, show: (url: string) => void): Promise<Client> {
+  static async loginInBrowser(homeserver: string, sso: boolean, show: (url: string) => void, again?: SignInAgain): Promise<Client> {
     await loadCore();
     await deleteStaleStores();
     const home = `${location.origin}/`;
@@ -527,9 +556,9 @@ export class Client {
         resolve(url);
       };
     });
-    show(await ask<string>({ op: "beginOauth", homeserver, comesBackTo: `${home}oauth.html`, home, sso }));
+    show(await ask<string>({ op: "beginOauth", homeserver, comesBackTo: `${home}oauth.html`, home, sso, again: again?.session }));
     const device = await ask<SignedIn>({ op: "finishOauth", cameBackWith: await cameBack });
-    keep(device.userId, device.session);
+    keepSignedIn(device);
     return new Client(device);
   }
 
@@ -549,7 +578,7 @@ export class Client {
     const signedIn = ask<SignedIn>({ op: "qrSignIn", homeserver, home: `${location.origin}/`, listener: number }).then(
       (device) => {
         listeners.delete(number);
-        keep(device.userId, device.session);
+        keepSignedIn(device);
         return new Client(device);
       },
       (e) => {
@@ -565,10 +594,31 @@ export class Client {
     await loadCore();
     await deleteStaleStores();
     const device = await ask<SignedIn>({ op: "login", args: [homeserver, username, password, "smaltino web"] });
+    keepSignedIn(device);
+    return new Client(device);
+  }
+
+  /**
+   * Signs in again with a password as the device of an account whose server ended its
+   * sign-in but kept the device (`sign_in_again`): with the databases it has, and its keys.
+   */
+  static async loginAgain(again: SignInAgain, password: string): Promise<Client> {
+    await loadCore();
+    await deleteStaleStores();
+    const device = await ask<SignedIn>({ op: "loginAgain", session: again.session, password });
     keep(device.userId, device.session);
     return new Client(device);
   }
 
+  /**
+   * Lets go of an account that was to sign in again (`SignInAgain`), and of what its device
+   * holds here, as `forget` does. Its databases were not opened in this page load: they go
+   * on the next one.
+   */
+  static async forgetSignInAgain(again: SignInAgain): Promise<void> {
+    deleteOnNextLoad(again.storeName);
+    await forgetAccount(again.userId);
+  }
   /**
    * Resumes the session of the account that is to be shown, if there is one. Not when
    * the page was loaded to sign in to a further account: then there is the form.
@@ -579,7 +629,8 @@ export class Client {
     await loadCore();
     await deleteStaleStores();
     await forgetKeptWithoutAccounts();
-    const session = adding() ? undefined : await newestSession();
+    // (Nor that of an account that is to sign in again: the server refuses it.)
+    const session = adding() || signInAgain() ? undefined : await newestSession();
     if (!session) return undefined;
     return new Client(await ask<SignedIn>({ op: "restore", session }));
   }
@@ -1534,14 +1585,22 @@ export class Client {
 
   /**
    * Lets go of a session that the server has ended: nothing is told to the server. The
-   * device's local databases are deleted on the next page load, as after `logout`.
+   * device's local databases are deleted on the next page load, as after `logout`. Other
+   * accounts of this browser stay as they are.
    */
-  forget(): void {
-    const stale: string[] = JSON.parse(localStorage.getItem(STALE_STORES_KEY) ?? "[]");
-    localStorage.setItem(STALE_STORES_KEY, JSON.stringify([...stale, this.device.storeName]));
-    drop(this.device.userId);
-    forgetDrafts();
-    forgetOwnList(this.device.userId);
+  async forget(): Promise<void> {
+    deleteOnNextLoad(this.device.storeName);
+    await forgetAccount(this.device.userId);
+  }
+
+  /**
+   * Sets this account aside after its server ended its sign-in but kept its device
+   * (`sign_in_again`): it is not resumed until the user signs in again as that device
+   * (`loginAgain`), and its session and databases are kept for that. The caller should load
+   * the page again.
+   */
+  setAside(): Promise<void> {
+    return noteSignInAgain(this.device.userId, this.device.storeName);
   }
 
   /**
@@ -1549,7 +1608,7 @@ export class Client {
    * page load; the caller should reload the page.
    */
   async logout(): Promise<void> {
-    this.forget();
+    await this.forget();
     try {
       await this.call("logout");
     } catch (error) {
@@ -1559,4 +1618,12 @@ export class Client {
   }
 }
 
-export { accounts, adding, type KeptAccount, rememberName, setAdding, switchTo } from "./accounts";
+/** Lets go of all that is kept here of `userId`'s account; the device's databases aside. */
+async function forgetAccount(userId: string): Promise<void> {
+  await drop(userId);
+  // Only this account's drafts where others stay; with the last, all there are.
+  forgetDrafts(accounts().length > 0 ? userId : undefined);
+  forgetOwnList(userId);
+}
+
+export { accounts, adding, type KeptAccount, rememberName, setAdding, signInAgain, type SignInAgain, switchTo } from "./accounts";

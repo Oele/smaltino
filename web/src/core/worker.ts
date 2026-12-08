@@ -6,7 +6,9 @@
 
 import init, {
   beginOauth,
+  beginOauthAgain,
   beginSso,
+  beginSsoAgain,
   Client as WasmClient,
   type OAuthSignIn,
   QrLogin,
@@ -23,8 +25,10 @@ export type Request = { id: number } & (
   | { op: "init"; log: string | null }
   | { op: "login"; args: [homeserver: string, username: string, password: string, deviceName: string] }
   | { op: "restore"; session: string }
+  | { op: "loginAgain"; session: string; password: string }
   | { op: "signInWays"; homeserver: string }
-  | { op: "beginOauth"; homeserver: string; comesBackTo: string; home: string; sso: boolean }
+  // `again`: the kept session of a device to sign in again as (see `Client.loginAgain`).
+  | { op: "beginOauth"; homeserver: string; comesBackTo: string; home: string; sso: boolean; again?: string }
   | { op: "answersOauth"; cameBackWith: string }
   | { op: "finishOauth"; cameBackWith: string }
   | { op: "qrSignIn"; homeserver: string; home: string; listener: number }
@@ -155,9 +159,15 @@ async function handle(request: Request): Promise<unknown> {
     case "beginOauth":
       // One at a time: beginning again lets go of the one before.
       signingIn?.free();
-      signingIn = request.sso
-        ? await beginSso(request.homeserver, request.comesBackTo, "smaltino web")
-        : await beginOauth(request.homeserver, request.comesBackTo, request.home);
+      if (request.again !== undefined) {
+        signingIn = request.sso
+          ? await beginSsoAgain(request.again, request.comesBackTo)
+          : await beginOauthAgain(request.again, request.comesBackTo, request.home);
+      } else {
+        signingIn = request.sso
+          ? await beginSso(request.homeserver, request.comesBackTo, "smaltino web")
+          : await beginOauth(request.homeserver, request.comesBackTo, request.home);
+      }
       return signingIn.url();
     case "answersOauth":
       return signingIn?.answers(request.cameBackWith) ?? false;
@@ -184,6 +194,8 @@ async function handle(request: Request): Promise<unknown> {
       return invoke(qrLogin, request.method, request.args);
     case "restore":
       return signedIn(await WasmClient.restore(request.session));
+    case "loginAgain":
+      return signedIn(await WasmClient.loginAgain(request.session, request.password));
     case "client":
       return invoke(theClient(), request.method, request.args);
     case "clientTelling":

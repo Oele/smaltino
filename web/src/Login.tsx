@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Client, type KeptAccount, type SignInWays, signInWays } from "./core";
+import { Client, type KeptAccount, type SignInAgain, type SignInWays, signInWays } from "./core";
 import { QrSignInDialog } from "./QrSignIn";
 import { ErrorText } from "./ErrorText";
 import { TextInput } from "./TextInput";
@@ -10,21 +10,30 @@ const LAST_SERVER_KEY = "smaltino.last-server";
 
 export function Login({
   error,
+  again,
   onSignedIn,
   back,
   onBack,
+  onForget,
 }: {
   error?: string;
+  /**
+   * The account whose server ended its sign-in but kept its device: the form signs in again
+   * as that device, its server and name given (`Client.loginAgain`).
+   */
+  again?: SignInAgain;
   onSignedIn: (client: Client) => void;
-  /** The account to go back to, when this is for adding one. */
+  /** The account to go back to, when this is for adding one, or for signing in again. */
   back?: KeptAccount;
   onBack?: () => void;
+  /** Lets go of the account that was to sign in again, instead. */
+  onForget?: () => void;
 }) {
   // The server used here before, or the one this copy of the app was published for.
   const [homeserver, setHomeserver] = useState(
-    () => localStorage.getItem(LAST_SERVER_KEY) ?? import.meta.env.VITE_SMALTINO_SERVER ?? "",
+    () => again?.homeserver ?? localStorage.getItem(LAST_SERVER_KEY) ?? import.meta.env.VITE_SMALTINO_SERVER ?? "",
   );
-  const [username, setUsername] = useState("");
+  const [username, setUsername] = useState(again?.userId ?? "");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(error);
@@ -49,7 +58,8 @@ export function Login({
   const known = ways && ways.of === homeserver.trim() ? ways.ways : undefined;
   // At the server's own page, where the server offers nothing else.
   const throughBrowser = known !== undefined && (known.browser || known.sso);
-  const inBrowser = throughBrowser && !known.password;
+  // (An account that signed in at the server's page signs in again there.)
+  const inBrowser = (throughBrowser && !known.password) || again?.oauth === true;
 
   /** Signs in at the server's page, in a window opened for it by this click. */
   async function signInInBrowser() {
@@ -62,13 +72,14 @@ export function Login({
     if (opened) opened.opener = null;
     try {
       // The newer way where the server has it; the older one where that is all there is.
-      const client = await Client.loginInBrowser(homeserver.trim(), known?.browser !== true, (url) => {
+      const sso = again?.oauth ? false : known?.browser !== true;
+      const client = await Client.loginInBrowser(homeserver.trim(), sso, (url) => {
         // The server's page: an address on the web, and nothing that runs where it is opened.
         const page = webAddress(url);
         if (!page) throw new Error(t("The server gave an address that is not a web page: {address}", { address: url }));
         if (opened) opened.location.href = page;
         else location.assign(page);
-      });
+      }, again);
       localStorage.setItem(LAST_SERVER_KEY, homeserver.trim());
       onSignedIn(client);
     } catch (e) {
@@ -84,7 +95,7 @@ export function Login({
     setBusy(true);
     setProblem(undefined);
     try {
-      const client = await Client.login(homeserver.trim(), username.trim(), password);
+      const client = again ? await Client.loginAgain(again, password) : await Client.login(homeserver.trim(), username.trim(), password);
       localStorage.setItem(LAST_SERVER_KEY, homeserver.trim());
       onSignedIn(client);
     } catch (e) {
@@ -108,12 +119,10 @@ export function Login({
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
+          readOnly={again !== undefined}
           required
         />
-        {inBrowser ? (
-          <p className="muted small">{t("This server has its own sign-in page. It opens in a window of its own; your password is typed there, not here.")}</p>
-        ) : (
-          <>
+        {(!inBrowser || again) && (
           <TextInput
             label={t("Username")}
             name="username"
@@ -123,8 +132,14 @@ export function Login({
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
+            // (Signing in again is as this account and none other.)
+            readOnly={again !== undefined}
             required
           />
+        )}
+        {inBrowser ? (
+          <p className="muted small">{t("This server has its own sign-in page. It opens in a window of its own; your password is typed there, not here.")}</p>
+        ) : (
           <TextInput
             label={t("Password")}
             kind="password"
@@ -134,21 +149,26 @@ export function Login({
             autoComplete="current-password"
             required
           />
-          </>
         )}
         {problem && <ErrorText text={problem} assertive />}
         <button className="filled" type="submit" disabled={busy}>
           {busy ? (inBrowser ? t("Waiting for you to sign in at the server's page…") : t("Signing in…")) : inBrowser ? t("Sign in at {server}", { server: homeserver.trim() }) : t("Sign in")}
         </button>
-        {/* With a QR code: where the server signs in through OAuth 2.0, which that needs. */}
-        {known?.browser && (
+        {/* With a QR code: where the server signs in through OAuth 2.0, which that needs (as a
+            new device: not to sign in again). */}
+        {known?.browser && !again && (
           <button type="button" className="link" disabled={busy} onClick={() => setByQr(true)}>
             {t("Sign in with a QR code")}
           </button>
         )}
-        {throughBrowser && known.password && (
+        {throughBrowser && known.password && !again?.oauth && (
           <button type="button" className="link" disabled={busy} onClick={signInInBrowser}>
             {t("Sign in at the server's own page instead")}
+          </button>
+        )}
+        {onForget && (
+          <button type="button" className="link" disabled={busy} onClick={onForget}>
+            {t("Sign out instead")}
           </button>
         )}
         {back && (

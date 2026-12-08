@@ -175,23 +175,42 @@ const fileKey = (conversation: string, item: string) => `${conversation}\n${item
 const sizeOf = (one: LaidReady) => one.file?.size ?? STICKER_SIZE;
 
 /**
- * Removes all that was kept, if that was asked for and is not done yet (`forgetDrafts`): the
- * whole database, as nothing of an account is left in the browser once it is signed out.
+ * Removes what was kept, if that was asked for and is not done yet (`forgetDrafts`): the whole
+ * database, as nothing of an account is left in the browser once the last is signed out; or
+ * what is kept for the accounts that went while others stay.
  */
 async function finishForgetting(): Promise<void> {
+  let all: boolean;
+  let gone: string[];
   try {
-    if (!localStorage.getItem(FORGOTTEN)) return;
+    all = localStorage.getItem(FORGOTTEN) !== null;
+    gone = Object.keys(localStorage).filter((name) => name.startsWith(`${FORGOTTEN}.`));
   } catch {
     return;
   }
-  (await opened?.catch(() => undefined))?.close();
-  opened = undefined;
-  await new Promise<void>((done) => {
-    const request = indexedDB.deleteDatabase(DATABASE);
-    // (Blocked by another tab, it is deleted once that has let go: see `database`.)
-    request.onsuccess = request.onerror = request.onblocked = () => done();
-  });
-  localStorage.removeItem(FORGOTTEN);
+  if (all) {
+    (await opened?.catch(() => undefined))?.close();
+    opened = undefined;
+    await new Promise<void>((done) => {
+      const request = indexedDB.deleteDatabase(DATABASE);
+      // (Blocked by another tab, it is deleted once that has let go: see `database`.)
+      request.onsuccess = request.onerror = request.onblocked = () => done();
+    });
+    localStorage.removeItem(FORGOTTEN);
+  } else if (gone.length > 0) {
+    const theirs = gone.map((name) => key(name.slice(FORGOTTEN.length + 1), ""));
+    await transaction("readwrite", (store) => {
+      const cursor = store.openKeyCursor();
+      cursor.onsuccess = () => {
+        const at = cursor.result;
+        if (!at) return;
+        const name = String(at.key);
+        if (theirs.some((prefix) => name.startsWith(prefix))) store.delete(at.primaryKey);
+        at.continue();
+      };
+    });
+  }
+  for (const name of gone) localStorage.removeItem(name);
 }
 // (Done as the page loads: after signing out, the next page may be the sign-in form.)
 writes = writes.then(finishForgetting).catch(() => undefined);
@@ -359,8 +378,11 @@ export function anythingUnkept(): boolean {
   return false;
 }
 
-/** Forgets every draft: nobody is signed in any more. */
-export function forgetDrafts() {
+/**
+ * Forgets the drafts of `userId`, the account on screen, which is signed out while others stay
+ * in this browser; or, without one, every draft: nobody is signed in any more.
+ */
+export function forgetDrafts(userId?: string) {
   era += 1;
   for (const things of laidReady.values()) for (const one of things) if (one.url) URL.revokeObjectURL(one.url);
   laidReady.clear();
@@ -369,10 +391,11 @@ export function forgetDrafts() {
   restoring.clear();
   keptElsewhere = 0;
   try {
-    for (const name of Object.keys(localStorage)) if (name.startsWith(PREFIX)) localStorage.removeItem(name);
+    const theirs = userId === undefined ? PREFIX : key(userId, "");
+    for (const name of Object.keys(localStorage)) if (name.startsWith(theirs)) localStorage.removeItem(name);
     // What lies ready goes from the database after what is being written now; if the page
     // goes before that is done, the next one does it (`finishForgetting`).
-    localStorage.setItem(FORGOTTEN, "1");
+    localStorage.setItem(userId === undefined ? FORGOTTEN : `${FORGOTTEN}.${userId}`, "1");
   } catch {
     // Nothing was kept.
   }
