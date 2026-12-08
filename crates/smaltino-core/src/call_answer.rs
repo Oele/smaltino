@@ -149,7 +149,7 @@ async fn stable_room(room: &Room) -> Result<bool> {
 /// (MSC4143) puts nobody in a call. `org.matrix.msc4143.stable` does not say so by itself:
 /// the lab's Synapse 1.166 advertises it with `org.matrix.msc4354` false, and takes an
 /// `m.rtc.member` with a sticky duration as an ordinary event that no client counts.
-fn has_sticky_events(has: impl Fn(&str) -> bool) -> bool {
+pub(crate) fn has_sticky_events(has: impl Fn(&str) -> bool) -> bool {
     has("org.matrix.msc4354") || has("org.matrix.msc4354.stable")
 }
 

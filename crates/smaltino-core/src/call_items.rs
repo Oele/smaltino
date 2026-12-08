@@ -36,6 +36,7 @@ use matrix_sdk::{
     Room,
     deserialized_responses::RawAnySyncOrStrippedState,
     ruma::{
+        api::FeatureFlag,
         events::{AnySyncTimelineEvent, StateEventType},
         serde::Raw,
     },
@@ -282,7 +283,19 @@ async fn watch(room: Room, shared: Arc<Shared>) {
 async fn look(room: &Room) -> Option<(Standings, Option<u64>)> {
     let now = now_ms();
     let on_now = !in_call_as_read(room).await?.is_empty();
-    let mut read = Read::default();
+    // (The SDK keeps what the server said it offers. Where that cannot be told, sticky events
+    // are taken to be kept, as they were before this was asked.)
+    let sticky_events = room
+        .client()
+        .unstable_features()
+        .await
+        .map_or(true, |flags| {
+            crate::call_answer::has_sticky_events(|flag| flags.contains(&FeatureFlag::from(flag)))
+        });
+    let mut read = Read {
+        sticky_events_kept: sticky_events,
+        ..Read::default()
+    };
     let (cache, _handles) = crate::rooms::event_cache(room).await.ok()?;
     cache
         .rfind_map_event_in_memory_by(|event| {
@@ -373,11 +386,25 @@ struct Word {
 
 /// What was read of the room: its memberships of the room's call by event ID, its words of
 /// calls, and when its oldest event in memory was sent.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Read {
     said: HashMap<String, Said>,
     words: Vec<Word>,
     oldest: Option<u64>,
+    /// Whether the homeserver keeps sticky events (MSC4354): where it does not, a membership
+    /// in a sticky event's form that comes without its `sticky` field is an ordinary event.
+    sticky_events_kept: bool,
+}
+
+impl Default for Read {
+    fn default() -> Self {
+        Self {
+            said: HashMap::new(),
+            words: Vec::new(),
+            oldest: None,
+            sticky_events_kept: true,
+        }
+    }
 }
 
 impl Read {
@@ -404,11 +431,21 @@ impl Read {
         match kind {
             room_state::EVENT_TYPE => self.state(event),
             sticky::EVENT_TYPE | sticky::STABLE_EVENT_TYPE => {
-                let duration = event
-                    .sticky
-                    .as_ref()
-                    .map_or(sticky::MAX_STICKY_MS, |sticky| sticky.duration_ms)
-                    .min(sticky::MAX_STICKY_MS);
+                // One without its `sticky` field, where the homeserver keeps no sticky events,
+                // is an ordinary event that puts nobody in the call (Synapse 1.166 advertises
+                // the accepted format, `org.matrix.msc4143.stable`, with `org.matrix.msc4354`
+                // false). Taken for sticky for up to an hour, a ring beside it said "call
+                // ended" instead of missed, and that its call was going on while a later one
+                // was. Where they are kept, such a one is still taken for sticky for as long as
+                // one can be, unless the SDK's own reading of it, which replaces this one, says
+                // less: it was taken for one that decrypting had stripped, though
+                // matrix-sdk-crypto carries the field over from the encrypted envelope.
+                let duration = match &event.sticky {
+                    Some(sticky) => sticky.duration_ms,
+                    None if !self.sticky_events_kept => return,
+                    None => sticky::MAX_STICKY_MS,
+                }
+                .min(sticky::MAX_STICKY_MS);
                 self.sticky(&StickyEvent {
                     sticky_until: event.origin_server_ts.saturating_add(duration),
                     event_id: event.event_id,
@@ -944,6 +981,98 @@ mod tests {
             });
             assert_eq!(standing_of(read, BO, false, &id), ended(7_000));
         }
+    }
+
+    #[test]
+    fn a_membership_without_its_sticky_field_counts_only_where_sticky_events_are_kept() {
+        let raw = |value: serde_json::Value| Raw::new(&value).unwrap().cast_unchecked();
+        let slot = Slot::room_call();
+        let membership = |sticky: Option<u64>| {
+            let mut event = json!({
+                "type": sticky::STABLE_EVENT_TYPE, "event_id": "$in", "sender": ANN,
+                "origin_server_ts": 1_000_000,
+                "content": sticky::join_content(ANN, "D", "m1", &slot, &[], Some("audio")),
+            });
+            if let Some(duration_ms) = sticky {
+                event["sticky"] = json!({ "duration_ms": duration_ms });
+            }
+            raw(event)
+        };
+        let told = raw(json!({
+            "type": "m.rtc.notification", "event_id": "$told", "sender": ANN,
+            "origin_server_ts": 1_000_010, "content": {
+                "m.mentions": { "room": true }, "notification_type": "notification",
+                "sender_ts": 1_000_009, "lifetime": 30_000,
+            },
+        }));
+        let read = |kept: bool, sticky: Option<u64>| {
+            let mut read = Read {
+                oldest: Some(999_000),
+                sticky_events_kept: kept,
+                ..Read::default()
+            };
+            read.take(&membership(sticky));
+            read.take(&told);
+            read
+        };
+        // Where sticky events are kept: in the call for as long as one can be, unless the
+        // SDK's reading of it says less.
+        assert_eq!(
+            standing_of(read(true, None), BO, false, "$told"),
+            ended(sticky::MAX_STICKY_MS)
+        );
+        // An ordinary event, where they are not: nobody was in the call.
+        let ordinary = read(false, None);
+        assert!(ordinary.said.is_empty());
+        assert_eq!(
+            standing_of(ordinary, BO, false, "$told"),
+            CallStanding::Ended { duration_ms: None }
+        );
+        // One that says that it is sticky, as another server can make it, is.
+        assert_eq!(
+            standing_of(read(false, Some(60_000)), BO, false, "$told"),
+            ended(60_000)
+        );
+    }
+
+    #[test]
+    fn a_ring_beside_an_ordinary_membership_is_no_part_of_a_later_call() {
+        let raw = |value: serde_json::Value| Raw::new(&value).unwrap().cast_unchecked();
+        let slot = Slot::room_call();
+        // Ann joins in the accepted format and rings; Bo calls eleven seconds later, in the
+        // room's state, and is in that call now.
+        let read = |kept: bool| {
+            let mut read = Read {
+                oldest: Some(999_000),
+                sticky_events_kept: kept,
+                ..Read::default()
+            };
+            read.take(&raw(json!({
+                "type": sticky::STABLE_EVENT_TYPE, "event_id": "$in", "sender": ANN,
+                "origin_server_ts": NOW - 20_000,
+                "content": sticky::join_content(ANN, "D", "m1", &slot, &[], Some("audio")),
+            })));
+            read.take(&raw(json!({
+                "type": "m.rtc.notification", "event_id": "$ring", "sender": ANN,
+                "origin_server_ts": NOW - 19_990, "content": {
+                    "m.mentions": { "room": true }, "notification_type": "ring",
+                    "sender_ts": NOW - 19_991, "lifetime": 30_000,
+                },
+            })));
+            state(&mut read, BO, "D", NOW - 9_000, true);
+            read
+        };
+        // Where sticky events are kept, Bo answered late: Ann is in it still.
+        assert_eq!(
+            standing_of(read(true), BO, true, "$ring"),
+            CallStanding::Ongoing
+        );
+        // Where they are not, nobody was in the call it rang for (what the lab's Synapse
+        // showed as going on, before its membership was read as an ordinary event).
+        assert_eq!(
+            standing_of(read(false), BO, true, "$ring"),
+            CallStanding::Missed
+        );
     }
 
     #[test]

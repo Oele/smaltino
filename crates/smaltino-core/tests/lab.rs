@@ -11288,6 +11288,248 @@ async fn out_of_call_by_state(room: &matrix_sdk::Room, user_id: &str) {
     .unwrap();
 }
 
+/// A membership of a call in the accepted format (`m.rtc.member`, MSC4143) puts a device in
+/// the call only where the homeserver keeps sticky events (MSC4354); elsewhere the server
+/// keeps it as an ordinary event, which no client counts, and the word of a call goes by
+/// that as the room does. The lab's Synapse advertises `org.matrix.msc4143.stable` with
+/// `org.matrix.msc4354` false: there a ring beside such a membership alone is missed, and no
+/// part of a call that someone starts after it. The word took a membership without its
+/// `sticky` field for a decrypted one, in the call for up to an hour: the ring said that it
+/// was missed only as "call ended" (seen against the lab's Synapse, 2026-12-08), and that its
+/// call was going on while the reader was in a call of his own. Where sticky events are kept
+/// (asaroton), the call that such a membership makes is on while it lasts, one who answers it
+/// late is in it, and it lasted from its first join, which in an encrypted room is read from
+/// the membership decrypted. In a room without encryption, and in an encrypted one.
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_ring_beside_a_membership_in_the_accepted_format(encrypted: bool) {
+    use smaltino_core::CallStanding;
+    use vermiculatum::{Slot, sticky};
+    /// How long the writer's membership is sticky where the server keeps it so: longer than
+    /// the test.
+    const STICKY: Duration = Duration::from_secs(600);
+    /// For how long after a ring an answer is part of its call by its time alone
+    /// (`JOIN_SLACK_MS` in `call_items.rs`).
+    const JOIN_SLACK: Duration = Duration::from_secs(10);
+    let Some(lab) = lab_url() else { return };
+    let sticky_events = common::has_sticky_events(&lab).await;
+    let now = || {
+        u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    // (Both variants run side by side in one program, which has one `run`.)
+    let variant = if encrypted { "e" } else { "p" };
+    let (writer, reader, _reader_sub, mut reader_rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        (&format!("ordmemw{variant}"), &format!("ordmemr{variant}")),
+        "Vestibule",
+        encrypted,
+    ))
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = reader.open_timeline(&writer.room, on_items).await.unwrap();
+    let room_id = matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap();
+    let room = writer.app.client().get_room(&room_id).unwrap();
+    let readers_room = reader.client().get_room(&room_id).unwrap();
+    let reader_id = reader.client().user_id().unwrap().to_string();
+    let everyone = serde_json::json!({ "room": true });
+    let in_call = |rooms: &Vec<RoomSummary>| {
+        find(rooms, &writer.room).map(|r| {
+            r.in_call
+                .iter()
+                .map(|p| p.user_id.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    // The writer joins in the accepted format, as a client that leaves the room's state does,
+    // and rings.
+    let device = writer.app.session().matrix.meta.device_id.to_string();
+    let member_id = sticky::new_member_id();
+    let join = sticky::join_content(
+        writer.id.as_str(),
+        &device,
+        &member_id,
+        &Slot::room_call(),
+        &[],
+        Some("m.video"),
+    );
+    // (Times taken around what is sent: the server's clock, the same as this one, stamps
+    // each event in between.)
+    let joining = std::time::Instant::now();
+    room.send_raw(sticky::STABLE_EVENT_TYPE, join)
+        .with_sticky_duration(STICKY)
+        .await
+        .unwrap();
+    let joined = std::time::Instant::now();
+    let rung = room
+        .send_raw(
+            "org.matrix.msc4075.rtc.notification",
+            word_of_a_call("ring", &everyone, now(), 30_000),
+        )
+        .await
+        .unwrap()
+        .response
+        .event_id
+        .to_string();
+    let ring_sent = std::time::Instant::now();
+    if sticky_events {
+        wait_for(&mut items, "the ring on, at the reader", |all| {
+            (call_standing(all, &rung) == Some(CallStanding::Ongoing)).then_some(())
+        })
+        .await;
+        wait_for(
+            &mut reader_rooms,
+            "the writer in the call, in the reader's list",
+            |rooms| in_call(rooms).filter(|people| *people == [writer.id.to_string()]),
+        )
+        .await;
+    } else {
+        // (Said once the moments in which a call's first membership may follow its word
+        // are over.)
+        let settled = wait_for(&mut items, "the ring settled, at the reader", |all| {
+            call_standing(all, &rung).filter(|standing| *standing != CallStanding::Started)
+        })
+        .await;
+        assert_eq!(
+            settled,
+            CallStanding::Missed,
+            "a ring beside a membership that is an ordinary event, at the reader"
+        );
+        assert_eq!(
+            in_call(&reader_rooms.borrow()),
+            Some(Vec::new()),
+            "who is in the call, in the reader's list"
+        );
+    }
+
+    // The reader calls in the room's state, when an answer is no longer part of the ring's
+    // call by its time alone.
+    let until_past = (JOIN_SLACK + Duration::from_secs(1)).saturating_sub(ring_sent.elapsed());
+    tokio::time::sleep(until_past).await;
+    let answering = std::time::Instant::now();
+    in_call_by_state(&readers_room, &reader_id).await;
+    let answered = std::time::Instant::now();
+    wait_for(
+        &mut reader_rooms,
+        "the reader in the call, in his list",
+        |rooms| in_call(rooms).filter(|people| people.contains(&reader_id)),
+    )
+    .await;
+    if sticky_events {
+        assert_eq!(
+            call_standing(&items.borrow(), &rung),
+            Some(CallStanding::Ongoing),
+            "the ring, answered late"
+        );
+    } else {
+        // (Its item is looked at again within moments of the reader's membership.)
+        let said_on = tokio::time::timeout(
+            Duration::from_secs(3),
+            wait_for(&mut items, "the ring said to be on", |all| {
+                (call_standing(all, &rung) == Some(CallStanding::Ongoing)).then_some(())
+            }),
+        )
+        .await;
+        assert!(
+            said_on.is_err(),
+            "the ring said that its call was going on, with the reader in a call of his own"
+        );
+    }
+    // He says that he is in a call: the ring's, where the writer's membership counts.
+    let told = readers_room
+        .send_raw(
+            "org.matrix.msc4075.rtc.notification",
+            word_of_a_call("notification", &everyone, now(), 30_000),
+        )
+        .await
+        .unwrap()
+        .response
+        .event_id
+        .to_string();
+    wait_for(&mut items, "the reader's word on, at the reader", |all| {
+        (call_standing(all, &told) == Some(CallStanding::Ongoing)).then_some(())
+    })
+    .await;
+    assert_eq!(
+        call_standing(&items.borrow(), &rung),
+        Some(if sticky_events {
+            CallStanding::Started
+        } else {
+            CallStanding::Missed
+        }),
+        "the ring, beside the reader's word"
+    );
+
+    // Both leave, the writer as he joined.
+    let leave = sticky::leave_content(&Slot::room_call(), &member_id);
+    room.send_raw(sticky::STABLE_EVENT_TYPE, leave)
+        .with_sticky_duration(STICKY)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let leaving = std::time::Instant::now();
+    out_of_call_by_state(&readers_room, &reader_id).await;
+    let left = std::time::Instant::now();
+    let lasted =
+        wait_for(
+            &mut items,
+            "the reader's call over, at the reader",
+            |all| match call_standing(all, &told) {
+                Some(CallStanding::Ended { duration_ms }) => Some(duration_ms),
+                _ => None,
+            },
+        )
+        .await
+        .expect("how long the call lasted");
+    let lasted = Duration::from_millis(lasted);
+    // From the writer's join where his membership counts, else from the reader's: the
+    // reader's own call, which he was in alone.
+    let (from, after) = if sticky_events {
+        (joining, joined)
+    } else {
+        (answering, answered)
+    };
+    // (A millisecond either way for the server's rounding.)
+    let ms = Duration::from_millis(1);
+    assert!(
+        leaving.duration_since(after) <= lasted + ms && lasted <= left.duration_since(from) + ms,
+        "the call lasted {lasted:?} by its word; between {:?} and {:?} here",
+        leaving.duration_since(after),
+        left.duration_since(from)
+    );
+    assert_eq!(
+        call_standing(&items.borrow(), &rung),
+        Some(if sticky_events {
+            CallStanding::Started
+        } else {
+            CallStanding::Missed
+        }),
+        "the ring, after both left"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_beside_a_membership_in_the_accepted_format_goes_by_what_the_server_keeps() {
+    Box::pin(a_ring_beside_a_membership_in_the_accepted_format(false)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_ring_beside_a_membership_in_the_accepted_format_goes_by_what_the_server_keeps()
+ {
+    Box::pin(a_ring_beside_a_membership_in_the_accepted_format(true)).await;
+}
+
 /// A ring whose caller hung up while the app was away (paused, as iOS has it out of sight,
 /// or not started) comes in with what became of it once the app is back: it never rings,
 /// and is a missed call at once. An iPhone opened after Element X had hung up rang again,
