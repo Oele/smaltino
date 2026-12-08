@@ -485,6 +485,91 @@ class NotifyTest : AppTest() {
     }
 
     /**
+     * MSC4075's invitation to a call in the form the MSC has now (`m.rtc.invite`, a sticky
+     * event that does not say whether it rings) is understood as the first form's word is: in
+     * a conversation of two it rings, and given up it is a missed call; in a room of more it
+     * tells of the call without ringing, and leaves no missed call. Where the homeserver keeps
+     * no sticky events (the lab's Synapse), it is an ordinary event, never active (MSC4075):
+     * nothing is made of it, while a ring of the first form after it rings. Sent as a call app
+     * does, without joining a call: so no SFU is needed, and it is given up after some seconds.
+     */
+    @Test
+    fun aCallInvitationInTheFormMsc4075HasNowRingsInAConversationOfTwo() {
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ann = register("invann$run", "ann-secret-1")
+        register("invbob$run", "bob-secret-1")
+        val cai = register("invcai$run", "cai-secret-1")
+        val bob = peer("invbob$run", "bob-secret-1")
+        val token = JSONObject(bob.session()).getString("access_token")
+        val sticky = JSONObject(send("GET", "/_matrix/client/versions", "", null))
+            .optJSONObject("unstable_features")?.optBoolean("org.matrix.msc4354") == true
+        signIn("invann$run", "ann-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val annsHere = account.everyone().single()
+        val wheel = runBlocking { bob.createRoom("Wheel", listOf(ann), false, null) }
+        waitUntil("ann in Wheel") { runBlocking { runCatching { annsHere.joinRoom(wheel) }.isSuccess } }
+        waitFor("Wheel in the list", hasText("Wheel"))
+        var sent = 0
+        fun invite(room: String, mentions: JSONObject): String {
+            sent += 1
+            val word = JSONObject()
+                .put("slot_id", "m.call#ROOM")
+                .put("sticky_key", "m.call#ROOM")
+                .put("m.mentions", mentions)
+                .put("sender_ts", System.currentTimeMillis())
+                .put("lifetime", 60_000)
+            val path = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/send/m.rtc.invite/inv$run-$sent" +
+                "?org.matrix.msc4354.sticky_duration_ms=120000"
+            return JSONObject(send("PUT", path, word, token)).getString("event_id")
+        }
+        fun rings() = app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().size
+        val forAnn = JSONObject().put("user_ids", JSONArray().put(ann))
+        val one = listOf("Missed call" to "invbob$run in Wheel")
+
+        if (!sticky) {
+            // An ordinary event: no ring. The first form's ring after it rings, alone, and is
+            // the one missed call.
+            invite(wheel, forAnn)
+            val word = JSONObject()
+                .put("m.mentions", forAnn)
+                .put("notification_type", "ring")
+                .put("m.call.intent", "audio")
+                .put("sender_ts", System.currentTimeMillis())
+                .put("lifetime", 60_000)
+            send("PUT", "/_matrix/client/v3/rooms/${URLEncoder.encode(wheel, "UTF-8")}/send/org.matrix.msc4075.rtc.notification/ring$run", word, token)
+            waitFor("the first form's ring", hasTestTag("ring-told") and hasText("invbob$run is calling, in Wheel"))
+            assertEquals("rings at once", 1, rings())
+            waitUntil("the ring given up") { rings() == 0 }
+            waitUntil("the missed call said") { missed() == one }
+            Thread.sleep(2_000)
+            assertEquals("missed calls", one, missed())
+            return
+        }
+
+        // Bob invites her, and gives up: it rang, and it is a missed call.
+        invite(wheel, forAnn)
+        waitFor("the invitation ringing", hasTestTag("ring-told") and hasText("invbob$run is calling, in Wheel"))
+        waitFor("rung, to answer", hasContentDescription("Answer"))
+        waitUntil("the ring given up") { rings() == 0 }
+        waitUntil("the missed call said") { missed() == one }
+
+        // In a room of three, an invitation of the whole room tells of the call, and does not
+        // ring; once it is over, it is no missed call.
+        val kiln = runBlocking { bob.createRoom("Kiln", listOf(ann, cai), false, null) }
+        val caisDevice = peer("invcai$run", "cai-secret-1")
+        waitUntil("cai in Kiln") { runBlocking { runCatching { caisDevice.joinRoom(kiln) }.isSuccess } }
+        waitUntil("ann in Kiln") { runBlocking { runCatching { annsHere.joinRoom(kiln) }.isSuccess } }
+        waitFor("Kiln in the list", hasText("Kiln"))
+        invite(kiln, JSONObject().put("room", true))
+        waitFor("the call told of", hasTestTag("ring-told") and hasText("invbob$run started a call in Kiln"))
+        waitFor("to join, not to answer", hasContentDescription("Join the call"))
+        assertTrue("no ringing for a call told of", app.onAllNodes(hasContentDescription("Answer")).fetchSemanticsNodes().isEmpty())
+        waitUntil("the call over") { rings() == 0 }
+        Thread.sleep(2_000)
+        assertEquals("missed calls", one, missed())
+    }
+
+    /**
      * A ring heard out of sight, through a push that woke the syncing for it, goes as soon as
      * the one who called gives up, however late, and "Missed call" takes its place. The
      * syncing rested half a minute after the push, ringing or not: given up after that, the

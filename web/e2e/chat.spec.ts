@@ -15812,6 +15812,126 @@ async function inCallByState(token: string, room: string, user: User, here: bool
   await sendState(token, room, "org.matrix.msc3401.call.member", `_${user.userId}_${device_id}`, here ? membership : {});
 }
 
+/**
+ * Sends MSC4075's invitation to a call in the form the MSC has now (`m.rtc.invite`), as a call
+ * app that has moved to it does, from the account of `token`: for `mentions`, good for
+ * `lifetime` ms, and sticky for two minutes where the homeserver keeps sticky events
+ * (MSC4354; elsewhere an ordinary event). Returns its event ID.
+ */
+async function inviteToCall(token: string, room: string, mentions: Record<string, unknown>, lifetime = 60_000): Promise<string> {
+  const path = `${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/m.rtc.invite/invite-${runId()}?org.matrix.msc4354.sticky_duration_ms=120000`;
+  const content = { slot_id: "m.call#ROOM", sticky_key: "m.call#ROOM", "m.mentions": mentions, sender_ts: Date.now(), lifetime };
+  const answer = await fetch(path, { method: "PUT", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(content) });
+  expect(answer.ok, String(answer.status)).toBe(true);
+  return ((await answer.json()) as { event_id: string }).event_id;
+}
+
+// MSC4075's invitation to a call in the form the MSC has now (`m.rtc.invite`, which does not
+// say whether it rings) is understood as the first form's word is: in a conversation of two
+// it rings, given up it is a missed call, and declined it is declined in the same form (a
+// sticky `m.rtc.decline` whose sticky key is the invitation); in a room of more it tells of
+// the call, without ringing, and is no missed call once the call is over. Where the
+// homeserver keeps no sticky events (the lab's Synapse), it is an ordinary event, never
+// active (MSC4075): nothing is made of it, while a word of the first form after it is.
+test("a call invitation in the form MSC4075 has now rings in a conversation of two, and is told of in a group", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const run = runId();
+  const ann = await register(`invann${run}`);
+  const ben = await register(`invben${run}`);
+  const cai = await register(`invcai${run}`);
+  const sticky = await advertises("org.matrix.msc4354");
+  const annToken = await apiToken(ann);
+  const benToken = await apiToken(ben);
+  const caiToken = await apiToken(cai);
+  // Ann's rooms, where she may say that she is in the call.
+  const made = async (name: string, invite: string[]) => {
+    const answer = await fetch(`${LAB}/_matrix/client/v3/createRoom`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${annToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name, preset: "private_chat", invite, power_level_content_override: { events: { "org.matrix.msc3401.call.member": 0 } } }),
+    });
+    expect(answer.ok, String(answer.status)).toBe(true);
+    return ((await answer.json()) as { room_id: string }).room_id;
+  };
+  const bell = await made("Bell", [ben.userId]);
+  await joinRoom(benToken, bell);
+  const wheel = await made("Wheel", [ben.userId, cai.userId]);
+  await joinRoom(benToken, wheel);
+  await joinRoom(caiToken, wheel);
+  const b = await openPage(browser);
+  await signIn(b, ben);
+  await expect(row(b, "Wheel")).toBeVisible();
+  await row(b, "Bell").click();
+  const word = (eventId: string) => messages(b).locator(`.narration[data-event-id="${eventId}"]`);
+  const anyRinging = b.locator('[role="alert"][data-rings="true"]');
+  const ringing = anyRinging.filter({ hasText: `${ann.name} is calling, in Bell` });
+  const toldOf = b.getByRole("alert").filter({ hasText: `${ann.name} started a call in Wheel` });
+  const forBen = { user_ids: [ben.userId] };
+
+  if (!sticky) {
+    // An ordinary event: no ring, no word, nothing told; the first form's ring after it rings.
+    await inCallByState(annToken, bell, ann, true);
+    const invited = await inviteToCall(annToken, bell, forBen);
+    const first = await ringFor(annToken, bell, ben);
+    await expect(ringing).toBeVisible({ timeout: 30_000 });
+    await expect(word(first)).toContainText(`${ann.name} started a call`);
+    await expect(b.getByRole("alert")).toHaveCount(1);
+    await expect(word(invited)).toHaveCount(0);
+    await inCallByState(annToken, bell, ann, false);
+    await expect(ringing).toHaveCount(0, { timeout: 30_000 });
+    await expect(word(first)).toContainText("Missed call");
+    await expect(word(invited)).toHaveCount(0);
+    await row(b, "Wheel").click();
+    await inCallByState(annToken, wheel, ann, true);
+    const told = await inviteToCall(annToken, wheel, { room: true });
+    await b.waitForTimeout(3_000);
+    await expect(toldOf).toHaveCount(0);
+    await expect(word(told)).toHaveCount(0);
+    await inCallByState(annToken, wheel, ann, false);
+    return;
+  }
+
+  // Ann is in the call and invites Ben: it rings, and its word tells of the call. She gives
+  // up: the ring goes, and its word says that the call was missed.
+  await inCallByState(annToken, bell, ann, true);
+  const given = await inviteToCall(annToken, bell, forBen);
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  await expect(word(given)).toContainText(`${ann.name} started a call`);
+  await expect(word(given).getByRole("button", { name: "Join" })).toBeVisible();
+  await inCallByState(annToken, bell, ann, false);
+  await expect(ringing).toHaveCount(0, { timeout: 30_000 });
+  await expect(word(given)).toContainText("Missed call");
+
+  // She invites him again, and he declines: the ring goes, and she has his decline in the form
+  // the MSC has now.
+  await inCallByState(annToken, bell, ann, true);
+  const declined = await inviteToCall(annToken, bell, forBen);
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  await ringing.getByRole("button", { name: "Decline" }).click();
+  await expect(ringing).toHaveCount(0, { timeout: 30_000 });
+  const declines = async () =>
+    (await rawEvents(annToken, bell))
+      .filter((event) => event.type === "m.rtc.decline")
+      .map(({ content }) => ({ sticky_key: content.sticky_key, to: (content["m.relates_to"] as { event_id?: string } | undefined)?.event_id }));
+  await expect.poll(declines, { timeout: 30_000 }).toContainEqual({ sticky_key: declined, to: declined });
+  await inCallByState(annToken, bell, ann, false);
+
+  // In a room of three, an invitation of the whole room tells of the call, and does not ring.
+  // Over with nobody else having come, it is over: no missed call.
+  await row(b, "Wheel").click();
+  await inCallByState(annToken, wheel, ann, true);
+  const told = await inviteToCall(annToken, wheel, { room: true });
+  await expect(toldOf).toBeVisible({ timeout: 30_000 });
+  await expect(word(told)).toContainText(`${ann.name} started a call`);
+  await expect(word(told).getByRole("button", { name: "Join" })).toBeVisible();
+  await b.waitForTimeout(2_000);
+  await expect(anyRinging).toHaveCount(0);
+  await inCallByState(annToken, wheel, ann, false);
+  await expect(toldOf).toHaveCount(0, { timeout: 30_000 });
+  await expect(word(told)).toContainText("Call ended");
+  await expect(word(told)).not.toContainText("Missed call");
+});
+
 // Calls missed in one room are said in one notification that counts them, as on Android and
 // iOS. It goes when the user answers for them: by opening
 // the room, or answering a call there. A call that only rings leaves it as it is. Here the page

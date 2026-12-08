@@ -560,6 +560,82 @@ final class CallNotificationTests: RoomTest {
         try await fay.leaveCall(in: roomId)
     }
 
+    /// MSC4075's invitation to a call in the form the MSC has now (`m.rtc.invite`, a sticky
+    /// event that does not say whether it rings) rings in a conversation of two as a ring of
+    /// the first form does, and given up it is a missed call. Where the homeserver keeps no
+    /// sticky events (the lab's Synapse) it is an ordinary event, never active (MSC4075): it
+    /// does not ring, while a ring of the first form after it does. Without Apple, and without
+    /// an SFU: the call is a membership through the API.
+    func testAnInvitationInTheFormMSC4075HasNowRingsAndGivenUpIsAMissedCall() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "inva\(run)"
+        let mine = try await lab.register(me, "inva-secret-1", signedIn: true)
+        let fay = try await lab.register("invf\(run)", "invf-secret-1", signedIn: true)
+        let roomId = try await fay.createConversationForCalls(with: mine.userId, encrypted: false)
+        try await mine.join(roomId)
+        try await fay.send("the wheel is free", to: roomId)
+        let features = try await lab.call("GET", "/_matrix/client/versions")["unstable_features"] as? [String: Any]
+        let sticky = features?["org.matrix.msc4354"] as? Bool == true
+
+        app.launchArguments += ["--push-gateway", "https://push.invalid/_matrix/push/v1/notify",
+                                "--push-token", String(repeating: "d4", count: 32)]
+        signIn(lab, me, "inva-secret-1")
+        try await turnNotificationsOn(mine)
+        XCTAssertTrue(app.buttons["room invf\(run)"].waitForExistence(timeout: 60), "the conversation with fay")
+
+        // Fay is in the call and invites: the app rings (on a server without sticky events,
+        // only for the first form's ring after it). She gives up: the ring goes, and the call
+        // is missed.
+        try await fay.joinCall(in: roomId)
+        try await fay.invite(in: roomId, for: 90)
+        let told = element("ring-told")
+        if !sticky {
+            try await Task.sleep(for: .seconds(5))
+            XCTAssertFalse(element("ring").exists, "an invitation that is an ordinary event, ringing")
+            try await fay.ring(in: roomId, for: 90)
+        }
+        try await eventually("the ring", seconds: 60) { told.exists && told.label == "invf\(run) is calling" }
+        try await fay.leaveCall(in: roomId)
+        try await eventually("the ring gone, given up", seconds: 60) { !self.element("ring").exists }
+        XCTAssertTrue(notification("Missed call").waitForExistence(timeout: 30), "the missed call, over the app")
+        XCTAssertTrue(notification("invf\(run)").exists, "who called, on the missed call")
+    }
+
+    /// An invitation of the form MSC4075 has now, declined from its notification before the
+    /// app has heard of it, is declined in that form: an `m.rtc.decline` that relates to it
+    /// and has its ID for sticky key, as the MSC has it. Also where the homeserver keeps no
+    /// sticky events. Without Apple (what iOS hands the app for "Decline" is handed it here,
+    /// as in `testARingsNotificationHasAnswerAndDeclineAndDeclineTellsTheCaller`), and without
+    /// an SFU.
+    func testAnInvitationInTheFormMSC4075HasNowDeclinedFromItsNotificationIsDeclinedInThatForm() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "inda\(run)"
+        let mine = try await lab.register(me, "inda-secret-1", signedIn: true)
+        let fay = try await lab.register("indf\(run)", "indf-secret-1", signedIn: true)
+        let roomId = try await fay.createConversationForCalls(with: mine.userId, encrypted: false)
+        try await mine.join(roomId)
+        try await fay.send("the wheel is free", to: roomId)
+        signIn(lab, me, "inda-secret-1")
+        XCTAssertTrue(app.buttons["room indf\(run)"].waitForExistence(timeout: 60), "the conversation with fay")
+
+        // The app is not running when she invites; "Decline" is chosen on the notification.
+        app.terminate()
+        try await fay.joinCall(in: roomId)
+        let invited = try await fay.invite(in: roomId, for: 90)
+        app.launchArguments = app.launchArguments.filter { $0 != "--forget-everything" }
+            + ["--decline-from-notification", roomId, invited]
+        app.launch()
+        try await eventually("fay told that she declined, in the form of the invitation", seconds: 60) {
+            try await fay.declinesInTheFormOfNow(of: invited, in: roomId)[mine.userId] == invited
+        }
+        XCTAssertTrue(app.buttons["room indf\(run)"].waitForExistence(timeout: 60), "the rooms, caught up")
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertFalse(element("ring").exists, "an invitation that was declined, ringing")
+        try await fay.leaveCall(in: roomId)
+    }
+
     /// A ring that comes while the app is in front but no longer active: on a phone locked a
     /// moment before, the app on its way out of sight, where it pauses and rings nowhere;
     /// here, the notifications pulled down over it. iOS asks the app what to show of it all
@@ -772,6 +848,38 @@ extension Someone {
         return related
             .filter { ($0["type"] as? String)?.hasSuffix("rtc.decline") == true }
             .compactMap { $0["sender"] as? String }
+    }
+
+    /// The declines of the invitation `eventId` in `roomId` in the form MSC4075 has now
+    /// (`m.rtc.decline`): of each who declined, the sticky key their decline has.
+    func declinesInTheFormOfNow(of eventId: String, in roomId: String) async throws -> [String: String] {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let room = roomId.addingPercentEncoding(withAllowedCharacters: allowed)!
+        let event = eventId.addingPercentEncoding(withAllowedCharacters: allowed)!
+        let answer = try await lab.call("GET", "/_matrix/client/v1/rooms/\(room)/relations/\(event)", token: token)
+        var keys: [String: String] = [:]
+        for related in answer["chunk"] as? [[String: Any]] ?? [] where related["type"] as? String == "m.rtc.decline" {
+            if let sender = related["sender"] as? String,
+               let key = (related["content"] as? [String: Any])?["sticky_key"] as? String {
+                keys[sender] = key
+            }
+        }
+        return keys
+    }
+
+    /// Invites the others of the room to the call this account is in, in the form MSC4075 has
+    /// now (`m.rtc.invite`): everyone in it, good for `seconds`, sticky for two minutes where
+    /// the homeserver keeps sticky events (MSC4354; elsewhere an ordinary event).
+    @discardableResult
+    func invite(in roomId: String, for seconds: Int) async throws -> String {
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        let room = roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
+        let path = "/_matrix/client/v3/rooms/\(room)/send/m.rtc.invite/\(UUID().uuidString)?org.matrix.msc4354.sticky_duration_ms=120000"
+        let answer = try await lab.call("PUT", path, [
+            "slot_id": "m.call#ROOM", "sticky_key": "m.call#ROOM", "m.mentions": ["room": true],
+            "sender_ts": now, "lifetime": seconds * 1000,
+        ], token: token)
+        return answer["event_id"] as! String
     }
 
     /// Rings the others of the room for the call this account is in, as a call app does
