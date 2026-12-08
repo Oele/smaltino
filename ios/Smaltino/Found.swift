@@ -266,7 +266,8 @@ extension View {
     /// Marks a message that a link, a search or what is pinned has led to, on the colour
     /// Android has for it: behind it; or, `onItsGround`, as its ground itself (MessageView),
     /// as Android has a message of the conversation. `away` is called once the reader has
-    /// scrolled it out of sight, which takes the mark off (as does writing: RoomView).
+    /// scrolled it out of sight (`LeavesSight`), which takes the mark off (as does writing:
+    /// RoomView).
     func found(_ marked: Bool, onItsGround: Bool = false, away: @escaping () -> Void = {}) -> some View {
         Group {
             if onItsGround {
@@ -282,14 +283,23 @@ extension View {
 }
 
 /// Tells when a marked message, once in sight, is in sight no more: within what the scroll
-/// view shows, as `NewerMessages` tells it, or gone from the lazy stack altogether.
+/// view shows, as `NewerMessages` tells it, or gone from the lazy stack altogether. Only once
+/// the reader has moved the conversation since it was marked, where iOS tells that (from
+/// iOS 18 on: `Furniture.moving`). Older messages put above it can push it out of sight for
+/// a moment, until the place read is held again (`HoldsThePlaceRead`). The spinner over the
+/// messages asks for them as soon as a message is reached. That took the mark off a message
+/// just gone to, and it was back in sight unmarked a moment later (MessageActionTests' links,
+/// on a busy Mac, against either lab server, 8 December 2026).
 private struct LeavesSight: ViewModifier {
     let marked: Bool
     let away: () -> Void
+    @Environment(Furniture.self) private var furniture: Furniture?
     /// Whether it is in sight now; and whether it has been since it was marked (it is marked
     /// once it is).
     @State private var inSight = false
     @State private var seen = false
+    /// Whether the reader has moved the conversation since it was marked.
+    @State private var moved = false
 
     func body(content: Content) -> some View {
         content
@@ -300,11 +310,28 @@ private struct LeavesSight: ViewModifier {
                 if now {
                     if marked { seen = true }
                 } else if marked && seen {
-                    away()
+                    left()
                 }
             }
-            .onChange(of: marked) { _, now in seen = now && inSight }
-            .onDisappear { if marked && seen { away() } }
+            .onChange(of: marked) { _, now in
+                seen = now && inSight
+                moved = false
+            }
+            // (From the start too: a row the lazy stack lays out anew, as the reader's finger
+            // brings it back, is moved from the first.)
+            .onChange(of: furniture?.moving == true, initial: true) { _, now in
+                if now && marked { moved = true }
+            }
+            .onDisappear { if marked && seen { left() } }
+    }
+
+    /// It is out of sight: the mark goes if the reader took it there.
+    private func left() {
+        if #available(iOS 18.0, *), furniture != nil, !moved {
+            NSLog("smaltino: a marked message went out of sight while the reader did not move the conversation; it stays marked")
+            return
+        }
+        away()
     }
 }
 
