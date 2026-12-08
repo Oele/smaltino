@@ -12,6 +12,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino to persist a restored membership under the state-store lock.
+// See vendor/README.md and vendor/matrix-sdk-base.patch.
 
 #[cfg(feature = "e2e-encryption")]
 use std::sync::Arc;
@@ -639,6 +642,16 @@ impl BaseClient {
     /// to synchronise all accesses to the state store.
     pub fn state_store_lock(&self) -> &Mutex<()> {
         self.state_store.lock()
+    }
+
+    /// Save a set of state changes while holding the guard from [`Self::state_store_lock`].
+    pub async fn save_state_changes_with_guard(
+        &self,
+        guard: &MutexGuard<'_, ()>,
+        changes: &StateChanges,
+    ) -> Result<()> {
+        self.state_store.save_changes_with_guard(guard, changes).await?;
+        Ok(())
     }
 
     /// Receive a response from a sync call.
