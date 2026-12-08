@@ -630,8 +630,9 @@ class ChatTest : AppTest() {
         waitUntil("the versions gone") { app.onAllNodes(hasTestTag("versions")).fetchSemanticsNodes().isEmpty() }
 
         // A reaction, and taking it back with a touch on it. (The answer quotes the message;
-        // the message itself is the one without the answer's words.)
-        app.onNode(hasText("lunch at one?") and !hasText("yes, at the new place")).performTouchInput { longClick() }
+        // the message itself is the one without the answer's words that can be held: the
+        // quote is a button of its own, which goes to the message.)
+        app.onNode(lunchItself).performTouchInput { longClick() }
         waitFor("the reactions on offer", hasContentDescription("React with 👍"))
         app.onNode(hasContentDescription("React with 👍")).performClick()
         waitUntil("the reaction at dee") {
@@ -666,7 +667,7 @@ class ChatTest : AppTest() {
         // Any other emoji is behind the quick ones, in a picker. (Once EmojiCompat has its
         // font or none: what it draws is offered too, see below.)
         waitUntil("EmojiCompat settled") { Emojis.Compat.now().settled }
-        app.onNode(hasText("lunch at one?") and !hasText("yes, at the new place")).performTouchInput { longClick() }
+        app.onNode(lunchItself).performTouchInput { longClick() }
         waitFor("the way to more reactions", hasContentDescription("More reactions"))
         app.onNode(hasContentDescription("More reactions")).performClick()
         // All of them in one list, group after group under its name; a sign for each group
@@ -702,7 +703,7 @@ class ChatTest : AppTest() {
         waitUntil("the picked reaction gone at dee") { atDee().none { it.reactions.isNotEmpty() } }
 
         // A link to a message, for others to open: copied from what can be done with it.
-        app.onNode(hasText("lunch at one?") and !hasText("yes, at the new place")).performTouchInput { longClick() }
+        app.onNode(lunchItself).performTouchInput { longClick() }
         waitFor("the way to a link", hasText("Copy link to message"))
         app.onNodeWithText("Copy link to message").performClick()
         waitUntil("the link, copied") {
@@ -738,7 +739,7 @@ class ChatTest : AppTest() {
 
         // A thread under the message: begun from what can be done with it, read and
         // answered on a screen of its own; the conversation says how many answers it has.
-        app.onNode(hasText("lunch at one?") and !hasText("yes, at the new place")).performTouchInput { longClick() }
+        app.onNode(lunchItself).performTouchInput { longClick() }
         waitFor("the way into a thread", hasText("Reply in thread"))
         app.onNodeWithText("Reply in thread").performClick()
         waitFor("the thread", hasText("Thread"))
@@ -1858,6 +1859,10 @@ class ChatTest : AppTest() {
         waitFor("the last of them", hasText(last, substring = true))
         app.waitForIdle()
     }
+
+    /** dee's "lunch at one?" itself: not the answer, nor the quote in it (a button of its own). */
+    private val lunchItself = hasText("lunch at one?") and !hasText("yes, at the new place") and
+        SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)
 
     /** The words of a message in the conversation, by themselves: found by some of them. */
     private fun wordsOf(some: String) = app.onNode(
