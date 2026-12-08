@@ -455,7 +455,11 @@ test("the attach panel offers the camera on a phone, in a sheet from below", asy
   await expect(panel).toHaveCount(0);
 
   await say(page, "What is in the kiln?");
-  await messages(page).locator(".text", { hasText: "What is in the kiln?" }).click({ button: "right" });
+  // Once the server has it: on its way, there is nothing to answer yet, and a right click
+  // brings up no menu of the app's. (Against Synapse the click came while it was on its way.)
+  const asked = messages(page).getByRole("listitem").filter({ hasText: "What is in the kiln?" });
+  await expect(asked.getByRole("img", { name: "Sent" })).toBeVisible();
+  await asked.locator(".text").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Reply", exact: true }).click();
   await page.getByRole("button", { name: "Attach" }).click();
   await expect(panel.getByRole("button")).toHaveText(["Gallery", "Camera", "Video", "File", "Poll", "Location", "Formatting"]);
