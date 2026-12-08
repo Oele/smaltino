@@ -16,7 +16,8 @@ then the medium ones: `msc-search-filters.md`, `sdk-gap-right-before-another-pag
 (a comment on #7168), `sdk-in-room-verification-waits-for-long-poll.md` (a comment on #7424),
 `sdk-limited-answer-that-goes-on-is-taken-for-a-gap.md`, `sdk-send-queue-copy-has-no-transaction-id.md`;
 low: `sdk-add-recent-emoji-without-a-list.md`, `sdk-limited-answer-lets-go-of-the-open-room.md`,
-and `sdk-oauth-logout-refuses-http.md`.
+`sdk-oauth-logout-refuses-http.md`, and `sdk-own-thread-receipts-slow-sync.md` (reported as #7590 by
+the SDK's makers; our measurements, should Sander want to add them).
 
 `sdk-timeline-newest-event-twice.md` (a timeline holding an event twice for a moment, never reported)
 was removed on 2026-12-08: on 0.20.0 it was not seen again. The core's three export tests and its
