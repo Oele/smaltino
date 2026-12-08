@@ -11,6 +11,8 @@ final class MessageWork {
     /// The messages chosen to be forwarded together, by item ID; nil while none are being
     /// chosen (Forwarding.swift).
     var chosen: Set<String>?
+    /// Where messages are being forwarded to, while how it went in each is shown (SendTo.swift).
+    var sending: SendingTo?
     /// What was done, said for a moment where it cannot be seen otherwise ("Reported.").
     private(set) var told: String?
     /// What the room keeps pinned, as last asked (PinnedPage.swift).
@@ -106,9 +108,7 @@ final class MessageWork {
     // MARK: Forwarding
 
     /// The conversations a message can be sent on to: the others the user is in.
-    var elsewhere: [RoomSummary] {
-        (session?.rooms ?? []).filter { $0.membership == .joined && $0.id != roomId && !$0.isSpace && $0.replacedBy == nil }
-    }
+    var elsewhere: [RoomSummary] { destinations(session?.rooms ?? [], here: roomId) }
 
     /// Chooses a message to be forwarded with the others, or lets go of it.
     func toggle(_ id: String) {
@@ -117,33 +117,51 @@ final class MessageWork {
         chosen = now
     }
 
-    /// Sends messages on to another conversation, in the order they were said, and says
-    /// so: as one message that was sent on, or (`together`) as so many that were chosen.
-    func forward(_ ids: Set<String>, to room: RoomSummary, together: Bool = false) {
-        guard let conversation else { return }
-        let name = room.name.isEmpty ? t("Unnamed room") : room.name
+    /// Sends messages on to other conversations, in the order they were said, to each as
+    /// one written there goes (SendTo.swift). To one, it says so: as one message that was
+    /// sent on, or (`together`) as so many that were chosen; to several, or where it did not
+    /// go, how it went in each (`sending`).
+    func forward(_ ids: Set<String>, to rooms: [RoomSummary], together: Bool = false) {
+        guard let conversation, !rooms.isEmpty else { return }
         // In the order they were said, whatever the order they were chosen in.
         let ordered = conversation.items.compactMap(\.message).enumerated()
             .filter { ids.contains($0.element.id) }
             .sorted { ($0.element.timestamp, $0.offset) < ($1.element.timestamp, $1.offset) }
             .map(\.element.id)
         guard !ordered.isEmpty else { return }
-        Task {
-            let sent: Bool? = await conversation.asking { open in
-                for id in ordered { try await open.forward(id: id, toRoomId: room.id) }
-                return true
+        let run = SendingTo(rooms: rooms) { [weak self] room, was in
+            if !was.waiting.isEmpty, let session = self?.session {
+                return try await session.client.sendAgain(roomId: room.id, waiting: was.waiting)
             }
-            guard sent == true else { return }
-            tell(together ? t("{n} forwarded to {room}.", ["n": ordered.count, "room": name])
-                 : t("Forwarded to {room}.", ["room": name]))
+            let again = await self?.conversation?.asking {
+                try await $0.forwardToRooms(ids: ordered, roomIds: [room.id], listener: SentToHeard { _ in })
+            }
+            return again?.first ?? was
+        }
+        if rooms.count > 1 { sending = run }
+        Task {
+            let all = await conversation.asking { open in
+                try await open.forwardToRooms(ids: ordered, roomIds: rooms.map(\.id), listener: run.listener)
+            }
+            all?.forEach(run.heard)
+            // (Why it could not be sent at all was said in the toast.)
+            run.failRest(nil)
+            guard rooms.count == 1, let room = rooms.first else { return }
+            if all?.first?.sent == true {
+                let name = room.name.isEmpty ? t("Unnamed room") : room.name
+                tell(together ? t("{n} forwarded to {room}.", ["n": ordered.count, "room": name])
+                     : t("Forwarded to {room}.", ["room": name]))
+            } else if all != nil {
+                sending = run
+            }
         }
     }
 
     /// Sends the chosen messages on, and ends the choosing.
-    func forwardChosen(to room: RoomSummary) {
+    func forwardChosen(to rooms: [RoomSummary]) {
         let ids = chosen ?? []
         chosen = nil
-        forward(ids, to: room, together: true)
+        forward(ids, to: rooms, together: true)
     }
 
     // MARK: One message
@@ -468,6 +486,13 @@ private struct MessageWorking: ViewModifier {
             }
             .sheet(item: $work.joining) { asked in
                 LinkJoining(session: session, asked: asked)
+            }
+            // How forwarding to several conversations went in each (SendTo.swift).
+            .sheet(item: $work.sending) { run in
+                SentSummary(session: session, sending: run) { roomId in
+                    work.sending = nil
+                    if roomId != self.roomId { openRoom(roomId) }
+                }
             }
     }
 }

@@ -32,6 +32,7 @@ final class MessageActionTests: RoomTest {
         XCTAssertFalse(element("forward-to \(kiln)").exists, "the one it is in is not among them")
         shot("forward-to")
         there.tap()
+        tap(element("send-to"), until: showing("Forwarded to \(notes)."), "sent on, once it is ticked")
         XCTAssertTrue(showing("Forwarded to \(notes).").waitForExistence(timeout: 30), "word that it was sent on")
         shot("forwarded")
         try await eventually("the message in the other room, as her own") {
@@ -59,6 +60,9 @@ final class MessageActionTests: RoomTest {
         app.buttons["forward-chosen"].tap()
         XCTAssertTrue(there.waitForExistence(timeout: 15), "where to")
         there.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == 'send-to' AND label == 'Forward to 1 conversation'"))
+            .firstMatch.waitForExistence(timeout: 10), "how many, on the way to send")
+        element("send-to").tap()
         XCTAssertTrue(showing("2 forwarded to \(notes).").waitForExistence(timeout: 30), "word that they were sent on")
         XCTAssertTrue(element("composer").waitForExistence(timeout: 15), "the box again")
         XCTAssertFalse(app.buttons.matching(identifier: "choose").firstMatch.exists, "no marks any more")

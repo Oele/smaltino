@@ -146,8 +146,8 @@ struct MessageActions: View {
             case .forwarding:
                 NavigationStack {
                     if let work, let session = work.session {
-                        ForwardTo(session: session, rooms: work.elsewhere) { room in
-                            work.forward([message.id], to: room)
+                        ChooseRooms(session: session, rooms: work.elsewhere, way: .forward) { rooms in
+                            work.forward([message.id], to: rooms)
                             dismiss()
                         }
                         .toolbar {

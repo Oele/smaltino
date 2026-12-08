@@ -3,10 +3,9 @@ import SwiftUI
 import UIKit
 
 /// What was shared to the app from another one ("Share" there, smaltino chosen), while it
-/// waits for the user to say which conversation it is for. As on Android (Sharing.kt): the
-/// rooms' screen shows the list, whatever was open, with a notice that it waits; the
-/// conversation that is opened next takes it, the words into its box and the file as one
-/// picked to go with the next message, where it can still be changed or left unsent.
+/// waits for the user to say which conversations it is for. As on Android (Sharing.kt): the
+/// rooms' screen shows the list, whatever was open, with the conversations to send it to
+/// over it, several of which can be chosen (SendTo.swift, `SharesToRooms`).
 ///
 /// The app's extension for sharing (ios/SmaltinoShare) hands it over in the folder the two
 /// share (`AppGroup`): a folder `shared`, with the file and a note of what came (its
@@ -15,9 +14,8 @@ import UIKit
 /// address (and for a while after, should it come later than the app); taken, it is moved
 /// among the app's own passing files, out of the next one's way.
 ///
-/// Only a conversation opened once the list, with the notice, has been on screen takes it:
-/// not the one a new start of the app comes back to (`OpenRoom`), which it did on a device
-/// (2026-11-23), nor one that was open when it came.
+/// A new start of the app for something shared shows the list, not the conversation it
+/// would come back to (`OpenRoom`), as it did on a device (2026-11-23).
 @Observable @MainActor
 final class ShareInbox {
     static let shared = ShareInbox()
@@ -37,8 +35,6 @@ final class ShareInbox {
     private(set) var waiting: Waiting?
     /// How many shares came: at each, the rooms' screen shows the list.
     private(set) var arrivals = 0
-    /// Whether the list, with the notice, has been on screen since what waits came.
-    @ObservationIgnored private var offered = false
     /// The looking for what the app was opened for, while it has not come yet.
     @ObservationIgnored private var awaiting: Task<Void, Never>?
     /// How long that is looked for, and how often.
@@ -78,12 +74,6 @@ final class ShareInbox {
     /// The address the extension opens the app at (Smaltino-Info.plist).
     private static let scheme = "net.oele.smaltino.share"
 
-    /// The notice that something waits is on screen, above the list: the conversation opened
-    /// next takes it.
-    func shown() {
-        if waiting != nil { offered = true }
-    }
-
     /// Takes over what the extension handed over, if anything waits there. Says whether
     /// something did.
     @discardableResult
@@ -116,28 +106,26 @@ final class ShareInbox {
         waiting?.done()
         let file = handed.file.map { mine.appending(path: ($0 as NSString).lastPathComponent) }
         waiting = Waiting(text: handed.text, file: file, folder: mine)
-        offered = false
         arrivals += 1
         NSLog("smaltino: something was shared to the app (words: %@, a file: %@)",
               handed.text == nil ? "no" : "yes", handed.file == nil ? "no" : "yes")
         return true
     }
 
-    /// "Cancel" on the notice: nothing is shared.
+    /// "Cancel" where the conversations are chosen: nothing is shared.
     func cancel() {
-        waiting?.done()
-        waiting = nil
-        offered = false
+        // (Set only when something waited: setting it at all tells every screen that shows
+        // it to draw itself anew.)
+        guard let waiting else { return }
+        waiting.done()
+        self.waiting = nil
     }
 
-    /// The conversation opened takes what waits, if the list with the notice was on screen
-    /// since it came; it calls `done` once it has read it.
+    /// The conversations were chosen: what waits is taken, to be sent; whoever takes it calls
+    /// `done` once it has read it.
     func take() -> Waiting? {
-        // (Set only when something waited: setting it at all tells every screen that shows
-        // it to draw itself anew, the list of rooms among them, at every conversation opened.)
-        guard offered, let taken = waiting else { return nil }
+        guard let taken = waiting else { return nil }
         waiting = nil
-        offered = false
         return taken
     }
 
@@ -199,57 +187,4 @@ final class ShareInbox {
         }
     }
     #endif
-}
-
-/// The notice that something shared from another app waits for a conversation, with
-/// "Cancel": above the list of rooms, wherever that is scrolled to, while it waits (as on
-/// Android, above the list). Its being on screen lets the conversation opened next take it;
-/// it is drawn anew for each share, so that a newer one is shown before it is taken.
-struct SharedWaits: View {
-    /// Which of the shares that came it is about (`ShareInbox.arrivals`).
-    let arrival: Int
-
-    /// Which share waits for a conversation, if one does.
-    @MainActor static var waiting: Int? { ShareInbox.shared.waiting != nil ? ShareInbox.shared.arrivals : nil }
-
-    var body: some View {
-        // (A banner as a card, as the notices in the list are: Banner.swift.)
-        Banner(tone: .info, text: t("Choose the conversation to share to."), symbol: "square.and.arrow.up", placement: .card,
-               actions: [BannerAction(title: t("Cancel"), id: "notice Cancel") { ShareInbox.shared.cancel() }])
-            .padding(.horizontal, Space.l)
-            .padding(.vertical, Space.xs)
-            // (Behind it only: a colour would otherwise reach up over the list's title.)
-            .background(Palette.page, ignoresSafeAreaEdges: [])
-            .id(arrival)
-            .onAppear { ShareInbox.shared.shown() }
-    }
-}
-
-/// A conversation takes what was shared from another app, if something waits: the words
-/// into its box (after what is there), the file as one picked for the next message. Not in
-/// a thread, which is not a conversation chosen from the list.
-struct TakesShared: ViewModifier {
-    let enabled: Bool
-    @Binding var words: String
-    @Binding var picked: [Picked]
-    @Binding var preparing: Int
-    let tell: (String) -> Void
-
-    func body(content: Content) -> some View {
-        content.onAppear {
-            guard enabled, let shared = ShareInbox.shared.take() else { return }
-            if let text = shared.text { words += text }
-            guard let file = shared.file else { return shared.done() }
-            preparing += 1
-            Task {
-                if let read = await readPicked(file) {
-                    picked.append(read)
-                } else {
-                    tell(t("What was shared could not be read."))
-                }
-                shared.done()
-                preparing -= 1
-            }
-        }
-    }
 }

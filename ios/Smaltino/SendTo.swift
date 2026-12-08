@@ -1,0 +1,335 @@
+import SwiftUI
+
+// Sending to several conversations at once (as Element X has shared to several rooms since
+// 26.12): words or a file shared from another app, a message forwarded, or several chosen
+// together, go to as many conversations as are ticked. As on Android (ui/SendTo.kt) and the
+// web (SendTo.tsx): the conversations the user is in, sought by name, each ticked or not; how
+// many on the answer that sends ("Send to 3 conversations"), which is the confirmation; then
+// how it went in each, as it comes: sent, or not and why, with "Try again". A touch on one
+// that has it opens it. The core sends to each as a message written there goes, and one that
+// fails holds up none of the others (several.rs).
+
+/// The conversations something can be sent to: those the user is in, not spaces, not one
+/// another took the place of, and not `here`.
+func destinations(_ rooms: [RoomSummary], here: String? = nil) -> [RoomSummary] {
+    rooms.filter { $0.membership == .joined && !$0.isSpace && $0.replacedBy == nil && $0.id != here }
+}
+
+/// How what is sent goes to the conversations chosen: forwarded from one, or shared from
+/// another app.
+enum SendingWay {
+    case forward, share
+
+    /// The words of the answer that sends to `count` conversations.
+    func words(_ count: Int) -> String {
+        switch (self, count) {
+        case (.forward, 0): t("Forward")
+        case (.forward, 1): t("Forward to 1 conversation")
+        case (.forward, _): t("Forward to {n} conversations", ["n": count])
+        case (.share, 0): t("Send")
+        case (.share, 1): t("Send to 1 conversation")
+        case (.share, _): t("Send to {n} conversations", ["n": count])
+        }
+    }
+
+    /// What the tests know a row by: "forward-to NAME", "share-to NAME".
+    var rowId: String { self == .forward ? "forward-to" : "share-to" }
+}
+
+private func nameOf(_ room: RoomSummary) -> String { room.name.isEmpty ? t("Unnamed room") : room.name }
+
+/// The conversations to send to, several at once: sought by name, each ticked by a touch on
+/// its row; the answer at the foot says how many and sends (`chosen` is given them, in the
+/// list's order). A page of a navigation stack, which whoever shows it gives a way out.
+struct ChooseRooms: View {
+    let session: Session
+    let rooms: [RoomSummary]
+    let way: SendingWay
+    let chosen: ([RoomSummary]) -> Void
+
+    @State private var sought = ""
+    @State private var ticked: Set<String> = []
+
+    var body: some View {
+        let wanted = sought.trimmed
+        let shown = wanted.isEmpty ? rooms : rooms.filter { nameOf($0).localizedCaseInsensitiveContains(wanted) }
+        // (One that went meanwhile is no longer among those chosen.)
+        let picked = rooms.filter { ticked.contains($0.id) }
+        // (A name alone in a sheet: a compact row, as on Android and the web.)
+        List {
+            Group {
+                // (A field to search in that is not a row: its own capsule, over the rows.)
+                SearchField(t("Search conversations"), text: $sought, id: "rooms-search", size: .compact)
+                    .padding(.vertical, Space.s)
+                    .listRowInsets(EdgeInsets(top: 0, leading: Space.l, bottom: 0, trailing: Space.l))
+                    .listRowSeparator(.hidden)
+                if shown.isEmpty && !wanted.isEmpty {
+                    EmptyState(text: t("No conversation has that name.")).stateRow()
+                }
+                ForEach(shown) { room in
+                    let name = nameOf(room)
+                    let on = ticked.contains(room.id)
+                    ListRow(name, leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
+                            trailing: .check(on), density: .compact) {
+                        if on { ticked.remove(room.id) } else { ticked.insert(room.id) }
+                    }
+                    .accessibilityIdentifier("\(way.rowId) \(name)")
+                }
+                // More rooms than the list has so far: asked for as its end comes in sight.
+                if session.hasMore && wanted.isEmpty {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .onAppear { session.showMore() }
+                        .listRowSeparator(.hidden)
+                }
+            }
+            // (Its rows on the page's own ground where the app draws it: Looks.swift.)
+            .flat()
+        }
+        .listStyle(.plain)
+        .listOfRows()
+        .surfaces()
+        .accessibilityLabel(way == .forward ? t("Rooms to forward to") : t("Conversations to share to"))
+        .navigationTitle(way == .forward ? t("Forward to") : t("Share to"))
+        .navigationBarTitleDisplayMode(.inline)
+        // The answer that sends, at the foot, filled: it says how many ("Send to 3
+        // conversations"), which leaves no room for the title beside it in the bar.
+        .safeAreaInset(edge: .bottom) {
+            Button { chosen(picked) } label: {
+                // (Its words on-primary, as a banner's filled answer has them: the system's
+                // white stood out too little from the dark theme's primary.)
+                Text(way.words(picked.count))
+                    .foregroundStyle(picked.isEmpty ? Theme.onSurface.opacity(0.38) : Theme.onPrimary)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(picked.isEmpty)
+            .accessibilityIdentifier("send-to")
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.s)
+            .background(.bar)
+        }
+    }
+}
+
+/// Hears from the core how it went in each conversation, as it comes.
+final class SentToHeard: SentToListener, @unchecked Sendable {
+    private let heard: @Sendable (SentTo) -> Void
+    init(_ heard: @escaping @Sendable (SentTo) -> Void) { self.heard = heard }
+    func onSent(sent: SentTo) { heard(sent) }
+}
+
+/// Where something is being sent, and how it went in each conversation so far, by room ID;
+/// `again` is "Try again" for one, told how it went there before.
+@Observable @MainActor
+final class SendingTo: Identifiable {
+    let id = UUID()
+    let rooms: [RoomSummary]
+    private(set) var outcomes: [String: SentTo] = [:]
+    let again: @MainActor (RoomSummary, SentTo) async throws -> SentTo
+
+    init(rooms: [RoomSummary], again: @escaping @MainActor (RoomSummary, SentTo) async throws -> SentTo) {
+        self.rooms = rooms
+        self.again = again
+    }
+
+    /// Hears how it went in each, as it comes.
+    var listener: SentToHeard {
+        SentToHeard { [weak self] sent in
+            Task { @MainActor in self?.heard(sent) }
+        }
+    }
+
+    func heard(_ sent: SentTo) { outcomes[sent.roomId] = sent }
+
+    /// "Try again" in one: "Sending…" there until it is known.
+    func tryAgain(_ room: RoomSummary) {
+        guard let was = outcomes[room.id] else { return }
+        outcomes[room.id] = nil
+        Task {
+            do {
+                heard(try await again(room, was))
+            } catch {
+                heard(SentTo(roomId: room.id, sent: false, problem: said(error), waiting: was.waiting))
+            }
+        }
+    }
+
+    /// Every one not yet heard of, as not sent: what was to send them could not be done.
+    func failRest(_ problem: String?) {
+        for room in rooms where outcomes[room.id] == nil {
+            outcomes[room.id] = SentTo(roomId: room.id, sent: false, problem: problem, waiting: [])
+        }
+    }
+
+    /// What the summary is headed with.
+    var headed: String {
+        let total = rooms.count
+        let done = rooms.filter { outcomes[$0.id] != nil }.count
+        let failed = rooms.filter { outcomes[$0.id]?.sent == false }.count
+        if done < total { return total == 1 ? t("Sending…") : t("Sending to {n} conversations…", ["n": total]) }
+        if failed > 0 {
+            return total == 1 ? t("Not sent") : t("Not sent to {n} of {total} conversations", ["n": failed, "total": total])
+        }
+        return total == 1 ? t("Sent") : t("Sent to {n} conversations", ["n": total])
+    }
+}
+
+/// How sending to several conversations went, in each, as it comes: "Sending…", "Sent", or
+/// "Not sent" and why, with "Try again". A touch on one that has it opens it (`open`). A sheet
+/// of its own, with "Done" at its bar's end.
+struct SentSummary: View {
+    let session: Session
+    let sending: SendingTo
+    let open: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Group {
+                    ForEach(sending.rooms) { room in
+                        row(room).accessibilityIdentifier("sent-to \(nameOf(room))")
+                    }
+                }
+                .flat()
+            }
+            .listStyle(.plain)
+            .listOfRows()
+            .surfaces()
+            .navigationTitle(sending.headed)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    SheetAnswer(title: t("Done"), id: "sent-done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder private func row(_ room: RoomSummary) -> some View {
+        let name = nameOf(room)
+        let picture = Leading.picture(session, id: room.id, name: name, mxc: room.avatarUrl)
+        if let outcome = sending.outcomes[room.id], !outcome.sent {
+            ListRow(name, supporting: outcome.problem.map { t("Not sent: {reason}", ["reason": $0]) } ?? t("Not sent"),
+                    supportingLines: 2, leading: picture,
+                    trailing: .control(AnyView(
+                        Button(t("Try again")) { sending.tryAgain(room) }
+                            .buttonStyle(.borderless)
+                            .accessibilityIdentifier("send-again")
+                    )))
+        } else {
+            ListRow(name, supporting: sending.outcomes[room.id] == nil ? t("Sending…") : t("Sent"), leading: picture) {
+                open(room.id)
+            }
+        }
+    }
+}
+
+/// What was shared from another app (`ShareInbox`), while it waits: the conversations to
+/// send it to, chosen several at once (`ChooseRooms`), over the list; then it is sent to each.
+/// With one, that conversation opens, and only a failure is said, as with several, in
+/// `SentSummary`, in the same sheet. As on Android (`ShareToRooms`).
+struct SharesToRooms: ViewModifier {
+    let session: Session
+    /// Opens a conversation.
+    let open: (String) -> Void
+
+    @State private var sending: SendingTo?
+    /// Whether what waits is offered: a moment after it came, once what handed it over
+    /// (iOS's sheet for sharing) has gone from the screen.
+    @State private var offering = false
+
+    private var showing: Binding<Bool> {
+        Binding(get: { sending != nil || (offering && ShareInbox.shared.waiting != nil) }, set: { shown in
+            guard !shown else { return }
+            if sending != nil { sending = nil } else { ShareInbox.shared.cancel() }
+        })
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: ShareInbox.shared.arrivals) {
+                offering = false
+                guard ShareInbox.shared.waiting != nil else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                if !Task.isCancelled { offering = true }
+            }
+            .sheet(isPresented: showing) {
+                if let sending {
+                    SentSummary(session: session, sending: sending) { roomId in
+                        self.sending = nil
+                        open(roomId)
+                    }
+                } else {
+                    NavigationStack {
+                        ChooseRooms(session: session, rooms: destinations(session.rooms), way: .share) { send(to: $0) }
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button(t("Cancel")) { ShareInbox.shared.cancel() }.accessibilityIdentifier("share-cancel")
+                                }
+                            }
+                    }
+                    .presentationDetents([.medium, .large])
+                }
+            }
+    }
+
+    /// Sends what waits to the conversations chosen.
+    private func send(to rooms: [RoomSummary]) {
+        // (Several: the summary takes the picker's place in the sheet, before what waits is
+        // taken, so that the sheet stays.)
+        let run = SendingTo(rooms: rooms) { room, was in try await again(room, was) }
+        if rooms.count > 1 { sending = run }
+        guard let shared = ShareInbox.shared.take() else { return }
+        if rooms.count == 1 { open(rooms[0].id) }
+        Task {
+            guard let what = await read(shared) else {
+                shared.done()
+                prepared = .unreadable
+                run.failRest(t("What was shared could not be read."))
+                if rooms.count == 1 { sending = run }
+                return
+            }
+            prepared = .read(what)
+            shared.done()
+            do {
+                let all = try await session.client.sendToRooms(roomIds: rooms.map(\.id), what: what, listener: run.listener)
+                all.forEach(run.heard)
+            } catch {
+                run.failRest(said(error))
+            }
+            // To one: said only where it did not go.
+            if rooms.count == 1, run.outcomes.values.contains(where: { !$0.sent }) { sending = run }
+        }
+    }
+
+    /// What was shared, as read for sending, kept for "Try again".
+    private enum Prepared { case none, read(Outgoing), unreadable }
+    @State private var prepared = Prepared.none
+
+    /// "Try again" in one conversation: what waits there goes, or it is sent there anew.
+    private func again(_ room: RoomSummary, _ was: SentTo) async throws -> SentTo {
+        if !was.waiting.isEmpty { return try await session.client.sendAgain(roomId: room.id, waiting: was.waiting) }
+        guard case let .read(what) = prepared else { return was }
+        return try await session.client.sendToRooms(roomIds: [room.id], what: what, listener: SentToHeard { _ in }).first ?? was
+    }
+
+    /// Reads what was shared: the words, and the file as one picked to send is read (a photo
+    /// made smaller, a video's still); nil where the file cannot be.
+    private func read(_ shared: ShareInbox.Waiting) async -> Outgoing? {
+        guard let file = shared.file else { return Outgoing(text: shared.text, file: nil) }
+        guard let picked = await readPicked(file) else { return nil }
+        return Outgoing(text: shared.text, file: picked.attachment)
+    }
+}
+
+extension View {
+    /// Over the list of rooms: what another app shared, to be sent to the conversations
+    /// chosen for it (`SharesToRooms`).
+    func sharesToRooms(_ session: Session, open: @escaping (String) -> Void) -> some View {
+        modifier(SharesToRooms(session: session, open: open))
+    }
+}

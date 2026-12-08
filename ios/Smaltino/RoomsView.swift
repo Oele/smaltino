@@ -114,8 +114,9 @@ struct RoomsView: View {
             searching = false
             path.wrappedValue = [roomId]
         }
-        // Something shared from another app waits for a conversation: the list, whatever
-        // was open, to choose one from (ShareInbox.swift).
+        // Something shared from another app waits for conversations: the list, whatever was
+        // open, with those to send it to over it (ShareInbox.swift, SendTo.swift).
+        .sharesToRooms(session) { roomId in path.wrappedValue = [roomId] }
         .onChange(of: ShareInbox.shared.arrivals) {
             securing = false
             accounting = false
@@ -222,10 +223,7 @@ struct RoomsView: View {
                 }
             }
         }
-        // Something shared from another app waits for the conversation it is for: above
-        // the list, wherever that is scrolled to (ShareInbox.swift).
         // (Each of the bars over the list comes and goes as a bar does: `View.bar`.)
-        .bar(.top, SharedWaits.waiting) { SharedWaits(arrival: $0) }
         .syncLine(session, placement: .card)
         // Suspended by the server's admin: said over the list for as long as it lasts.
         .suspendedLine(session)

@@ -207,7 +207,7 @@ final class SweepTests: RoomTest {
 
     /// A file of the app's own, in the folder it shares with its extensions, named by its
     /// address in what another app shares, is not taken in: that app could not read it, and
-    /// the share extension could. The words that came with it are.
+    /// the share extension could. The words that came with it are, and nothing else.
     func testAFileOfTheAppsOwnNamedInAShareIsNotTakenIn() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -220,14 +220,14 @@ final class SweepTests: RoomTest {
         let smaltino = app.cells["smaltino"]
         XCTAssertTrue(smaltino.waitForExistence(timeout: 30), "smaltino, in the sheet for sharing")
         smaltino.tap()
-        XCTAssertTrue(showing("Choose the conversation to share to.").waitForExistence(timeout: 45), "the notice that something waits")
-        tap(app.buttons["room \(room)"], until: element("composer"), "the conversation chosen")
-        try await eventually("the words, in the box") {
-            (self.element("composer").value as? String ?? "").contains("From another app")
-        }
+        XCTAssertTrue(app.navigationBars["Share to"].waitForExistence(timeout: 45), "the conversations to share to")
+        tap(element("share-to \(room)"), until: element("send-to"), "the conversation chosen")
+        element("send-to").tap()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation chosen, open")
+        XCTAssertTrue(message("From another app").waitForExistence(timeout: 30), "the words, sent")
         Thread.sleep(forTimeInterval: 2)
         shot("sweep-share-own-file")
-        XCTAssertFalse(element("picked").exists, "the app's own file, taken in to be sent")
+        XCTAssertFalse(message("kept-\(run).db").exists, "the app's own file, sent")
     }
 
     /// The address the share extension opens the app at, opened by anyone else (a page, an
@@ -248,7 +248,7 @@ final class SweepTests: RoomTest {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "the app, in front")
         shot("sweep-share-address")
         XCTAssertTrue(composer.exists, "the conversation, still open")
-        XCTAssertFalse(showing("Choose the conversation to share to.").exists, "no notice: nothing was shared")
+        XCTAssertFalse(app.navigationBars["Share to"].exists, "no conversations to share to: nothing was shared")
     }
 
     /// A numbered list that starts at the largest number there is, and a place that may be

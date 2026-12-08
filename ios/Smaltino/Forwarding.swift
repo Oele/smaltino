@@ -1,8 +1,8 @@
 import SwiftUI
 
-// Sending messages on to another conversation: one, from what can be done with it, or
-// several chosen together ("Select" with one, then a touch chooses others). As on Android
-// (ui/Choosing.kt) and the web.
+// Sending messages on to other conversations: one, from what can be done with it, or
+// several chosen together ("Select" with one, then a touch chooses others), to as many
+// conversations as are ticked (SendTo.swift). As on Android (ui/Choosing.kt) and the web.
 
 /// Whether a message can be forwarded: it has reached the server, says something still,
 /// and is a message, not a line about who joined or what was changed.
@@ -44,7 +44,8 @@ extension View {
 }
 
 /// In the box's place while messages are being chosen: how many are chosen, and the way
-/// to forward them, to a room picked from those the user is in, or to stop choosing.
+/// to forward them, to the rooms chosen among those the user is in (SendTo.swift), or to
+/// stop choosing.
 struct ChosenBar: View {
     let session: Session
     let work: MessageWork
@@ -61,9 +62,9 @@ struct ChosenBar: View {
         .transition(.bar(.bottom), taking: Motion.medium)
         .sheet(isPresented: $picking) {
             NavigationStack {
-                ForwardTo(session: session, rooms: work.elsewhere) { room in
+                ChooseRooms(session: session, rooms: work.elsewhere, way: .forward) { rooms in
                     picking = false
-                    work.forwardChosen(to: room)
+                    work.forwardChosen(to: rooms)
                 }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -73,43 +74,5 @@ struct ChosenBar: View {
             }
             .presentationDetents([.medium, .large])
         }
-    }
-}
-
-/// The conversations a message can be sent on to, each by its picture and name: a touch
-/// picks one. A page of a navigation stack, which whoever shows it gives a way out.
-struct ForwardTo: View {
-    let session: Session
-    let rooms: [RoomSummary]
-    let pick: (RoomSummary) -> Void
-
-    var body: some View {
-        // (A name alone in a sheet: a compact row, as on Android and the web.)
-        List {
-            Group {
-                ForEach(rooms) { room in
-                    let name = room.name.isEmpty ? t("Unnamed room") : room.name
-                    ListRow(name, leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl), density: .compact) {
-                        pick(room)
-                    }
-                    .accessibilityIdentifier("forward-to \(name)")
-                }
-                // More rooms than the list has so far: asked for as its end comes in sight.
-                if session.hasMore {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .onAppear { session.showMore() }
-                        .listRowSeparator(.hidden)
-                }
-            }
-            // (Its rows on the page's own ground where the app draws it: Looks.swift.)
-            .flat()
-        }
-        .listStyle(.plain)
-        .listOfRows()
-        .surfaces()
-        .accessibilityLabel(t("Rooms to forward to"))
-        .navigationTitle(t("Forward to"))
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
