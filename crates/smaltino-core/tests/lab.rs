@@ -10078,6 +10078,216 @@ async fn a_room_is_run_by_its_settings() {
     assert!(last.encrypted && !last.may_encrypt);
 }
 
+/// A power-levels event that does not say what state takes asks 50 for it, as the
+/// specification has it. The settings say moderators change them; an ordinary member is
+/// offered none of them, and the homeserver refuses her; a moderator is offered them all,
+/// and they are hers to change. The ordinary member may not write call.member state there
+/// either: her call is in the stable format, or, where the homeserver keeps no sticky
+/// events, refused before anything is sent.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn state_takes_fifty_where_the_power_levels_do_not_say() {
+    use matrix_sdk::ruma::{RoomId, events::room::power_levels::UserPowerLevel, int};
+    use smaltino_core::{CallStatus, CallUpdate};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (tjitske_name, hessel_name, wieke_name) = (
+        format!("tjitske{run}"),
+        format!("hessel{run}"),
+        format!("wieke{run}"),
+    );
+    register(&lab, &tjitske_name, "tjitske-secret-1").await;
+    let hessel_id = register(&lab, &hessel_name, "hessel-secret-1").await;
+    let wieke_id = register(&lab, &wieke_name, "wieke-secret-1").await;
+    let (tjitske, _tjitske_sub, _tjitske_rooms) =
+        syncing(&store, &lab, &tjitske_name, "tjitske-secret-1").await;
+    let (hessel, _hessel_sub, mut hessel_rooms) =
+        syncing(&store, &lab, &hessel_name, "hessel-secret-1").await;
+    let (wieke, _wieke_sub, mut wieke_rooms) =
+        syncing(&store, &lab, &wieke_name, "wieke-secret-1").await;
+    let room = tjitske
+        .create_room(
+            Some("Kiln room"),
+            &[hessel_id.to_string(), wieke_id.to_string()],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    for (app, rooms) in [(&hessel, &mut hessel_rooms), (&wieke, &mut wieke_rooms)] {
+        wait_for(rooms, "the invitation", |rooms| {
+            find(rooms, &room).map(|_| ())
+        })
+        .await;
+        app.join_room(&room).await.unwrap();
+    }
+    // The room's state is with all three, in full.
+    let mut timelines = Vec::new();
+    for app in [&tjitske, &hessel, &wieke] {
+        let (on_items, items) = channel::<Vec<TimelineItem>>();
+        timelines.push((app.open_timeline(&room, on_items).await.unwrap(), items));
+    }
+
+    // Tjitske puts power levels that name only who has which level, Wieke at 50: no
+    // `state_default`, and no level for any kind of event.
+    let state = format!("{lab}/_matrix/client/v3/rooms/{room}/state");
+    let levels_url = format!("{state}/m.room.power_levels/");
+    let http = reqwest::Client::new();
+    let access = token(&tjitske);
+    let get_levels = || async {
+        http.get(&levels_url)
+            .bearer_auth(&access)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
+    let mut users = get_levels().await["users"].clone();
+    users[wieke_id.as_str()] = 50.into();
+    http.put(&levels_url)
+        .bearer_auth(&access)
+        .json(&serde_json::json!({ "users": users }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    // The homeserver keeps them as they were put, without a `state_default` of its own.
+    let kept = get_levels().await;
+    assert!(
+        kept.get("state_default").is_none() && kept.get("events").is_none(),
+        "{kept}"
+    );
+    // (Calls may be held in the room: its call slot is open.)
+    http.put(format!("{state}/m.rtc.slot/m.call%23room"))
+        .bearer_auth(&access)
+        .json(&serde_json::json!({"status": "open", "application": {"type": "m.call"}}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let room_id = RoomId::parse(&room).unwrap();
+    for app in [&tjitske, &hessel, &wieke] {
+        let sdk_room = app.client().get_room(&room_id).unwrap();
+        let mut known = false;
+        for _ in 0..100 {
+            known = matches!(
+                sdk_room.power_levels_or_default().await.for_user(&wieke_id),
+                UserPowerLevel::Int(level) if level == int!(50)
+            );
+            if known {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            known,
+            "{} does not have the new power levels",
+            app.user_id()
+        );
+    }
+
+    // Everyone's settings say that it takes a moderator to change them, and the room's
+    // name, topic and picture.
+    let (made, ordinary, moderator) = (
+        tjitske.room_settings(&room).await.unwrap(),
+        hessel.room_settings(&room).await.unwrap(),
+        wieke.room_settings(&room).await.unwrap(),
+    );
+    for settings in [&made, &ordinary, &moderator] {
+        assert_eq!(
+            (settings.levels.settings, settings.levels.describe),
+            (Role::Moderator, Role::Moderator)
+        );
+    }
+    // Hessel, at 0, is offered none of it; Wieke, at 50, and Tjitske all of it.
+    let offered = |s: &smaltino_core::RoomSettings| {
+        [
+            s.may_set_joining,
+            s.may_set_history,
+            s.may_set_address,
+            s.may_encrypt,
+            s.may_set_levels,
+            s.may_upgrade,
+        ]
+    };
+    assert_eq!(offered(&ordinary), [false; 6]);
+    assert_eq!(offered(&moderator), [true; 6]);
+    assert_eq!(offered(&made), [true; 6]);
+    // The homeserver has it the same way. (What the history takes was 100 before.)
+    assert!(
+        hessel
+            .set_history(&room, History::SinceJoined)
+            .await
+            .is_err()
+    );
+    wieke
+        .set_history(&room, History::SinceInvited)
+        .await
+        .unwrap();
+    assert_eq!(
+        wieke.room_settings(&room).await.unwrap().history,
+        History::SinceInvited
+    );
+
+    // Hessel's call: not in call.member state, which is not his to write.
+    let sdk_room = hessel.client().get_room(&room_id).unwrap();
+    let mut sticky = common::has_sticky_events(&lab).await;
+    for flag in ["org.matrix.msc4143.stable", "org.matrix.msc4195.stable"] {
+        sticky &= common::advertises(&lab, flag).await;
+    }
+    let (on_call, mut updates) = collecting::<CallUpdate>();
+    let joined = hessel.join_call(&room, on_call).await;
+    let in_state = || async {
+        vermiculatum_matrix_sdk::member_events(&sdk_room)
+            .await
+            .unwrap()
+            .iter()
+            .any(|e| e.sender == hessel.user_id() && e.content["application"] == "m.call")
+    };
+    if !sticky {
+        assert!(matches!(joined, Err(Error::Call(_))), "{:?}", joined.err());
+        assert!(!in_state().await);
+        return;
+    }
+    let call = joined.unwrap();
+    wait_for(&mut updates, "hessel joined or was refused", |list| {
+        list.iter().find_map(|update| match update {
+            CallUpdate::Status {
+                status: CallStatus::Joined,
+            } => Some(Ok(())),
+            CallUpdate::Ended { problem } => Some(Err(problem.clone())),
+            _ => None,
+        })
+    })
+    .await
+    .expect("an ordinary member can start this call");
+    // (His membership comes back with sync, a moment after he is in.)
+    let mut stable = false;
+    for _ in 0..100 {
+        stable = sdk_room.sticky_events().live().iter().any(|e| {
+            e.key.sender.as_str() == hessel.user_id()
+                && e.key.event_type.to_string() == vermiculatum::sticky::STABLE_EVENT_TYPE
+        });
+        if stable {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!((in_state().await, stable), (false, true));
+    call.leave();
+}
+
 /// A stand-in for a push gateway: takes what a homeserver posts and keeps it.
 async fn listening_gateway() -> (
     String,
