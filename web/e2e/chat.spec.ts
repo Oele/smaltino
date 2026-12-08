@@ -14517,6 +14517,17 @@ test("what is drawn is not let go of while the reader is further up", async ({ b
   await signIn(b, ben);
   await row(b, `Busy ${run}`).click();
   await expect(messages(b).getByText("before 40", { exact: true })).toBeInViewport();
+  // He has read it all before, so that all of it is loaded: what is drawn is what this is
+  // about, not what is loaded. (Opened, the room had what filled the view and a little more;
+  // five hundred up from the end did not always reach where older messages are asked for, and
+  // then "before 1" and "before 2" never came: 188 rows, in one run of two, 2026-12-08.)
+  await b.locator(".messages").hover();
+  await readUpTo(b, "This is the beginning of the conversation.", 30_000);
+  // Back at the end. (Not by the button to the latest: once the reading up left the view near
+  // the end, where that button is not offered, 2026-12-08.)
+  await b.locator(".messages").first().evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+  await expect(messages(b).getByText("before 40", { exact: true })).toBeInViewport();
+  await standsStill(b);
   // He goes up a little and reads there while a hundred and fifty messages come below.
   await wheelUpFromEnd(b, 500);
   // (The row in the middle of the view.)
