@@ -68,7 +68,8 @@ struct PinnedPage: View {
                             .accessibilityHint(t("Go to the message"))
                             .accessibilityIdentifier("pinned-message")
                             if pins.mayChange {
-                                Button(t("Unpin")) { work.pin(pinned.eventId, false) }
+                                // (Words a line high, touched over `Touch.least`.)
+                                Button { work.pin(pinned.eventId, false) } label: { Text(t("Unpin")).touchArea() }
                                     .buttonStyle(.borderless)
                                     .accessibilityIdentifier("pinned-unpin")
                             }

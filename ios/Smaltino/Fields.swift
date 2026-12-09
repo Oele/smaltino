@@ -93,6 +93,7 @@ struct Field: View {
     /// A line of body, growing with the device's size of text: as high as a line of words is
     /// drawn, a password's too (whose field is drawn two points lower of itself).
     @ScaledMetric(relativeTo: .body) private var line: CGFloat = 22
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ label: String, text: Binding<String>, prompt: String? = nil, id: String, kind: FieldKind = .words,
          supporting: String? = nil, error: String? = nil, errorId: String? = nil, limit: Int? = nil,
@@ -124,6 +125,11 @@ struct Field: View {
         Group {
             if row {
                 input
+                    // A touch on the row about the words, `Touch.least` high, gives the field the
+                    // keyboard too, as its outline does outside a form (`whole`).
+                    .background {
+                        Rectangle().fill(.clear).touchArea().onTapGesture { focused.wrappedValue = true }
+                    }
             } else {
                 outlined
             }
@@ -161,6 +167,9 @@ struct Field: View {
                 .lineLimit(1...lines)
                 .keyboardType(keyboard)
                 .textContentType(content)
+                // Made anew at another size of text: iOS's field of several lines grows with a
+                // larger size, but kept its height when the size came down again.
+                .id(typeSize)
         case .words:
             TextField(label, text: $text, prompt: shown)
                 .keyboardType(keyboard)
@@ -184,6 +193,9 @@ struct Field: View {
             .autocorrectionDisabled(asTyped || kind.asTyped)
             .multilineTextAlignment(code ? .center : .leading)
             .focused(focused)
+            // Its label, said by the field itself (given a prompt, iOS's field says none of its
+            // own: an empty one was heard as no more than "text field").
+            .accessibilityLabel(label)
             .accessibilityIdentifier(id)
             .accessibilityHint(error ?? supporting ?? "")
     }

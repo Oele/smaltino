@@ -204,21 +204,27 @@ struct StickerBody: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
             if pack.roomId == nil, !pack.images.contains(where: { $0.name.hasPrefix("openmoji_") }) {
-                Button(bundling.map { t("Adding {bundling}…", ["bundling": $0]) } ?? t("Add the OpenMoji stickers"), action: addBundled)
-                    .font(.bodySmall)
-                    .disabled(busy)
-                    .accessibilityIdentifier("add-openmoji")
+                // (Words a line high, touched over `Touch.least`.)
+                Button(action: addBundled) {
+                    Text(bundling.map { t("Adding {bundling}…", ["bundling": $0]) } ?? t("Add the OpenMoji stickers")).touchArea()
+                }
+                .font(.bodySmall)
+                .disabled(busy)
+                .accessibilityIdentifier("add-openmoji")
             }
             if let room = pack.roomId, !pack.images.isEmpty {
                 // (Taken along: a tick drawn before the words, as on Android and the web.)
                 Button {
                     change { try await session.client.setPackEverywhere(roomId: room, key: pack.key, on: !pack.everywhere) }
                 } label: {
-                    if pack.everywhere {
-                        Label(t("In every room"), systemImage: "checkmark")
-                    } else {
-                        Text(t("Use in every room"))
+                    Group {
+                        if pack.everywhere {
+                            Label(t("In every room"), systemImage: "checkmark")
+                        } else {
+                            Text(t("Use in every room"))
+                        }
                     }
+                    .touchArea()
                 }
                 .font(.bodySmall)
                 .disabled(busy)

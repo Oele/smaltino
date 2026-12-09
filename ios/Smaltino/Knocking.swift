@@ -246,9 +246,12 @@ private struct JoinRequestsList: View {
             HStack(spacing: Space.m) {
                 Spacer(minLength: 0)
                 // (Red words, never a red ground: Buttons.swift.)
-                Button(t("Refuse"), role: .destructive) {
+                Button(role: .destructive) {
                     why = ""
                     refusing = request.userId
+                } label: {
+                    // (Words a line high, touched over `Touch.least`.)
+                    Text(t("Refuse")).touchArea()
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(t("Refuse {name}", ["name": name]))

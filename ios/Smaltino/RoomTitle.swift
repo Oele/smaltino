@@ -49,6 +49,9 @@ struct RoomTitle: View {
         .accessibilityHint(joined ? t("Show the room info") : "")
         .accessibilityAction(.default) { if joined { open(nil) } }
         .accessibilityIdentifier("room-title")
+        // The bar keeps its height at the largest sizes of text, and cuts the name and the
+        // line under it short: held, they are shown large and whole, as iOS's own bars do.
+        .accessibilityShowsLargeContentViewer()
         // The lock before the name, as a browser's before an address: laid over the title once
         // that is one element, so that it stays a button of its own, the first of the two.
         .overlayPreferenceValue(NameSpot.self) { spot in
