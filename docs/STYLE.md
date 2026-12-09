@@ -20,6 +20,13 @@ own colours for the conversation. Pair each text or icon colour with its intende
 background. Use the user's chosen typeface and text size. Tabular figures keep a
 timestamp or count steady as its digits change.
 
+Destructive actions use the theme's error colour on all three apps. On iOS that
+includes `role: .destructive` buttons the app draws (`DangerWords`); iOS's own red
+remains only in system alerts and menus. Text on iOS's glass bar buttons uses
+`glassAccent` (`onGlass()`): the accent, lightened in its own hue until it reaches
+4.5:1 on the lightest glass grey seen by night (`glass` in
+[pairs.json](../scripts/theme/pairs.json)).
+
 Use short sentences and the same words for the same action across the three apps.
 Label buttons with the action in sentence case, such as “Set up recovery”. End
 feedback such as “Link copied.” with a full stop. Use “device” when the same text

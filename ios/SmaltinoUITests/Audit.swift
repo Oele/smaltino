@@ -43,9 +43,6 @@ import XCTest
 // design", not failed on):
 // - Text cut off at a larger size: lines the design limits (`lineLimit`: names, the lines
 //   under them, the bar's title, a banner's two lines), as on Android and the web.
-// - Red words of iOS's (`role: .destructive`, Buttons.swift) on a light ground: 3.6:1.
-// - Words on the glass buttons of a bar (Cancel, Done), 3:1 or more: the accent by night on
-//   the glass's grey is 3.9:1.
 
 extension AppTest {
     /// Whether the audits run in this test: where its class asks for them (`audited`), not
@@ -207,17 +204,10 @@ final class AuditScene {
             return "grows, partly out of the audit's sight: a larger size pushes it off the screen"
         case .contrast:
             if !item.isEnabled { return "switched off" }
-            if let (ratio, ink) = contrast(in: item.frame) {
+            if let (ratio, _) = contrast(in: item.frame) {
                 let said = String(format: "%.1f", ratio)
                 if ratio >= 4.5 { return "its ink is \(said):1 on its ground in the picture" }
                 if ratio < 1.2 { return "nothing is drawn where it stands in the picture" }
-                // (#FF3B30 by day, #FF453A by night.)
-                if ink >> 16 > 0xF0, (ink >> 8) & 0xFF < 0x50, ink & 0xFF < 0x48 {
-                    return "awaiting design: iOS's red words (Buttons.swift), \(said):1"
-                }
-                if item.elementType == .button, ratio >= 3, Self.matches(item.frame, heldInNavigation) {
-                    return "awaiting design: words on a bar's glass button, \(said):1"
-                }
             }
         case .textClipped:
             if [.textField, .secureTextField, .searchField, .textView].contains(item.elementType) {
