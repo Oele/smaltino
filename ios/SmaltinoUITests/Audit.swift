@@ -244,7 +244,7 @@ final class AuditScene {
         case .sufficientElementDescription:
             if let keyboard, keyboard.contains(item.frame) { return "iOS's keyboard's own" }
             if issue.detailedDescription.contains("TUIPredictionViewCell") { return "iOS's keyboard's suggestions" }
-            if label.wholeMatch(of: /@[^:\s]+:\S+/) != nil { return "an address, shown and said as it is" }
+            if label.wholeMatch(of: #/@[^:\s]+:\S+/#) != nil { return "an address, shown and said as it is" }
         default:
             break
         }
