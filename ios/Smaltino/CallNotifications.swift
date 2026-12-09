@@ -296,6 +296,13 @@ final class MissedCallsHeard: MissedCallListener, @unchecked Sendable {
 /// place unless the app takes it back. The ring comes a second after the app is first no
 /// longer active once it started (`when` "inactive"), or two seconds after the start
 /// ("now"). Its event is made up: the core knows nothing of it.
+///
+/// The ring is asked for when it comes, as the extension asks for its own (`StandInSoon`).
+/// The "Missed call" waits with iOS meanwhile, as the extension's does, for the app to take
+/// it back or not, which is what the tests look at. On a clone of the simulator where iOS
+/// refuses whatever waits with it (see `StandInSoon`), it waits in the app instead, and is
+/// asked for when it is due: the tests still pass there, though what the app took back is
+/// not seen.
 @MainActor
 enum RingStandIn {
     private static var waiting: NSObjectProtocol?
@@ -329,11 +336,18 @@ enum RingStandIn {
         missed.sound = .default
         missed.userInfo = ["room_id": roomId, "account": account, CallNotification.ring: event,
                            CallNotification.missed: true, CallNotification.counted: [event]]
-        let center = UNUserNotificationCenter.current()
-        for (named, content, after) in [(CallNotification.shown(identifier), rung, seconds), (identifier, missed, seconds + 20)] {
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: after, repeats: false)
-            center.add(UNNotificationRequest(identifier: named, content: content, trigger: trigger)) { error in
-                if let error { NSLog("smaltino: the stand-in for a ring was not asked for: \(error)") }
+        let failing = "the stand-in for a ring was not asked for"
+        StandInSoon.ask(UNNotificationRequest(identifier: CallNotification.shown(identifier), content: rung, trigger: nil),
+                        in: seconds, failing: failing)
+        let due = Date().addingTimeInterval(seconds + 20)
+        let then = UNTimeIntervalNotificationTrigger(timeInterval: seconds + 20, repeats: false)
+        Task { @MainActor in
+            do {
+                try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: missed, trigger: then))
+            } catch {
+                NSLog("smaltino: the stand-in's missed call waits in the app instead: \(error)")
+                StandInSoon.ask(UNNotificationRequest(identifier: identifier, content: missed, trigger: nil),
+                                in: max(0, due.timeIntervalSinceNow), failing: failing)
             }
         }
     }

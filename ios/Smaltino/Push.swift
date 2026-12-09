@@ -353,7 +353,8 @@ final class Push {
     static let announcesArrivals = ProcessInfo.processInfo.arguments.contains("--announce-arrivals")
 
     /// For the tests, which cannot have Apple deliver anything: announces `roomId` as a
-    /// notification from Apple's push service would be, a moment from now.
+    /// notification from Apple's push service would be, a moment from now: asked for as the
+    /// app leaves the screen, it comes once the app is out of sight (`StandInSoon`).
     func announce(_ roomId: String) {
         let content = UNMutableNotificationContent()
         content.body = t("New message")
@@ -367,11 +368,8 @@ final class Push {
         }
         // With "Reply" and "Mark as read", as the extension words a message (NotificationActions.swift).
         content.categoryIdentifier = MessageNotification.category
-        let soon = UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false)
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: soon)) { error in
-            // (Said in the log: a test that waits for it would otherwise only see nothing.)
-            if let error { NSLog("smaltino: the notification was not announced: \(error)") }
-        }
+        StandInSoon.ask(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil),
+                        in: 2, failing: "the notification was not announced")
     }
 
     /// The room the tests want announced when the app leaves the screen, if they named one.
@@ -387,6 +385,66 @@ final class Push {
     }
     #endif
 }
+
+#if DEBUG
+/// A notification that a stand-in of the tests for Apple asks iOS to show a moment from now
+/// (`Push.announce`, `RingStandIn`). The app waits for that moment itself, in time asked of
+/// iOS so that it still runs then should it have left the screen, and then asks for it to be
+/// shown at once (`trigger: nil`), as the app's own notifications are. Not with a time
+/// trigger, iOS waiting: xcodebuild runs the test classes side by side, each on a clone of
+/// the simulator, and on a clone where the app was installed before the clone's service for
+/// notifications had started, iOS refuses every notification with a time trigger, for good
+/// ("Source is not authorized", UNErrorDomain 2003; "Dropping records because local client
+/// does not exist"), and shows those asked for at once all the same. A night's whole suite
+/// lost thirteen tests to it, each of which passed alone (9 December 2026). Should iOS say
+/// the time it gave is up before the moment comes, the notification is asked for then.
+@MainActor
+final class StandInSoon {
+    private let request: UNNotificationRequest
+    private let failing: String
+    private var time = UIBackgroundTaskIdentifier.invalid
+    private var asked = false
+
+    /// Asks iOS for `request`, which has no trigger, `seconds` from now. Should iOS refuse it,
+    /// the log says `failing` with iOS's error: a test that waits for it would otherwise only
+    /// see nothing.
+    static func ask(_ request: UNNotificationRequest, in seconds: TimeInterval, failing: String) {
+        let soon = StandInSoon(request, failing: failing)
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(seconds))
+            soon.askNow()
+        }
+    }
+
+    private init(_ request: UNNotificationRequest, failing: String) {
+        self.request = request
+        self.failing = failing
+        time = UIApplication.shared.beginBackgroundTask(withName: "a stand-in's notification") { [self] in
+            MainActor.assumeIsolated {
+                askNow()
+                done()
+            }
+        }
+    }
+
+    /// Asks for it, once; the time asked of iOS is given back when iOS has it.
+    private func askNow() {
+        guard !asked else { return }
+        asked = true
+        let failing = failing
+        UNUserNotificationCenter.current().add(request) { [self] error in
+            if let error { NSLog("smaltino: \(failing): \(error)") }
+            Task { @MainActor in done() }
+        }
+    }
+
+    private func done() {
+        guard time != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(time)
+        time = .invalid
+    }
+}
+#endif
 
 /// What iOS tells the app as a whole: the token Apple gave, and a notification touched. And
 /// what it asks of it: Siri's requests about messages (Siri.swift), and a screen in the car
