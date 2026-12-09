@@ -1259,6 +1259,8 @@ struct RoomView: View {
         } field: {
             // The words: no higher than a line of writing needs, and 12 points over and under
             // it, at least 48 high, a line of them in the middle of it, level with the buttons.
+            // That room is the box's view's own (ComposerBox.swift, `hold`): a touch anywhere
+            // in it gives the box the keyboard.
             ComposerBox(
                 text: $words, hand: hand, mentions: mentions, members: conversation.members,
                 typed: { conversation.typed($0) },
@@ -1279,12 +1281,11 @@ struct RoomView: View {
                             .foregroundStyle(InChat.onSurfaceVariant)
                             .lineLimit(1)
                             .padding(.leading, Space.xs)
+                            .padding(.top, hand.wordsTop)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
                 }
-                .padding(.vertical, Space.m)
-                .frame(minHeight: composerButtonSide)
         } emoji: {
             // Emoji, and for a new message GIFs and stickers too: all behind one button. The
             // picker takes the keyboard's place, and the keyboard the picker's; its drawing,

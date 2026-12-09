@@ -39,13 +39,6 @@ import XCTest
 //   text that a larger size pushes off the screen: on the settings, the same text is flagged
 //   near the screen's foot and not once scrolled up (what does not grow at all is still found).
 //
-// Awaiting a fix (written with what was passed over, beginning "awaiting a fix", not failed
-// on):
-// - The words of the box under a conversation (ComposerBox) are a line high, 19 points, in a
-//   box of 48 that takes no touch about them. A touch on the box that gave the keyboard
-//   (RoomView.swift's `entry`) kept a drag over the conversation from sending the keyboard
-//   away again (MessageActionTests' links), and was taken out.
-//
 // Awaiting a choice of design (written with what was passed over, beginning "awaiting
 // design", not failed on):
 // - Text cut off at a larger size: lines the design limits (`lineLimit`: names, the lines
@@ -237,9 +230,6 @@ final class AuditScene {
             }
             if let how = Self.touchedOver.first(where: { Self.names(item.identifier, $0.name) })?.how {
                 return "drawn smaller, touched over 44 points: \(how)"
-            }
-            if item.identifier == "composer" {
-                return "awaiting a fix: the box's words are a line high in a box of 48; the box about them, made to give the keyboard, kept a drag over the conversation from sending it away (MessageActionTests)"
             }
         case .sufficientElementDescription:
             if let keyboard, keyboard.contains(item.frame) { return "iOS's keyboard's own" }

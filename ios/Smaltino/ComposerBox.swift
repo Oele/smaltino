@@ -8,6 +8,14 @@ import UniformTypeIdentifiers
 // handed no pictures: an emoji from the picker goes where the cursor is, the formatting bar
 // puts its marks around what is selected, someone named stands as a pill, and a picture that
 // is pasted in or that the keyboard hands over (a GIF, a sticker) is taken like a file.
+//
+// The view is as high as the box about its words: at least as high as the buttons beside it
+// (48 points), its words 12 inside it over and under, a line of them in the middle (`hold`).
+// So a touch anywhere in the box between the plus and the emoji is a touch on it, as on
+// Android, and puts the cursor where it lands, or nearest to it on the words: beside the end
+// of a line, at its end. (A view only a line high left the room about it to the conversation
+// under the box: a touch there did nothing, and a drag that began there moved the
+// conversation.)
 
 /// A hold on the box for what stands around it: where the cursor is, and the ways to write
 /// into it from outside.
@@ -21,6 +29,18 @@ final class ComposerHand {
 
     fileprivate func note(_ range: NSRange) {
         if range != selection { selection = range }
+    }
+
+    /// How far under the top of the box's view its first line of words stands (`hold`): where
+    /// what the box says while it is empty stands too.
+    private(set) var wordsTop: CGFloat = Space.m
+
+    /// Has `wordsTop` be `top`, once SwiftUI is through with the layout it was found in.
+    fileprivate func place(_ top: CGFloat) {
+        guard top != wordsTop else { return }
+        DispatchQueue.main.async { [weak self] in
+            if let self, self.wordsTop != top { self.wordsTop = top }
+        }
     }
 
     /// Writes `text` where the cursor stands, in place of what is selected; the cursor then
@@ -176,15 +196,17 @@ struct ComposerBox: UIViewRepresentable {
             coordinator.measureAgain(view)
             let had = coordinator.measured
             let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? had?.width ?? view.bounds.width
-            return CGSize(width: width, height: had?.height ?? ceil(line))
+            return CGSize(width: width, height: had?.height ?? view.hold(ceil(line)))
         }
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let most = ceil(line * mostLines)
-        let wanted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        // (What the words need, without the room the view keeps about them.)
+        let room = view.textContainerInset
+        let wanted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height - room.top - room.bottom
         // Higher than that, it scrolls.
         let scrolls = wanted > most
         if view.isScrollEnabled != scrolls { view.isScrollEnabled = scrolls }
-        let size = CGSize(width: width, height: max(ceil(line), min(ceil(wanted), most)))
+        let size = CGSize(width: width, height: view.hold(max(ceil(line), min(ceil(wanted), most))))
         coordinator.measured = size
         return size
     }
@@ -427,8 +449,44 @@ final class ComposerTextView: UITextView {
 
     /// Whether the box is coming back into view, the way back to its conversation not over yet.
     private var returning = false
+
     /// Whether it has been on the screen before.
     private var shown = false
+
+    /// Keeps the room about words `words` high that the box has about them: 12 points over and
+    /// under, or more, to be as high as the buttons beside it (`composerButtonSide`), its words
+    /// in the middle; on the screen's pixels, where SwiftUI put a view only as high as the
+    /// words. Says how high the view is then.
+    func hold(_ words: CGFloat) -> CGFloat {
+        let height = max(composerButtonSide, words + 2 * Space.m)
+        let scale = traitCollection.displayScale
+        let top = scale > 0 ? ((height - words) / 2 * scale).rounded() / scale : (height - words) / 2
+        let room = UIEdgeInsets(top: top, left: 0, bottom: height - words - top, right: 0)
+        if textContainerInset != room {
+            textContainerInset = room
+            verticalScrollIndicatorInsets = room
+        }
+        hand?.place(top)
+        return height
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Words that scroll are cut off where the room about them begins: never drawn nearer
+        // the box's edge than words that stand still, as when the view was only as high as
+        // its words.
+        guard isScrollEnabled else {
+            if layer.mask != nil { layer.mask = nil }
+            return
+        }
+        let mask = layer.mask ?? CALayer()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.backgroundColor = UIColor.black.cgColor
+        mask.frame = bounds.inset(by: UIEdgeInsets(top: textContainerInset.top, left: 0, bottom: textContainerInset.bottom, right: 0))
+        CATransaction.commit()
+        if layer.mask !== mask { layer.mask = mask }
+    }
 
     // A box that had the keyboard when something was opened over its conversation is given
     // it back by iOS as the conversation comes back (UINavigationController restores it), and

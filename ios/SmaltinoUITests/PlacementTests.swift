@@ -38,7 +38,8 @@ final class PlacementTests: RoomTest {
     /// plus at its start and the emoji at its end inside it, the words between them; `last`
     /// beside it, 8 from the screen's edge (its circle 12). Each button 48 points square, all
     /// at the box's foot, which is 12 under its words: level with one line, beside the last
-    /// of more.
+    /// of more. The words' view reaches down to the box's foot, at least 48 high: it takes a
+    /// touch over the box between the plus and the emoji (its words 12 inside it).
     private func rowAsOnAndroid(_ last: String, _ when: String) {
         let window = app.windows.firstMatch.frame
         let (plus, box, words, emoji, end) = (element("attach").frame, element("composer-box").frame, element("composer").frame,
@@ -57,7 +58,8 @@ final class PlacementTests: RoomTest {
         XCTAssertEqual(end.minX - box.maxX, 4, accuracy: 1, "\(said): the \(last) 4 beside the box, outside it")
         XCTAssertEqual(window.maxX - end.maxX, 8, accuracy: 1, "\(said): and 8 from the edge")
         XCTAssertGreaterThanOrEqual(box.height, 48 - 0.5, "\(said): the box at least 48 high")
-        XCTAssertEqual(box.maxY - words.maxY, max(12, (48 - words.height) / 2), accuracy: 1, "\(said): its foot 12 under the words")
+        XCTAssertEqual(words.maxY, box.maxY, accuracy: 1, "\(said): the words' view down to the box's foot")
+        XCTAssertGreaterThanOrEqual(words.height, 48 - 0.5, "\(said): and at least 48 high")
     }
 
     /// The people and the conversation: Bo's run, Ada's own, Bo's last word in "Tea"; Bo's

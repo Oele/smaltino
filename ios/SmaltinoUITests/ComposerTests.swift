@@ -532,6 +532,8 @@ final class ComposerTests: RoomTest {
     /// with no edge; the card of what is answered at its top, 8 in, on the conversation's
     /// own ground. Pictures of one line, four lines and an answer in each look
     /// (`composer-one-line-light`, `composer-four-lines-dark`, `composer-reply-black`, …).
+    /// The words take a touch over the whole box between the plus and the emoji, 48 high
+    /// and more, their words 12 inside it: a touch beside them gives the box the keyboard.
     func testTheBoxOnlyGrowsTallerItsPlusAndEmojiInsideItAtItsFoot() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -639,8 +641,15 @@ final class ComposerTests: RoomTest {
         XCTAssertTrue(app.buttons["record"].exists, "the microphone, with nothing written")
         try await filled("light")
 
+        // A touch in the box beside where its words stand (at its foot, past the plus): the
+        // box has the keyboard. (Its words' view is the box's whole height, not a line's.)
+        XCTAssertEqual(empty.words.height, empty.box.height, accuracy: 0.5, "the words take a touch over all the box: \(empty)")
+        box.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: empty.plus.width + 24, dy: empty.box.height - 4)).tap()
+        try await eventually("the box with the keyboard, touched beside its words") {
+            composer.value(forKey: "hasKeyboardFocus") as? Bool == true
+        }
+
         // One line: as high, its words in the middle of it, level with the buttons.
-        composer.tap()
         composer.typeText("A line that fits.")
         composerHolds("A line that fits.", "one line")
         let one = try await inPlace("one line")
@@ -655,8 +664,15 @@ final class ComposerTests: RoomTest {
         try await eventually("the box four lines high") { box.frame.height > 48 + 40 }
         let four = try await inPlace("four lines")
         sideways(four, one, "four lines")
-        XCTAssertEqual(four.box.height, four.words.height + 2 * 12, accuracy: 1, "the words 12 inside it over and under: \(four)")
-        XCTAssertEqual(four.plus.midY, four.words.maxY - 12, accuracy: 3, "the plus beside the last line: \(four)")
+        XCTAssertEqual(four.box.height, four.words.height, accuracy: 1, "the words take a touch over all the box: \(four)")
+        // Their lines 12 inside it over and under, as a picture of it shows them (dark words
+        // on the light box): none in the 10 points at its top and at its foot, the last line
+        // over its foot's 12, beside the plus.
+        let across = { (y: CGFloat, high: CGFloat) in CGRect(x: four.plus.maxX, y: y, width: four.emoji.minX - four.plus.maxX, height: high) }
+        XCTAssertFalse(anyPixel(in: across(four.box.minY + 1, 9)) { $0.dark }, "no words in the box's top 10 points: \(four)")
+        XCTAssertFalse(anyPixel(in: across(four.box.maxY - 10, 9)) { $0.dark }, "nor in its foot's: \(four)")
+        XCTAssertTrue(anyPixel(in: across(four.box.maxY - 12 - 16, 14)) { $0.dark }, "the last line over its foot's 12: \(four)")
+        XCTAssertEqual(four.plus.midY, four.box.maxY - 12 - 12, accuracy: 3, "the plus beside the last line: \(four)")
         settle()
         shot("composer-four-lines-light")
 
@@ -745,7 +761,8 @@ final class ComposerTests: RoomTest {
 
     /// Selects the first word in the box: two touches on it, as a hand would.
     private func selectFirstWord(of composer: XCUIElement) {
-        composer.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 18, dy: 10)).doubleTap()
+        // (The first line 12 under the top of the words' view, at least.)
+        composer.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 18, dy: 12 + 10)).doubleTap()
     }
 
     /// Selects all that is in the box, two lines of it, from the menu iOS shows at the

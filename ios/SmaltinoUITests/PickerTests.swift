@@ -824,8 +824,9 @@ extension AppTest {
         }
         let held = composer.value as? String ?? ""
         // The first line's middle: the box's own, while it holds one line; some 11 points down
-        // where it holds more, as a line of its typeface is some 22 high.
-        let line = min(composer.frame.height / 2, 11)
+        // from the first line's top where it holds more, as a line of its typeface is some 22
+        // high, and that 12 under the top of the box's view.
+        let line = min(composer.frame.height / 2, 12 + 11)
         for attempt in 0..<4 {
             if attempt == 0 {
                 composer.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 8, dy: line)).tap()

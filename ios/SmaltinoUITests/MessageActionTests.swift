@@ -677,9 +677,17 @@ final class MessageActionTests: RoomTest {
         composer.typeText("o")
         try await eventually("the mark gone as she writes") { linked().isEmpty }
         composer.typeText(XCUIKeyboardKey.delete.rawValue)
-        // (The keyboard down again, with a drag down over the conversation.)
-        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-            .press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)))
+        // The keyboard down again, with a drag down over the conversation on into the
+        // keyboard. (A drag that ends over the box leaves it up; the swipes after it began on
+        // the box then, at the window's middle and 100 points under it, and moved nothing:
+        // the box takes a touch over all of it.)
+        let keyboard = app.keyboards.firstMatch
+        for _ in 0..<3 where keyboard.exists {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+                .press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+            _ = keyboard.waitForNonExistence(timeout: 5)
+        }
+        XCTAssertFalse(keyboard.exists, "the keyboard down")
         for _ in 0..<12 where !message(toRule).isHittable { app.swipeUp(velocity: .fast) }
 
         // Gone on from the marked message to another at hand, the pinned turn twenty further
