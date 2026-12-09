@@ -405,8 +405,8 @@ final class StandInSoon {
     private var time = UIBackgroundTaskIdentifier.invalid
     private var asked = false
 
-    /// Asks iOS for `request`, which has no trigger, `seconds` from now. Should iOS refuse it,
-    /// the log says `failing` with iOS's error: a test that waits for it would otherwise only
+    /// Asks iOS for `request`, which has no trigger, `seconds` from now. Should iOS keep refusing
+    /// it, the log says `failing` with iOS's error: a test that waits for it would otherwise only
     /// see nothing.
     static func ask(_ request: UNNotificationRequest, in seconds: TimeInterval, failing: String) {
         let soon = StandInSoon(request, failing: failing)
@@ -427,14 +427,29 @@ final class StandInSoon {
         }
     }
 
-    /// Asks for it, once; the time asked of iOS is given back when iOS has it.
+    /// Asks for it, once. Where iOS refuses it, it is asked for again a second later, for ten
+    /// seconds: on a clone whose service for notifications was only just starting, iOS refused
+    /// even one asked for at once, and took the next a few minutes later (9 December 2026).
+    /// The time asked of iOS is given back when iOS has it, or gives up.
     private func askNow() {
         guard !asked else { return }
         asked = true
+        ask(again: 10)
+    }
+
+    private func ask(again times: Int) {
         let failing = failing
         UNUserNotificationCenter.current().add(request) { [self] error in
-            if let error { NSLog("smaltino: \(failing): \(error)") }
-            Task { @MainActor in done() }
+            Task { @MainActor in
+                guard let error else { return done() }
+                guard times > 0, time != .invalid else {
+                    NSLog("smaltino: \(failing): \(error)")
+                    return done()
+                }
+                NSLog("smaltino: a stand-in's notification was refused, asked for again in a second: \(error)")
+                try? await Task.sleep(for: .seconds(1))
+                ask(again: times - 1)
+            }
         }
     }
 
