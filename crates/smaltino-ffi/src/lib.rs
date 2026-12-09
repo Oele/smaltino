@@ -69,7 +69,16 @@ impl<F: Future> Future for InRuntime<F> {
 /// timeline takes more than half a megabyte of stack in an unoptimised core. Swift runs
 /// its `async` code on threads of 512 KiB, and the first room opened in the simulator
 /// overflowed one (2026-11-20). On iOS, where too little is left, the call goes on in a
-/// stack of its own for as long as this poll lasts. Android's threads have had enough.
+/// stack of its own for as long as this poll lasts.
+///
+/// Not on Android (measured 2026-12-09): a release core takes at most about 190 KiB for the
+/// deepest call the app makes off its main thread, of the 1038 KB a `Dispatchers.Default`
+/// thread has; only an unoptimised core comes near it (`open_timeline` about 1 MiB, which
+/// the app calls on its main thread, 8 MiB). And a stack switched here breaks every call into
+/// Java made during the poll (a listener handed the first items, the platform's certificate
+/// check): ART threw StackOverflowError on the first of them, from a stack it did not know.
+/// Should a debug build need a deep call off the main thread, give that call a Java thread
+/// with a bigger stack in Kotlin instead.
 #[cfg(target_os = "ios")]
 fn deep_enough<R>(call: impl FnOnce() -> R) -> R {
     /// Less than this left, and the call gets a stack of its own...
