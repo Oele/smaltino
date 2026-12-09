@@ -28,5 +28,10 @@
     ["in.mention", ["in.surface"]],
     ["tertiaryContainer", ["in.surface"]]
   ],
-  "moving": ["in.mention", "tertiaryContainer"]
+  "moving": ["in.mention", "tertiaryContainer"],
+  "glass": {
+    "about": "iOS's glass under a bar's buttons (a sheet's Cancel and Done, iOS 26 on), which no theme draws: the darkest grey the accessibility audit has seen there by day, the lightest by night (ios/SmaltinoUITests/Audit.swift, step9d-parental-code-set-dark: #6C6C6C, of #68 to #6F). The accent's words on it hold 4.5:1: make-theme.mjs moves primary's tone within its hue until they do, as the iOS app's glassAccent (Theme.swift, Palette.swift); the web and Android have no such glass and keep primary.",
+    "light": "#E8E8E8",
+    "dark": "#6F6F6F"
+  }
 }

@@ -41,6 +41,13 @@ enum Palette {
     /// Green, for what the account vouches for: a device verified, a code set, a sign-in
     /// done. Readable on the surface, light or dark; Android's `goodColour` (Account.kt).
     static let good = Color(light: 0x1D6B33, dark: 0x8FD6A0)
+    /// The accent on iOS's glass: a bar's buttons (a sheet's Cancel and Done, `onGlass()`),
+    /// on a capsule of glass from iOS 26 on, by night a grey lighter than any of the theme's
+    /// grounds (up to #6F6F6F), on which the theme's accent fell to 3:1. The theme's accent
+    /// where it holds 4.5:1 on that glass (by day, and on the web and Android, which have no
+    /// glass); else that accent made lighter in its own hue until it does: by night a pale
+    /// tint of it (Theme.swift, made by scripts/make-theme.sh from pairs.json's `glass`).
+    static var glassAccent: Color { ThemeRoles.chosen.glassAccent }
 }
 
 /// The conversation's own colours, and those of the box it is written in and of what opens in

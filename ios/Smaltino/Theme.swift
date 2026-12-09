@@ -46,9 +46,10 @@ enum Theme {
     static var surfaceContainerLowest: Color { ThemeRoles.chosen.surfaceContainerLowest }
 }
 
-/// One theme's colours: Material's roles, and the conversation's own (`InChat`), each light
-/// by day and dark by night; a theme that is dark only has its dark ones in both. (A class: the
-/// chosen one is handed out at every colour drawn, by reference.)
+/// One theme's colours: Material's roles, the conversation's own (`InChat`), and the accent
+/// on iOS's glass (`glassAccent`, Palette.swift), each light by day and dark by night; a theme
+/// that is dark only has its dark ones in both. (A class: the chosen one is handed out at every
+/// colour drawn, by reference.)
 final class ThemeRoles: Sendable {
     let primary: Color
     let onPrimary: Color
@@ -101,6 +102,7 @@ final class ThemeRoles: Sendable {
     let inChatSurfaceDim: Color
     let inChatOwn: Color
     let inChatMention: Color
+    let glassAccent: Color
 
     init(
         primary: Color,
@@ -153,7 +155,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color,
         inChatSurfaceDim: Color,
         inChatOwn: Color,
-        inChatMention: Color
+        inChatMention: Color,
+        glassAccent: Color
     ) {
         self.primary = primary
         self.onPrimary = onPrimary
@@ -206,6 +209,7 @@ final class ThemeRoles: Sendable {
         self.inChatSurfaceDim = inChatSurfaceDim
         self.inChatOwn = inChatOwn
         self.inChatMention = inChatMention
+        self.glassAccent = glassAccent
     }
 
     /// The colours of `theme` (smaltino's with `accent`); smaltino's own with the gold for a
@@ -330,7 +334,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFFFFFF, dark: 0x2E2E2E),
         inChatSurfaceDim: Color(light: 0xDEDEDE, dark: 0x000000),
         inChatOwn: Color(light: 0xDFDFDF, dark: 0x313131),
-        inChatMention: Color(light: 0xFFDDB1, dark: 0x3A2600)
+        inChatMention: Color(light: 0xFFDDB1, dark: 0x3A2600),
+        glassAccent: Color(light: 0x7E570F, dark: 0xFFF1E3)
     )
 
     static let smaltinoOrange = ThemeRoles(
@@ -384,7 +389,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFFFFFF, dark: 0x2E2E2E),
         inChatSurfaceDim: Color(light: 0xDEDEDE, dark: 0x000000),
         inChatOwn: Color(light: 0xDFDFDF, dark: 0x313131),
-        inChatMention: Color(light: 0xFFDBC8, dark: 0x43220A)
+        inChatMention: Color(light: 0xFFDBC8, dark: 0x43220A),
+        glassAccent: Color(light: 0x8C4F26, dark: 0xFFF1EA)
     )
 
     static let smaltinoRose = ThemeRoles(
@@ -438,7 +444,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFFFFFF, dark: 0x2E2E2E),
         inChatSurfaceDim: Color(light: 0xDEDEDE, dark: 0x000000),
         inChatOwn: Color(light: 0xDFDFDF, dark: 0x313131),
-        inChatMention: Color(light: 0xFFD9E1, dark: 0x431F29)
+        inChatMention: Color(light: 0xFFD9E1, dark: 0x431F29),
+        glassAccent: Color(light: 0x8D4A5D, dark: 0xFFF0F2)
     )
 
     static let smaltinoPurple = ThemeRoles(
@@ -492,7 +499,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFFFFFF, dark: 0x2E2E2E),
         inChatSurfaceDim: Color(light: 0xDEDEDE, dark: 0x000000),
         inChatOwn: Color(light: 0xDFDFDF, dark: 0x313131),
-        inChatMention: Color(light: 0xEEDBFF, dark: 0x322344)
+        inChatMention: Color(light: 0xEEDBFF, dark: 0x322344),
+        glassAccent: Color(light: 0x6D538B, dark: 0xFBF0FF)
     )
 
     static let smaltinoBlue = ThemeRoles(
@@ -546,7 +554,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFFFFFF, dark: 0x2E2E2E),
         inChatSurfaceDim: Color(light: 0xDEDEDE, dark: 0x000000),
         inChatOwn: Color(light: 0xDFDFDF, dark: 0x313131),
-        inChatMention: Color(light: 0xD9E2FF, dark: 0x1C2948)
+        inChatMention: Color(light: 0xD9E2FF, dark: 0x1C2948),
+        glassAccent: Color(light: 0x475D92, dark: 0xF2F3FF)
     )
 
     static let smaltinoTeal = ThemeRoles(
@@ -600,7 +609,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFFFFFF, dark: 0x2E2E2E),
         inChatSurfaceDim: Color(light: 0xDEDEDE, dark: 0x000000),
         inChatOwn: Color(light: 0xDFDFDF, dark: 0x313131),
-        inChatMention: Color(light: 0x9CF1F0, dark: 0x002F30)
+        inChatMention: Color(light: 0x9CF1F0, dark: 0x002F30),
+        glassAccent: Color(light: 0x006A6A, dark: 0xC4FFFE)
     )
 
     static let smaltinoGreen = ThemeRoles(
@@ -654,7 +664,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFFFFFF, dark: 0x2E2E2E),
         inChatSurfaceDim: Color(light: 0xDEDEDE, dark: 0x000000),
         inChatOwn: Color(light: 0xDFDFDF, dark: 0x313131),
-        inChatMention: Color(light: 0xBCF0B4, dark: 0x153016)
+        inChatMention: Color(light: 0xBCF0B4, dark: 0x153016),
+        glassAccent: Color(light: 0x3B6939, dark: 0xD4FFCB)
     )
 
     static let solarized = ThemeRoles(
@@ -708,7 +719,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFDF6E3, dark: 0x1B444F),
         inChatSurfaceDim: Color(light: 0xD7D6C8, dark: 0x002B36),
         inChatOwn: Color(light: 0xD7D6C8, dark: 0x1B444F),
-        inChatMention: Color(light: 0xCEDEDF, dark: 0x004360)
+        inChatMention: Color(light: 0xCEDEDF, dark: 0x004360),
+        glassAccent: Color(light: 0x005F96, dark: 0xF0F5FF)
     )
 
     static let gruvbox = ThemeRoles(
@@ -762,7 +774,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xFBF1C7, dark: 0x46413E),
         inChatSurfaceDim: Color(light: 0xE0D0AA, dark: 0x282828),
         inChatOwn: Color(light: 0xE0D0AA, dark: 0x46413E),
-        inChatMention: Color(light: 0xEDCC9F, dark: 0x5F3919)
+        inChatMention: Color(light: 0xEDCC9F, dark: 0x5F3919),
+        glassAccent: Color(light: 0x9F3300, dark: 0xFFF1EB)
     )
 
     static let catppuccin = ThemeRoles(
@@ -816,7 +829,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0xEFF1F5, dark: 0x45475A),
         inChatSurfaceDim: Color(light: 0xCCD0DA, dark: 0x1E1E2E),
         inChatOwn: Color(light: 0xCCD0DA, dark: 0x45475A),
-        inChatMention: Color(light: 0xD8C9F4, dark: 0x4E4367)
+        inChatMention: Color(light: 0xD8C9F4, dark: 0x4E4367),
+        glassAccent: Color(light: 0x761DDD, dark: 0xFBF0FF)
     )
 
     static let nord = ThemeRoles(
@@ -870,7 +884,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0x4C566A, dark: 0x4C566A),
         inChatSurfaceDim: Color(light: 0x2E3440, dark: 0x2E3440),
         inChatOwn: Color(light: 0x4C566A, dark: 0x4C566A),
-        inChatMention: Color(light: 0x4B616E, dark: 0x4B616E)
+        inChatMention: Color(light: 0x4B616E, dark: 0x4B616E),
+        glassAccent: Color(light: 0xE4F8FF, dark: 0xE4F8FF)
     )
 
     static let dracula = ThemeRoles(
@@ -924,7 +939,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0x44475A, dark: 0x44475A),
         inChatSurfaceDim: Color(light: 0x282A36, dark: 0x282A36),
         inChatOwn: Color(light: 0x44475A, dark: 0x44475A),
-        inChatMention: Color(light: 0x51456D, dark: 0x51456D)
+        inChatMention: Color(light: 0x51456D, dark: 0x51456D),
+        glassAccent: Color(light: 0xFBF1FF, dark: 0xFBF1FF)
     )
 
     static let oneDark = ThemeRoles(
@@ -978,7 +994,8 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0x4A505D, dark: 0x4A505D),
         inChatSurfaceDim: Color(light: 0x282C34, dark: 0x282C34),
         inChatOwn: Color(light: 0x4A505D, dark: 0x4A505D),
-        inChatMention: Color(light: 0x35516B, dark: 0x35516B)
+        inChatMention: Color(light: 0x35516B, dark: 0x35516B),
+        glassAccent: Color(light: 0xEDF4FF, dark: 0xEDF4FF)
     )
 
     static let tokyoNight = ThemeRoles(
@@ -1032,6 +1049,7 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0x2D3249, dark: 0x2D3249),
         inChatSurfaceDim: Color(light: 0x1A1B26, dark: 0x1A1B26),
         inChatOwn: Color(light: 0x2D3249, dark: 0x2D3249),
-        inChatMention: Color(light: 0x2D3B5D, dark: 0x2D3B5D)
+        inChatMention: Color(light: 0x2D3B5D, dark: 0x2D3B5D),
+        glassAccent: Color(light: 0xF2F3FF, dark: 0xF2F3FF)
     )
 }

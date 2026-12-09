@@ -6,7 +6,8 @@ colour schemes), light and dark, and writes every role of every one of them into
 scripts/theme/themes.json. This reads that again, with its own sums, and checks each pair that
 scripts/theme/pairs.json names: words on their grounds at 4.5:1 or more, an edge that stands
 alone at 3:1 or more, a marked message's ground at 1.2:1 or more from the conversation's
-(WCAG's contrast ratio). It also checks that the files made from the same
+(WCAG's contrast ratio), and the accent on iOS's glass (glassAccent) at 4.5:1 or more on the
+grey pairs.json's `glass` names. It also checks that the files made from the same
 run say the same: each theme is in the web's theme.css, Android's Colors.kt and iOS's
 Theme.swift, with its ground and accent. Exits 1 at the first theme that falls short.
 """
@@ -69,6 +70,13 @@ def main() -> int:
                         faults.append(
                             f"{name} {variant}: {fore} {role(scheme, fore)} on {ground} {role(scheme, ground)} is {ratio:.2f}:1, under {least}"
                         )
+            # The accent on iOS's glass, which the web and Android do not have (Theme.swift).
+            glass, on_glass = pairs["glass"][variant], scheme["glassAccent"]
+            checked += 1
+            if contrast(on_glass, glass) < 4.5:
+                faults.append(f"{name} {variant}: glassAccent {on_glass} on the glass {glass} is {contrast(on_glass, glass):.2f}:1, under 4.5")
+            if f"0x{on_glass[1:].upper()}" not in swift:
+                faults.append(f"{name} {variant}: its glassAccent {on_glass} is not in Theme.swift")
             # Quiet words stay quieter than words, in the conversation too: moved to hold, they
             # must not have become the words' own colour.
             for where, roles in (("", scheme["roles"]), ("the conversation's ", scheme["inChat"])):
