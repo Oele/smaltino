@@ -606,12 +606,12 @@ private struct HitRow: View {
                 Text(hit.roomName.isEmpty ? t("Unnamed room") : hit.roomName)
                     .font(.labelSmall)
                     .foregroundStyle(selected ? Theme.onTertiaryContainer : Theme.onSurfaceVariant)
-                    .lineLimit(1)
+                    .lines(1)
             }
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                 Text(hit.sender.displayName ?? localpart(hit.sender.userId))
                     .font(.titleSmall)
-                    .lineLimit(1)
+                    .lines(1)
                 Text("\(dayLabel(hit.timestamp)), \(clockTime(hit.timestamp))")
                     .font(.labelSmall)
                     .foregroundStyle(selected ? Theme.onTertiaryContainer : Theme.onSurfaceVariant)

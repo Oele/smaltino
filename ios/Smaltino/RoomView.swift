@@ -435,6 +435,9 @@ struct RoomView: View {
     let roomId: String
     /// Whether the account is suspended: no box to write in then (Restricted.swift).
     private var suspended: Bool { session.account == .suspended }
+    /// At an accessibility size of text the room's name and the line under it stand under
+    /// the bar, where they wrap (LargeText.swift): the bar keeps its height.
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var conversation = Conversation()
     /// What marks this view among the conversations on screen (`Push.showing`).
@@ -561,6 +564,19 @@ struct RoomView: View {
     /// The room, as the conversation shows it: only its own changes are heard here, not every
     /// change of the list (`RoomWatch`).
     private var room: RoomSummary? { session.watch(roomId).room }
+
+    /// Over the conversation: the room's name, its picture and the line under it, a button to
+    /// its info (RoomTitle.swift); or over a thread, that it is one and of which room.
+    @ViewBuilder private func title(_ room: RoomSummary?) -> some View {
+        if thread != nil {
+            ThreadTitle(room: room?.name ?? "")
+        } else {
+            RoomTitle(session: session, roomId: roomId) { page in
+                infoAt = page
+                showingInfo = true
+            }
+        }
+    }
 
     /// The way into the room's call, where it is offered (`joinCall`).
     private var callJoining: (() -> Void)? {
@@ -728,13 +744,11 @@ struct RoomView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                if thread != nil {
-                    ThreadTitle(room: room?.name ?? "")
+                if typeSize.isAccessibilitySize {
+                    // (Something in its place, so that iOS does not put the name there itself.)
+                    Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
                 } else {
-                    RoomTitle(session: session, roomId: roomId) { page in
-                        infoAt = page
-                        showingInfo = true
-                    }
+                    title(room)
                 }
             }
             // The call, the reading view and the search, close together as on Android
@@ -748,6 +762,23 @@ struct RoomView: View {
                                search: { searching = true })
             }
             .ofTheRoom(thread)
+        }
+        // The bar's height holds a line of the name and one under it, at a size of text it
+        // caps; at an accessibility size they stand in a band of their own under it, at their
+        // full size, and wrap. (As on Android; on the web they take a line of their own in
+        // the bar, which grows.)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if typeSize.isAccessibilitySize {
+                title(room)
+                    .padding(.horizontal, Space.l)
+                    .padding(.vertical, Space.s)
+                    .background(InChat.surface)
+                    .overlay(alignment: .bottom) { Divider() }
+                    // (Known to the accessibility audit as a bar: what scrolls under it is out
+                    // of sight. ios/SmaltinoUITests/Audit.swift.)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("title-band")
+            }
         }
         .navigationDestination(isPresented: $showingInfo) {
             RoomInfoView(session: session, roomId: roomId, left: close, start: infoAt)
@@ -1582,7 +1613,7 @@ struct MessageView: View {
                             .font(.titleMedium)
                             .foregroundStyle(Palette.of(message.sender))
                             // (A Matrix ID after a name that is not the only one is never cut off.)
-                            .lineLimit(message.senderNameAmbiguous ? 2 : 1)
+                            .lines(message.senderNameAmbiguous ? 2 : 1)
                             .onTapGesture { showPerson(message.sender) }
                             .personMenu(session: session, userId: message.sender, name: message.who)
                             .padding(.leading, MessageMeasure.across + MessageMeasure.nameClear)

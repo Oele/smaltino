@@ -151,7 +151,7 @@ struct AccountView: View {
             HStack(spacing: Space.l) {
                 Avatar(session: session, id: session.userId, name: name, mxc: me?.avatarUrl, size: 56)
                 VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text(name).font(.titleMedium).lineLimit(2).accessibilityIdentifier("own-name-shown")
+                    Text(name).font(.titleMedium).lines(2).accessibilityIdentifier("own-name-shown")
                     Text(session.userId).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant)
                 }
             }

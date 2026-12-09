@@ -99,6 +99,8 @@ struct Banner: View {
     var dismiss: BannerAction?
     var actions: [BannerAction] = []
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         BannerLayout {
             drawingAndWords
@@ -168,7 +170,10 @@ struct Banner: View {
             }
             Text(text)
                 .font(.bodyMedium)
-                .lineLimit(2)
+                .lines(2)
+                // (Known to the accessibility audit, which passes over its being cut short at the
+                // usual sizes: ios/SmaltinoUITests/Audit.swift.)
+                .accessibilityIdentifier("banner-words")
                 .truncationMode(.tail)
                 .id(text)
                 .transition(.opacity)
@@ -179,7 +184,8 @@ struct Banner: View {
         }
     }
 
-    /// "Not now" first, the main action last, at the end.
+    /// "Not now" first, the main action last, at the end. Their words on one line; at the
+    /// accessibility sizes they wrap where they are wider than the banner (LargeText.swift).
     private var buttons: some View {
         HStack(spacing: Space.l) {
             if let dismiss { button(dismiss, main: false) }
@@ -187,7 +193,7 @@ struct Banner: View {
                 button(action, main: action.main)
             }
         }
-        .fixedSize()
+        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
     }
 
     @ViewBuilder private func button(_ action: BannerAction, main: Bool) -> some View {
@@ -264,13 +270,15 @@ private struct BannerLayout: Layout {
                 CGRect(x: across - actions.width, y: (high - actions.height) / 2, width: actions.width, height: actions.height),
             ])
         }
-        // Under the words, at the end.
+        // Under the words, at the end; no wider than the banner (their words wrap then, at the
+        // accessibility sizes), as on Android.
         let wordsHigh = words.sizeThatFits(ProposedViewSize(width: across, height: nil)).height
-        let line = max(actions.height, actionLine)
+        let fitted = actions.width > across ? subviews[1].sizeThatFits(ProposedViewSize(width: across, height: nil)) : actions
+        let line = max(fitted.height, actionLine)
         return (CGSize(width: across, height: edge + wordsHigh + reach + line + reach), [
             CGRect(x: 0, y: edge, width: across, height: wordsHigh),
-            CGRect(x: across - actions.width, y: edge + wordsHigh + reach + (line - actions.height) / 2,
-                   width: actions.width, height: actions.height),
+            CGRect(x: across - fitted.width, y: edge + wordsHigh + reach + (line - fitted.height) / 2,
+                   width: fitted.width, height: fitted.height),
         ])
     }
 }

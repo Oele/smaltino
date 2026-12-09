@@ -387,7 +387,7 @@ struct Quote: View {
                 Text(text ?? t("An earlier message"))
                     .font(.bodySmall)
                     .foregroundStyle(InChat.onSurfaceVariant)
-                    .lineLimit(2)
+                    .saidPreview(2)
             }
         }
         .padding(.vertical, Space.xxs)

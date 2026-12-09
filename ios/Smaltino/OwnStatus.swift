@@ -39,7 +39,7 @@ struct OwnStatus: View {
                 Spacer()
                 Text(statusLine(status) ?? t("No status"))
                     .foregroundStyle(Theme.onSurfaceVariant)
-                    .lineLimit(1)
+                    .lines(1)
             }
         }
         .accessibilityIdentifier("own-status")

@@ -87,9 +87,9 @@ struct ThreadTitle: View {
     var body: some View {
         // From the start of the bar, as the room's own title (RoomTitle.swift) and Android's.
         VStack(alignment: .leading, spacing: 0) {
-            Text(t("Thread")).font(.titleMedium).lineLimit(1)
+            Text(t("Thread")).font(.titleMedium).lines(1)
             if !room.isEmpty {
-                Text(room).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lineLimit(1)
+                Text(room).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lines(1)
             }
         }
         .accessibilityElement(children: .combine)
@@ -144,7 +144,7 @@ struct ThreadUnder: View {
                     Text([thread.latestSender, oneLine(latest)].compactMap { $0 }.joined(separator: ": "))
                         .font(.bodySmall)
                         .foregroundStyle(InChat.onSurfaceVariant)
-                        .lineLimit(1)
+                        .saidPreview(1)
                 }
             }
             .padding(.horizontal, Space.s)

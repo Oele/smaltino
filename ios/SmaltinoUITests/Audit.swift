@@ -38,11 +38,23 @@ import XCTest
 //   name over a conversation: held, it is shown large); elsewhere the audit loses sight of
 //   text that a larger size pushes off the screen: on the settings, the same text is flagged
 //   near the screen's foot and not once scrolled up (what does not grow at all is still found).
+// - Text cut off, where it is a field of one line (which scrolls its words sideways), or a
+//   preview of what was said (`preview`: a room's last message, a thread, what a reply quotes),
+//   which keeps three lines at the accessibility sizes on purpose (LargeText.swift): the whole
+//   of it is a touch away. Everything else the design holds to a line or two wraps there
+//   (docs/STYLE.md), and is failed on where it is cut short; but a banner's words
+//   (`banner-words`). Those keep two lines below the accessibility sizes, as on Android and
+//   the web, and the audit tries a larger usual size too: there "Their messages carry a
+//   warning until you withdraw the verification or verify them again." needs three (it
+//   passed with a limit of three; at AX1 to AX5 the states lab shows all of it). The band
+//   under the bar over a conversation that holds the room's name at those sizes is a bar too:
+//   what scrolls under it is out of sight.
 //
-// Awaiting a choice of design (written with what was passed over, beginning "awaiting
-// design", not failed on):
-// - Text cut off at a larger size: lines the design limits (`lineLimit`: names, the lines
-//   under them, the bar's title, a banner's two lines), as on Android and the web.
+// Awaiting a fix (written with what was passed over, beginning "awaiting a fix", not failed
+// on):
+// - Words with a mention's pill in them (a picture among the words, Formatted.swift) are found
+//   cut off at a larger size, where the pictures at the largest (LookAlikeTests'
+//   alike-largest-*) show them whole.
 
 extension AppTest {
     /// Whether the audits run in this test: where its class asks for them (`audited`), not
@@ -137,17 +149,24 @@ final class AuditScene {
     private lazy var navigation: [CGRect] = app.navigationBars.allElementsBoundByIndex.map(\.frame)
     /// The box under a conversation, where there is one.
     private lazy var box: XCUIElement = app.descendants(matching: .any)["composer-box"]
+    /// The band under the bar over a conversation that holds the room's name at an
+    /// accessibility size of text (RoomView.swift), where there is one.
+    private lazy var band: XCUIElement = app.descendants(matching: .any)["title-band"]
     /// Where what the navigation bars hold stands (rather than what scrolled under them).
     private lazy var heldInNavigation: [CGRect] = Self.frames(in: app.navigationBars.allElementsBoundByIndex)
-    /// Where what the bars hold stands: the navigation bars and the box under a conversation.
+    /// Where what the bars hold stands: the navigation bars, the band under one and the box
+    /// under a conversation.
     private lazy var held: [CGRect] = heldInNavigation + (box.exists ? Self.frames(in: [box]) : [])
-    /// The bars over the page (iOS's navigation bars, and the box under a conversation): what
+        + (band.exists ? Self.frames(in: [band]) : [])
+    /// The bars over the page (iOS's navigation bars, the band under one, and the box under a
+    /// conversation): what
     /// scrolls under one is cut off there; under a bar at the top, also all the way up to the
     /// screen's top, where iOS fades the page out.
     private lazy var bars: [(bar: CGRect, band: CGRect)] = {
         let window = self.window
         var bars = self.navigation
         if self.box.exists { bars.append(CGRect(x: window.minX, y: self.box.frame.minY, width: window.width, height: self.box.frame.height)) }
+        if self.band.exists { bars.append(self.band.frame) }
         return bars.map { bar in
             (bar, bar.minY < 120 ? CGRect(x: bar.minX, y: window.minY, width: bar.width, height: bar.maxY - window.minY) : bar)
         }
@@ -213,7 +232,15 @@ final class AuditScene {
             if [.textField, .secureTextField, .searchField, .textView].contains(item.elementType) {
                 return "a field of one line, which scrolls its words sideways"
             }
-            return "awaiting design: lines the design limits (lineLimit), as on Android and the web"
+            if item.identifier == "preview" {
+                return "a preview of what was said: three lines at the accessibility sizes (LargeText.swift), the whole a touch away"
+            }
+            if item.identifier == "banner-words" {
+                return "a banner's words: two lines below the accessibility sizes, as on Android and the web, which a long one fills at the larger usual size the audit also tries; whole at those sizes (LargeText.swift)"
+            }
+            if label.contains("\u{00A0}") {
+                return "awaiting a fix: words with a mention's pill, a picture among them (Formatted.swift), found cut off where the pictures show them whole"
+            }
         case .hitRegion:
             if [.other, .staticText, .activityIndicator, .image].contains(item.elementType) {
                 return "not a control: words, a spinner, or a line of a conversation"

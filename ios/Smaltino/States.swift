@@ -306,7 +306,7 @@ struct ErrorView: View {
             }
         } description: {
             Text(reason)
-                .lineLimit(2)
+                .lines(2)
                 .accessibilityLabel(reason)
         } actions: {
             if let retry {

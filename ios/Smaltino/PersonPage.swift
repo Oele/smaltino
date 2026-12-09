@@ -89,7 +89,7 @@ struct PersonPage: View {
                         OwnPicture(session: session, id: userId, name: name, mxc: member.avatarUrl ?? standing?.avatarUrl, size: 88)
                         Text(name).font(.titleLarge).multilineTextAlignment(.center)
                             .accessibilityIdentifier("person-name")
-                        Text(userId).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lineLimit(2).multilineTextAlignment(.center)
+                        Text(userId).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lines(2).multilineTextAlignment(.center)
                             .textSelection(.enabled)
                             .accessibilityIdentifier("person-id")
                         // Their status, of their own words (TheirStatus.swift).

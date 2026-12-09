@@ -30,7 +30,7 @@ struct LoadingPicture: View {
             Text(t("Loading picture…"))
                 .font(.bodySmall)
                 .foregroundStyle(InChat.onSurfaceVariant)
-                .lineLimit(1)
+                .lines(1)
         }
         .padding(.horizontal, Space.s)
         .opacity(shown ? 1 : 0)

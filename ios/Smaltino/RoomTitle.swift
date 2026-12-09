@@ -32,12 +32,12 @@ struct RoomTitle: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 0) {
-                Text(room?.name ?? "").font(.titleMedium).lineLimit(1)
+                Text(room?.name ?? "").font(.titleMedium).lines(1)
                     // (Room for the lock, laid before it below.)
                     .padding(.leading, joined ? RoomLock.before : 0)
                     .anchorPreference(key: NameSpot.self, value: .bounds) { $0 }
                 if let line = under(room) {
-                    Text(line).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lineLimit(1)
+                    Text(line).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lines(1)
                 }
             }
             .frame(minWidth: RoomLock.titleWordsLeast, alignment: .leading)
@@ -49,8 +49,9 @@ struct RoomTitle: View {
         .accessibilityHint(joined ? t("Show the room info") : "")
         .accessibilityAction(.default) { if joined { open(nil) } }
         .accessibilityIdentifier("room-title")
-        // The bar keeps its height at the largest sizes of text, and cuts the name and the
-        // line under it short: held, they are shown large and whole, as iOS's own bars do.
+        // The bar keeps its height at the larger sizes of text, and cuts the name and the
+        // line under it short: held, they are shown large and whole, as iOS's own bars do. (At
+        // an accessibility size they stand under the bar instead, and wrap: RoomView.swift.)
         .accessibilityShowsLargeContentViewer()
         // The lock before the name, as a browser's before an address: laid over the title once
         // that is one element, so that it stays a button of its own, the first of the two.

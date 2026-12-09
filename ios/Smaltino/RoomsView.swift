@@ -300,7 +300,7 @@ struct RoomRow: View {
         // (Two lines high whether anything was said in it yet or not: a row keeps its height
         // as its first message comes.)
         ListRow(name, supporting: latestLine, leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
-                trailing: trailing, density: .twoLine, emphasized: waiting, selected: chosen, action: open)
+                trailing: trailing, density: .twoLine, emphasized: waiting, selected: chosen, preview: true, action: open)
     }
 
     /// How much waits to be read: what would be announced, else every message.
@@ -415,7 +415,7 @@ struct InvitationRow: View {
                 Button(role: .destructive) { ignoring = true } label: { DangerWords(t("Decline and ignore")).touchArea() }
                     .buttonStyle(.borderless)
                     .font(.bodySmall)
-                    .lineLimit(1)
+                    .lines(1)
                     .minimumScaleFactor(0.8)
                     .accessibilityIdentifier("decline-ignore \(room.name)")
             }

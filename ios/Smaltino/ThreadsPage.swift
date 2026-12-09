@@ -89,7 +89,7 @@ private struct RoomThreadRow: View {
         let name = thread.sender.displayName ?? localpart(thread.sender.userId)
         ListRow(name, supporting: oneLine(thread.text), thirdLine: answers,
                 leading: .picture(session, id: thread.sender.userId, name: name, mxc: thread.sender.avatarUrl),
-                trailing: .chevron(aside: recency(thread.timestamp)), density: .twoLine, action: open)
+                trailing: .chevron(aside: recency(thread.timestamp)), density: .twoLine, preview: true, action: open)
     }
 
     /// "2 replies · Ann: the latest of them", or the number alone.

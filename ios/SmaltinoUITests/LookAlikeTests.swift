@@ -632,7 +632,8 @@ final class LookAlikeTests: FurnitureTest {
 
     /// With the device's text large and the app's largest on top of it, the conversation
     /// keeps its shape: every message within the screen, one's own still on the right, the
-    /// box and its buttons on the screen. Kept as pictures, light and dark.
+    /// box and its buttons on the screen; the room's name under the bar, at an accessibility
+    /// size. Kept as pictures, light and dark, and the room list before it.
     func testAtTheLargestTextAConversationKeepsItsShape() async throws {
         let lab = try Lab()
         let (me, room, _, _) = try await conversation(lab, Lab.run)
@@ -643,8 +644,14 @@ final class LookAlikeTests: FurnitureTest {
         reach(sizes, "the sizes of text")
         sizes.buttons["Largest"].tap()
         closeAccount()
+        // (An accessibility size, AX2: the rooms' names and the banner's words wrap, and the
+        // room's name and the line under it stand under the bar: LargeText.swift.)
+        shot("alike-largest-rooms")
         tap(app.buttons["room \(room)"], until: message("the last word"), "the conversation")
         let window = app.windows.firstMatch.frame
+        let title = element("room-title")
+        XCTAssertGreaterThanOrEqual(title.frame.minY, app.navigationBars.firstMatch.frame.maxY - 1,
+                                    "the room's name under the bar, where it wraps: \(title.frame)")
         let last = message("the last word")
         try await eventually("Bo's last word within the screen") { last.frame.minX >= 0 && last.frame.maxX <= window.maxX }
         for id in ["attach", "emoji-button", "record"] {

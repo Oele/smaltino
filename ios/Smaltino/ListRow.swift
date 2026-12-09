@@ -30,6 +30,11 @@ import SwiftUI
 // lines, for a setting's explanation or a choice in a form, what stands at its start and end
 // then in the middle of them. A row out of reach (`.disabled`, from wherever it is said) is
 // not touched and is drawn faded, as Material has it (38%). As Android's ListRow.kt has these.
+//
+// At the accessibility sizes of text (LargeText.swift) its words wrap, as many lines as they
+// need, rather than being cut short; the lines under the headline of a row whose words are a
+// preview of what was said (`preview`: a room's last message, a thread) keep three lines each
+// there. Below those sizes its lines are as said above.
 
 /// How tall a row is at least, and how large its picture.
 enum RowDensity {
@@ -152,16 +157,27 @@ struct ListRow: View {
     var mark: RowMark?
     /// Its headline and the line under it wrap, all their lines, rather than being cut short.
     var wrap = false
+    /// The lines under the headline are a preview of what was said (a room's last message, a
+    /// thread and its latest answer): at the accessibility sizes of text they keep a limit, of
+    /// three lines each, where all else in the row wraps.
+    var preview = false
     /// The lines under the headline can be chosen and copied (what is known: an ID, a version).
     var selectable = false
     var action: (() -> Void)?
 
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// At an accessibility size of text (LargeText.swift): its words wrap.
+    private var large: Bool { typeSize.isAccessibilitySize }
+    /// How many lines each line under the headline may take at an accessibility size: all
+    /// that it needs, or three of a preview.
+    private var largeLines: Int? { preview ? previewLines : nil }
 
     init(_ headline: String, supporting: String? = nil, supportingLines: Int = 1, thirdLine: String? = nil,
          thirdLineCut: Text.TruncationMode = .tail, leading: Leading = .none, trailing: Trailing = .none,
          density: RowDensity? = nil, highlight: RowHighlight = .inset, emphasized: Bool = false, selected: Bool = false, danger: Bool = false, mark: RowMark? = nil, wrap: Bool = false,
-         selectable: Bool = false, action: (() -> Void)? = nil) {
+         preview: Bool = false, selectable: Bool = false, action: (() -> Void)? = nil) {
         self.headline = headline
         self.supporting = supporting
         self.supportingLines = supportingLines
@@ -176,6 +192,7 @@ struct ListRow: View {
         self.danger = danger
         self.mark = mark
         self.wrap = wrap
+        self.preview = preview
         self.selectable = selectable
         self.action = action
     }
@@ -297,8 +314,8 @@ struct ListRow: View {
                 Text(headline)
                     .font(.bodyLarge.weight(emphasized ? .semibold : .regular))
                     .foregroundStyle(danger ? Theme.error : selected ? Theme.onSecondaryContainer : Theme.onSurface)
-                    .lineLimit(wrap ? nil : 1)
-                    .fixedSize(horizontal: false, vertical: wrap)
+                    .lineLimit(wrap || large ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: wrap || large)
                 if let mark {
                     HStack(spacing: Space.xs) {
                         // (A drawing, not words: kept outside the type roles, in its frame of 16.)
@@ -306,7 +323,7 @@ struct ListRow: View {
                             .font(.footnote.weight(.semibold))
                             .frame(width: markDrawing, height: markDrawing)
                             .accessibilityHidden(true)
-                        Text(mark.words).font(.bodyMedium).lineLimit(1)
+                        Text(mark.words).font(.bodyMedium).lines(1)
                     }
                     .foregroundStyle(mark.colour)
                 }
@@ -314,14 +331,17 @@ struct ListRow: View {
                     selectableIf(Text(supporting)
                         .font(.bodyMedium)
                         .foregroundStyle(Theme.onSurfaceVariant)
-                        .lineLimit(wrap ? nil : thirdLine == nil ? min(max(supportingLines, 1), 2) : 1)
-                        .fixedSize(horizontal: false, vertical: wrap))
+                        .lineLimit(wrap ? nil : large ? largeLines : thirdLine == nil ? min(max(supportingLines, 1), 2) : 1)
+                        .fixedSize(horizontal: false, vertical: wrap || large)
+                        .identified(preview ? previewId : nil))
                     if let thirdLine {
                         selectableIf(Text(thirdLine)
                             .font(.bodyMedium)
                             .foregroundStyle(Theme.onSurfaceVariant)
-                            .lineLimit(1)
-                            .truncationMode(thirdLineCut))
+                            .lineLimit(large ? largeLines : 1)
+                            .fixedSize(horizontal: false, vertical: large)
+                            .truncationMode(thirdLineCut)
+                            .identified(preview ? previewId : nil))
                     }
                 }
             }

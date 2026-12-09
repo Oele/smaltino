@@ -83,7 +83,7 @@ struct SectionHeader<Title: View>: View {
             }
             title
                 .font(.titleSmall)
-                .lineLimit(1)
+                .lines(1)
             if let badge {
                 Spacer(minLength: 0)
                 badge
