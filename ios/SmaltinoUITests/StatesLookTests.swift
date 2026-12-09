@@ -11,6 +11,9 @@ import XCTest
 /// conversation, who ask to join and the messages chosen. Each kept as a picture in light,
 /// dark and black (`step7-…`).
 final class StatesLookTests: RoomTest {
+    /// Every screen pictured is looked over for accessibility as well (Audit.swift).
+    override var audited: Bool { true }
+
     /// Whether the banners' looks are asserted as well as noted (false only to take pictures
     /// of the look before them, on the code before it).
     private static let checked = true

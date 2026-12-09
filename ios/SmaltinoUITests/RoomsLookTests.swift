@@ -9,6 +9,9 @@ import XCTest
 /// them, and the badges at the ends of rows and of a folded header end in line, 16 points
 /// from the edge.
 final class RoomsLookTests: RoomListTest {
+    /// Every screen pictured is looked over for accessibility as well (Audit.swift).
+    override var audited: Bool { true }
+
     func testARoomLeftOnAnotherDeviceWhileTheAppIsStopped() async throws {
         let lab = try Lab()
         let name = "pia\(Lab.run)"

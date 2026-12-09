@@ -11,6 +11,9 @@ import XCTest
 /// iOS's own (a context menu, the "+"): there it is iOS's red of an item that cannot be
 /// undone.
 final class ActionsLookTests: RoomTest {
+    /// Every screen pictured is looked over for accessibility as well (Audit.swift).
+    override var audited: Bool { true }
+
     func testEveryRowOfWhatCanBeDone() async throws {
         let lab = try Lab()
         let run = Lab.run

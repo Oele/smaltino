@@ -11,6 +11,9 @@ import XCTest
 /// row with its mark where the drawings are; and every header is in the primary colour, its
 /// words in line with the rows' (or their drawings').
 final class SettingsLookTests: RoomTest {
+    /// Every screen pictured is looked over for accessibility as well (Audit.swift).
+    override var audited: Bool { true }
+
     func testTheAccountsPages() async throws {
         let lab = try Lab()
         let run = Lab.run

@@ -6,12 +6,24 @@ import XCTest
 class AppTest: XCTestCase {
     var app: XCUIApplication!
 
+    /// Whether the screens this test keeps pictures of are looked over for accessibility as
+    /// well (Audit.swift): in the tests of how the app looks.
+    var audited: Bool { false }
+    /// What those audits found so far, a line each, and what of it was passed over, with why
+    /// (Audit.swift).
+    var auditFound: [String] = []
+    var auditPassed: [String] = []
+
     override func setUp() async throws {
         continueAfterFailure = false
         // Only tests reviewed for device privacy (Phone.cleared) can run on a physical device.
         try Phone.mayRun(self)
         // Names of this test's own, at the lab server.
         Lab.run = Lab.fresh()
+        // What the audits found, said once the test is over (not in an async `tearDown`:
+        // after a failure XCTest waits for that on the main thread, as WideTests says).
+        let test = name.trimmingCharacters(in: CharacterSet(charactersIn: "-[]")).replacingOccurrences(of: " ", with: ".")
+        addTeardownBlock { MainActor.assumeIsolated { self.auditTheEnd(); self.auditsSaid(test) } }
         app = XCUIApplication()
         // Start with an empty account store and mute the simulator's audio output.
         app.launchArguments = ["--forget-everything", "--mute"]
@@ -226,6 +238,7 @@ class AppTest: XCTestCase {
             try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             try? screenshot.pngRepresentation.write(to: url.appendingPathComponent("\(name).png"))
         }
+        audit(name, screenshot)
         return true
     }
 }

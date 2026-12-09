@@ -25,6 +25,9 @@ import XCTest
 /// the search's tabs and filters (one chosen, a menu open), someone's role, and how long to
 /// share a location, the last two segments of iOS's own.
 final class FieldsLookTests: RoomTest {
+    /// Every screen pictured is looked over for accessibility as well (Audit.swift).
+    override var audited: Bool { true }
+
     /// Whether the fields' looks are asserted as well as noted (false only to take pictures
     /// of the look before them, on the code before it).
     private static let checked = true

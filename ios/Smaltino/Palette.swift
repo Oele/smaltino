@@ -152,6 +152,9 @@ struct Avatar: View {
                 let hue = Hue.of(id)
                 hue.ground
                 Text(initial(of: name)).font(.system(size: size * 0.44, weight: .semibold)).foregroundStyle(hue.ink)
+                    // (Part of the picture, sized with it: the accessibility audit, which still
+                    // measures it, knows it by this name: ios/SmaltinoUITests/Audit.swift.)
+                    .accessibilityIdentifier("initial")
             }
         }
         .frame(width: size, height: size)

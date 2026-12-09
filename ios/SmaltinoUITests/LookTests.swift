@@ -3,6 +3,9 @@ import XCTest
 /// How the app looks, as chosen in the settings: a typeface for the interface and another
 /// for conversations, and black with every surface of the app's own pure black.
 final class LookTests: RoomTest {
+    /// Every screen pictured is looked over for accessibility as well (Audit.swift).
+    override var audited: Bool { true }
+
     /// Back from a page of the account's screen to its first.
     private func backToTheAccount() {
         let bars = app.navigationBars

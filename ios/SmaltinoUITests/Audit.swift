@@ -1,0 +1,420 @@
+import XCTest
+
+// Accessibility, as Xcode's own audit tells it (`performAccessibilityAudit`): every screen the
+// tests of how the app looks pass through is looked over where they keep a picture of it
+// (`shot`), as the web's screens are by axe (web/e2e/screens.spec.ts, A11Y=1) and Android's
+// by Google's checks (AppTest.kt). Those tests say so (`audited`); what the audit finds fails
+// the test at its end, and is written beside the pictures as well: a11y/CLASS.TEST.tsv, one
+// line for each finding (screen, kind, element, what is wrong, and at more length), and
+// a11y/CLASS.TEST.passed.tsv, what was left out of account, with why; scripts/ios.sh fetches
+// them with the pictures. SMALTINO_IOS_A11Y=off (scripts/ios.sh) leaves the audits out.
+//
+// Every kind of audit is asked for (`.all`): contrast, elements VoiceOver cannot find, touch
+// targets (hit regions), names that say too little, traits, and the two of Dynamic Type: text
+// that does not grow with the device's size of text, and text cut off at a larger size. Those
+// two make the text larger for a moment, which moves what scrolls (a list keeps where it was
+// scrolled to, in points, while what is in it grows and shrinks back), and the test's next
+// steps with it: they look over the screen each test ends on, not every one it pictures.
+//
+// Left out of account (`passedOver`), each for its reason:
+// - The page to sign in under the tests' labs of fields and chips, which are laid over it.
+// - A finding that names no element (still there): nothing to weigh it by. Where it is text
+//   the audit read in the picture, it has always been the page under a sheet or an alert,
+//   which VoiceOver rightly leaves out.
+// - The letter of a picture (Avatar: its size and how it is cut off; its contrast counts), the
+//   stand-in words of rows still coming (LoadingRows), emoji and drawings: hidden from
+//   VoiceOver, or drawn at a picture's size; the "GIF" mark of the picker's tabs, drawn as the
+//   other tabs' icons are.
+// - Contrast, size of text and text cut off, where the element is not wholly on the screen
+//   (cut off by its edge, under the keyboard, or under a bar or the box under a conversation,
+//   where iOS fades the page out); contrast where it is switched off (WCAG asks nothing of
+//   that), or where its words are 4.5:1 or more on their ground in the picture (the audit
+//   measures the whole frame, lines and pictures in it too), or where nothing is drawn there.
+// - Touch targets that are not controls (words, a spinner, a line of a conversation), and the
+//   controls drawn smaller than `Touch.least` that are touched over that (`touchedOver`).
+// - Names: iOS's keyboard's own keys and suggestions; a Matrix address, which is said as it
+//   is written.
+// - Size of text "partially unsupported": the bars cap their text (iOS's own, and the room's
+//   name over a conversation: held, it is shown large); elsewhere the audit loses sight of
+//   text that a larger size pushes off the screen: on the settings, the same text is flagged
+//   near the screen's foot and not once scrolled up (what does not grow at all is still found).
+//
+// Awaiting a fix (written with what was passed over, beginning "awaiting a fix", not failed
+// on):
+// - The words of the box under a conversation (ComposerBox) are a line high, 19 points, in a
+//   box of 48 that takes no touch about them. A touch on the box that gave the keyboard
+//   (RoomView.swift's `entry`) kept a drag over the conversation from sending the keyboard
+//   away again (MessageActionTests' links), and was taken out.
+//
+// Awaiting a choice of design (written with what was passed over, beginning "awaiting
+// design", not failed on):
+// - Text cut off at a larger size: lines the design limits (`lineLimit`: names, the lines
+//   under them, the bar's title, a banner's two lines), as on Android and the web.
+// - Red words of iOS's (`role: .destructive`, Buttons.swift) on a light ground: 3.6:1.
+// - Words on the glass buttons of a bar (Cancel, Done), 3:1 or more: the accent by night on
+//   the glass's grey is 3.9:1.
+
+extension AppTest {
+    /// Whether the audits run in this test: where its class asks for them (`audited`), not
+    /// switched off, and in a simulator (a real iPhone's screen holds more than the app's).
+    var auditing: Bool {
+        audited && !Phone.here && ProcessInfo.processInfo.environment["SMALTINO_A11Y"] != "off"
+    }
+
+    /// The kinds of audit that change the size of text for a moment (see the top of this file).
+    private static let sizing: XCUIAccessibilityAuditType = [.dynamicType, .textClipped]
+
+    /// Looks over what is on screen now, of which `picture` was kept as `screen`: every kind
+    /// of audit but those that change the size of text.
+    func audit(_ screen: String, _ picture: XCUIScreenshot) {
+        guard auditing else { return }
+        audit(screen, picture, for: XCUIAccessibilityAuditType.all.subtracting(Self.sizing))
+    }
+
+    /// Looks over the screen the test ended on for the size of its text, where the app is still
+    /// up. (From `setUp`'s teardown block, before what was found is said.)
+    func auditTheEnd() {
+        guard auditing, app.state == .runningForeground else { return }
+        audit("(end)", XCUIScreen.main.screenshot(), for: Self.sizing)
+    }
+
+    private func audit(_ screen: String, _ picture: XCUIScreenshot, for kinds: XCUIAccessibilityAuditType) {
+        let scene = AuditScene(app, picture)
+        var found: [String] = []
+        var passed: [String] = []
+        do {
+            try app.performAccessibilityAudit(for: kinds) { issue in
+                let item = issue.element.flatMap { try? $0.snapshot() }
+                let line = [screen, issue.auditType.called, item.map(Self.called) ?? (issue.element == nil ? "-" : "(gone)"),
+                            issue.compactDescription,
+                            issue.detailedDescription.replacingOccurrences(of: "\n", with: " ")].joined(separator: "\t")
+                if let why = scene.passedOver(issue, item) { passed.append(line + "\t" + why) } else { found.append(line) }
+                // (Kept back from XCTest, which would fail the test at once: all are said at its end.)
+                return true
+            }
+        } catch {
+            found.append([screen, "audit", "-", "did not run: \(error.localizedDescription)"].joined(separator: "\t"))
+        }
+        // (The same element can be found twice over by one kind of audit.)
+        for line in found where !auditFound.contains(line) { auditFound.append(line) }
+        for line in passed where !auditPassed.contains(line) { auditPassed.append(line) }
+    }
+
+    /// An element as a line of the findings names it: its kind, its label, the name the
+    /// tests know it by, and where it stands.
+    private static func called(_ item: XCUIElementSnapshot) -> String {
+        var parts = [item.elementType.called]
+        if !item.label.isEmpty { parts.append("“\(item.label.prefix(60).replacing(/\s+/, with: " "))”") }
+        if !item.identifier.isEmpty { parts.append("#\(item.identifier)") }
+        let f = item.frame
+        parts.append("at \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))×\(Int(f.height))")
+        return parts.joined(separator: " ")
+    }
+
+    /// What the audits found during this test (`test`, as CLASS.TEST): written beside its
+    /// pictures (what was passed over too, with why), and failed on. (Once the test is over:
+    /// from `setUp`'s teardown block.)
+    func auditsSaid(_ test: String) {
+        guard auditing else { return }
+        if let folder = ProcessInfo.processInfo.environment["SMALTINO_SHOTS"], !folder.isEmpty {
+            let url = URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent("a11y")
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            for (lines, name) in [(auditFound, "\(test).tsv"), (auditPassed, "\(test).passed.tsv")] where !lines.isEmpty {
+                try? Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url.appendingPathComponent(name))
+            }
+        }
+        guard !auditFound.isEmpty else { return }
+        let attachment = XCTAttachment(string: auditFound.joined(separator: "\n"))
+        attachment.name = "a11y"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        // (Said short: the longer account is in the file and the attachment.)
+        let short = auditFound.map { $0.split(separator: "\t", omittingEmptySubsequences: false).prefix(4).joined(separator: "  ") }
+        XCTFail("accessibility, \(auditFound.count) found:\n" + short.joined(separator: "\n"))
+    }
+}
+
+/// What one audit is weighed against: the screen as it stood (its picture, the window, the
+/// bars over it, the conversation's part of it), looked up once and only where a finding
+/// asks for it.
+@MainActor
+final class AuditScene {
+    private let app: XCUIApplication
+    private let image: CGImage?
+    private lazy var window: CGRect = app.windows.firstMatch.frame
+    private lazy var scale: CGFloat = image.map { CGFloat($0.width) / max(window.width, 1) } ?? 1
+    /// iOS's navigation bars.
+    private lazy var navigation: [CGRect] = app.navigationBars.allElementsBoundByIndex.map(\.frame)
+    /// The box under a conversation, where there is one.
+    private lazy var box: XCUIElement = app.descendants(matching: .any)["composer-box"]
+    /// Where what the navigation bars hold stands (rather than what scrolled under them).
+    private lazy var heldInNavigation: [CGRect] = Self.frames(in: app.navigationBars.allElementsBoundByIndex)
+    /// Where what the bars hold stands: the navigation bars and the box under a conversation.
+    private lazy var held: [CGRect] = heldInNavigation + (box.exists ? Self.frames(in: [box]) : [])
+    /// The bars over the page (iOS's navigation bars, and the box under a conversation): what
+    /// scrolls under one is cut off there; under a bar at the top, also all the way up to the
+    /// screen's top, where iOS fades the page out.
+    private lazy var bars: [(bar: CGRect, band: CGRect)] = {
+        let window = self.window
+        var bars = self.navigation
+        if self.box.exists { bars.append(CGRect(x: window.minX, y: self.box.frame.minY, width: window.width, height: self.box.frame.height)) }
+        return bars.map { bar in
+            (bar, bar.minY < 120 ? CGRect(x: bar.minX, y: window.minY, width: bar.width, height: bar.maxY - window.minY) : bar)
+        }
+    }()
+    /// The keyboard, where it is up: with the edge of glass iOS draws over its top, which its
+    /// frame leaves out (some 15 points).
+    private lazy var keyboard: CGRect? = {
+        let keyboard = self.app.keyboards.firstMatch
+        guard keyboard.exists else { return nil }
+        let frame = keyboard.frame
+        return CGRect(x: frame.minX, y: frame.minY - 24, width: frame.width, height: frame.height + 24)
+    }()
+
+    init(_ app: XCUIApplication, _ picture: XCUIScreenshot) {
+        self.app = app
+        image = picture.image.cgImage
+    }
+
+    /// Why a finding is left out of account (see the top of Audit.swift), or nil where it is not.
+    func passedOver(_ issue: XCUIAccessibilityAuditIssue, _ item: XCUIElementSnapshot?) -> String? {
+        let kind = issue.auditType
+        guard let item else {
+            if kind == .elementDetection, issue.element == nil {
+                return "text read in the picture, of no element: the page under a sheet or an alert, which VoiceOver leaves out"
+            }
+            return "names no element that is still there"
+        }
+        let label = item.label
+        let words = label.contains { $0.isLetter || $0.isNumber }
+        // The tests' labs of fields and chips are laid over the page to sign in (FieldsLab.swift),
+        // whose name stays where the lab draws over it: no screen of the app.
+        if label == "smaltino", app.launchArguments.contains(where: { $0 == "--fields-lab" || $0 == "--choices-lab" }) {
+            return "the page under the tests' lab of fields (FieldsLab.swift)"
+        }
+        // What it is drawn as, rather than what is wrong with it.
+        if [.contrast, .textClipped, .dynamicType].contains(kind) {
+            if item.identifier == "initial", kind != .contrast {
+                return "the letter of a picture (Avatar): sized with it, hidden from VoiceOver"
+            }
+            if !label.isEmpty, label.unicodeScalars.allSatisfy({ $0.value == 0x100BB7 || $0 == " " }) {
+                return "stand-in words of rows still coming (LoadingRows): hidden from VoiceOver"
+            }
+            if !label.isEmpty, !words { return "emoji or a drawing: its own colours, drawn at a picture's size" }
+            if item.elementType == .button, label == "GIF", item.identifier.isEmpty, kind != .contrast {
+                return "the GIF tab's mark (ComposerPicker.swift): drawn as the other tabs' icons are"
+            }
+            if !inSight(item.frame) { return "not wholly on the screen: cut off by its edge, a bar or the keyboard" }
+        }
+        switch kind {
+        case .dynamicType where issue.compactDescription.localizedCaseInsensitiveContains("partially"):
+            if Self.matches(item.frame, heldInNavigation) {
+                return "in a bar, which caps the size of its text (held, the room's name is shown large)"
+            }
+            return "grows, partly out of the audit's sight: a larger size pushes it off the screen"
+        case .contrast:
+            if !item.isEnabled { return "switched off" }
+            if let (ratio, ink) = contrast(in: item.frame) {
+                let said = String(format: "%.1f", ratio)
+                if ratio >= 4.5 { return "its ink is \(said):1 on its ground in the picture" }
+                if ratio < 1.2 { return "nothing is drawn where it stands in the picture" }
+                // (#FF3B30 by day, #FF453A by night.)
+                if ink >> 16 > 0xF0, (ink >> 8) & 0xFF < 0x50, ink & 0xFF < 0x48 {
+                    return "awaiting design: iOS's red words (Buttons.swift), \(said):1"
+                }
+                if item.elementType == .button, ratio >= 3, Self.matches(item.frame, heldInNavigation) {
+                    return "awaiting design: words on a bar's glass button, \(said):1"
+                }
+            }
+        case .textClipped:
+            if [.textField, .secureTextField, .searchField, .textView].contains(item.elementType) {
+                return "a field of one line, which scrolls its words sideways"
+            }
+            return "awaiting design: lines the design limits (lineLimit), as on Android and the web"
+        case .hitRegion:
+            if [.other, .staticText, .activityIndicator, .image].contains(item.elementType) {
+                return "not a control: words, a spinner, or a line of a conversation"
+            }
+            if let how = Self.touchedOver.first(where: { Self.names(item.identifier, $0.name) })?.how {
+                return "drawn smaller, touched over 44 points: \(how)"
+            }
+            if item.identifier == "composer" {
+                return "awaiting a fix: the box's words are a line high in a box of 48; the box about them, made to give the keyboard, kept a drag over the conversation from sending it away (MessageActionTests)"
+            }
+        case .sufficientElementDescription:
+            if let keyboard, keyboard.contains(item.frame) { return "iOS's keyboard's own" }
+            if issue.detailedDescription.contains("TUIPredictionViewCell") { return "iOS's keyboard's suggestions" }
+            if label.wholeMatch(of: /@[^:\s]+:\S+/) != nil { return "an address, shown and said as it is" }
+        default:
+            break
+        }
+        return nil
+    }
+
+    /// Whether `identifier` is `name`; or begins with it, where that ends in a space or "-";
+    /// or ends with it, where that begins with "-".
+    private static func names(_ identifier: String, _ name: String) -> Bool {
+        if name.hasPrefix("-") { return identifier.hasSuffix(name) }
+        return name.hasSuffix(" ") || name.hasSuffix("-") ? identifier.hasPrefix(name) : identifier == name
+    }
+
+    /// The controls drawn smaller than `Touch.least` and touched over at least that, by the
+    /// names the tests know them by (or how those begin), and how. The audit weighs the frame
+    /// VoiceOver has, which `touchArea()` (ios/Smaltino/Tokens.swift) leaves as drawn.
+    private static let touchedOver: [(name: String, how: String)] = [
+        // A banner's actions (Banner.swift): the lab's, the room list's notices, choosing
+        // messages, who asks to join.
+        ("lab-", "a banner's action (touchArea)"),
+        ("notice ", "a banner's action (touchArea)"),
+        ("dismiss ", "a banner's action (touchArea)"),
+        ("choosing-cancel", "a banner's action (touchArea)"),
+        ("join-requests-view", "a banner's action (touchArea)"),
+        // A message that was not sent (Unsent.swift), an invitation (RoomsView.swift), who
+        // asks to join (Knocking.swift), the stickers' packs (ComposerPicker.swift).
+        ("send-again", "touchArea"),
+        ("send-delete", "touchArea"),
+        ("decline-ignore ", "touchArea"),
+        ("refuse", "touchArea"),
+        ("add-openmoji", "touchArea"),
+        ("pack-everywhere", "touchArea"),
+        // Unpinning (PinnedPage.swift), a file's way to its message (RoomFilesPage.swift), the
+        // room's picture (RoomInfo.swift).
+        ("pinned-unpin", "touchArea"),
+        ("file-in-conversation", "touchArea"),
+        ("change-picture", "touchArea"),
+        // The cross that empties a search ("search-clear", "<id>-clear"), or takes a file or a
+        // person away (Fields.swift, Attachments.swift, NewChat.swift).
+        ("-clear", "touchArea"),
+        ("xmark.circle.fill", "touchArea"),
+        // Fields in a form: the row about them (Fields.swift, Devices.swift).
+        ("lock-new-code", "the row about it"),
+        ("lock-new-code-again", "the row about it"),
+        ("sign-out password", "the row about it"),
+    ]
+
+    /// Whether `frame` stands wholly on the screen, clear of the bars over the page (half
+    /// under one, where the page scrolls under it) and of the keyboard.
+    func inSight(_ frame: CGRect) -> Bool {
+        window.insetBy(dx: -0.5, dy: -0.5).contains(frame) && !(keyboard?.intersects(frame) ?? false)
+            && (Self.matches(frame, held) || !bars.contains { $0.band.intersects(frame) })
+    }
+
+    /// Where `elements` and all they hold stand.
+    private static func frames(in elements: [XCUIElement]) -> [CGRect] {
+        var frames: [CGRect] = []
+        func walk(_ item: XCUIElementSnapshot) {
+            frames.append(item.frame)
+            item.children.forEach(walk)
+        }
+        for element in elements {
+            if let item = try? element.snapshot() { walk(item) }
+        }
+        return frames
+    }
+
+    /// Whether `frame` is one of `frames`, to the point.
+    private static func matches(_ frame: CGRect, _ frames: [CGRect]) -> Bool {
+        frames.contains { abs($0.minX - frame.minX) < 1 && abs($0.minY - frame.minY) < 1 && abs($0.width - frame.width) < 1 && abs($0.height - frame.height) < 1 }
+    }
+
+    /// The contrast of the words in `frame` with their ground, as the picture of the screen
+    /// has them: the ground the colour most of it has, the words (`ink`, 0xRRGGBB) the one
+    /// furthest from that (WCAG's ratio of their luminances, 1 to 21). Nil where nothing of it
+    /// is in the picture.
+    func contrast(in frame: CGRect) -> (ratio: Double, ink: UInt32)? {
+        guard let image else { return nil }
+        let pixels = CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale, height: frame.height * scale)
+            .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !pixels.isEmpty, let part = image.cropping(to: pixels) else { return nil }
+        let (width, height) = (part.width, part.height)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn: Bool = bytes.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.draw(part, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        // (Counted in steps of 8 a channel, the middle of each: a ground that shades by a
+        // point or two, as a bar's glass does, is one colour, not more than its words.)
+        var counts: [UInt32: Int] = [:]
+        for at in stride(from: 0, to: bytes.count, by: 4) {
+            let step = { (value: UInt8) in UInt32(value & 0xF8 | 4) }
+            counts[step(bytes[at]) << 16 | step(bytes[at + 1]) << 8 | step(bytes[at + 2]), default: 0] += 1
+        }
+        guard let ground = counts.max(by: { $0.value < $1.value })?.key else { return nil }
+        let under = Self.luminance(ground)
+        return counts.keys.map { colour in
+            let over = Self.luminance(colour)
+            return (ratio: (max(over, under) + 0.05) / (min(over, under) + 0.05), ink: colour)
+        }.max { $0.ratio < $1.ratio }
+    }
+
+    /// The relative luminance of a colour 0xRRGGBB (WCAG 2).
+    private static func luminance(_ colour: UInt32) -> Double {
+        func channel(_ value: UInt32) -> Double {
+            let c = Double(value & 0xFF) / 255
+            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(colour >> 16) + 0.7152 * channel(colour >> 8) + 0.0722 * channel(colour)
+    }
+}
+
+extension XCUIAccessibilityAuditType {
+    /// Which kind of audit, in a word.
+    var called: String {
+        switch self {
+        case .contrast: "contrast"
+        case .elementDetection: "elementDetection"
+        case .hitRegion: "hitRegion"
+        case .sufficientElementDescription: "sufficientElementDescription"
+        case .dynamicType: "dynamicType"
+        case .textClipped: "textClipped"
+        case .trait: "trait"
+        default: "type \(rawValue)"
+        }
+    }
+}
+
+extension XCUIElement.ElementType {
+    /// The kind of element, in a word.
+    var called: String {
+        switch self {
+        case .button: "button"
+        case .staticText: "text"
+        case .image: "image"
+        case .cell: "cell"
+        case .textField: "textField"
+        case .secureTextField: "secureTextField"
+        case .searchField: "searchField"
+        case .textView: "textView"
+        case .switch: "switch"
+        case .toggle: "toggle"
+        case .link: "link"
+        case .navigationBar: "navigationBar"
+        case .other: "other"
+        case .segmentedControl: "segmentedControl"
+        case .slider: "slider"
+        case .menuItem: "menuItem"
+        case .menuButton: "menuButton"
+        case .scrollView: "scrollView"
+        case .collectionView: "collectionView"
+        case .table: "table"
+        case .window: "window"
+        case .tabBar: "tabBar"
+        case .toolbar: "toolbar"
+        case .alert: "alert"
+        case .sheet: "sheet"
+        case .picker: "picker"
+        case .pickerWheel: "pickerWheel"
+        case .progressIndicator: "progressIndicator"
+        case .activityIndicator: "activityIndicator"
+        case .map: "map"
+        case .webView: "webView"
+        case .icon: "icon"
+        case .group: "group"
+        default: "type \(rawValue)"
+        }
+    }
+}

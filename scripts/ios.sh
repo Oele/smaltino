@@ -33,6 +33,9 @@
 #                                     server reaches (the lab asaroton calls 127.0.0.2 only).
 #                                     Given to the lab asaroton's run only: the lab Synapse, in
 #                                     its container, reaches nothing on this machine.
+#                                     SMALTINO_IOS_A11Y=off leaves out the accessibility audits
+#                                     of the screens the tests of the app's looks picture
+#                                     (ios/SmaltinoUITests/Audit.swift).
 #                                     SMALTINO_IOS_DEVICE=MODEL runs on simulators of that model
 #                                     instead of iPhones ("iPad Pro 13-inch (M5)", as `xcrun
 #                                     simctl list devicetypes` names it): see below.
@@ -233,6 +236,7 @@ run_tests() {
         TEST_RUNNER_SMALTINO_RESTARTS="$([ "$server" != restarts ] || echo 1)" \
         TEST_RUNNER_SMALTINO_APPLE="$([ "$server" = asaroton ] && echo "${SMALTINO_IOS_APPLE:-}")" \
         TEST_RUNNER_SMALTINO_PROXY="http://localhost:${proxy##*:}" \
+        TEST_RUNNER_SMALTINO_A11Y="${SMALTINO_IOS_A11Y:-}" \
         xcodebuild test-without-building -xctestrun "$xctestrun" \
         -destination "platform=iOS Simulator,name=$name" -derivedDataPath "ios/build/run-$server" \
         -resultBundlePath "ios/build/results-$server.xcresult" -quiet "${workers[@]}" "${only[@]}" 2>&1 \

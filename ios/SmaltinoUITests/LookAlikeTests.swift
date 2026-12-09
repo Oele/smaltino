@@ -4,6 +4,9 @@ import XCTest
 /// conversation with every part of a message in it, by day and by night, measured where a
 /// colour or a place can tell, and kept as pictures to set beside theirs.
 final class LookAlikeTests: FurnitureTest {
+    /// Every screen pictured is looked over for accessibility as well (Audit.swift).
+    override var audited: Bool { true }
+
     /// A colour as the screen has it, 0xRRGGBB, and whether `seen` is it, give or take what
     /// the picture's colours make of it.
     private func its(_ seen: (red: Int, green: Int, blue: Int), _ wanted: UInt32) -> Bool {
