@@ -25,7 +25,7 @@ struct CommandList: View {
             .toolbar {
                 // (The way out of what only shows something, where every sheet has its own.)
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("commands-close")
+                    Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("commands-close")
                 }
             }
         }

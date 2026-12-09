@@ -278,10 +278,12 @@ extension AppTest {
         if buttonLooksChecked { XCTAssertTrue(holds, what, file: file, line: line) }
     }
 
-    /// Whether a colour of the screen is red: iOS's (light or dark) or the error colour of
-    /// the light theme, in words or a ground.
+    /// Whether a colour of the screen is red: iOS's (light or dark) or the theme's error
+    /// colour, in words or a ground: by day #BA1A1A, by night the paler #FFB4AB, whose green
+    /// and blue are as near each other as a red's (not the orange accent's, #FFB68B).
     private func isRed(_ colour: Colour) -> Bool {
-        colour.red - max(colour.green, colour.blue) > 90
+        let over = colour.red - max(colour.green, colour.blue)
+        return over > 90 || (colour.red > 0xF0 && over > 60 && abs(colour.green - colour.blue) < 20)
     }
 
     /// The ground of `button`'s own, where it has one (filled, or bordered with a tinted

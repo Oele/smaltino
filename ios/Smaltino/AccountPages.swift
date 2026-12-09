@@ -154,7 +154,7 @@ private struct DeleteAccount: View {
             ListRow(t("Also ask the server to forget what you sent"), trailing: .toggle(erase, change: { erase = $0 }), highlight: .card, wrap: true)
                 .accessibilityIdentifier("delete-erase")
             if let problem { ErrorText(problem, id: "delete-problem") }
-            Button(busy ? t("Deleting…") : t("Delete account"), role: .destructive) {
+            Button(role: .destructive) {
                 busy = true
                 problem = nil
                 let password = PasswordOffer.taken($password)
@@ -168,6 +168,8 @@ private struct DeleteAccount: View {
                         password.back()
                     }
                 }
+            } label: {
+                DangerWords(busy ? t("Deleting…") : t("Delete account"))
             }
             .disabled(busy || password.isEmpty)
             .accessibilityIdentifier("delete-confirm")
@@ -201,7 +203,7 @@ private struct EmailAddressList: View {
                 }
                 ForEach(emails.addresses, id: \.self) { address in
                     // Each a row, with the way to take it off at its end (a button of its own).
-                    let remove = Button(t("Remove"), role: .destructive) { removing = address }
+                    let remove = Button(role: .destructive) { removing = address } label: { DangerWords(t("Remove")) }
                         .buttonStyle(.borderless)
                         .disabled(busy)
                         .accessibilityLabel(t("Remove {address}", ["address": address]))

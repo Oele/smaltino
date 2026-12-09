@@ -289,7 +289,7 @@ struct SharesToRooms: ViewModifier {
                         ChooseRooms(session: session, rooms: destinations(session.rooms), way: .share) { send(to: $0) }
                             .toolbar {
                                 ToolbarItem(placement: .cancellationAction) {
-                                    Button(t("Cancel")) { ShareInbox.shared.cancel() }.accessibilityIdentifier("share-cancel")
+                                    Button(t("Cancel")) { ShareInbox.shared.cancel() }.onGlass().accessibilityIdentifier("share-cancel")
                                 }
                             }
                     }

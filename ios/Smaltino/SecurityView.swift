@@ -34,7 +34,7 @@ struct SecurityView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("security-close")
+                    Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("security-close")
                 }
             }
         }

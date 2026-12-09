@@ -81,7 +81,7 @@ private struct FileNotOpened: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Close"), action: close).accessibilityIdentifier("file-not-opened-close")
+                    Button(t("Close"), action: close).onGlass().accessibilityIdentifier("file-not-opened-close")
                 }
             }
         }

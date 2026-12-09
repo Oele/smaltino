@@ -510,10 +510,11 @@ struct AddEmoji: View {
             .navigationTitle(t("Add emoji"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(t("Cancel")) { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(t("Cancel")) { dismiss() }.onGlass() }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(t("Add"), action: add)
                         .disabled(picture == nil || written.isEmpty || busy)
+                        .onGlass()
                         .accessibilityIdentifier("emoji-add")
                 }
             }

@@ -315,7 +315,7 @@ private struct QrScanner: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { dismiss() }.accessibilityIdentifier("qr-scanner-cancel")
+                    Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("qr-scanner-cancel")
                 }
             }
         }
@@ -611,7 +611,7 @@ private struct QrScreen<Content: View>: View {
             .toolbar {
                 if !done {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(t("Cancel")) { dismiss() }.accessibilityIdentifier("qr-cancel")
+                        Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("qr-cancel")
                     }
                 }
             }

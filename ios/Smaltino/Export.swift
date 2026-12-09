@@ -196,11 +196,12 @@ struct ExportView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { dismiss() }.accessibilityIdentifier("cancel")
+                    Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(t("Export"), action: export)
                         .disabled(gathering.progress != nil || backwards)
+                        .onGlass()
                         .accessibilityIdentifier("export-go")
                 }
             }

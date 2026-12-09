@@ -89,7 +89,7 @@ struct PinnedPage: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Close")) { work.showingPinned = false }.accessibilityIdentifier("pinned-close")
+                    Button(t("Close")) { work.showingPinned = false }.onGlass().accessibilityIdentifier("pinned-close")
                 }
             }
         }

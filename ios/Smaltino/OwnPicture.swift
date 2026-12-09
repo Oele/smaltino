@@ -141,7 +141,7 @@ struct PictureAlone: View {
                     MediaDetails(session: session, sender: sender, sent: sent, media: body)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button(t("Close")) { detailing = false }.accessibilityIdentifier("details-close")
+                                Button(t("Close")) { detailing = false }.onGlass().accessibilityIdentifier("details-close")
                             }
                         }
                 }

@@ -344,7 +344,7 @@ struct RoomInfoView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { inviting = false }.accessibilityIdentifier("cancel")
+                    Button(t("Cancel")) { inviting = false }.onGlass().accessibilityIdentifier("cancel")
                 }
             }
         }
@@ -489,7 +489,7 @@ private struct EditRoom: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { dismiss() }.accessibilityIdentifier("cancel")
+                    Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(t("Save")) {
@@ -498,6 +498,7 @@ private struct EditRoom: View {
                              details.canChangeTopic && newTopic != (details.topic ?? "") ? newTopic : nil)
                         dismiss()
                     }
+                    .onGlass()
                     .accessibilityIdentifier("edit-save")
                 }
             }

@@ -357,7 +357,7 @@ struct PersonSheet: View {
             PersonPage(session: session, roomId: roomId, userId: userId, info: info, start: start) { dismiss() }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(t("Close")) { dismiss() }.accessibilityIdentifier("person-close")
+                        Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("person-close")
                     }
                 }
         }

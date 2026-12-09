@@ -197,7 +197,7 @@ private struct JoinRequestsList: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("join-requests-close")
+                    Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("join-requests-close")
                 }
             }
         }
@@ -235,8 +235,10 @@ private struct JoinRequestsList: View {
                 Spacer(minLength: 0)
                 Button(t("Cancel")) { refusing = nil }
                     .buttonStyle(.borderless)
-                Button(t("Refuse"), role: .destructive) {
+                Button(role: .destructive) {
                     answer(request.userId, letIn: false, why: why.trimmed.isEmpty ? nil : why.trimmed)
+                } label: {
+                    DangerWords(t("Refuse"))
                 }
                 .buttonStyle(.borderless)
                 .disabled(busy != nil)
@@ -251,7 +253,7 @@ private struct JoinRequestsList: View {
                     refusing = request.userId
                 } label: {
                     // (Words a line high, touched over `Touch.least`.)
-                    Text(t("Refuse")).touchArea()
+                    DangerWords(t("Refuse")).touchArea()
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(t("Refuse {name}", ["name": name]))

@@ -412,7 +412,7 @@ struct InvitationRow: View {
             // As Element's "decline and block", and as on the web and Android: declined,
             // and who sent it ignored from then on; asked once more.
             if room.inviter != nil {
-                Button(role: .destructive) { ignoring = true } label: { Text(t("Decline and ignore")).touchArea() }
+                Button(role: .destructive) { ignoring = true } label: { DangerWords(t("Decline and ignore")).touchArea() }
                     .buttonStyle(.borderless)
                     .font(.bodySmall)
                     .lineLimit(1)

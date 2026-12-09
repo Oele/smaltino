@@ -143,7 +143,7 @@ struct RoomFilesPage: View {
                              sent: file.timestamp, media: file.body)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button(t("Close")) { self.detailing = nil }.accessibilityIdentifier("details-close")
+                            Button(t("Close")) { self.detailing = nil }.onGlass().accessibilityIdentifier("details-close")
                         }
                     }
             }

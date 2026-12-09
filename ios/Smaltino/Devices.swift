@@ -82,7 +82,7 @@ struct DevicesView: View {
                     Spacer(minLength: 0)
                     // (Red words, never a red ground: Buttons.swift. Asked once more, with the
                     // password, on a sheet whose answer is a red row.)
-                    Button(signOutWords(picked.count), role: .destructive) { asking = true }
+                    Button(role: .destructive) { asking = true } label: { DangerWords(signOutWords(picked.count)) }
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("sign out chosen")
                 }
@@ -205,7 +205,7 @@ private struct SignOutDevices: View {
                 }
                 .accessibilityIdentifier("sign-out password")
             if let problem { ErrorText(problem, id: "sign-out problem") }
-            Button(busy ? t("Signing out…") : t("Sign out"), role: .destructive) {
+            Button(role: .destructive) {
                 busy = true
                 problem = nil
                 let password = PasswordOffer.taken($password)
@@ -219,6 +219,8 @@ private struct SignOutDevices: View {
                         password.back()
                     }
                 }
+            } label: {
+                DangerWords(busy ? t("Signing out…") : t("Sign out"))
             }
             .disabled(busy || password.isEmpty)
             .accessibilityIdentifier("sign out confirm")

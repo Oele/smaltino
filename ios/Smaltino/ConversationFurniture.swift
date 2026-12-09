@@ -772,13 +772,14 @@ private struct DayToGoTo: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(t("Cancel")) { dismiss() }
+                        Button(t("Cancel")) { dismiss() }.onGlass()
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(t("Go")) {
                             dismiss()
                             go()
                         }
+                        .onGlass()
                         .accessibilityIdentifier("date-go")
                     }
                 }

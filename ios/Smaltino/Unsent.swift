@@ -26,7 +26,7 @@ struct UnsentRow: View {
             HStack(spacing: Space.xl) {
                 Button(action: again) { Text(t("Try again")).touchArea() }
                     .accessibilityIdentifier("send-again")
-                Button(role: .destructive, action: delete) { Text(t("Delete")).touchArea() }
+                Button(role: .destructive, action: delete) { DangerWords(t("Delete")).touchArea() }
                     .accessibilityIdentifier("send-delete")
             }
             .font(.bodySmall.weight(.medium))

@@ -487,7 +487,7 @@ struct SearchView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { choosing = nil }.accessibilityIdentifier("cancel")
+                    Button(t("Cancel")) { choosing = nil }.onGlass().accessibilityIdentifier("cancel")
                 }
             }
         }
@@ -584,7 +584,7 @@ private struct ChooseDays: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel"), action: cancel).accessibilityIdentifier("cancel")
+                    Button(t("Cancel"), action: cancel).onGlass().accessibilityIdentifier("cancel")
                 }
             }
         }

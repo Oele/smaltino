@@ -94,7 +94,7 @@ struct PlaceSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { dismiss() }
+                    Button(t("Cancel")) { dismiss() }.onGlass()
                 }
             }
         }

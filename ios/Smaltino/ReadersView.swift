@@ -102,7 +102,7 @@ struct ReadersList: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("readers-close")
+                    Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("readers-close")
                 }
             }
         }

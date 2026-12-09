@@ -96,7 +96,7 @@ struct LinkJoining: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { dismiss() }.accessibilityIdentifier("link-cancel")
+                    Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("link-cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     // (Suspended: joining is refused, and said so in the sheet: Restricted.swift.)

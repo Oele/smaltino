@@ -104,7 +104,7 @@ struct NewChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { dismiss() }.accessibilityIdentifier("cancel")
+                    Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("cancel")
                 }
             }
         }

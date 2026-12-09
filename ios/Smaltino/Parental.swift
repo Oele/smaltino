@@ -249,7 +249,7 @@ private struct ParentalCodeWizard: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if step == 1 {
-                        Button(t("Cancel"), action: close).accessibilityIdentifier("cancel")
+                        Button(t("Cancel"), action: close).onGlass().accessibilityIdentifier("cancel")
                     } else if step == 2 {
                         Button(t("Back")) {
                             again = ""
@@ -257,6 +257,7 @@ private struct ParentalCodeWizard: View {
                             typing = true
                         }
                         .disabled(busy)
+                        .onGlass()
                         .accessibilityIdentifier("parental-back")
                     }
                 }
@@ -401,7 +402,7 @@ private struct ParentalAllowed: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel"), action: close).accessibilityIdentifier("cancel")
+                    Button(t("Cancel"), action: close).onGlass().accessibilityIdentifier("cancel")
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
@@ -419,6 +420,7 @@ private struct ParentalAllowed: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(t("Save"), action: save)
                         .disabled(busy)
+                        .onGlass()
                         .accessibilityIdentifier("parental-save")
                 }
             }

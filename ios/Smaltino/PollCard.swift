@@ -227,11 +227,12 @@ struct PollSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { dismiss() }
+                    Button(t("Cancel")) { dismiss() }.onGlass()
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(busy ? t("Asking…") : t("Ask"), action: ask)
                         .disabled(busy || question.trimmed.isEmpty || filled.count < 2)
+                        .onGlass()
                         .accessibilityIdentifier("poll-ask")
                 }
             }

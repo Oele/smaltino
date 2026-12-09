@@ -13,9 +13,11 @@ import SwiftUI
 //                        and the ways to more: `.borderless` outside a form, as it is in one.
 //   role: .destructive   what takes away what cannot be had back, takes it from someone, or
 //                        tells on someone (Delete, Leave, Remove, Ban, Report, Refuse,
-//                        Forget, Sign out): red words, as iOS draws them, in an alert, a menu,
-//                        a form's row, or `.borderless` outside a form. Never filled or
-//                        bordered in red. A row of what can be done is `ListRow(danger:)`.
+//                        Forget, Sign out): red words, in an alert, a menu, a form's row, or
+//                        `.borderless` outside a form; in the theme's error colour where the
+//                        app draws them (`DangerWords`), iOS's red where iOS does (an alert,
+//                        a menu). Never filled or bordered in red. A row of what can be done
+//                        is `ListRow(danger:)`.
 //   a drawing            an action that is one: an SF Symbol, with its words as its
 //                        accessibility label, touched over `Touch.least` (`touchArea()`).
 //
@@ -24,6 +26,43 @@ import SwiftUI
 // (`.cancellationAction`: Cancel, or Close where nothing is lost) and its main answer at its
 // end (`.confirmationAction`: `SheetAnswer`); one whose answer cannot be undone keeps
 // it as a red row at its form's end, as iOS's own settings do (Delete account, Sign out).
+// Words in a bar are on glass, and take the accent made for it (`onGlass()`).
+
+/// The words of an action that cannot be undone (`role: .destructive`) where the app draws
+/// them, as the button's label: a form's row, a `.borderless` button outside a form. In the
+/// theme's error colour, as a danger row's (`ListRow(danger:)`), Android's `DangerTextButton`
+/// and the web's `.danger` are, where iOS's own red was 3.6:1 on white (#FF3B30) and 4.1:1 on
+/// a sheet's rows by night (#FF453A); faded where the button is out of reach. (An alert's and
+/// a menu's are iOS's to draw, in its red.)
+struct DangerWords: View {
+    let words: String
+
+    @Environment(\.isEnabled) private var enabled
+
+    init(_ words: String) {
+        self.words = words
+    }
+
+    var body: some View {
+        Text(words)
+            .foregroundStyle(Theme.error)
+            .opacity(enabled ? 1 : ListRow.outOfReach)
+    }
+}
+
+extension View {
+    /// For a button of words in a bar (`ToolbarItem`: a sheet's Cancel, Close and answer):
+    /// tinted in the accent made for iOS's glass under it (`Palette.glassAccent`). Up to iOS 18
+    /// a bar has no glass, and its words keep the theme's accent; so does a drawing in a bar,
+    /// which needs 3:1, as the usual glass leaves it.
+    @ViewBuilder func onGlass() -> some View {
+        if #available(iOS 26, *) {
+            tint(Palette.glassAccent)
+        } else {
+            self
+        }
+    }
+}
 
 /// Answers on one line, on a page or in a row (a question asked in place, a verification's
 /// step, an invitation): the way out first and the main answer last, at the line's end, as an
@@ -52,6 +91,7 @@ struct SheetAnswer: View {
     var body: some View {
         Button(title, action: action)
             .disabled(!enabled)
+            .onGlass()
             .accessibilityIdentifier(id)
     }
 }

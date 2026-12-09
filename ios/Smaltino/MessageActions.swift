@@ -139,7 +139,7 @@ struct MessageActions: View {
                     EarlierVersions(versions: versions)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button(t("Close")) { dismiss() }.accessibilityIdentifier("versions-close")
+                                Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("versions-close")
                             }
                         }
                 }
@@ -152,7 +152,7 @@ struct MessageActions: View {
                         }
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button(t("Cancel")) { dismiss() }.accessibilityIdentifier("forward-cancel")
+                                Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("forward-cancel")
                             }
                         }
                     }
@@ -162,7 +162,7 @@ struct MessageActions: View {
                     MediaDetails(session: work?.session, sender: message.who, sent: message.timestamp, media: message.body)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button(t("Close")) { dismiss() }.accessibilityIdentifier("details-close")
+                                Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("details-close")
                             }
                         }
                 }
@@ -171,7 +171,7 @@ struct MessageActions: View {
                     EventSourcePage(source: source)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button(t("Close")) { dismiss() }.accessibilityIdentifier("source-close")
+                                Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("source-close")
                             }
                         }
                 }
@@ -585,7 +585,7 @@ struct ReactionsList: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("reactions-close")
+                    Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("reactions-close")
                 }
             }
         }

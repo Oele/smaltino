@@ -724,11 +724,13 @@ private struct LeftRooms: View {
                             .accessibilityIdentifier("left-room \(room.name)")
                         HStack(spacing: Space.s) {
                             Spacer(minLength: 0)
-                            Button(t("Forget"), role: .destructive) {
+                            Button(role: .destructive) {
                                 act({ try await session.client.forgetRoom(roomId: room.roomId) }) {
                                     left.removeAll { $0.roomId == room.roomId }
                                     LaidReady.left(room.roomId, for: session.userId)
                                 }
+                            } label: {
+                                DangerWords(t("Forget"))
                             }
                             // (Red words, never a red ground: Buttons.swift.)
                             .buttonStyle(.borderless)
@@ -765,7 +767,7 @@ private struct LeftRooms: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("close")
+                    Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("close")
                 }
             }
         }

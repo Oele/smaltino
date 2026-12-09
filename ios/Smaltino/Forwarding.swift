@@ -68,7 +68,7 @@ struct ChosenBar: View {
                 }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(t("Cancel")) { picking = false }.accessibilityIdentifier("forward-cancel")
+                        Button(t("Cancel")) { picking = false }.onGlass().accessibilityIdentifier("forward-cancel")
                     }
                 }
             }

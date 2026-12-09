@@ -49,7 +49,7 @@ struct AccountView: View {
                         Button(role: .destructive) {
                             askToSignOut()
                         } label: {
-                            Text(leaving ? t("Signing out…") : t("Sign out"))
+                            DangerWords(leaving ? t("Signing out…") : t("Sign out"))
                         }
                         .disabled(leaving || weighing)
                         .accessibilityIdentifier("sign-out")
@@ -78,7 +78,7 @@ struct AccountView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Close")) { dismiss() }.accessibilityIdentifier("account-close")
+                    Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("account-close")
                 }
             }
             .task { me = try? await session.client.profile() }
@@ -270,7 +270,7 @@ struct Asked<Content: View>: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel"), action: cancel).accessibilityIdentifier("cancel")
+                    Button(t("Cancel"), action: cancel).onGlass().accessibilityIdentifier("cancel")
                 }
                 if let answer {
                     ToolbarItem(placement: .confirmationAction) { answer }
@@ -356,10 +356,10 @@ private struct SignOutKeySheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel"), action: cancel).accessibilityIdentifier("sign-out-cancel")
+                    Button(t("Cancel"), action: cancel).onGlass().accessibilityIdentifier("sign-out-cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(t("Sign out"), action: signOut).accessibilityIdentifier("sign-out-confirm")
+                    Button(t("Sign out"), action: signOut).onGlass().accessibilityIdentifier("sign-out-confirm")
                 }
             }
         }
