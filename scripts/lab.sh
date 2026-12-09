@@ -41,7 +41,10 @@
 # network that leads nowhere, with a door for the lab's port beside it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-LAB="$PWD/.lab"
+# The real directory, not a worktree's link to it: a server started from a worktree writes this
+# into its config (data_dir, mail), and must keep running when that worktree is removed
+# (the restarts server lost its paths that way twice, 2026-12-09).
+LAB="$(cd .lab 2>/dev/null && pwd -P || echo "$PWD/.lab")"
 SERVER="${LAB_SERVER:-asaroton}"
 if [[ "$SERVER" == asaroton && -n "${LAB_ASAROTON_DIR:-}" ]]; then
     [[ "$LAB_ASAROTON_DIR" == /* ]] || { echo "LAB_ASAROTON_DIR must be an absolute path" >&2; exit 2; }
