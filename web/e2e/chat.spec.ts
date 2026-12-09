@@ -9089,10 +9089,13 @@ test("one account's session ending leaves the browser's other accounts as they a
   await expect(row(page, "Ann's kiln")).toBeVisible();
   expect((await keptSession(page)).access_token === annSession.access_token).toBe(true);
   await noMoreRequests(page, refused);
-  // Ben is still among the accounts, and choosing him asks for his password again.
+  // Ben is still among the accounts, and choosing him asks for his password again. (By his
+  // name, or by his user ID: the app asks for his name as he comes on screen, and the test
+  // takes him away a moment later. Against a quick server the answer is not in by then, and
+  // never comes, as his session has ended: 9 December, every time when run alone.)
   await page.getByTitle("Account", { exact: true }).click();
   await page.getByRole("tab", { name: "Profile" }).click();
-  await page.getByRole("button", { name: `Switch to ${ben.name}` }).click();
+  await page.getByRole("button", { name: new RegExp(`^Switch to @?${ben.name}`) }).click();
   await expect(page.getByLabel("Username")).toHaveValue(ben.userId);
   await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
   // Or he is let go of instead, and what his device held with him.
