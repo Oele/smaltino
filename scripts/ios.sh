@@ -159,10 +159,18 @@ tunnel() {
 # Needs $xctestrun, $mac_home and $only, as `test` below sets them.
 run_tests() {
     local server=$1 name=$2 url port shots log status=0 proxy way sfu=
-    # A whole suite on a simulator started anew: one that had run for hours (and been cloned
-    # by Xcode for the classes run side by side) dropped notifications now and then, and every
-    # time the notification tests failed in a whole suite they passed once it was restarted
-    # (2026-11-22). Half a minute; single tests keep it running.
+    # A whole suite on a simulator started anew: half a minute; single tests keep it running.
+    # It was begun for notifications that a whole suite lost now and then, though they came in
+    # a test run alone (2026-11-22); it does not prevent that. Xcode's copies of the simulator,
+    # one for each class run side by side, lose them: they boot all at once and load the Mac,
+    # and on a copy where xcodebuild installed the app before the copy's service for
+    # notifications had started, iOS refuses for good every notification asked for with a time
+    # trigger (UNErrorDomain 2003, "Source is not authorized"), while it still shows those
+    # asked for at once. About one copy in six came up so in runs of 2026-12-09, and a night
+    # lost thirteen tests to it. Since then the tests' stand-ins for Apple no longer depend on
+    # a time trigger (StandInSoon, ios/Smaltino/Push.swift). Such a copy's service can also
+    # start a minute or more late, and a test that asks for notifications first thing there
+    # can still run out of time waiting for it.
     [ -n "${SMALTINO_IOS_TEST:-}" ] || on_mac xcrun simctl shutdown "$name" 2> /dev/null || true
     simulator "$name"
     # The whole photo library allowed to the app, every time: the panel behind the plus
