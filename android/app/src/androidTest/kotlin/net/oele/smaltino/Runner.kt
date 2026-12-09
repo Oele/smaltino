@@ -3,6 +3,7 @@ package net.oele.smaltino
 import android.app.Application
 import android.content.Context
 import android.os.Bundle
+import android.os.Process
 import androidx.test.runner.AndroidJUnitRunner
 import net.oele.smaltino.ui.MapTiles
 
@@ -37,5 +38,30 @@ class Runner : AndroidJUnitRunner() {
         // tiles fetched by machines. Without the proxy, from nowhere.
         MapTiles.useForTests((proxy ?: "http://127.0.0.1:9") + "/_proxy/tile/{z}/{x}/{y}.png")
         super.callApplicationOnCreate(app)
+    }
+
+    /**
+     * The tests run on a thread of their own with a stack as deep as a main thread's, not on
+     * the instrumentation's thread, which has one megabyte. A test calls the core itself, as a
+     * peer (`runBlocking { sem.openThread(…) }`), and such a call is polled on the thread that
+     * asks; the core the tests run is unoptimised, and building a timeline then takes most of
+     * a megabyte, with JUnit's frames already below the test. On 9 December opening a thread
+     * that way ran past the instrumentation thread's stack (SIGSEGV, "likely stack overflow"):
+     * TouchTest's `aTouchJustBelowTheThreadUnderAMessageOpensIt` against the lab Synapse, in 2
+     * runs of 3 by itself, and in a whole run, whose 13 tests after it then did not run.
+     */
+    override fun onStart() {
+        val tests = Thread(null, {
+            // (As the instrumentation's own thread has it.)
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+            super.onStart()
+        }, "Instr: tests", TEST_STACK)
+        tests.start()
+        tests.join()
+    }
+
+    private companion object {
+        /** The stack of the thread the tests run on: a main thread's, as on iOS (`deep_enough`). */
+        const val TEST_STACK = 8L * 1024 * 1024
     }
 }
