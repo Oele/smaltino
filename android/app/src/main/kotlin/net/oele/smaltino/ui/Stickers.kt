@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -291,12 +292,14 @@ fun Picker(
                     else -> for (pack in all) {
                         val here = pack.mayChange && (pack.roomId == roomId || pack.roomId == null)
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            // The pack's name: a heading, as the emoji's groups are (Emoji.kt),
+                            // and the packs' names on the web and iOS.
                             Text(
                                 pack.name,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).semantics { heading() },
                             )
                             val room = pack.roomId
                             if (room == null && pack.images.none { it.name.startsWith("openmoji_") }) {

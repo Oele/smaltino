@@ -45,6 +45,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
@@ -652,6 +653,12 @@ class FilesTest : AppTest() {
         waitFor("the picker back", hasTestTag("tab-Stickers"))
         app.onNodeWithTag("tab-Stickers").performClick()
         waitFor("the sticker in the picker", hasTestTag("sticker"))
+        // Each pack under its name, a heading to TalkBack as the emoji's groups are: the
+        // room's pack under the room's name.
+        assertTrue(
+            "the room's pack under its name, a heading",
+            app.onAllNodes(hasText("Glazes") and isHeading() and hasAnyAncestor(hasTestTag("picker"))).fetchSemanticsNodes().isNotEmpty(),
+        )
         shot("stickers")
         // Chosen, it lies ready above the box and the picker has gone; nothing is sent
         // until it is sent.
