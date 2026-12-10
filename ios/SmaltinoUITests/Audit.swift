@@ -50,6 +50,30 @@ import XCTest
 //   under the bar over a conversation that holds the room's name at those sizes is a bar too:
 //   what scrolls under it is out of sight.
 //
+// Never left to the contrast audit: an element just past the screen's top (`slivers`).
+// iOS's contrast audit cuts each element's picture out of the screen's with a 330th of the
+// screen's longer side around it, some 8 pixels (AccessibilityAudit's AXAuditScreenshotManager,
+// `_boundsForRect:containerImageSize:timestamp:`, in the simulator's iOS 27.2), and reads its
+// colours in rows a tenth of the picture's height apart, rounded (AXAuditContrastDetectionManager,
+// `_topColorsForImageData:optimized:`): under 5 pixels high that step is 0, and it reads the
+// same row for ever. Such a picture is that of an element 1.3 to 2.6 points past the edge, of
+// which the screen holds only some of what is around it; what stands on the screen, if only a
+// point of it, has 8 rows or more. (By the same sums the foot would do it too, but it has not:
+// the emoji of a reaction's picker lie 1 point past it in every look, and the conversation
+// scrolled through 5 points at a time put words 2.5 points past it, and those audits ended.
+// What lies past the foot is left to the audit.) XCTest stops waiting after 15 seconds
+// ("Audit failed to complete in time"), but the loop goes on in testmanagerd, a core of the
+// Mac for each, until the simulator stops; and an audit again meets the same element. Wherever
+// the tests have scrolled to, one lies there now and then: LookAlikeTests'
+// step9b-conversation-light failed so again and again on asaroton on 2026-12-10, where the time
+// and the last words of Ada's answer ended 2 to 3 points above the screen (the line above what
+// is new, which that room has only on asaroton, put them there). So where one lies, the
+// contrast audit is not asked for that screen, and that is written with what was passed over,
+// with the element; every other kind is, and contrast is wherever none lies (as on that screen
+// in the other looks, and on Synapse). (Moving what scrolls a few points first, which a slow
+// drag of a finger does, was tried: in the picker of emoji for a reaction it chose one, and the
+// test went on from another screen.)
+//
 // Awaiting a fix (written with what was passed over, beginning "awaiting a fix", not failed
 // on):
 // - Words with a mention's pill in them (a picture among the words, Formatted.swift) are found
@@ -84,9 +108,23 @@ extension AppTest {
         let scene = AuditScene(app, picture)
         var found: [String] = []
         var passed: [String] = []
+        // (Not the contrast audit where something lies just past the screen's top: it would
+        // never end. See the top of this file.)
+        var kinds = kinds
+        if kinds.contains(.contrast) {
+            let thin = slivers()
+            if !thin.isEmpty {
+                kinds.remove(.contrast)
+                passed += thin.map { sliver in
+                    [screen, "contrast", Self.called(sliver.item), "not asked: \(sliver.rows) rows of it in the audit's picture"]
+                        .joined(separator: "\t") + "\tiOS's contrast audit never ends on less than 5 (Audit.swift, `slivers`)"
+                }
+            }
+        }
         // Once more where iOS gave up on the audit for time, which says nothing of the screen:
-        // under load (a second suite on the Mac) a look test failed on that once, and passed
-        // alone (2026-12-10). Any other error, or that one twice, is a finding.
+        // one slowed by load (a second suite on the Mac). (The time-outs of 2026-12-10 this was
+        // first for were not: an element just past the screen's top, which it meets again; see
+        // the top of this file.) Any other error, or that one twice, is a finding.
         for attempt in 1...2 {
             found = []
             do {
@@ -122,6 +160,41 @@ extension AppTest {
             // (Kept back from XCTest, which would fail the test at once: all are said at its end.)
             return true
         }
+    }
+
+    /// The least the contrast audit's picture of an element may be high, in pixels, for the
+    /// audit to end on it (see the top of this file): 5, and one more to be sure.
+    private static let fewestRows: CGFloat = 6
+
+    /// How many pixels the screen's longer side is, from a picture of it (XCUIScreen does not
+    /// say how many a point is).
+    private static let screenPixels: CGFloat = {
+        let image = XCUIScreen.main.screenshot().image.cgImage
+        return CGFloat(max(image?.width ?? 0, image?.height ?? 0))
+    }()
+
+    /// What the contrast audit would not end on: an element just past the screen's top, so
+    /// near that the picture the audit cuts out for it (the element and a 330th of the
+    /// screen's longer side around it, as far as the screen goes) is less than `fewestRows`
+    /// high; with how many rows that is. (What stands on the screen, if only a point of it,
+    /// always has more; past the foot, see the top of this file.)
+    private func slivers() -> [(item: XCUIElementSnapshot, rows: Int)] {
+        guard let root = try? app.snapshot() else { return [] }
+        let screen = root.frame
+        let longest = max(screen.width, screen.height)
+        let scale = longest > 0 && Self.screenPixels > 0 ? Self.screenPixels / longest : 3
+        let around = longest / 330
+        var found: [(item: XCUIElementSnapshot, rows: Int)] = []
+        func walk(_ item: XCUIElementSnapshot) {
+            let cut = item.frame.insetBy(dx: -around, dy: -around).intersection(screen)
+            if item.frame.width > 0, item.frame.height > 0, item.frame.maxY <= screen.minY, !cut.isNull,
+               cut.width > 0, cut.height > 0, cut.height * scale < Self.fewestRows {
+                found.append((item, Int((cut.height * scale).rounded(.up))))
+            }
+            item.children.forEach(walk)
+        }
+        walk(root)
+        return found
     }
 
     /// An element as a line of the findings names it: its kind, its label, the name the
