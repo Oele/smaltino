@@ -89,7 +89,11 @@ At those sizes:
   points, which the size of text leaves as they are; the web's is in rem and grows with it,
   so a dialog there sets it back to its usual measures in px, and its margins from the
   window's edges too: the padding of a device's dialog and of its cards took half its width
-  at 200 %, and “Account” and “Conversations” broke in two.
+  at 200 %, and “Account” and “Conversations” broke in two. On the web a dialog's title
+  stands beside its × where the whole of it fits there on one line, and under the × where it
+  does not, with the dialog's width, as iOS's large title stands under its sheet's bar;
+  Android's dialogs have no ×. Beside the ×, which grows with the text there, “Leave Mosaic
+  workshop?” broke as “workshop”, “?”.
 - On the web the layout goes by the window's width in the page's own size of text (container
   queries on the window, whose rem is the root's; a media query's is the browser's size
   alone), so that text twice as large lays a window out as one half as wide is at the usual

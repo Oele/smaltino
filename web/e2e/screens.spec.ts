@@ -58,7 +58,7 @@ function watched(page: Page, walk: Walk): Page {
     if (walk.large) {
       // (The desktop's window, at the usual size there, only leads the way.)
       if (!walk.twice.has(page)) return Buffer.alloc(0);
-      for (const fault of await page.evaluate(largeTextFaults, { onPurpose: CUT_ON_PURPOSE, waiting: WAITING })) walk.found.push(`${screen}: ${fault}`);
+      for (const fault of await page.evaluate(largeTextFaults, { onPurpose: CUT_ON_PURPOSE, waiting: WAITING.join(", ") || ":not(*)" })) walk.found.push(`${screen}: ${fault}`);
     } else if (process.env.A11Y) {
       const { violations } = await new AxeBuilder({ page }).options({ rules: { "target-size": { enabled: true } } }).analyze();
       for (const v of violations) {
@@ -116,15 +116,10 @@ const CUT_ON_PURPOSE = [
 
 /**
  * What waits on a choice of design at an accessibility size of text, which `largeTextFaults`
- * passes over until it is made (as asked of the owner on 2026-12-10).
+ * passes over until it is made: nothing, now. (A dialog's title beside its × waited here, until it
+ * went under the × where it does not fit beside it whole.)
  */
-const WAITING = [
-  // A dialog's title beside its ×, which grows with the text here (80 px at 200 %): a long word of
-  // it breaks ("Leave Mosaic workshop?" as "workshop", "?"). STYLE.md lets a small control (a ×)
-  // stay beside a row's words; whether the × keeps its usual size here, as Android's 48 dp does,
-  // or goes elsewhere, is not yet chosen.
-  ".dialog-body > header h2",
-].join(", ");
+const WAITING: string[] = [];
 
 /**
  * At an accessibility size of text, what a screen does that docs/STYLE.md's "Large text" says it

@@ -2466,6 +2466,13 @@ body { letter-spacing: var(--interface-spacing, normal); }
   --space-xxs: 2px; --space-xs: 4px; --space-s: 8px; --space-m: 12px; --space-l: 16px; --space-xl: 24px; --space-xxl: 32px;
 }
 :where(:root[data-large-text] dialog:modal) { max-width: calc(100% - 6px - 2 * 16px); max-height: calc(100% - 6px - 2 * 16px); }
+/* (A dialog's title beside its × where the whole of it fits there on one line; where it does not,
+   it takes the dialog's width under the ×, which stays at the end, on a line of its own over it,
+   as iOS's large title stands under its sheet's bar; Android's dialogs have no ×, and their title
+   has the dialog's width. Beside the ×, which grows with the text here (80 px at 200 %), and the
+   gap before it, a long word of the title broke: "Leave Mosaic workshop?" as "workshop", "?".) */
+:root[data-large-text] .dialog-body > header { flex-wrap: wrap-reverse; }
+:root[data-large-text] .dialog-body > header > button.icon-button { margin-inline-start: auto; }
 /* (Segmented choices as choice chips (Choices.tsx, `Segmented`): the same buttons, each a chip of
    its own, as Android's and iOS's are there, the chosen one ticked; a chip that does not fit goes
    whole to the next line, and its words wrap only where one alone is wider than the line. Side
