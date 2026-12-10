@@ -3465,11 +3465,11 @@ private fun preview(body: EventBody): String = when (body) {
 /**
  * The card at the top of the box for what is being answered or corrected: on the
  * conversation's own ground, set into the box's filled one (ComposerRow.kt), [heading] (who
- * sent it) over up to two lines of [words], and a cross that gives the answer or the
- * correction up. Read out as [spoken].
+ * sent it) over up to two lines of [words] (three at an accessibility size of text, where the
+ * heading wraps), and a cross that gives the answer or the correction up. Read out as [spoken].
  */
 @Composable
-private fun DraftCard(heading: String, words: String?, spoken: String, onCancel: () -> Unit) {
+internal fun DraftCard(heading: String, words: String?, spoken: String, onCancel: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -3487,11 +3487,13 @@ private fun DraftCard(heading: String, words: String?, spoken: String, onCancel:
                 .testTag("draft-card")
                 .clearAndSetSemantics { contentDescription = spoken },
         ) {
+            // (At an accessibility size of text, LargeText.kt, who sent it wraps, and three
+            // lines of the message are kept, as the quote in a message keeps them.)
             Text(
                 heading,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = lines(1),
                 overflow = TextOverflow.Ellipsis,
             )
             if (words != null) {
@@ -3499,7 +3501,7 @@ private fun DraftCard(heading: String, words: String?, spoken: String, onCancel:
                     words,
                     style = MaterialTheme.typography.bodyMedium.inChat(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = lines(2, PREVIEW_LINES),
                     overflow = TextOverflow.Ellipsis,
                 )
             }

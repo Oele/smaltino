@@ -723,7 +723,7 @@ private const val ROOMS_WAITING = 8
  * 20 high (a line of 16 and 2 over and under it), 8 at either side, as on iOS and the web.
  */
 @Composable
-private fun UnreadBadge(unread: Long, mention: Boolean) {
+internal fun UnreadBadge(unread: Long, mention: Boolean) {
     Text(
         if (unread > 99) "99+" else unread.toString(),
         // (Figures of one width: the badge keeps its size as the count changes.)

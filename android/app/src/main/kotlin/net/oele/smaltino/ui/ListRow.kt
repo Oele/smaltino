@@ -27,7 +27,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutModifier
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -63,8 +69,9 @@ import net.oele.smaltino.Client
  * At the accessibility sizes of text (LargeText.kt) its words wrap, as many lines as they
  * need, rather than being cut short; the lines under the headline of a row whose words are a
  * preview of what was said ([preview]: a room's last message, a thread) keep three lines each
- * there; a control at its end (a button) that would leave its words too little room stands
- * under them. Below those sizes its lines are as said above.
+ * there; a control at its end (a button), or what is known of it there (a time and a badge, a
+ * role), that would leave its words too little room stands under them. Below those sizes its
+ * lines are as said above.
  *
  * Its own Row rather than Material's ListItem: ListItem holds a one-line row to 56 dp and
  * so has no compact row of 48, paints a ground of its own that is the wrong one inside a
@@ -301,6 +308,7 @@ fun ListRow(
                         supporting,
                         style = MaterialTheme.typography.bodyMedium,
                         color = faded(MaterialTheme.colorScheme.onSurfaceVariant),
+                        modifier = if (preview) Modifier.then(NoLeastWidth) else Modifier,
                         maxLines = when {
                             wrap -> Int.MAX_VALUE
                             large -> underLarge
@@ -314,6 +322,7 @@ fun ListRow(
                             thirdLine,
                             style = MaterialTheme.typography.bodyMedium,
                             color = faded(MaterialTheme.colorScheme.onSurfaceVariant),
+                            modifier = if (preview) Modifier.then(NoLeastWidth) else Modifier,
                             maxLines = if (large) underLarge else 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -321,10 +330,11 @@ fun ListRow(
                 }
             }
         }
-        if (large && trailing is Trailing.Control) {
-            // At an accessibility size of text, a control at its end that would leave its words
-            // too little room stands under them (see [BesideOrUnder]).
-            BesideOrUnder(Modifier.weight(1f), top = tall, words = { words(Modifier) }, control = { Box { trailing.content() } })
+        if (large && (trailing is Trailing.Control || trailing is Trailing.Meta)) {
+            // At an accessibility size of text, a control at its end, or what is known of it
+            // there (a time and a badge, a role), that would leave its words too little room
+            // stands under them (see [BesideOrUnder]).
+            BesideOrUnder(Modifier.weight(1f), top = tall, words = { words(Modifier) }, control = { Box { End(trailing, enabled) } })
         } else {
             words(Modifier.weight(1f))
             End(trailing, enabled)
@@ -333,20 +343,29 @@ fun ListRow(
 }
 
 /**
- * At an accessibility size of text: a row's [words] and the [control] at its end (a button),
- * beside each other as at the usual sizes where that leaves the words room for the longest of
- * them, and otherwise the control under the words, [Space.s] under them, where they begin. A
- * button of words is as wide as its words: beside a row's, it left them a letter or two to a
- * line ("2 device s select ed", beside "Sign out 2 devices"). A drawing or a small button
- * stays beside them. [top]: the two at the top of the row, as in a row of three lines, rather
- * than in the middle of each other.
+ * At an accessibility size of text: a row's [words] and the [control] at its end (a button,
+ * or what is known of it: a time and a badge, a role), beside each other as at the usual
+ * sizes where that leaves the words room for the longest of them, and otherwise the control
+ * under the words, [Space.s] under them, where they begin. A button of words is as wide as
+ * its words: beside a row's, it left them a letter or two to a line ("2 device s select ed",
+ * beside "Sign out 2 devices"); a room's time grows with the text too. A drawing or a small
+ * button stays beside them. [top]: the two at the top of the row, as in a row of three lines,
+ * rather than in the middle of each other. (Also a ring's two answers, beside or under who is
+ * calling: Calls.kt.)
  */
 @Composable
-private fun BesideOrUnder(modifier: Modifier, top: Boolean, words: @Composable () -> Unit, control: @Composable () -> Unit) {
+internal fun BesideOrUnder(
+    modifier: Modifier,
+    top: Boolean,
+    words: @Composable () -> Unit,
+    control: @Composable () -> Unit,
+    /** Between the words and the control beside them: a row's [Space.l]. */
+    gap: Dp = Space.l,
+) {
     Layout(contents = listOf(words, control), modifier = modifier) { (said, done), constraints ->
         val text = said.single()
         val button = done.single()
-        val gap = Space.l.roundToPx()
+        val gap = gap.roundToPx()
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else text.maxIntrinsicWidth(Constraints.Infinity) + gap + button.maxIntrinsicWidth(Constraints.Infinity)
         val end = button.measure(Constraints(maxWidth = width))
         val room = width - end.width - gap
@@ -434,6 +453,22 @@ fun Modifier.outset(): Modifier = layout { measurable, constraints ->
     val width = constraints.maxWidth + (Space.l * 2).roundToPx()
     val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
+/**
+ * Words that may break anywhere, as a preview of what was said, which keeps three lines at
+ * the accessibility sizes, does where it must (an address, a link): no least width of their
+ * own, so that they do not send what stands at the row's end under the row's words
+ * ([BesideOrUnder] measures the longest word of them), as the web's preview has none either
+ * (`overflow-wrap: anywhere`).
+ */
+private object NoLeastWidth : LayoutModifier {
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int): Int = 0
 }
 
 /** A drawing at a row's start or end. */

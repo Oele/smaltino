@@ -1,5 +1,6 @@
 package net.oele.smaltino
 
+import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
@@ -47,6 +48,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.material3.Surface
+import net.oele.smaltino.ui.UnreadBadge
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.Color
@@ -451,5 +455,81 @@ class ListRowTest {
         assertTrue("2 devices selected: no word broken", wholeWords("2 devices selected"))
         assertTrue("the small control beside its words", bounds("swatch").left >= words("Light, dark and black").right)
         assertTrue("Light, dark and black: no word broken", wholeWords("Light, dark and black"))
+    }
+
+    /**
+     * At an accessibility size of text, what is known at a row's end (a room's time and its
+     * badge) stands under the row's words, where they begin, where beside it the longest of
+     * them would break, as a button there does; where they fit beside it, it stays there. A
+     * preview of what was said, which breaks where it must (a link), has no say in it. As the
+     * web has it (docs/STYLE.md, "Large text").
+     */
+    @Test
+    fun atAnAccessibilitySizeWhatIsKnownAtARowsEndStandsUnderWordsItWouldBreak() {
+        var scale by mutableStateOf(1f)
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        Column(Modifier.widthIn(max = 360.dp)) {
+                            for ((name, time) in listOf("Glazing masterclass" to "Yesterday", "Mosaic workshop" to "Wednesday")) {
+                                ListRow(
+                                    name,
+                                    supporting = "Ada: https://example.org/kiln/firing-schedule",
+                                    leading = Leading.Picture(nobody, "!$name:example.org", null, name),
+                                    trailing = Trailing.Meta(time, badge = { UnreadBadge(3, mention = false) }),
+                                    density = RowDensity.TwoLine,
+                                    preview = true,
+                                    emphasized = true,
+                                    onClick = {},
+                                )
+                            }
+                            ListRow(
+                                "Kiln club",
+                                supporting = "Bo: the kiln is warm",
+                                leading = Leading.Picture(nobody, "!kiln:example.org", null, "Kiln club"),
+                                trailing = Trailing.Meta("12:45"),
+                                density = RowDensity.TwoLine,
+                                preview = true,
+                                onClick = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        fun words(text: String) = compose.onNode(hasText(text), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val rows = listOf("Glazing masterclass" to "Yesterday", "Mosaic workshop" to "Wednesday", "Kiln club" to "12:45")
+        // At the usual size: each beside its words, at the row's end.
+        for ((name, time) in rows) {
+            assertTrue("$time beside $name at the usual size", words(time).left >= words(name).right)
+        }
+        shot("row-ends-usual")
+        scale = 2f
+        compose.waitForIdle()
+        shot("row-ends-large")
+        // At twice the size: no word of a row's name broken; what is at its end beside them, or
+        // under them where they begin.
+        for ((name, time) in rows) {
+            val said = words(name)
+            val end = words(time)
+            assertTrue("$name: no word broken beside $time ($end, the words $said)", wholeWords(name))
+            assertTrue("$time beside $name or under it: $end, $said", end.left >= said.right || (end.top >= said.bottom && kotlin.math.abs(end.left.value - said.left.value) < 1f))
+        }
+        // The longest word of the first would break beside its time: the time under it. The
+        // last's fit: its time beside them.
+        assertTrue("the time under Glazing masterclass", words("Yesterday").top >= words("Glazing masterclass").bottom)
+        assertTrue("the time beside Kiln club", words("12:45").left >= words("Kiln club").right)
+    }
+
+    /** A picture of the screen, when asked for (`-e smaltinoShots 1`): as StatesTest's, through the shell. */
+    private fun shot(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("smaltinoShots") == null) return
+        compose.waitForIdle()
+        Thread.sleep(400)
+        val folder = "/sdcard/Download/smaltino-shots"
+        for (command in listOf("mkdir -p $folder", "screencap -p $folder/$name.png")) {
+            ParcelFileDescriptor.AutoCloseInputStream(InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+        }
     }
 }

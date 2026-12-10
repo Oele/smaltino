@@ -1,0 +1,220 @@
+package net.oele.smaltino
+
+import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import net.oele.smaltino.ui.AnswerGreen
+import net.oele.smaltino.ui.Avatar
+import net.oele.smaltino.ui.DraftCard
+import net.oele.smaltino.ui.Drawing
+import net.oele.smaltino.ui.RingCard
+import net.oele.smaltino.ui.RoundButtons
+import net.oele.smaltino.ui.RoundDrawnButton
+import net.oele.smaltino.ui.SmaltinoTheme
+import net.oele.smaltino.ui.Space
+import net.oele.smaltino.ui.inChat
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * At the accessibility sizes of text (a font scale of 1.45 or more, LargeText.kt), what is not
+ * a list's row keeps its words whole too: a call that rings, the attach panel's round buttons,
+ * the card of what is answered over the message box (docs/STYLE.md, "Large text"). Each drawn
+ * alone, with no server, in a width of 360 at the usual size and at twice it (a LocalDensity
+ * with a font scale of 2), as ListRowTest and FieldsTest draw theirs. With `-e smaltinoShots 1`
+ * each is kept as a picture at both sizes (`large-…`).
+ */
+@RunWith(AndroidJUnit4::class)
+class LargeTextTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    /** A client that is never called: a picture without an address is drawn from the name. */
+    private val nobody = Client(NoHandle)
+
+    private fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
+
+    private fun words(text: String) = compose.onNode(hasText(text), useUnmergedTree = true).getUnclippedBoundsInRoot()
+
+    /** How the words `text` are laid out. */
+    private fun layout(text: String): TextLayoutResult {
+        val laid = mutableListOf<TextLayoutResult>()
+        compose.onNode(hasText(text), useUnmergedTree = true).fetchSemanticsNode()
+            .config[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
+        return laid.first()
+    }
+
+    /** Whether the words `text` are laid out with no word broken: each line but the last ends after a space. */
+    private fun wholeWords(text: String): Boolean {
+        val layout = layout(text)
+        return (0 until layout.lineCount - 1).all { text[layout.getLineEnd(it) - 1] == ' ' }
+    }
+
+    /**
+     * A call that rings: at twice the size its two answers stand under who is calling, where
+     * the words begin, together, so that the caller's name keeps its words whole; at the usual
+     * size beside them.
+     */
+    @Test
+    fun aRingsAnswersStandUnderWordsTheyWouldBreak() {
+        var scale by mutableStateOf(1f)
+        val told = "Bartholomew Vermeer is calling, in Mosaic workshop"
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Column(Modifier.widthIn(max = 360.dp).padding(horizontal = Space.m, vertical = Space.s)) {
+                        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                            RingCard(picture = { Avatar(nobody, "@bart:example.org", null, "Bartholomew Vermeer", 36.dp) }, words = told) {
+                                RoundDrawnButton(
+                                    Drawing.Phone, "Answer", ground = AnswerGreen, ink = Color.White, onClick = {},
+                                    modifier = tagged("ring-answer"), size = 48.dp,
+                                )
+                                RoundDrawnButton(
+                                    Drawing.HangUp, "Decline", ground = MaterialTheme.colorScheme.error, ink = MaterialTheme.colorScheme.onError,
+                                    onClick = {}, modifier = tagged("ring-decline"), size = 48.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue("the answers beside the words at the usual size", bounds("ring-answer").left >= words(told).right)
+        shot("large-ring-usual")
+        scale = 2f
+        compose.waitForIdle()
+        shot("large-ring-large")
+        val said = words(told)
+        val answer = bounds("ring-answer")
+        val decline = bounds("ring-decline")
+        assertTrue("no word of who is calling broken", wholeWords(told))
+        assertTrue("the answer under the words: $answer, the words $said", answer.top >= said.bottom)
+        assertTrue("the answer where the words begin: $answer, the words $said", abs(answer.left.value - said.left.value) < 1f)
+        assertTrue("the two answers side by side: $answer, $decline", abs(answer.top.value - decline.top.value) < 1f && decline.left > answer.right)
+    }
+
+    /**
+     * The attach panel's round buttons: four to a line at the usual size; at twice it as many
+     * as fit whole, each at most half the line, their names whole.
+     */
+    @Test
+    fun theAttachPanelsButtonsKeepTheirNamesWhole() {
+        var scale by mutableStateOf(1f)
+        val names = listOf("Gallery", "Camera", "Video", "File", "Poll", "Location", "Formatting")
+        val tags = listOf("attach-gallery", "attach-photo", "attach-video", "attach-files", "attach-poll", "attach-location", "attach-formatting")
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Column(Modifier.widthIn(max = 360.dp).then(tagged("panel"))) {
+                            RoundButtons(true, false, {}, {}, {}, {}, {}, {}, {}, {})
+                        }
+                    }
+                }
+            }
+        }
+        val usual = tags.map { bounds(it) }
+        assertEquals("four to a line at the usual size", 1, usual.take(4).map { it.top.value.roundToInt() }.distinct().size)
+        assertTrue("the fifth on the next line", usual[4].top >= usual[0].bottom)
+        shot("large-attach-usual")
+        scale = 2f
+        compose.waitForIdle()
+        shot("large-attach-large")
+        val panel = bounds("panel")
+        for ((tag, name) in tags.zip(names)) {
+            val button = bounds(tag)
+            assertTrue("$name: its name whole", wholeWords(name))
+            assertEquals("$name: on one line", 1, layout(name).lineCount)
+            assertTrue("$name: within the panel: $button, $panel", button.left >= panel.left - 1.dp && button.right <= panel.right + 1.dp)
+            assertTrue("$name: at most half the line: $button", button.width <= panel.width / 2)
+        }
+    }
+
+    /**
+     * The card of what is answered: at twice the size its heading (who sent it) wraps rather
+     * than being cut short, and it keeps three lines of the message, as a reply's quote does;
+     * at the usual size one line and two.
+     */
+    @Test
+    fun theCardOfWhatIsAnsweredKeepsThreeLinesAndAWholeHeading() {
+        var scale by mutableStateOf(1f)
+        var heading = 0f
+        var line = 0f
+        val long = "The kiln reached cone six overnight and the glazes came out glossier than the test tiles promised, " +
+            "so the whole shelf of bowls can go to the market on Saturday after all"
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    heading = MaterialTheme.typography.labelLarge.lineHeight.value
+                    line = MaterialTheme.typography.bodyMedium.inChat().lineHeight.value
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Column(Modifier.widthIn(max = 360.dp)) {
+                            Column(tagged("quoted")) { DraftCard("Ada", long, "Replying to Ada", onCancel = {}) }
+                            Column(tagged("named")) { DraftCard("Bartholomew Vermeer-Oosterhuis van der Linden", "Yes", "Replying to Bartholomew", onCancel = {}) }
+                        }
+                    }
+                }
+            }
+        }
+        // How many lines of the message, and of the heading, each card holds: from the height
+        // of its words (the card's column, tagged `draft-card`), less the other's one line.
+        fun cards() = compose.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true)
+            .fetchSemanticsNodes().map { it.boundsInRoot.height / compose.density.density }
+        fun counted(scale: Float): Pair<Int, Int> {
+            val (quoted, named) = cards()
+            val quotedLines = ((quoted - heading * scale) / (line * scale)).roundToInt()
+            val namedLines = ((named - line * scale) / (heading * scale)).roundToInt()
+            return quotedLines to namedLines
+        }
+        assertEquals("two lines of the message and one of the heading at the usual size", 2 to 1, counted(1f))
+        shot("large-draft-usual")
+        scale = 2f
+        compose.waitForIdle()
+        shot("large-draft-large")
+        val (quoted, named) = counted(2f)
+        assertEquals("three lines of the message at twice the size", 3, quoted)
+        assertTrue("the heading on more lines than one at twice the size: $named", named > 1)
+    }
+
+    private fun tagged(tag: String) = Modifier.testTag(tag)
+
+    /** A picture of the screen, when asked for (`-e smaltinoShots 1`): as StatesTest's, through the shell. */
+    private fun shot(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("smaltinoShots") == null) return
+        compose.waitForIdle()
+        Thread.sleep(400)
+        val folder = "/sdcard/Download/smaltino-shots"
+        for (command in listOf("mkdir -p $folder", "screencap -p $folder/$name.png")) {
+            ParcelFileDescriptor.AutoCloseInputStream(InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+        }
+    }
+}

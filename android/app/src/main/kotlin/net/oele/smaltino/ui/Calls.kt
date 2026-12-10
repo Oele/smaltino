@@ -23,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -502,7 +503,7 @@ private val PICTURE_HEIGHT = 220.dp
  * and the way to be left alone. (Away from the app a notification says the same: Ringing.kt.)
  */
 /** The green of answering a call: the same on the web (styles.css) and iOS (Ringing.swift). */
-private val AnswerGreen = Color(0xFF1E8E3E)
+internal val AnswerGreen = Color(0xFF1E8E3E)
 
 /**
  * A drawing on a round ground of its own colour: a call's answers and leaving it. `label` is
@@ -510,7 +511,7 @@ private val AnswerGreen = Color(0xFF1E8E3E)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RoundDrawnButton(
+internal fun RoundDrawnButton(
     drawing: Drawing,
     label: String,
     ground: Color,
@@ -552,24 +553,19 @@ fun RingingBar(modifier: Modifier = Modifier) {
                     shadowElevation = Elevation.overlay,
                     modifier = Modifier.fillMaxWidth().testTag("ring").semantics { liveRegion = LiveRegionMode.Assertive },
                 ) {
-                    Row(
-                        Modifier.padding(start = Space.l, end = Space.s, top = Space.s, bottom = Space.s),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space.s),
+                    // Who is calling, by their picture, as on the web.
+                    val caller = rung.ring.caller
+                    val rungBy = account.everyone().firstOrNull { it.userId() == rung.account }
+                    RingCard(
+                        picture = {
+                            if (rungBy != null) {
+                                Avatar(rungBy, caller.userId, caller.avatarUrl, caller.displayName ?: localpart(caller.userId), 36.dp)
+                            } else {
+                                Icon(Drawing.Call.image, contentDescription = null, modifier = Modifier.size(20.dp))
+                            }
+                        },
+                        words = wording(rung.ring),
                     ) {
-                        // Who is calling, by their picture, as on the web.
-                        val caller = rung.ring.caller
-                        val rungBy = account.everyone().firstOrNull { it.userId() == rung.account }
-                        if (rungBy != null) {
-                            Avatar(rungBy, caller.userId, caller.avatarUrl, caller.displayName ?: localpart(caller.userId), 36.dp)
-                        } else {
-                            Icon(Drawing.Call.image, contentDescription = null, modifier = Modifier.size(20.dp))
-                        }
-                        Text(
-                            wording(rung.ring),
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f).testTag("ring-told"),
-                        )
                         // Drawn as a telephone's, without words: the words are
                         // what a screen reader says, and what a long press shows.
                         RoundDrawnButton(
@@ -602,6 +598,46 @@ fun RingingBar(modifier: Modifier = Modifier) {
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * The inside of a ring's card: the caller's [picture], who is calling and where ([words]),
+ * and the two [answers], side by side. At an accessibility size of text (LargeText.kt) the
+ * two answers stand under the words, together, where the words begin, where beside them the
+ * longest of the words would break ([BesideOrUnder], as a row's button does): beside the
+ * picture and the two round buttons of 48, a caller's name broke ("Bartholome", "w"). The
+ * picture stays beside the words.
+ */
+@Composable
+internal fun RingCard(picture: @Composable () -> Unit, words: String, answers: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.padding(start = Space.l, end = Space.s, top = Space.s, bottom = Space.s),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s),
+    ) {
+        picture()
+        val told: @Composable (Modifier) -> Unit = { place ->
+            Text(
+                words,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = place.testTag("ring-told"),
+            )
+        }
+        if (largeText) {
+            BesideOrUnder(
+                Modifier.weight(1f),
+                top = false,
+                words = { told(Modifier) },
+                control = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) { answers() }
+                },
+                gap = Space.s,
+            )
+        } else {
+            told(Modifier.weight(1f))
+            answers()
         }
     }
 }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -77,6 +78,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -84,6 +86,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
@@ -461,9 +464,14 @@ fun AttachPanel(
     }
 }
 
-/** The round buttons, four to a row, in the order of the spec; only Formatting when editing. */
+/**
+ * The round buttons, four to a row, in the order of the spec; only Formatting when editing. At
+ * an accessibility size of text (LargeText.kt) as many to a row as fit with their names whole,
+ * and at least two, each then at most half of it: a quarter of the width broke their names
+ * ("Formatt", "ing", "Galler", "y" at 2.0). As the web's panel has it.
+ */
 @Composable
-private fun ColumnScope.RoundButtons(
+internal fun ColumnScope.RoundButtons(
     canAttach: Boolean,
     formatting: Boolean,
     onDismiss: () -> Unit,
@@ -488,17 +496,37 @@ private fun ColumnScope.RoundButtons(
         }
         add(Round(Drawing.Format, t("Formatting"), "attach-formatting", formatting, onFormatting))
     }
-    for (row in all.chunked(PER_ROW)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xs)) {
-            for (one in row) {
-                RoundButton(one.drawing, one.label, one.on, Modifier.weight(1f).testTag(one.tag)) {
-                    onDismiss()
-                    one.act()
+    @Composable
+    fun rows(perRow: Int) {
+        for (row in all.chunked(perRow)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xs)) {
+                for (one in row) {
+                    RoundButton(one.drawing, one.label, one.on, Modifier.weight(1f).testTag(one.tag)) {
+                        onDismiss()
+                        one.act()
+                    }
                 }
+                // (A short last row keeps the places of a full one.)
+                repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
             }
-            // (A short last row keeps the places of a full one.)
-            repeat(PER_ROW - row.size) { Spacer(Modifier.weight(1f)) }
         }
+    }
+    if (!largeText) {
+        rows(PER_ROW)
+        return
+    }
+    // At an accessibility size: as many to a row as the widest of their names, with the room
+    // around it, fits, and two at least.
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelMedium
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val perRow = with(density) {
+            val line = constraints.maxWidth - (Space.s * 2).roundToPx()
+            val widest = all.maxOf { measurer.measure(it.label, style, maxLines = 1).size.width } + (Space.xs * 2).roundToPx()
+            (line / maxOf(widest, ROUND.roundToPx())).coerceIn(2, PER_ROW)
+        }
+        Column { rows(perRow) }
     }
 }
 
@@ -538,7 +566,7 @@ private fun RoundButton(drawing: Drawing, label: String, switched: Boolean?, mod
             style = MaterialTheme.typography.labelMedium,
             color = scheme.onSurface,
             textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = lines(2),
             modifier = Modifier.padding(horizontal = Space.xs),
         )
     }
