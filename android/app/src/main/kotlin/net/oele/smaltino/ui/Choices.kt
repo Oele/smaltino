@@ -142,11 +142,18 @@ private val DOWN = 24.dp
  * One of a few fixed choices, 2-4 short words seen at once, that applies when touched:
  * Material's segmented buttons, 40 high (touched over 48), fully round at the ends, outlined,
  * as wide as each other; the chosen one on the secondary container in its on-colour, with no
- * tick; its words in label-large on one line, wrapping at an accessibility size of text. To
- * a screen reader a group of radio buttons, named [label] where nothing above names it; the
- * arrows of a keyboard go from one to the next. [tag] gives each its test tag. It fills its
- * width unless [fill] is false (then as wide as its words need).
+ * tick; its words in label-large on one line. To a screen reader a group of radio buttons,
+ * named [label] where nothing above names it; the arrows of a keyboard go from one to the next.
+ * [tag] gives each its test tag. It fills its width unless [fill] is false (then as wide as its
+ * words need).
+ *
+ * At an accessibility size of text (LargeText.kt) each choice is a chip of its own instead
+ * ([Chip], the chosen one ticked), in a [ChipSet] that wraps: a quarter of the width held a
+ * letter or two of a segment's words a line ("Syst" over "em"), and a chip that does not fit
+ * goes whole to the next line, its words whole. The same choices, tags and name, radio buttons
+ * still.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun <T> Segmented(
     value: T,
@@ -158,10 +165,27 @@ fun <T> Segmented(
     enabled: Boolean = true,
     fill: Boolean = true,
 ) {
+    val named = if (label != null) Modifier.semantics { contentDescription = label } else Modifier
+    if (largeText) {
+        ChipSet(modifier.then(named), radio = true) {
+            for ((option, words) in options) {
+                Chip(
+                    words,
+                    onClick = { if (option != value) onChoose(option) },
+                    modifier = tag?.let { Modifier.testTag(it(option)) } ?: Modifier,
+                    chosen = option == value,
+                    radio = true,
+                    ticked = true,
+                    enabled = enabled,
+                )
+            }
+        }
+        return
+    }
     SingleChoiceSegmentedButtonRow(
         modifier
             .then(if (fill) Modifier.fillMaxWidth() else Modifier)
-            .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
+            .then(named),
     ) {
         options.forEachIndexed { index, (option, words) ->
             SegmentedButton(
@@ -172,9 +196,7 @@ fun <T> Segmented(
                 enabled = enabled,
                 // Without the tick: room for "Systeem" on a narrow device.
                 icon = {},
-                // (Its words on one line; at an accessibility size of text they wrap rather than
-                // being cut short, LargeText.kt.)
-                label = { Text(words, style = MaterialTheme.typography.labelLarge, maxLines = lines(1), overflow = TextOverflow.Ellipsis) },
+                label = { Text(words, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             )
         }
     }
@@ -203,12 +225,15 @@ private val CHIP_DRAWING = 18.dp
 
 /**
  * Material's chips, one look: 32 high, radius s, outlined in the outline-variant, its words
- * in label-large on one line, 16 at its sides (8 on a drawing's side); touched over 48. Kinds
+ * in label-large on one line (wrapping at an accessibility size of text, LargeText.kt, where
+ * one chip is wider than the line), 16 at its sides (8 on a drawing's side); touched over 48. Kinds
  * ([ChipKind]):
  *
  * - Choice: [chosen], it is on the secondary container in its on-colour, with no edge and no
- *   tick. One of a group of which one is chosen ([radio]: the language, what is heard) is a
- *   radio button to a screen reader; otherwise it is ticked or not, as Material's filter chip.
+ *   tick ([ticked]: with Material's tick before its words, as a segmented choice's chips have
+ *   it at an accessibility size of text). One of a group of which one is chosen ([radio]: the
+ *   language, what is heard) is a radio button to a screen reader; otherwise it is ticked or
+ *   not, as Material's filter chip.
  * - Filter: as a choice, with a Down of 18 at its end (tag `opens`).
  * - Input: outlined, never chosen, its words and a × of 18 at its end; a touch anywhere on it
  *   takes it out. A button named [removeLabel] ("Remove kiln").
@@ -222,11 +247,12 @@ fun Chip(
     kind: ChipKind = ChipKind.Choice,
     chosen: Boolean = false,
     radio: Boolean = false,
+    ticked: Boolean = false,
     enabled: Boolean = true,
     removeLabel: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val words: @Composable () -> Unit = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    val words: @Composable () -> Unit = { Text(label, maxLines = lines(1), overflow = TextOverflow.Ellipsis) }
     when (kind) {
         ChipKind.Choice, ChipKind.Filter -> FilterChip(
             selected = chosen,
@@ -234,6 +260,11 @@ fun Chip(
             label = words,
             modifier = if (radio) modifier.semantics { role = Role.RadioButton } else modifier,
             enabled = enabled,
+            leadingIcon = if (ticked && chosen) {
+                { Icon(Drawing.Save.image, contentDescription = null, modifier = Modifier.size(CHIP_DRAWING)) }
+            } else {
+                null
+            },
             trailingIcon = if (kind == ChipKind.Filter) {
                 { Icon(Drawing.Down.image, contentDescription = null, modifier = Modifier.size(CHIP_DRAWING).testTag("opens")) }
             } else {
@@ -245,6 +276,7 @@ fun Chip(
                 iconColor = scheme.onSurfaceVariant,
                 selectedContainerColor = scheme.secondaryContainer,
                 selectedLabelColor = scheme.onSecondaryContainer,
+                selectedLeadingIconColor = scheme.onSecondaryContainer,
                 selectedTrailingIconColor = scheme.onSecondaryContainer,
             ),
             border = FilterChipDefaults.filterChipBorder(

@@ -840,6 +840,7 @@ private fun Fact(label: String, value: String) {
 }
 
 /** The user's own name and picture, as the server has them. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Profile(client: Client, attempt: Attempt) {
     // Asked again after every change made here.
@@ -878,10 +879,13 @@ private fun Profile(client: Client, attempt: Attempt) {
             Quiet(client.userId())
             // Suspended: the profile cannot be changed, and it says why (Restricted.kt).
             val suspended = LocalSuspended.current
-            Row {
+            val ways: @Composable () -> Unit = {
                 TextButton(enabled = !attempt.busy && !suspended, onClick = { naming = true }) { Text(t("Change name")) }
                 TextButton(enabled = !attempt.busy && !suspended, onClick = { picker.launch("image/*") }) { Text(t("Change picture")) }
             }
+            // (At an accessibility size of text, the second under the first where the two do not
+            // fit beside each other: there "Change picture" broke in the middle of its words.)
+            if (largeText) FlowRow { ways() } else Row { ways() }
             if (suspended) ErrorText(suspendedWords())
         }
     }

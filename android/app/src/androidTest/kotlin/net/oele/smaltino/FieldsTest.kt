@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -33,6 +35,7 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -47,6 +50,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -574,6 +578,62 @@ class FieldsTest {
         assertEquals(true, compose.onNodeWithTag("seg-dark").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
         enterOn("seg-black")
         assertEquals("black", chosen)
+    }
+
+    @Test
+    fun atAnAccessibilitySizeASegmentedChoiceIsChipsThatWrapWhole() {
+        var chosen by mutableStateOf("light")
+        var scale by mutableStateOf(1f)
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        Column(Modifier.widthIn(max = 360.dp).padding(16.dp)) {
+                            Segmented(
+                                chosen,
+                                listOf("system" to "System", "light" to "Light", "dark" to "Dark", "black" to "Black"),
+                                { chosen = it },
+                                Modifier.testTag("segments"),
+                                label = "Appearance",
+                                tag = { "seg-$it" },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val tags = listOf("seg-system", "seg-light", "seg-dark", "seg-black")
+        val words = listOf("System", "Light", "Dark", "Black")
+        // At the usual size, segments: on one line, drawn 40 high.
+        assertTrue("segments on one line", tags.map { bounds(it).top }.distinct().size == 1)
+        near(40.dp, bounds("seg-light").height, "a segment drawn")
+        // At twice the size, a chip each, the chosen one ticked, the words of each on one line,
+        // whole, and a chip that does not fit on the next line; radio buttons in a group named
+        // by its label still, each touched over 48.
+        scale = 2f
+        compose.waitForIdle()
+        for (word in words) {
+            val laid = mutableListOf<TextLayoutResult>()
+            compose.onNode(hasText(word), useUnmergedTree = true).fetchSemanticsNode()
+                .config[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
+            assertEquals("$word on one line, whole", 1, laid.first().lineCount)
+        }
+        assertTrue("the chips on more than one line", tags.map { bounds(it).top }.distinct().size > 1)
+        assertEquals(listOf("Appearance"), compose.onNodeWithTag("segments").fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription))
+        for (tag in tags) {
+            val node = compose.onNodeWithTag(tag).fetchSemanticsNode()
+            assertEquals("$tag a radio button", Role.RadioButton, node.config.getOrNull(SemanticsProperties.Role))
+            assertEquals("$tag chosen or not", tag == "seg-light", node.config.getOrNull(SemanticsProperties.Selected))
+            assertTrue("$tag touched over 48: ${touchedHeight(tag)}", touchedHeight(tag) >= 48.dp - 0.5.dp)
+        }
+        // The chosen one's tick before its words: they begin further in than another's.
+        fun inset(tag: String, word: String) = compose.onNode(hasText(word), useUnmergedTree = true).getUnclippedBoundsInRoot().left - bounds(tag).left
+        assertTrue("the chosen one ticked", inset("seg-light", "Light") > inset("seg-dark", "Dark") + 12.dp)
+        // A touch chooses.
+        compose.onNodeWithTag("seg-dark").performClick()
+        compose.waitForIdle()
+        assertEquals("dark", chosen)
+        assertEquals(true, compose.onNodeWithTag("seg-dark").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
     }
 
     @Test

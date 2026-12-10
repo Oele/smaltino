@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -34,6 +35,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -61,7 +63,8 @@ import net.oele.smaltino.Client
  * At the accessibility sizes of text (LargeText.kt) its words wrap, as many lines as they
  * need, rather than being cut short; the lines under the headline of a row whose words are a
  * preview of what was said ([preview]: a room's last message, a thread) keep three lines each
- * there. Below those sizes its lines are as said above.
+ * there; a control at its end (a button) that would leave its words too little room stands
+ * under them. Below those sizes its lines are as said above.
  *
  * Its own Row rather than Material's ListItem: ListItem holds a one-line row to 56 dp and
  * so has no compact row of 48, paints a ground of its own that is the wrong one inside a
@@ -262,61 +265,107 @@ fun ListRow(
         horizontalArrangement = Arrangement.spacedBy(Space.l),
     ) {
         Lead(leading, density, danger, enabled)
-        Column(
-            Modifier.weight(1f).then(
-                when {
-                    tall -> Modifier.padding(top = Space.xs)
-                    // (12 above and under words of several lines, with the row's own 8.)
-                    wrap -> Modifier.padding(vertical = Space.xs)
-                    else -> Modifier
-                },
-            ),
-        ) {
-            Text(
-                headline,
-                style = MaterialTheme.typography.bodyLarge,
-                color = faded(
+        val words: @Composable (Modifier) -> Unit = { place ->
+            Column(
+                place.then(
                     when {
-                        danger -> MaterialTheme.colorScheme.error
-                        selected -> MaterialTheme.colorScheme.onSecondaryContainer
-                        else -> MaterialTheme.colorScheme.onSurface
+                        tall -> Modifier.padding(top = Space.xs)
+                        // (12 above and under words of several lines, with the row's own 8.)
+                        wrap -> Modifier.padding(vertical = Space.xs)
+                        else -> Modifier
                     },
                 ),
-                fontWeight = if (emphasized) FontWeight.SemiBold else null,
-                maxLines = if (wrap || large) Int.MAX_VALUE else 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (mark != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                    Icon(mark.drawing.image, contentDescription = null, tint = faded(mark.color), modifier = Modifier.size(MARK))
-                    Text(mark.text, style = MaterialTheme.typography.bodyMedium, color = faded(mark.color), maxLines = lines(1), overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (supporting != null) {
+            ) {
                 Text(
-                    supporting,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = faded(MaterialTheme.colorScheme.onSurfaceVariant),
-                    maxLines = when {
-                        wrap -> Int.MAX_VALUE
-                        large -> underLarge
-                        thirdLine != null -> 1
-                        else -> supportingLines.coerceIn(1, 2)
-                    },
+                    headline,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = faded(
+                        when {
+                            danger -> MaterialTheme.colorScheme.error
+                            selected -> MaterialTheme.colorScheme.onSecondaryContainer
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
+                    ),
+                    fontWeight = if (emphasized) FontWeight.SemiBold else null,
+                    maxLines = if (wrap || large) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (thirdLine != null) {
+                if (mark != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        Icon(mark.drawing.image, contentDescription = null, tint = faded(mark.color), modifier = Modifier.size(MARK))
+                        Text(mark.text, style = MaterialTheme.typography.bodyMedium, color = faded(mark.color), maxLines = lines(1), overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (supporting != null) {
                     Text(
-                        thirdLine,
+                        supporting,
                         style = MaterialTheme.typography.bodyMedium,
                         color = faded(MaterialTheme.colorScheme.onSurfaceVariant),
-                        maxLines = if (large) underLarge else 1,
+                        maxLines = when {
+                            wrap -> Int.MAX_VALUE
+                            large -> underLarge
+                            thirdLine != null -> 1
+                            else -> supportingLines.coerceIn(1, 2)
+                        },
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (thirdLine != null) {
+                        Text(
+                            thirdLine,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = faded(MaterialTheme.colorScheme.onSurfaceVariant),
+                            maxLines = if (large) underLarge else 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
-        End(trailing, enabled)
+        if (large && trailing is Trailing.Control) {
+            // At an accessibility size of text, a control at its end that would leave its words
+            // too little room stands under them (see [BesideOrUnder]).
+            BesideOrUnder(Modifier.weight(1f), top = tall, words = { words(Modifier) }, control = { Box { trailing.content() } })
+        } else {
+            words(Modifier.weight(1f))
+            End(trailing, enabled)
+        }
+    }
+}
+
+/**
+ * At an accessibility size of text: a row's [words] and the [control] at its end (a button),
+ * beside each other as at the usual sizes where that leaves the words room for the longest of
+ * them, and otherwise the control under the words, [Space.s] under them, where they begin. A
+ * button of words is as wide as its words: beside a row's, it left them a letter or two to a
+ * line ("2 device s select ed", beside "Sign out 2 devices"). A drawing or a small button
+ * stays beside them. [top]: the two at the top of the row, as in a row of three lines, rather
+ * than in the middle of each other.
+ */
+@Composable
+private fun BesideOrUnder(modifier: Modifier, top: Boolean, words: @Composable () -> Unit, control: @Composable () -> Unit) {
+    Layout(contents = listOf(words, control), modifier = modifier) { (said, done), constraints ->
+        val text = said.single()
+        val button = done.single()
+        val gap = Space.l.roundToPx()
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else text.maxIntrinsicWidth(Constraints.Infinity) + gap + button.maxIntrinsicWidth(Constraints.Infinity)
+        val end = button.measure(Constraints(maxWidth = width))
+        val room = width - end.width - gap
+        if (room >= text.minIntrinsicWidth(Constraints.Infinity)) {
+            val beside = text.measure(Constraints(minWidth = room, maxWidth = room))
+            val height = maxOf(beside.height, end.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+            layout(width, height) {
+                beside.placeRelative(0, if (top) 0 else (height - beside.height) / 2)
+                end.placeRelative(width - end.width, if (top) 0 else (height - end.height) / 2)
+            }
+        } else {
+            val over = text.measure(Constraints(minWidth = width, maxWidth = width))
+            val under = Space.s.roundToPx()
+            val height = (over.height + under + end.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+            layout(width, height) {
+                over.placeRelative(0, 0)
+                end.placeRelative(0, over.height + under)
+            }
+        }
     }
 }
 

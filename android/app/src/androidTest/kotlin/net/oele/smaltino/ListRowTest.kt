@@ -1,13 +1,19 @@
 package net.oele.smaltino
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -385,5 +391,65 @@ class ListRowTest {
         assertTrue("the drawing of what cannot be undone, in the error colour", drawnIn("leave", colours.error))
         assertTrue("the other drawing, in the on-surface-variant", drawnIn("page", colours.onSurfaceVariant))
         assertTrue("the other drawing, not in the error colour", !drawnIn("page", colours.error))
+    }
+
+    /**
+     * Whether the words `text` are laid out with no word broken: each line but the last ends
+     * after a space.
+     */
+    private fun wholeWords(text: String): Boolean {
+        val laid = mutableListOf<TextLayoutResult>()
+        compose.onNode(hasText(text), useUnmergedTree = true).fetchSemanticsNode()
+            .config[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
+        val layout = laid.first()
+        return (0 until layout.lineCount - 1).all { text[layout.getLineEnd(it) - 1] == ' ' }
+    }
+
+    @Test
+    fun atAnAccessibilitySizeAButtonThatWouldBreakTheWordsStandsUnderThem() {
+        var scale by mutableStateOf(1f)
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Column(Modifier.widthIn(max = 360.dp)) {
+                        ListRow(
+                            "2 devices selected",
+                            Modifier.testTag("chosen"),
+                            trailing = Trailing.Control {
+                                TextButton(onClick = {}, modifier = Modifier.testTag("sign out")) { Text("Sign out 2 devices") }
+                            },
+                            wrap = true,
+                        )
+                        // (A small control stays beside its words, which keep theirs whole there.)
+                        ListRow(
+                            "Smaltino",
+                            Modifier.testTag("theme"),
+                            supporting = "Light, dark and black",
+                            leading = Leading.Radio(true) {},
+                            trailing = Trailing.Control { Box(Modifier.size(24.dp).testTag("swatch")) },
+                            wrap = true,
+                        )
+                    }
+                }
+            }
+        }
+        fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        fun words(text: String) = compose.onNode(hasText(text), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        // At the usual size: each beside its words, at the row's end.
+        for ((tag, text) in listOf("sign out" to "2 devices selected", "swatch" to "Light, dark and black")) {
+            assertTrue("$tag beside its words at the usual size", bounds(tag).left >= words(text).right)
+            assertTrue("$tag level with its words at the usual size", bounds(tag).top < words(text).bottom)
+        }
+        // At twice the size: the button of words under its row's, where they begin, which keep
+        // their words whole; the small control still beside its own.
+        scale = 2f
+        compose.waitForIdle()
+        val chosen = words("2 devices selected")
+        val signOut = bounds("sign out")
+        assertTrue("the button under the words: $signOut, the words $chosen", signOut.top >= chosen.bottom)
+        near(chosen.left, signOut.left, "the button, where the words begin")
+        assertTrue("2 devices selected: no word broken", wholeWords("2 devices selected"))
+        assertTrue("the small control beside its words", bounds("swatch").left >= words("Light, dark and black").right)
+        assertTrue("Light, dark and black: no word broken", wholeWords("Light, dark and black"))
     }
 }
