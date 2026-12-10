@@ -84,22 +84,44 @@ extension AppTest {
         let scene = AuditScene(app, picture)
         var found: [String] = []
         var passed: [String] = []
-        do {
-            try app.performAccessibilityAudit(for: kinds) { issue in
-                let item = issue.element.flatMap { try? $0.snapshot() }
-                let line = [screen, issue.auditType.called, item.map(Self.called) ?? (issue.element == nil ? "-" : "(gone)"),
-                            issue.compactDescription,
-                            issue.detailedDescription.replacingOccurrences(of: "\n", with: " ")].joined(separator: "\t")
-                if let why = scene.passedOver(issue, item) { passed.append(line + "\t" + why) } else { found.append(line) }
-                // (Kept back from XCTest, which would fail the test at once: all are said at its end.)
-                return true
+        // Once more where iOS gave up on the audit for time, which says nothing of the screen:
+        // under load (a second suite on the Mac) a look test failed on that once, and passed
+        // alone (2026-12-10). Any other error, or that one twice, is a finding.
+        for attempt in 1...2 {
+            found = []
+            do {
+                try runAudit(screen, scene, for: kinds, &found, &passed)
+                break
+            } catch let error where attempt == 1 && error.localizedDescription.contains("failed to complete in time") {
+                passed.append([screen, "audit", "-", "ran again: \(error.localizedDescription)"].joined(separator: "\t")
+                    + "\tiOS gave up for time; nothing said of the screen")
+            } catch {
+                found.append([screen, "audit", "-", "did not run: \(error.localizedDescription)"].joined(separator: "\t"))
             }
-        } catch {
-            found.append([screen, "audit", "-", "did not run: \(error.localizedDescription)"].joined(separator: "\t"))
         }
         // (The same element can be found twice over by one kind of audit.)
         for line in found where !auditFound.contains(line) { auditFound.append(line) }
         for line in passed where !auditPassed.contains(line) { auditPassed.append(line) }
+    }
+
+    /// One audit of the screen as it stands, its issues sorted into `found` and `passed`.
+    private func runAudit(_ screen: String, _ scene: AuditScene, for kinds: XCUIAccessibilityAuditType,
+                          _ found: inout [String], _ passed: inout [String]) throws {
+        var foundNow: [String] = []
+        var passedNow: [String] = []
+        defer {
+            found += foundNow
+            passed += passedNow
+        }
+        try app.performAccessibilityAudit(for: kinds) { issue in
+            let item = issue.element.flatMap { try? $0.snapshot() }
+            let line = [screen, issue.auditType.called, item.map(Self.called) ?? (issue.element == nil ? "-" : "(gone)"),
+                        issue.compactDescription,
+                        issue.detailedDescription.replacingOccurrences(of: "\n", with: " ")].joined(separator: "\t")
+            if let why = scene.passedOver(issue, item) { passedNow.append(line + "\t" + why) } else { foundNow.append(line) }
+            // (Kept back from XCTest, which would fail the test at once: all are said at its end.)
+            return true
+        }
     }
 
     /// An element as a line of the findings names it: its kind, its label, the name the
