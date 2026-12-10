@@ -11190,6 +11190,21 @@ test("on a touch screen, small things take a touch 48 px each way and are drawn 
   const boToken = await apiToken(bo);
   const roomId = await createPlainRoom(boToken, `Kiln ${run}`, [ada]);
   await joinRoom(await apiToken(ada), roomId);
+  // A voice message from Bo, for its speed below.
+  const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload?filename=tone.ogg`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${boToken}`, "content-type": "audio/ogg" },
+    body: readFileSync(TONE),
+  });
+  expect(uploaded.ok).toBe(true);
+  await sendRaw(boToken, roomId, {
+    msgtype: "m.audio",
+    body: "Voice message.ogg",
+    url: ((await uploaded.json()) as { content_uri: string }).content_uri,
+    info: { mimetype: "audio/ogg", duration: 2000 },
+    "org.matrix.msc1767.audio": { duration: 2000, waveform: [200, 600, 1000, 600, 200] },
+    "org.matrix.msc3245.voice": {},
+  });
   const said = await sendRaw(boToken, roomId, { msgtype: "m.text", body: "the kiln is at 1200 degrees" });
   const reacted = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/send/m.reaction/r${run}`, {
     method: "PUT",
@@ -11249,6 +11264,31 @@ test("on a touch screen, small things take a touch 48 px each way and are drawn 
   for (const name of ["Reply", "React", "Copy text"]) await takes48(actions.getByRole("button", { name, exact: true }), { width: 32, height: 32 });
   const fire = messages(a).getByRole("button", { name: /🔥/ });
   expect((await touched(fire)).missed).toEqual([]);
+  await messages(a).getByText("the kiln is at 1200 degrees").tap();
+
+  // What has its area for a finger from the rules under "Touch" (styles.css) alone, being drawn
+  // smaller than any icon button: who has read the newest message, a voice message's speed, the
+  // day's line over the messages. axe weighs the size of what is clicked (screens.spec.ts) as it
+  // is drawn, and does not see these areas: they are held here. (The line of narration under
+  // the day's line takes the overlap of their areas, being later in the page: the day's line is
+  // touched from above.)
+  await say(a, "on Friday then");
+  const friday = async () =>
+    ((await rawEvents(boToken, roomId)) as { event_id?: string; content: Record<string, unknown> }[]).find((e) => e.content.body === "on Friday then")?.event_id;
+  await expect.poll(friday).toBeTruthy();
+  const read = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/receipt/m.read/${encodeURIComponent((await friday())!)}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${boToken}`, "content-type": "application/json" },
+    body: "{}",
+  });
+  expect(read.ok).toBe(true);
+  const readers = messages(a).getByRole("button", { name: /^Read by/ });
+  await expect(readers).toBeVisible();
+  await takes48(readers, { width: 20, height: 20 });
+  await takes48(messages(a).getByRole("button", { name: /^Playback speed/ }), { width: 40, height: 20 });
+  const day = await touched(messages(a).locator(".day-line").first());
+  expect(day.missed.filter((miss) => !/^-?\d,1:/.test(miss))).toEqual([]);
+  expect(day.height).toBe(20);
 });
 
 // On a device's narrow screen (390 px, and 320), nothing on any tab of the account's dialog is
