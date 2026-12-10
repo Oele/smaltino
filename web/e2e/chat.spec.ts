@@ -11235,11 +11235,16 @@ test("on a touch screen, small things take a touch 48 px each way and are drawn 
       },
       { across, down },
     );
+  // (Again until it holds, where it lands and its size in one look: a message's things are
+  // drawn anew as it settles, and the one at hand is then measured out of the page, at 0, 0,
+  // and 0 high; who has read comes in a place that opens at the motion token "medium".)
   const takes48 = async (target: Locator, drawn: { width?: number; height: number }) => {
-    const seen = await touched(target);
-    expect(seen.missed).toEqual([]);
-    expect(seen.height).toBe(drawn.height);
-    if (drawn.width !== undefined) expect(seen.width).toBe(drawn.width);
+    await expect
+      .poll(async () => {
+        const seen = await touched(target);
+        return { missed: seen.missed, height: seen.height, width: drawn.width === undefined ? undefined : seen.width };
+      })
+      .toEqual({ missed: [], height: drawn.height, width: drawn.width });
   };
 
   // Over the list: the search and the filter button.
