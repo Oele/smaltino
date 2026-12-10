@@ -160,7 +160,7 @@ fun Banner(
                     title?.let { Text(it, style = MaterialTheme.typography.titleSmall, color = ink) }
                     // (The words change in place: the old fade as the new come.)
                     Crossfade(text, animationSpec = tween(Motion.short), label = "banner words") { said ->
-                        Text(said, style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(said, style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = lines(2), overflow = TextOverflow.Ellipsis)
                     }
                     problem?.let { ErrorText(it, Modifier.padding(top = Space.xs)) }
                 }

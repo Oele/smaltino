@@ -58,6 +58,11 @@ import net.oele.smaltino.Client
  * them; and so is a choice in a form (a box to tick, one of a few), whose words are not cut
  * short either.
  *
+ * At the accessibility sizes of text (LargeText.kt) its words wrap, as many lines as they
+ * need, rather than being cut short; the lines under the headline of a row whose words are a
+ * preview of what was said ([preview]: a room's last message, a thread) keep three lines each
+ * there. Below those sizes its lines are as said above.
+ *
  * Its own Row rather than Material's ListItem: ListItem holds a one-line row to 56 dp and
  * so has no compact row of 48, paints a ground of its own that is the wrong one inside a
  * dialog, takes no part in being touched (its highlight is whatever is put around it), and
@@ -184,6 +189,12 @@ fun ListRow(
      */
     wrap: Boolean = false,
     /**
+     * The lines under the headline are a preview of what was said (a room's last message, a
+     * thread and its latest answer): at the accessibility sizes of text they keep a limit, of
+     * three lines each, where all else in the row wraps.
+     */
+    preview: Boolean = false,
+    /**
      * A further line under [supporting], cut short on its own (a public room's topic, under
      * how many are in it and its address): the row is then of three lines, as with two of
      * [supporting], and neither of the two can push the other out.
@@ -232,6 +243,10 @@ fun ListRow(
     val tall = !wrap && supporting != null && (supportingLines > 1 || thirdLine != null || mark != null)
     // Faded where it cannot be touched (Material's 38%).
     fun faded(colour: Color) = if (enabled) colour else colour.copy(alpha = DISABLED)
+    // At an accessibility size of text, its words wrap: all the lines they need, or three of a
+    // preview under the headline.
+    val large = largeText
+    val underLarge = if (preview) PREVIEW_LINES else Int.MAX_VALUE
     Row(
         modifier
             .fillMaxWidth()
@@ -268,13 +283,13 @@ fun ListRow(
                     },
                 ),
                 fontWeight = if (emphasized) FontWeight.SemiBold else null,
-                maxLines = if (wrap) Int.MAX_VALUE else 1,
+                maxLines = if (wrap || large) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (mark != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                     Icon(mark.drawing.image, contentDescription = null, tint = faded(mark.color), modifier = Modifier.size(MARK))
-                    Text(mark.text, style = MaterialTheme.typography.bodyMedium, color = faded(mark.color), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(mark.text, style = MaterialTheme.typography.bodyMedium, color = faded(mark.color), maxLines = lines(1), overflow = TextOverflow.Ellipsis)
                 }
             }
             if (supporting != null) {
@@ -284,6 +299,7 @@ fun ListRow(
                     color = faded(MaterialTheme.colorScheme.onSurfaceVariant),
                     maxLines = when {
                         wrap -> Int.MAX_VALUE
+                        large -> underLarge
                         thirdLine != null -> 1
                         else -> supportingLines.coerceIn(1, 2)
                     },
@@ -294,7 +310,7 @@ fun ListRow(
                         thirdLine,
                         style = MaterialTheme.typography.bodyMedium,
                         color = faded(MaterialTheme.colorScheme.onSurfaceVariant),
-                        maxLines = 1,
+                        maxLines = if (large) underLarge else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

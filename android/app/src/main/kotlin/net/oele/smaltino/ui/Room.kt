@@ -377,128 +377,141 @@ fun RoomScreen(
     val context = LocalContext.current
     var readingChosen by remember(room.id) { mutableStateOf(Reading.isOn(context, room.id)) }
     val reading = readingChosen && thread == null
+    // At an accessibility size of text the room's name and the line under it stand in a band
+    // of their own under the bar, where they wrap (LargeText.kt): the bar keeps its height.
+    // (As on iOS; on the web they take a line of their own in the bar.)
+    val large = largeText
+    val title: @Composable () -> Unit = {
+        if (thread != null) {
+            Column {
+                Text(t("Thread"), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    name,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = lines(1),
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else Row(
+            // The name, the picture and the line under them are one button to the
+            // room's info, for those in it, as in Element X, WhatsApp and Signal;
+            // its people are a row there.
+            Modifier
+                .clip(RoundedCornerShape(Radius.s))
+                .then(
+                    if (joined) {
+                        Modifier.clickable(onClickLabel = t("Show the room info"), role = Role.Button, onClick = onDetails).testTag("room-title")
+                    } else {
+                        Modifier
+                    },
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.m),
+        ) {
+            // An invitation's picture is someone else's choice (PictureRules.kt).
+            val picture = if (room.membership == Membership.INVITED && !LocalPictureRules.current.invitePictures) null else room.avatarUrl
+            Avatar(client, room.id, picture, name, 32.dp)
+            Column(Modifier.widthIn(min = TITLE_WORDS_LEAST)) {
+                // Whether it is encrypted: a lock before the name, as a browser's
+                // before an address, that shows what that means (RoomLock.kt). (The
+                // gap after it is the name's, so that a touch there is the title's.)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (joined) RoomLock(client, room, onPeople = { onDetailsPage("people") }, onSettings = { onDetailsPage("settings") })
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = lines(1),
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).then(
+                            if (joined) Modifier.besideTheLock().padding(start = Space.xs) else Modifier,
+                        ),
+                    )
+                }
+                // "Not encrypted" first, where that is worth a word, as "Not secure"
+                // in an address bar.
+                val warning = t("Not encrypted").takeIf { warnsUnencrypted(room) }
+                // In a conversation with one other person: whether they are online.
+                if (joined && room.isDirect) {
+                    // Their status first, then whether they are online.
+                    val status = statusLine(statusOf(client, room.directWith))
+                    val presence = presenceLine(LocalContext.current, presenceOf(client, room.directWith))
+                    listOfNotNull(warning, status, presence).joinToString(" · ").ifEmpty { null }?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = lines(1),
+                            modifier = Modifier.besideTheLock().semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                }
+                if (joined && !room.isDirect) {
+                    val people = if (room.memberCount == 1uL) t("Only you") else t("{n} people", "n" to room.memberCount)
+                    Text(
+                        listOfNotNull(warning, people, room.topic?.takeIf(String::isNotBlank)).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = lines(1),
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.besideTheLock(),
+                    )
+                }
+            }
+        }
+    }
     Scaffold(
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    if (thread != null) {
-                        DrawnButton(Drawing.Back, t("Back to the conversation"), onClick = { thread = null })
-                    } else if (backToRooms) {
-                        DrawnButton(Drawing.Back, t("Back to rooms"), onClick = onBack)
-                    }
-                },
-                title = {
-                    if (thread != null) {
-                        Column {
-                            Text(t("Thread"), style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                name,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+            Column {
+                TopAppBar(
+                    navigationIcon = {
+                        if (thread != null) {
+                            DrawnButton(Drawing.Back, t("Back to the conversation"), onClick = { thread = null })
+                        } else if (backToRooms) {
+                            DrawnButton(Drawing.Back, t("Back to rooms"), onClick = onBack)
+                        }
+                    },
+                    title = { if (!large) title() },
+                    actions = {
+                        val kept = pins?.messages?.size ?: 0
+                        if (joined && thread == null && kept > 0) {
+                            DrawnButton(
+                                Drawing.Pin,
+                                if (kept == 1) t("1 pinned message") else t("{n} pinned messages", "n" to kept),
+                                onClick = { showPinned = true },
                             )
                         }
-                    } else Row(
-                        // The name, the picture and the line under them are one button to the
-                        // room's info, for those in it, as in Element X, WhatsApp and Signal;
-                        // its people are a row there.
-                        Modifier
-                            .clip(RoundedCornerShape(Radius.s))
-                            .then(
-                                if (joined) {
-                                    Modifier.clickable(onClickLabel = t("Show the room info"), role = Role.Button, onClick = onDetails).testTag("room-title")
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space.m),
-                    ) {
-                        // An invitation's picture is someone else's choice (PictureRules.kt).
-                        val picture = if (room.membership == Membership.INVITED && !LocalPictureRules.current.invitePictures) null else room.avatarUrl
-                        Avatar(client, room.id, picture, name, 32.dp)
-                        Column(Modifier.widthIn(min = TITLE_WORDS_LEAST)) {
-                            // Whether it is encrypted: a lock before the name, as a browser's
-                            // before an address, that shows what that means (RoomLock.kt). (The
-                            // gap after it is the name's, so that a touch there is the title's.)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (joined) RoomLock(client, room, onPeople = { onDetailsPage("people") }, onSettings = { onDetailsPage("settings") })
-                                Text(
-                                    name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false).then(
-                                        if (joined) Modifier.besideTheLock().padding(start = Space.xs) else Modifier,
-                                    ),
-                                )
-                            }
-                            // "Not encrypted" first, where that is worth a word, as "Not secure"
-                            // in an address bar.
-                            val warning = t("Not encrypted").takeIf { warnsUnencrypted(room) }
-                            // In a conversation with one other person: whether they are online.
-                            if (joined && room.isDirect) {
-                                // Their status first, then whether they are online.
-                                val status = statusLine(statusOf(client, room.directWith))
-                                val presence = presenceLine(LocalContext.current, presenceOf(client, room.directWith))
-                                listOfNotNull(warning, status, presence).joinToString(" · ").ifEmpty { null }?.let {
-                                    Text(
-                                        it,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        modifier = Modifier.besideTheLock().semantics { liveRegion = LiveRegionMode.Polite },
-                                    )
-                                }
-                            }
-                            if (joined && !room.isDirect) {
-                                val people = if (room.memberCount == 1uL) t("Only you") else t("{n} people", "n" to room.memberCount)
-                                Text(
-                                    listOfNotNull(warning, people, room.topic?.takeIf(String::isNotBlank)).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.besideTheLock(),
-                                )
-                            }
+                        // A call: begun here if there is none, joined if there is. Not offered while in it.
+                        if (joined && thread == null && call?.roomId != room.id) {
+                            DrawnButton(
+                                Drawing.Call,
+                                if (room.inCall.isNotEmpty()) t("Join the call") else t("Start a call"),
+                                onClick = { joinCall(room) },
+                                modifier = Modifier.testTag("call-start"),
+                            )
                         }
+                        if (joined && thread == null) {
+                            DrawnButton(
+                                Drawing.Book,
+                                t("Reading view"),
+                                onClick = {
+                                    readingChosen = !readingChosen
+                                    Reading.set(context, room.id, readingChosen)
+                                },
+                                selected = reading,
+                                modifier = Modifier.testTag("reading-view"),
+                            )
+                        }
+                        if (joined && thread == null && !LocalParentalLock.current) DrawnButton(Drawing.Search, t("Search"), onClick = onSearch)
+                    },
+                )
+                if (large) {
+                    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                        Box(Modifier.padding(horizontal = Space.l, vertical = Space.s)) { title() }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
-                },
-                actions = {
-                    val kept = pins?.messages?.size ?: 0
-                    if (joined && thread == null && kept > 0) {
-                        DrawnButton(
-                            Drawing.Pin,
-                            if (kept == 1) t("1 pinned message") else t("{n} pinned messages", "n" to kept),
-                            onClick = { showPinned = true },
-                        )
-                    }
-                    // A call: begun here if there is none, joined if there is. Not offered while in it.
-                    if (joined && thread == null && call?.roomId != room.id) {
-                        DrawnButton(
-                            Drawing.Call,
-                            if (room.inCall.isNotEmpty()) t("Join the call") else t("Start a call"),
-                            onClick = { joinCall(room) },
-                            modifier = Modifier.testTag("call-start"),
-                        )
-                    }
-                    if (joined && thread == null) {
-                        DrawnButton(
-                            Drawing.Book,
-                            t("Reading view"),
-                            onClick = {
-                                readingChosen = !readingChosen
-                                Reading.set(context, room.id, readingChosen)
-                            },
-                            selected = reading,
-                            modifier = Modifier.testTag("reading-view"),
-                        )
-                    }
-                    if (joined && thread == null && !LocalParentalLock.current) DrawnButton(Drawing.Search, t("Search"), onClick = onSearch)
-                },
-            )
+                }
+            }
         },
     ) { inner ->
         Column(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {
@@ -2520,7 +2533,7 @@ private fun EventRow(
                         sender,
                         color = hueOf(item.sender).ink,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = lines(1),
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .padding(start = NAME_CLEAR, top = NAME_DROP, bottom = NAME_GAP)
@@ -2713,7 +2726,7 @@ private fun EventRow(
                                         "${under.latestSender}: ${oneLine(latest)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
+                                        maxLines = lines(1, PREVIEW_LINES),
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -2883,7 +2896,7 @@ private fun Quote(reply: ReplyPreview) {
                 reply.text ?: t("An earlier message"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = lines(2, PREVIEW_LINES),
                 overflow = TextOverflow.Ellipsis,
             )
         }

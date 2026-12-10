@@ -10,6 +10,7 @@ import net.oele.smaltino.t
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Tab
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.PrimaryTabRow
 import android.Manifest
 import android.os.Build
@@ -221,7 +222,7 @@ fun AccountScreen(
         val tab = chosen ?: PROFILE
         Column(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {
             if (quiet) {
-                PrimaryTabRow(selectedTabIndex = tab) {
+                val tabs: @Composable () -> Unit = {
                     TABS.forEachIndexed { index, name ->
                         Tab(
                             selected = tab == index,
@@ -234,6 +235,14 @@ fun AccountScreen(
                             modifier = Modifier.testTag("tab-${TAB_KEYS[index]}"),
                         )
                     }
+                }
+                // Sharing the width; at an accessibility size of text, where a word no longer
+                // fits a quarter of it, each as wide as its name and scrolling sideways, as the
+                // web's do (LargeText.kt).
+                if (largeText) {
+                    PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = Space.s) { tabs() }
+                } else {
+                    PrimaryTabRow(selectedTabIndex = tab) { tabs() }
                 }
             }
             // (The keyboard takes room from what is under the tabs, never from the tabs.)
@@ -865,7 +874,7 @@ private fun Profile(client: Client, attempt: Attempt) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.l)) {
         OwnPicture(client, client.userId(), me?.avatarUrl, name, 56.dp)
         Column {
-            Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(name, style = MaterialTheme.typography.titleMedium, maxLines = lines(2), overflow = TextOverflow.Ellipsis)
             Quiet(client.userId())
             // Suspended: the profile cannot be changed, and it says why (Restricted.kt).
             val suspended = LocalSuspended.current

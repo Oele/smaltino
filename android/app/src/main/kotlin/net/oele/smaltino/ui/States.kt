@@ -327,7 +327,7 @@ fun ErrorView(title: String, reason: String?, onRetry: (() -> Unit)?, modifier: 
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = lines(2),
                     overflow = TextOverflow.Ellipsis,
                 )
             }

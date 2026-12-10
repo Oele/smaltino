@@ -142,10 +142,10 @@ private val DOWN = 24.dp
  * One of a few fixed choices, 2-4 short words seen at once, that applies when touched:
  * Material's segmented buttons, 40 high (touched over 48), fully round at the ends, outlined,
  * as wide as each other; the chosen one on the secondary container in its on-colour, with no
- * tick; its words in label-large on one line. To a screen reader a group of radio buttons,
- * named [label] where nothing above names it; the arrows of a keyboard go from one to the
- * next. [tag] gives each its test tag. It fills its width unless [fill] is false (then as
- * wide as its words need).
+ * tick; its words in label-large on one line, wrapping at an accessibility size of text. To
+ * a screen reader a group of radio buttons, named [label] where nothing above names it; the
+ * arrows of a keyboard go from one to the next. [tag] gives each its test tag. It fills its
+ * width unless [fill] is false (then as wide as its words need).
  */
 @Composable
 fun <T> Segmented(
@@ -172,7 +172,9 @@ fun <T> Segmented(
                 enabled = enabled,
                 // Without the tick: room for "Systeem" on a narrow device.
                 icon = {},
-                label = { Text(words, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                // (Its words on one line; at an accessibility size of text they wrap rather than
+                // being cut short, LargeText.kt.)
+                label = { Text(words, style = MaterialTheme.typography.labelLarge, maxLines = lines(1), overflow = TextOverflow.Ellipsis) },
             )
         }
     }

@@ -828,6 +828,9 @@ internal fun RoomRow(
         // Two lines high whether anything was said in it yet or not: a row keeps its height
         // as its first message comes.
         density = RowDensity.TwoLine,
+        // (What was said last: three lines of it at the accessibility sizes, LargeText.kt.
+        // Who invited the user, or that they asked to join, wraps whole.)
+        preview = latest != null && !invited && room.membership != Membership.KNOCKED,
         emphasized = waiting,
         selected = selected,
         onLongClick = onMore,

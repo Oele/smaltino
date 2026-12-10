@@ -464,7 +464,7 @@ private fun Hit(
                 hit.roomName.ifEmpty { t("Unnamed room") },
                 style = MaterialTheme.typography.labelSmall,
                 color = details,
-                maxLines = 1,
+                maxLines = lines(1),
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -473,7 +473,7 @@ private fun Hit(
                 hit.sender.displayName ?: localpart(hit.sender.userId),
                 color = ink,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+                maxLines = lines(1),
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )

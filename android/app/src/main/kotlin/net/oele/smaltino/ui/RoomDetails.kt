@@ -710,7 +710,7 @@ private fun PersonDialog(
                         member.userId,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = lines(2),
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.testTag("person-id"),
                     )
@@ -1096,6 +1096,7 @@ private fun RoomThreads(client: Client, room: RoomSummary, modifier: Modifier, o
                         latest,
                     ).joinToString(" · "),
                     leading = Leading.Picture(client, thread.sender.userId, thread.sender.avatarUrl, sender),
+                    preview = true,
                     onClickLabel = t("Open the thread"),
                     onClick = { onThread(thread.rootEventId) },
                 )
