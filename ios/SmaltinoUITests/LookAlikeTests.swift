@@ -42,13 +42,21 @@ final class LookAlikeTests: FurnitureTest {
     }
 
     /// Chooses light, dark or black (as the segment says it) in the settings, and comes back
-    /// to the rooms.
-    private func lookAs(_ which: String) {
+    /// to the rooms. (At an accessibility size of text, `chips`, the choices are a chip each,
+    /// Choices.swift: the one with those words.)
+    private func lookAs(_ which: String, chips: Bool = false) {
         openSettings()
-        let choices = app.segmentedControls["appearance"]
-        reach(choices, "the choice of light or dark")
-        choices.buttons[which].tap()
-        XCTAssertTrue(choices.buttons[which].isSelected, "\(which), chosen")
+        if chips {
+            let chip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'appearance-' AND label == %@", which)).firstMatch
+            reach(chip, "the choice of light or dark")
+            chip.tap()
+            XCTAssertTrue(chip.isSelected, "\(which), chosen")
+        } else {
+            let choices = app.segmentedControls["appearance"]
+            reach(choices, "the choice of light or dark")
+            choices.buttons[which].tap()
+            XCTAssertTrue(choices.buttons[which].isSelected, "\(which), chosen")
+        }
         closeAccount()
     }
 
@@ -668,7 +676,7 @@ final class LookAlikeTests: FurnitureTest {
         XCTAssertLessThanOrEqual(mine.frame.maxX, window.maxX, "and within the screen: \(mine.frame)")
         shot("alike-largest-top")
         back()
-        lookAs("Dark")
+        lookAs("Dark", chips: true)
         tap(app.buttons["room \(room)"], until: last, "the conversation, by night")
         shot("alike-largest-dark")
     }

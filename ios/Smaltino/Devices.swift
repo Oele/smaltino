@@ -41,6 +41,7 @@ struct DevicesView: View {
     /// Whether the password is being asked for, to sign the chosen ones out.
     @State private var asking = false
     @State private var problem: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// A device that is itself vouched for can vouch for a new one.
     private var mayVerify: Bool { session.security?.device == .verified }
@@ -76,18 +77,9 @@ struct DevicesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
             if !picked.isEmpty {
-                HStack(spacing: Space.s) {
-                    Text(picked.count == 1 ? t("1 device selected") : t("{n} devices selected", ["n": picked.count]))
-                        .accessibilityIdentifier("devices-selected")
-                    Spacer(minLength: 0)
-                    // (Red words, never a red ground: Buttons.swift. Asked once more, with the
-                    // password, on a sheet whose answer is a red row.)
-                    Button(role: .destructive) { asking = true } label: { DangerWords(signOutWords(picked.count)) }
-                        .buttonStyle(.borderless)
-                        .accessibilityIdentifier("sign out chosen")
-                }
-                .padding(Space.m)
-                .background(.bar)
+                chosenBar(picked.count)
+                    .padding(Space.m)
+                    .background(.bar)
             }
         }
         .sheet(isPresented: $asking) {
@@ -98,6 +90,39 @@ struct DevicesView: View {
         }
         .onAppear { list.open(session) }
         .onDisappear { list.close() }
+    }
+
+    /// How many are chosen, and the way to sign them out at the bar's end. At an accessibility
+    /// size of text (LargeText.swift), where the two do not fit beside each other, the way
+    /// under how many, where it begins: beside it, both broke their words.
+    @ViewBuilder private func chosenBar(_ count: Int) -> some View {
+        let said = Text(count == 1 ? t("1 device selected") : t("{n} devices selected", ["n": count]))
+            .accessibilityIdentifier("devices-selected")
+        // (Red words, never a red ground: Buttons.swift. Asked once more, with the password,
+        // on a sheet whose answer is a red row.)
+        let signOut = Button(role: .destructive) { asking = true } label: { DangerWords(signOutWords(count)) }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("sign out chosen")
+        if typeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.s) {
+                    said
+                    Spacer(minLength: 0)
+                    signOut
+                }
+                VStack(alignment: .leading, spacing: Space.s) {
+                    said
+                    signOut
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            HStack(spacing: Space.s) {
+                said
+                Spacer(minLength: 0)
+                signOut
+            }
+        }
     }
 
     private func signOutWords(_ count: Int) -> String {

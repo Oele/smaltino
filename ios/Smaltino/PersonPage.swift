@@ -129,6 +129,9 @@ struct PersonPage: View {
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("role")
+                    .chipsAtLargeText(t("Role"), id: "role",
+                                      options: [(Role.member, t("Member")), (.moderator, t("Moderator")), (.admin, t("Admin"))],
+                                      chosen: given ?? member.role) { give($0) }
                     if let roleRefused {
                         ErrorText(roleRefused, id: "role-problem")
                     }

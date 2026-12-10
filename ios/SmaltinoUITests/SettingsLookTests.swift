@@ -298,6 +298,130 @@ final class SettingsLookTests: RoomTest {
         XCTAssertTrue(app.secureTextFields["sign-out password"].waitForNonExistence(timeout: 10), "the question, gone")
     }
 
+    /// At the largest size of text (AX5), a button that would squeeze the words beside it
+    /// stands under them instead (LargeText.swift, docs/STYLE.md): the way to sign the chosen
+    /// devices out under how many are chosen, a device's Verify under its words; and the
+    /// segmented choices of how the app looks are a chip each, on as many lines as they need.
+    /// The box a message is written in, which keeps its row, is noted. Kept as pictures
+    /// (`largest-…`).
+    func testAtTheLargestTextAButtonStandsUnderWordsItWouldSqueeze() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "pib\(run)"
+        let mine = try await lab.register(me, "pib-secret-1")
+        // The account's first device, which vouches for itself, with a recovery key; and two
+        // more that nothing vouches for.
+        let first = try await Peer.signIn(lab, me, "pib-secret-1")
+        try await eventually("the first device to vouch for itself", seconds: 60) { first.security?.device == .verified }
+        let key = try await first.client.newRecoveryKey()
+        try await eventually("recovery to be set up", seconds: 60) { first.security?.recovery == .enabled }
+        let more = [try await Peer.signIn(lab, me, "pib-secret-1"), try await Peer.signIn(lab, me, "pib-secret-1")]
+        // A conversation to write in.
+        let bo = try await lab.register("bo\(run)", "bo-secret-1", signedIn: true)
+        let room = "Glaze \(run)"
+        let roomId = try await bo.createRoom(named: room, invite: [mine.userId])
+        try await bo.send("the kiln is warm", to: roomId)
+
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        signIn(lab, me, "pib-secret-1")
+        // This device verified with the key, so that it may verify the others.
+        let verify = element("notice Verify")
+        XCTAssertTrue(verify.waitForExistence(timeout: 60), "word that this device is not verified")
+        tap(verify, until: element("recovery-key-entry"), "the security screen")
+        let entry = element("recovery-key-entry")
+        reach(entry, "the field for the key")
+        entry.tap()
+        entry.typeText(key)
+        // (At this size the keyboard covers the lower half of the screen, where `reach` drags:
+        // the page drawn up over it instead.)
+        let withKey = element("verify-with-key")
+        let window = app.windows.firstMatch
+        for _ in 0..<16 where !(withKey.exists && withKey.isHittable) {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.14)))
+        }
+        XCTAssertTrue(withKey.exists && withKey.isHittable, "the way to verify with the key")
+        withKey.tap()
+        XCTAssertTrue(element("device-verified").waitForExistence(timeout: 60), "this device verified")
+        app.buttons["security-close"].tap()
+        XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "the security screen, gone")
+
+        // The box: what it asks for ("Message…") still fits beside the plus and the emoji, which
+        // keep their 48 points (measured 2026-12-10: the field 234 of the box's 330), so iOS
+        // keeps its row there; the web, whose buttons grow with the text, gives the words a
+        // line of their own. Noted and pictured.
+        accept(room, saying: "the kiln is warm")
+        let field = element("composer")
+        XCTAssertTrue(field.waitForExistence(timeout: 30), "the box")
+        settle()
+        shot("largest-box")
+        note("largest: the box \(element("composer-box").frame), its field \(field.frame), the plus \(element("attach").frame), the emoji \(element("emoji-button").frame)")
+        back()
+
+        // The account's own page: one's name and picture, and the ways to change them. (Its
+        // way out at the top known: at this size its last row, signing out, is drawn only
+        // once the page is drawn up to it.)
+        let person = app.buttons["account"]
+        XCTAssertTrue(person.waitForExistence(timeout: 60), "the person over the rooms")
+        tap(person, until: app.buttons["account-close"], "the account's screen")
+        settle()
+        shot("largest-account")
+
+        // How the app looks: its segmented choices a chip each (Choices.swift,
+        // `chipsAtLargeText`), the chosen one selected, on as many lines as they need, each
+        // within the page. (At this size the pages are long: each place on them is drawn into
+        // sight by `bringInto`, which goes further than `reach`.)
+        let settings = element("settings")
+        bringInto(settings, "the way to the settings")
+        let top = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'notify' OR identifier == 'push'")).firstMatch
+        tap(settings, until: top, "the settings")
+        let page = app.windows.firstMatch.frame
+        for (id, count) in [("appearance", 4), ("text-size", 3)] {
+            let chips = (0..<count).map { element("\(id)-\($0)") }
+            bringInto(chips[count - 1], "how the app looks: \(id)")
+            settle()
+            shot("largest-settings-\(id)")
+            let frames = chips.map(\.frame)
+            note("largest: \(id) \(frames)")
+            check(chips.allSatisfy(\.exists) && !app.segmentedControls[id].exists, "\(id): a chip each, not segments")
+            check(chips[0].isSelected && !chips.dropFirst().contains { $0.isSelected }, "\(id): the first chosen, alone")
+            check(frames.allSatisfy { $0.minX >= page.minX && $0.maxX <= page.maxX }, "\(id): each chip within the page: \(frames)")
+            check(Set(frames.map { Int($0.minY.rounded()) }).count > 1, "\(id): the chips on more than one line: \(frames)")
+        }
+        let bars = app.navigationBars
+        bars.element(boundBy: bars.count - 1).buttons.firstMatch.tap()
+
+        // The devices, two of them chosen: the way to sign them out under how many are chosen.
+        let devices = element("devices")
+        bringInto(devices, "the way to the devices")
+        tap(devices, until: element("devices current"), "the devices")
+        let all = element("select all")
+        bringInto(all, "the way to choose them all", seconds: 90)
+        all.tap()
+        let count = element("devices-selected")
+        XCTAssertTrue(count.waitForExistence(timeout: 10), "both chosen")
+        settle()
+        shot("largest-devices-chosen")
+        let signOut = app.buttons["sign out chosen"]
+        note("largest: how many chosen \(count.frame), the way to sign them out \(signOut.frame)")
+        check(signOut.frame.minY >= count.frame.maxY - 1, "the way to sign them out under how many: \(signOut.frame), \(count.frame)")
+        check(abs(signOut.frame.minX - count.frame.minX) < 2, "the way to sign them out where how many begins: \(signOut.frame), \(count.frame)")
+        // Each one's Verify under its words, at the row's foot, where they begin (after the
+        // box to tick), the words keeping the width of the row. (The row is known as a whole:
+        // beside its words, the Verify stood at its end, in its middle.)
+        for (at, other) in more.enumerated() {
+            let verify = app.buttons["verify \(other.client.deviceId())"]
+            bringInto(verify, "a device's Verify", seconds: 30)
+            settle()
+            shot("largest-devices-verify-\(at + 1)")
+            let row = element("device \(other.client.deviceId())").frame
+            let button = verify.frame
+            note("largest: a device \(row), its Verify \(button)")
+            check(button.minY > row.midY && button.maxY <= row.maxY + 1, "a device's Verify under its words, at the row's foot: \(button), \(row)")
+            check(button.minX > row.minX + 24 && button.minX < row.midX, "a device's Verify where its words begin: \(button), \(row)")
+        }
+    }
+
     // Signing in, the lock, the account's screen and its pages in the theme's roles (design
     // step 9d), pictured in light, dark and black as `step9d-<what>-<look>`, before and after.
 
@@ -745,6 +869,34 @@ final class SettingsLookTests: RoomTest {
     private let primary = Colour(red: 0x7E, green: 0x57, blue: 0x0F)
 
     /// What is asserted where the looks are checked; noted either way.
+    /// Draws the page up under a finger, then down, until `element` is there to be touched,
+    /// clear of the foot of the screen, as `reach` does but as far as a page at the largest
+    /// size of text goes (`reach` stops after 24). Waits up to `seconds` for it to be listed
+    /// first, where it may come late (a device the server has not told of yet).
+    private func bringInto(_ element: XCUIElement, _ what: String, seconds: TimeInterval = 0) {
+        let window = app.windows.firstMatch
+        let there = { element.exists && element.isHittable && element.frame.midY < window.frame.maxY - 60 }
+        let until = Date().addingTimeInterval(seconds)
+        repeat {
+            // (Clear of a bar at the foot, which takes the drags at this size: the devices' bar
+            // of how many are chosen is a third of the screen. In the margin beside the cards,
+            // 8 from the edge: a drag that began on a row that is a button, slowly, moved
+            // nothing. Held still at the end: a flick went on past a button of 70 in a window
+            // of the list of 460, and back past it again.)
+            for (from, to) in [(0.55, 0.25), (0.25, 0.55)] {
+                for _ in 0..<60 where !there() {
+                    notNowToSavingThePassword(seconds: 0)
+                    window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: from)).withOffset(CGVector(dx: 8, dy: 0))
+                        .press(forDuration: 0.05,
+                               thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: to)).withOffset(CGVector(dx: 8, dy: 0)),
+                               withVelocity: .default, thenHoldForDuration: 0.3)
+                }
+            }
+        } while !there() && Date() < until
+        if !there() { note("not reached: \(what), there \(element.exists)") }
+        XCTAssertTrue(there(), what)
+    }
+
     private func check(_ holds: Bool, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
         if !holds { note("not so: \(what)") }
         if checking { XCTAssertTrue(holds, what, file: file, line: line) }

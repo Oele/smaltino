@@ -305,6 +305,8 @@ struct SearchView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("search-tabs")
+                .chipsAtLargeText(t("Search"), id: "search-tabs",
+                                  options: [(SearchTab.chats, t("Chats")), (.messages, t("Messages"))], chosen: search.tab) { search.tab = $0 }
             }
             if search.tab == .messages {
                 SearchFilters(search: search, ownId: session.userId) { choosing = $0 }

@@ -9,7 +9,11 @@ import SwiftUI
 //   Segmented  one of 2-4 fixed choices whose words are short, all seen at once, that applies
 //              when touched: the system's `.segmented` `Picker` (the appearance, the size of
 //              text, pictures, the list's arranging, the search's Chats and Messages, someone's
-//              role, how long to share a location). Not drawn here.
+//              role, how long to share a location). Not drawn here, except at the accessibility
+//              sizes of text (LargeText.swift): there iOS keeps the segments as wide as at the
+//              usual sizes and cuts their words short ("Lar…" for both "Larger" and "Largest"),
+//              so each choice is a chip of its own instead, the chosen one ticked, in a `Flow`
+//              that wraps (`chipsAtLargeText`), as on Android.
 //   Chip       one look, 32 high, radius s, touched over 44: a choice of a set that grows or
 //              has long words, a search's filter (a Down at its end), something of one's own
 //              that a touch takes out (a cross at its end), or words offered to take.
@@ -159,5 +163,67 @@ private struct ChipLook: View {
         .motion(Motion.standard(Motion.short), value: chosen)
         .opacity(enabled ? 1 : Pressing.faded)
         .touchArea()
+    }
+}
+
+extension View {
+    /// A segmented `Picker` (this) as chips at the accessibility sizes of text: a `Chip` for
+    /// each of `options` (its value and its words), the one `chosen` ticked, in a `Flow` that
+    /// wraps, so that a chip that does not fit goes whole to the next line, its words whole.
+    /// A touch on another chooses it (`choose`), as a touch on its segment does. To VoiceOver a
+    /// group named `name`, its chips buttons, the chosen one selected. The group is known to
+    /// the tests as `id`, each chip as `id-N`, N counting from 0. Below those sizes the
+    /// `Picker` as it is.
+    func chipsAtLargeText<Value: Hashable>(_ name: String, id: String, options: [(Value, String)], chosen: Value,
+                                           choose: @escaping (Value) -> Void) -> some View {
+        modifier(SegmentedChips(name: name, id: id, options: options, chosen: chosen, choose: choose))
+    }
+}
+
+private struct SegmentedChips<Value: Hashable>: ViewModifier {
+    let name: String
+    let id: String
+    let options: [(Value, String)]
+    let chosen: Value
+    let choose: (Value) -> Void
+
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        if size.isAccessibilitySize {
+            Flow(spacing: Space.s) {
+                ForEach(options.indices, id: \.self) { at in
+                    let value = options[at].0
+                    let held = value == chosen
+                    Chip(options[at].1, leading: held ? AnyView(Tick()) : nil, chosen: held) {
+                        if !held { choose(value) }
+                    }
+                    .accessibilityIdentifier("\(id)-\(at)")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(name)
+            .accessibilityIdentifier(id)
+        } else {
+            content
+        }
+    }
+}
+
+/// The tick before a chosen chip's words where it has one (`chipsAtLargeText`): a drawing in
+/// the frame a chip gives its drawing, in the on-colour of the chosen.
+private struct Tick: View {
+    /// A chip's drawing, as `ChipLook` has it: 18, growing with the device's size of text.
+    @ScaledMetric(relativeTo: .subheadline) private var drawing: CGFloat = 18
+
+    var body: some View {
+        // (A drawing, not words: sized by its frame, two thirds of a chip's drawing.)
+        Image(systemName: "checkmark")
+            .resizable()
+            .scaledToFit()
+            .fontWeight(.semibold)
+            .frame(width: drawing * 2 / 3, height: drawing * 2 / 3)
+            .foregroundStyle(Theme.onSecondaryContainer)
     }
 }

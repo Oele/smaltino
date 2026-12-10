@@ -75,6 +75,8 @@ struct PlaceSheet: View {
                         }
                         .pickerStyle(.segmented)
                         .accessibilityIdentifier("share-for")
+                        .chipsAtLargeText(t("For how long"), id: "share-for", options: LiveSharing.shareFor.map { ($0, lasts($0)) },
+                                          chosen: lasting) { lasting = $0 }
                         HStack {
                             Spacer(minLength: 0)
                             Button(t("Share live location"), action: share)

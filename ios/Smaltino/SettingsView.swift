@@ -213,6 +213,11 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("notification-shows")
+            .chipsAtLargeText(t("Show in notifications"), id: "notification-shows",
+                              options: NotificationShows.allCases.map { ($0, name($0)) }, chosen: shows) { chosen in
+                NotificationShows.choose(chosen)
+                shows = chosen
+            }
         }
         .padding(.vertical, Space.xxs)
     }
@@ -375,6 +380,10 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("show-media")
+                .chipsAtLargeText(t("Show pictures and videos"), id: "show-media",
+                                  options: [ShowMedia.always, .privateRooms, .never].map { ($0, name($0)) }, chosen: rules.media) { media in
+                    act { try await client.setMediaShown(media: media) }
+                }
             }
             .padding(.vertical, Space.xxs)
             Setting(t("Pictures in invitations"),
@@ -509,6 +518,9 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("appearance")
+                .chipsAtLargeText(t("Appearance"), id: "appearance",
+                                  options: Brightness.allCases.filter { named == nil || $0 != .black }.map { ($0, $0.name) },
+                                  chosen: named != nil && look.brightness == .black ? .dark : look.brightness) { look.choose($0) }
             }
         } header: {
             SettingsHeader(t("Appearance"), id: "appearance-head")
@@ -519,6 +531,8 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("text-size")
+            .chipsAtLargeText(t("Text size"), id: "text-size", options: TextSize.allCases.map { ($0, $0.name) },
+                              chosen: Look.shared.textSize) { Look.shared.choose($0) }
             .id(Self.sizes)
         } header: {
             SettingsHeader(t("Text size"), id: "text-size-heading")
