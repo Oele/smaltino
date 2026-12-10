@@ -236,6 +236,26 @@ test("screenshots", async ({ browser }) => {
   await g.getByRole("button", { name: "Back to rooms" }).click();
   await g.screenshot({ path: `${SHOTS}/list-phone-dark.png` });
 
+  // At an accessibility size of text (textSize.ts: the page's text at 1.45 times the usual or
+  // more; here twice, as the browser's own size of text would have it): what the design holds
+  // to a line or two wraps rather than being cut short, the room's name and the line under it
+  // in the bar too, and a room's last message keeps three lines (docs/STYLE.md).
+  const html = g.locator("html");
+  await expect(html).not.toHaveAttribute("data-large-text");
+  await g.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
+  await expect(html).toHaveAttribute("data-large-text", "");
+  await g.screenshot({ path: `${SHOTS}/large-text-list-phone-dark.png` });
+  const cutShort = (selector: string) =>
+    g.locator(selector).evaluateAll((all) => all.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent));
+  expect(await cutShort(".list-row-headline"), "no room's name cut short").toEqual([]);
+  await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
+  await g.locator(".room > header h2").getByText("Mosaic workshop").waitFor();
+  expect(await cutShort(".room > header :is(h2, .title-button, .room-about)"), "the bar's words whole").toEqual([]);
+  await g.screenshot({ path: `${SHOTS}/large-text-room-phone-dark.png` });
+  await g.getByRole("button", { name: "Back to rooms" }).click();
+  await g.evaluate(() => document.documentElement.style.removeProperty("font-size"));
+  await expect(html).not.toHaveAttribute("data-large-text");
+
   // Security: a new account is asked to set up recovery and gets a key to keep. Another
   // sign-in to the same account is then asked to prove itself.
   await a.getByRole("button", { name: "Set up recovery" }).click();

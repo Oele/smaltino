@@ -62,6 +62,9 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
       aria-current={current ? "page" : undefined}
       headline={name}
       supporting={said || undefined}
+      // (What was said last: three lines of it at an accessibility size of text. Who invited
+      // the user, or that they asked to join, wraps whole.)
+      preview={!invited && room.membership !== "knocked" && !!room.latest}
       // An invitation's picture is someone else's choice: shown as the user wants (pictures.ts).
       leading={{ avatar: { client, id: room.id, url: invited && !pictureRules.invite_pictures ? null : room.avatar_url, name } }}
       trailing={time || marks ? { meta: time, badge: marks } : undefined}

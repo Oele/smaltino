@@ -388,6 +388,7 @@ function ThreadsPage({ client, roomId, onThread }: { client: Client; roomId: str
                 supporting={thread.text}
                 thirdLine={[thread.replies === 1 ? t("1 reply") : t("{n} replies", { n: thread.replies }), latest].filter(Boolean).join(" · ")}
                 leading={{ avatar: { client, id: thread.sender.user_id, url: thread.sender.avatar_url, name: sender } }}
+                preview
                 onClick={() => onThread(thread.root_event_id)}
               />
             </li>

@@ -21,6 +21,11 @@ import { Icon, type IconName } from "./Icon";
 // drawing in the error colour, the same on a menu and on a page. A row that leads to a page
 // may say what is known of that page before its chevron ("1 banned").
 //
+// At an accessibility size of text (textSize.ts) its words wrap, as many lines as they need,
+// rather than being cut short; the lines under the headline of a row whose words are a preview
+// of what was said (`preview`: a room's last message, a thread) keep three lines each there.
+// Below that size its lines are as said here.
+//
 // A setting is a row too: a switch at its end that the whole row turns, its words wrapping
 // (`wrap`) where they are long (what the setting means as it stands), as Android's own
 // settings have them; and so is a choice in a form (a box to tick, one of a few), whose
@@ -121,6 +126,12 @@ interface Parts {
    * stands at its start and end stays in the middle of them, as in Android's settings.
    */
   wrap?: boolean;
+  /**
+   * The lines under the headline are a preview of what was said (a room's last message, a
+   * thread and its latest answer): at an accessibility size of text (textSize.ts) they keep a
+   * limit, of three lines each, where all else in the row wraps.
+   */
+  preview?: boolean;
   leading?: Leading;
   /** The default: two lines where there is a line under the headline, one where there is not. */
   density?: RowDensity;
@@ -161,6 +172,7 @@ export function ListRow(props: ListRowProps) {
     mark,
     emphasized,
     wrap,
+    preview,
     leading,
     trailing,
     density: chosen,
@@ -194,6 +206,7 @@ export function ListRow(props: ListRowProps) {
     highlight === "bleed" && "bleed",
     tall && "tall",
     wrap && "wrap",
+    preview && "preview",
     emphasized && "emphasized",
     selected && "selected",
     danger && "destructive",
