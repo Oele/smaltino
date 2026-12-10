@@ -8,32 +8,41 @@ import SwiftUI
 struct RoomLock: View {
     let session: Session
     let room: RoomSummary
+    /// Where the room's name stands beside it (from the lock's start: the name makes room
+    /// for it), and the line under that, if there is one: about the lock's middle. A touch on
+    /// them is the title's, the room's info (`LockArea`).
+    let name: CGRect
+    let under: CGRect?
     /// Leads on from the popover: to the room's people, or to its settings, where encryption is
     /// switched on (never here: it cannot be undone).
     let open: (InfoStart) -> Void
     @State private var showing = false
+    /// How wide its drawing is drawn: wider than `width` at the accessibility sizes of text.
+    @State private var drawn = RoomLock.width
 
     /// How wide the lock's drawing stands, before the gap to the name.
     static let width: CGFloat = 16
     /// How much room it takes before the name: the drawing and the gap after it.
     static let before: CGFloat = width + Space.xs
     /// How wide the name and the line under it are at least: so that the middle of the title,
-    /// where a touch on the title as a whole lands (the tests'), is past the lock's 32 points
-    /// (to 68 from the title's start) also for a short name. A touch beside a short name is
-    /// the title's too.
+    /// where a touch on the title as a whole lands (the tests'), is past the lock's 44 points
+    /// (to 74 from the title's start) also for a short name, beside which the lock takes
+    /// touches. A touch beside a short name is the title's too.
     static let titleWordsLeast: CGFloat = 120
 
     var body: some View {
         let words = room.isEncrypted ? t("Encrypted") : t("Not encrypted")
         Button { showing = true } label: {
-            // (A drawing, sized by a type role, smaller than the name; touched on 32 points
-            // around it, over the start of the name and of the line under it.)
+            // (A drawing, sized by a type role, smaller than the name; touched over 44 points
+            // about it, but not on the name or the line under it: `LockArea`.)
             Image(systemName: room.isEncrypted ? "lock" : "lock.open")
                 .font(.bodySmall)
                 .foregroundStyle(Theme.onSurface)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { drawn = max(Self.width, $0) }
                 .frame(width: Self.width)
                 .padding(Space.s)
-                .contentShape(Rectangle())
+                .contentShape(.interaction, LockArea(drawn: drawn, name: name, under: under))
+                .contentShape(.accessibility, Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(words)
@@ -46,6 +55,36 @@ struct RoomLock: View {
             .presentationCompactAdaptation(.popover)
             .presentationBackground(Theme.surfaceContainer)
         }
+    }
+}
+
+/// Where the lock before a room's name is touched: `Touch.least` each way about its middle (or
+/// as far as it is drawn, where that is more), but not on the name or the line under it, which
+/// keep their touches for the title, the room's info, as on Android (RoomLock.kt,
+/// besideTheLock) and the web. So a touch left of the lock or over it is the lock's, one right
+/// of it or under it the title's; its drawing is its own as high as the name beside it. Only
+/// the touch: to VoiceOver (and to a test reading its frame) it is where it is drawn. (In the
+/// bar, iOS gives the title only the touches within its frame: that is as high as the bar's
+/// row for this, RoomView.swift.)
+private struct LockArea: Shape {
+    /// How wide the drawing is drawn.
+    var drawn: CGFloat
+    /// The name beside it and the line under that, about its middle (`RoomLock`).
+    var name: CGRect
+    var under: CGRect?
+
+    func path(in rect: CGRect) -> Path {
+        let across = max(Touch.least, rect.width)
+        let high = max(Touch.least, rect.height)
+        let area = Path(CGRect(x: rect.midX - across / 2, y: rect.midY - high / 2, width: across, height: high))
+        // The name from the drawing's end (the gap after it is the name's), but no further in
+        // than its words begin, which a larger drawing reaches at the accessibility sizes; and
+        // all of the line under it.
+        var words = Path()
+        let end = min(drawn / 2, name.minX + RoomLock.before)
+        if name.maxX > end { words.addRect(CGRect(x: end, y: name.minY, width: name.maxX - end, height: name.height)) }
+        if let under { words.addRect(under) }
+        return area.subtracting(words.offsetBy(dx: rect.midX, dy: rect.midY))
     }
 }
 

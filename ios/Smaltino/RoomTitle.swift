@@ -35,9 +35,10 @@ struct RoomTitle: View {
                 Text(room?.name ?? "").font(.titleMedium).lines(1)
                     // (Room for the lock, laid before it below.)
                     .padding(.leading, joined ? RoomLock.before : 0)
-                    .anchorPreference(key: NameSpot.self, value: .bounds) { $0 }
+                    .anchorPreference(key: WordsSpot.self, value: .bounds) { WordsSpot.Spots(name: $0) }
                 if let line = under(room) {
                     Text(line).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lines(1)
+                        .anchorPreference(key: WordsSpot.self, value: .bounds) { WordsSpot.Spots(under: $0) }
                 }
             }
             .frame(minWidth: RoomLock.titleWordsLeast, alignment: .leading)
@@ -54,13 +55,17 @@ struct RoomTitle: View {
         // an accessibility size they stand under the bar instead, and wrap: RoomView.swift.)
         .accessibilityShowsLargeContentViewer()
         // The lock before the name, as a browser's before an address: laid over the title once
-        // that is one element, so that it stays a button of its own, the first of the two.
-        .overlayPreferenceValue(NameSpot.self) { spot in
-            if let room, joined, let spot {
+        // that is one element, so that it stays a button of its own, the first of the two. It
+        // is told where the name and the line under it stand, which keep their touches.
+        .overlayPreferenceValue(WordsSpot.self) { spots in
+            if let room, joined, let spot = spots.name {
                 GeometryReader { proxy in
                     let name = proxy[spot]
-                    RoomLock(session: session, room: room) { open($0) }
-                        .position(x: name.minX + RoomLock.width / 2, y: name.midY)
+                    let middle = CGPoint(x: name.minX + RoomLock.width / 2, y: name.midY)
+                    RoomLock(session: session, room: room,
+                             name: name.offsetBy(dx: -middle.x, dy: -middle.y),
+                             under: spots.under.map { proxy[$0].offsetBy(dx: -middle.x, dy: -middle.y) }) { open($0) }
+                        .position(middle)
                 }
                 .accessibilitySortPriority(1)
             }
@@ -96,10 +101,17 @@ struct RoomTitle: View {
     }
 }
 
-/// Where the room's name stands in its title, for the lock before it.
-private struct NameSpot: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = value ?? nextValue()
+/// Where the room's name stands in its title, and the line under it, for the lock before it.
+private struct WordsSpot: PreferenceKey {
+    struct Spots {
+        var name: Anchor<CGRect>?
+        var under: Anchor<CGRect>?
+    }
+
+    static var defaultValue: Spots { Spots() }
+    static func reduce(value: inout Spots, nextValue: () -> Spots) {
+        let next = nextValue()
+        value.name = value.name ?? next.name
+        value.under = value.under ?? next.under
     }
 }

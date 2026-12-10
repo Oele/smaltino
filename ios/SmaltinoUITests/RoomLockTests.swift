@@ -52,6 +52,50 @@ final class RoomLockTests: RoomTest {
         XCTAssertTrue(title.label.contains("2 people"), "the line under the name: \(title.label)")
         XCTAssertFalse(title.label.contains("Not encrypted"), "no word under the name: \(title.label)")
         XCTAssertFalse(element("room-encrypted").exists, "nothing of encryption among the bar's buttons")
+        // It takes a touch over 44 points about it, as iOS asks, but not one on the name or
+        // the line under it, which stays the title's (LockArea in RoomLock.swift), as on
+        // Android and the web: left of it and over its drawing, its popover; on the name's
+        // first letters, and under it on the line under the name, the room's info. (The
+        // pictures, `lock-touch` and `lock-touch-largest`, are of where it was touched.)
+        /// What a touch `by` points from the lock's middle opened: its popover or the room's
+        /// info (closed again), or nothing.
+        func touched(_ by: CGVector) -> String {
+            let popover = element("lock-words")
+            lock.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(by).tap()
+            let opened = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier IN {'lock-words', 'people-row'}")).firstMatch
+            guard opened.waitForExistence(timeout: 10) else { return "nothing" }
+            if popover.exists {
+                settle()
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+                XCTAssertTrue(popover.waitForNonExistence(timeout: 10), "the lock's popover, closed")
+                // (While it goes, a touch can pass the lock by, to the title under it.)
+                settle()
+                return "the lock's popover"
+            }
+            settle()
+            back()
+            XCTAssertTrue(lock.waitForExistence(timeout: 30), "the conversation again")
+            still(lock)
+            return "the room's info"
+        }
+        func touchesAboutTheLock(_ size: String) {
+            settle()
+            // (Over the lock: over its drawing, and in the bar over the title too, near the top
+            // of the bar's row. The line under the name, 8 points over the title's foot: at the
+            // usual size 17 under the lock's middle, within its 22.)
+            let underIt = title.frame.maxY - 8 - lock.frame.midY
+            for (what, by, opens) in [
+                ("20 points left of the lock", CGVector(dx: -20, dy: 0), "the lock's popover"),
+                ("over the lock", CGVector(dx: 0, dy: -12), "the lock's popover"),
+                ("on the name's first letters", CGVector(dx: 15, dy: 0), "the room's info"),
+                ("on the line under the name, under the lock", CGVector(dx: 0, dy: underIt), "the room's info"),
+            ] {
+                XCTAssertEqual(touched(by), opens, "\(size): a touch \(what) (\(by.dx), \(by.dy) from \(lock.frame), in \(title.frame))")
+            }
+        }
+        shot("lock-touch")
+        touchesAboutTheLock("at the usual size")
         // Its popover: who can read it, and that Jon is not verified (yet).
         let verified = element("lock-verified")
         func panel() {
@@ -111,6 +155,23 @@ final class RoomLockTests: RoomTest {
             touch(lock, until: element("lock-words"), "what the lock means")
             settle()
         }
+
+        // At an accessibility size of text, the name and the line under it stand in a band
+        // under the bar (RoomView.swift), the lock before the name: its touches by the same
+        // rule.
+        app.terminate()
+        app.launchArguments = ["--mute", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "the app, again")
+        // (It opens again the conversation that was open: back to the list from it.)
+        if title.waitForExistence(timeout: 5) {
+            back()
+            _ = title.waitForNonExistence(timeout: 10)
+        }
+        open(kiln)
+        XCTAssertTrue(element("title-band").exists, "the name under the bar")
+        shot("lock-touch-largest")
+        touchesAboutTheLock("at an accessibility size")
         _ = jons
     }
 }

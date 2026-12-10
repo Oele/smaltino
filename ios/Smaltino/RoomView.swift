@@ -748,7 +748,10 @@ struct RoomView: View {
                     // (Something in its place, so that iOS does not put the name there itself.)
                     Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
                 } else {
-                    title(room)
+                    // (As high as the bar's row: iOS gives what stands in the bar only the
+                    // touches within its frame, and the lock before the room's name takes those
+                    // over it, RoomLock.swift. The name stays in the middle of it.)
+                    title(room).frame(minHeight: thread == nil ? Touch.least : nil)
                 }
             }
             // The call, the reading view and the search, close together as on Android
