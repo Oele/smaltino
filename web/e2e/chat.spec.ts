@@ -4403,7 +4403,7 @@ test("light or dark as chosen in the settings, whatever the browser says", async
 // (textSize.ts): a browser set to 24 px shows the page's text at 24, which is an accessibility
 // size (1.5 times the usual 16), with "Normal" chosen; the app's own sizes go on top of it.
 // (It was fixed at 16 px, and such a browser showed the page as small as ever.)
-test("the browser's own size of text is the page's as it comes, the app's own on top", async ({ browser, browserName }) => {
+test("the browser's own size of text is the page's as it comes, the app's own on top, and lays the window out", async ({ browser, browserName }) => {
   test.skip(browserName !== "chromium", "the browser's size of text is set through Chromium's DevTools");
   const run = runId();
   const ida = await register(`ida${run}`);
@@ -4425,6 +4425,54 @@ test("the browser's own size of text is the page's as it comes, the app's own on
   await textSize.getByRole("radio", { name: "Normal" }).click();
   expect(await root()).toBe(24);
   await expect(page.locator("html")).toHaveAttribute("data-large-text", "");
+
+  // The layout goes by the window's width in the page's own size of text (styles.css, `container:
+  // window`): one pane at a time below 44rem. At 24 px a window of 1200 is 50rem, the list beside
+  // the conversation; with Largest, 30 px, it is 40rem, one pane at a time, as a window of 960 is
+  // at the usual size. (A media query's rem is the browser's 24 px alone: by that the list stayed
+  // beside a conversation of a few words to a line.)
+  const list = page.getByRole("navigation", { name: "Rooms" });
+  const back = page.getByRole("button", { name: "Back to rooms" });
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await row(page, "Tile sizes").click();
+  await expect(composer(page)).toBeVisible();
+  await expect(list).toBeVisible();
+  await expect(back).toBeHidden();
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Settings" }).click();
+  await textSize.getByRole("radio", { name: "Largest" }).click();
+  expect(await root()).toBe(30);
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await expect(composer(page)).toBeVisible();
+  await expect(list).toBeHidden();
+  await expect(back).toBeVisible();
+  // And back: the list beside the conversation again.
+  await back.click();
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Settings" }).click();
+  await textSize.getByRole("radio", { name: "Normal" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await row(page, "Tile sizes").click();
+  await expect(composer(page)).toBeVisible();
+  await expect(list).toBeVisible();
+  await expect(back).toBeHidden();
+
+  // And with the text at twice its size from the page's start, as a zoom of the text alone has it:
+  // a window of 1200 is one pane at a time from the first. (Chromium measured the layout's widths
+  // by the 16 px the page began with, as the sign-in form has none of them in use: styles.css.)
+  const zoomed = await openPage(browser, undefined, { viewport: { width: 1200, height: 760 } });
+  await zoomed.addInitScript(() =>
+    document.addEventListener("DOMContentLoaded", () => {
+      const twice = document.createElement("style");
+      twice.textContent = ":root { font-size: 200% !important; }";
+      document.head.append(twice);
+    }),
+  );
+  await signIn(zoomed, ida);
+  await row(zoomed, "Tile sizes").click();
+  await expect(composer(zoomed)).toBeVisible();
+  await expect(zoomed.getByRole("navigation", { name: "Rooms" })).toBeHidden();
+  await expect(zoomed.getByRole("button", { name: "Back to rooms" })).toBeVisible();
 });
 
 // The theme is the account's (the design lead, 2026-11-28): smaltino's own with one of its

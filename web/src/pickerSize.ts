@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { watchWindowWidth, windowAtMost } from "./textSize";
 
 // How tall the picker of emoji, GIFs and stickers stands (StickerPicker.tsx), and where it
 // comes to rest once its handle is let go.
@@ -131,18 +132,16 @@ export function useKeyboardKept() {
   }, []);
 }
 
-/** A window as narrow as a device's held upright: one pane at a time (styles.css, 44rem). */
-const NARROW = "(max-width: 44rem)";
+/**
+ * A window as narrow as a device's held upright: one pane at a time (styles.css, 44rem), in the
+ * page's own size of text.
+ */
+export const ONE_PANE = 44;
 
 /** Whether the window is narrow, the picker then standing under the box; as it changes. */
 export function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
-  useEffect(() => {
-    const query = window.matchMedia(NARROW);
-    const changed = () => setNarrow(query.matches);
-    query.addEventListener("change", changed);
-    return () => query.removeEventListener("change", changed);
-  }, []);
+  const [narrow, setNarrow] = useState(() => windowAtMost(ONE_PANE));
+  useEffect(() => watchWindowWidth(() => setNarrow(windowAtMost(ONE_PANE))), []);
   return narrow;
 }
 

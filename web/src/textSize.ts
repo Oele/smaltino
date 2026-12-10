@@ -59,6 +59,31 @@ export function applyTextSize(): void {
   rem.style.cssText = "position: fixed; top: 0; left: 0; width: 1rem; height: 0; visibility: hidden; pointer-events: none;";
   document.body.append(rem);
   new ResizeObserver(markLarge).observe(rem);
+  oneRem = rem;
+}
+
+/** The stand-in 1rem wide, once the page has one (`applyTextSize`). */
+let oneRem: HTMLElement | undefined;
+
+/**
+ * Whether the window is `rem` wide or narrower in the page's own size of text: where the layout
+ * changes (styles.css, `container: window`), as a media query in rem cannot tell, whose rem is
+ * the browser's size alone, before the app's Larger or a zoom of text alone.
+ */
+export function windowAtMost(rem: number): boolean {
+  return document.body.getBoundingClientRect().width <= rem * parseFloat(getComputedStyle(document.documentElement).fontSize);
+}
+
+/** Calls `changed` as the window's width or the page's size of text changes; returns its end. */
+export function watchWindowWidth(changed: () => void): () => void {
+  if (typeof ResizeObserver === "undefined") {
+    window.addEventListener("resize", changed);
+    return () => window.removeEventListener("resize", changed);
+  }
+  const observer = new ResizeObserver(() => changed());
+  observer.observe(document.body);
+  if (oneRem) observer.observe(oneRem);
+  return () => observer.disconnect();
 }
 
 /** Chooses how large the text is; keeps the choice, and puts it to use at once. */

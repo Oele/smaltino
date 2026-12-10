@@ -90,6 +90,15 @@ At those sizes:
   so a dialog there sets it back to its usual measures in px, and its margins from the
   window's edges too: the padding of a device's dialog and of its cards took half its width
   at 200 %, and “Account” and “Conversations” broke in two.
+- On the web the layout goes by the window's width in the page's own size of text (container
+  queries on the window, whose rem is the root's; a media query's is the browser's size
+  alone), so that text twice as large lays a window out as one half as wide is at the usual
+  size. One pane at a time below 44rem: the list's 21 and a conversation of 23, some 50
+  characters of its text to a line, at any size of text. A panel beside the conversation
+  covers it below 60rem, and a message's actions come over it, not beside it, below 40rem.
+  At 200 % a desktop's window of 1200 shows one pane at a time, as one of 600 does at the
+  usual size: laid out by the browser's 16 px, the list took more than half of it and left
+  the conversation a few words to a line.
 - The room's name and the line under it wrap too. The bar over a conversation keeps its
   height on iOS and Android, so they move to a band of their own under it. On the web the
   bar grows: they take a line of their own in it, under its buttons. Other bars' titles

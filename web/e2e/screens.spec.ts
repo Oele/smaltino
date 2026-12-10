@@ -298,9 +298,9 @@ test("screenshots", async ({ browser }) => {
 });
 
 // At twice the usual size of text, each screen of a device's width measured as `largeTextFaults`
-// says. (Not a desktop's: its layout goes by the window's width in the usual size of text, so
-// that at twice the text a window of 1200 is laid out as a desktop's with half the room, a
-// conversation of a dozen words to a line beside the list.)
+// says. (Not a desktop's: its layout goes by the window's width in the page's own size of text
+// (styles.css, `container: window`), so that at twice the text a window of 1200 is laid out as
+// one of 600 is at the usual size, one pane at a time, as a device's is.)
 test("screenshots at 200 % text", async ({ browser }) => {
   test.setTimeout(300_000);
   await screens(browser, true);

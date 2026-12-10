@@ -52,6 +52,7 @@ import { TextInput } from "./TextInput";
 import { afterSends, inOrder } from "./sendOrder";
 import { ChooseRooms, destinations, type Sending, SentSummary } from "./SendTo";
 import { useKeyboardKept, useNarrow } from "./pickerSize";
+import { windowAtMost } from "./textSize";
 
 type EventItem = Extract<TimelineItem, { kind: "event" }>;
 type MediaBody = Extract<EventBody, { type: "media" }>;
@@ -116,8 +117,8 @@ const WINDOW_STEP = 40;
  */
 const WINDOW_SPARE = 600;
 
-/** Whether the window is so narrow that a panel beside the conversation covers it. */
-const isNarrow = () => window.matchMedia("(max-width: 60rem)").matches;
+/** Whether the window is so narrow that a panel beside the conversation covers it (styles.css, 60rem). */
+const isNarrow = () => windowAtMost(60);
 
 /**
  * Brings what opens under a message wholly into view, as it opens: under the last message it

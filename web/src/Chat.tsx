@@ -38,9 +38,11 @@ import { useListMotion } from "./motion";
 import { TextInput } from "./TextInput";
 import { ConversationFilters } from "./ConversationFilters";
 import { Chip, ChipSet } from "./Choices";
+import { ONE_PANE } from "./pickerSize";
+import { windowAtMost } from "./textSize";
 
 /** Where the panes slide: at a phone's width, for those who have not asked for less motion. */
-const SLIDES = "(max-width: 44rem) and (prefers-reduced-motion: no-preference)";
+const slides = () => windowAtMost(ONE_PANE) && window.matchMedia("(prefers-reduced-motion: no-preference)").matches;
 /** How long a pane takes to slide away, in milliseconds; the styles say the same. */
 const SLIDE = 300;
 /** How many placeholder rows stand in the room list while it comes: as many as fill it. */
@@ -521,7 +523,7 @@ export function Chat({
     return () => clearTimeout(timer);
   }, [open]);
   const leaving =
-    !selected && !search?.everywhere && lastOpen.current?.id !== gone && window.matchMedia(SLIDES).matches
+    !selected && !search?.everywhere && lastOpen.current?.id !== gone && slides()
       ? lastOpen.current
       : undefined;
   const room = open ?? leaving;

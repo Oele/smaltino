@@ -68,6 +68,22 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--fg); }
+/* The window, as the layout measures it. The widths at which the layout changes (one pane or two,
+   a panel beside the conversation or over it, a message's actions beside its ground or over it)
+   are taken in the page's own size of text: in container queries on the window (`@container
+   window`), whose rem is the root's, where a media query's rem is the browser's size alone,
+   before the app's Larger and Largest or a zoom of text alone. So text twice as large lays a
+   window out as one half as wide is at the usual size: at 200 % a window of 1200 shows one pane
+   at a time, as one of 600 does, where beside a list of 21rem its conversation held a dozen
+   characters to a line. One pane below 44rem: the list's 21rem and the conversation's 23rem, some
+   50 characters of its text to a line, at any size of text (docs/STYLE.md, "Large text"). At the
+   usual size nothing moves. (textSize.ts, `windowAtMost`, tells the scripts the same.) */
+body { container: window / inline-size; }
+/* (Chromium measures a container query in rem by the root's size of text as it was when the size
+   last changed while such a query was in use: where none was, as on the sign-in form, which has
+   none of the layout's, text made larger there was not seen in the layout until the window's
+   width changed. The page's root keeps one in use from the first.) */
+@container window (min-width: 1rem) { #root { --in-the-window: 1; } }
 h1, h2, p, ul, ol { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
 input, textarea { font: inherit; color: inherit; }
@@ -264,7 +280,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
    78% of the whole width the conversation takes, its edges at the sides with it, which is
    the screen's. (Without the room kept beside a ground for what can be done with it, which
    comes up over the ground's top end here: a ground was little more than half the screen.) */
-@media (max-width: 40rem) {
+@container window (max-width: 40rem) {
   .messages { --widest: calc((100cqw + var(--space-m) + var(--space-l)) * 0.78); }
 }
 .message { position: relative; margin-top: var(--run-gap); padding-right: 0; }
@@ -290,7 +306,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
    edge it stands at; over the ground's top end where there is no room beside it. */
 .speech > .message-actions { top: 0; left: calc(100% + 0.25rem); right: auto; }
 .message.own .speech > .message-actions { left: auto; right: calc(100% + 0.25rem); }
-@media (max-width: 40rem) {
+@container window (max-width: 40rem) {
   .speech { max-width: var(--widest); }
   .speech > .message-actions, .message.own .speech > .message-actions { top: -2.5rem; left: auto; right: 0; }
 }
@@ -452,8 +468,9 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 .composer .entry > button.icon-button { margin-bottom: var(--space-xs); }
 
 /* On a phone one pane fills the window: the list, or the conversation over it. Both lie in
-   the same place; the one that is not shown is moved aside and hidden. */
-@media (max-width: 44rem) {
+   the same place; the one that is not shown is moved aside and hidden. (In the page's own size
+   of text: see `container: window`, above.) */
+@container window (max-width: 44rem) {
   .chat { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); overflow: hidden; }
   .chat > .sidebar, .chat > .pane > .room { grid-area: 1 / 1; }
   .chat > .pane > .room { z-index: 1; background: var(--bg); }
@@ -1007,7 +1024,7 @@ audio.player { width: min(100%, 320px); }
 .hit-text { overflow-wrap: anywhere; }
 .hit-text mark { background: color-mix(in srgb, var(--accent) 25%, transparent); color: inherit; border-radius: var(--radius-xs); }
 .search .where { margin-top: var(--space-s); }
-@media (max-width: 60rem) {
+@container window (max-width: 60rem) {
   .room-body.with-side .room-main { display: none; }
   .side, .side.thread { flex: 1; width: auto; }
   /* (A thread's line goes; the other panels keep theirs, as they have since the line was
@@ -1052,7 +1069,7 @@ button.icon-button.room-more { position: absolute; top: 50%; right: var(--space-
 .commands { display: grid; grid-template-columns: auto 1fr; gap: var(--space-s) var(--space-l); margin: 0; align-items: baseline; }
 .commands dt code { white-space: nowrap; font-size: 0.875rem; }
 .commands dd { margin: 0; color: var(--muted); font-size: 0.875rem; }
-@media (max-width: 40rem) { .commands { grid-template-columns: 1fr; gap: var(--space-xxs); } .commands dd { margin-bottom: var(--space-s); } }
+@container window (max-width: 40rem) { .commands { grid-template-columns: 1fr; gap: var(--space-xxs); } .commands dd { margin-bottom: var(--space-s); } }
 /* The room's picture in its details. */
 .own-picture { flex: none; padding: 0; border-radius: 50%; background: none; line-height: 0; cursor: zoom-in; }
 .own-picture:hover { opacity: 0.85; }
@@ -1077,7 +1094,7 @@ button.voice-speed:hover:not(:disabled) { background: color-mix(in srgb, var(--m
 /* The way back to the list, from a conversation: only where one pane is shown at a time. (Icon
    buttons themselves: in the Material block, below.) */
 button.icon-button.back { display: none; }
-@media (max-width: 44rem) { button.icon-button.back { display: inline-flex; } }
+@container window (max-width: 44rem) { button.icon-button.back { display: inline-flex; } }
 
 /* A button beside a field stands level with it. */
 .picker .row { align-items: center; }
@@ -1874,10 +1891,10 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 3px; background: transparent; transition: background var(--motion-short); }
 .list-edge:hover::after, .list-edge:active::after, .list-edge:focus-visible::after { background: var(--md-sys-color-primary); }
 .list-edge:focus-visible { outline: none; }
-@media (max-width: 44rem) { .list-edge { display: none; } .sidebar { border-right: 0; } }
+@container window (max-width: 44rem) { .list-edge { display: none; } .sidebar { border-right: 0; } }
 /* The app's notices over the conversation, only where the list beside it is out of sight. */
 .room-notices:empty { display: none; }
-@media (min-width: 44.0625rem) { .room-notices { display: none; } }
+@container window (min-width: 44.0625rem) { .room-notices { display: none; } }
 /* The account's button in the list's bar: its picture (32) and its name in a medium title, cut
    short. (The account's button, and nothing else called "me": a mention of the reader in a
    message is called that too, and cut off like this it stood above the line of its words.) */
@@ -2137,13 +2154,13 @@ body { font: var(--md-sys-typescale-body-large); }
   /* The panes of a narrow screen, and the panels beside a conversation. A pane is hidden once
      it has gone. (The conversation is new on the page when it comes, so its coming is an
      animation; everything else is there before and after, and moves by transition.) */
-  @media (max-width: 44rem) {
+  @container window (max-width: 44rem) {
     .chat > .sidebar, .chat > .pane > .room { transition: transform var(--motion-medium) var(--ease-standard), visibility 0s linear var(--motion-medium); }
     .chat[data-pane="list"] > .sidebar { transition: transform var(--motion-medium) var(--ease-standard), visibility 0s; }
     .chat[data-pane="room"] > .pane > .room { animation: pane-in var(--motion-medium) var(--ease-enter); }
   }
   /* Beside the list, one conversation takes the place of another: the new one fades in, quickly. */
-  @media (min-width: 44.0625rem) {
+  @container window (min-width: 44.0625rem) {
     .chat > .pane > .room { animation: fade-in var(--motion-short) var(--ease-standard); }
   }
   .side { animation: side-in var(--motion-medium) var(--ease-enter); }
