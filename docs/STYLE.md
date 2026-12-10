@@ -32,6 +32,45 @@ Label buttons with the action in sentence case, such as “Set up recovery”. E
 feedback such as “Link copied.” with a full stop. Use “device” when the same text
 can appear on a phone or computer. Keep emoji for messages and reactions.
 
+## Large text
+
+At the accessibility sizes of text, words that the design holds to a line or two wrap
+instead of being cut short. At those sizes a line holds a word or two, and what is cut
+off is lost. Below them nothing changes. All three apps draw the line at the same place:
+
+| Platform | Accessibility size | Where |
+|---|---|---|
+| iOS | `dynamicTypeSize.isAccessibilitySize`: AX1 to AX5 | [LargeText.swift](../ios/Smaltino/LargeText.swift) |
+| Android | a font scale of 1.45 or more | [LargeText.kt](../android/app/src/main/kotlin/net/oele/smaltino/ui/LargeText.kt) |
+| Web | a root font size of 1.45 × 16 px or more, marked as `data-large-text` | [textSize.ts](../web/src/textSize.ts) |
+
+Each measure includes the app's own text size on top of the device's or browser's. iOS's
+usual sizes end at 1.35 times the default and AX1 begins at 1.65. Android's usual font
+scales end at 1.3; Android 14 adds 1.5, 1.8 and 2. The app's “Larger” and “Largest”
+(1.125 and 1.25 on Android and the web) are one and two of iOS's steps. A threshold of
+1.45 matches iOS for every combination: 1.3 with “Larger” (1.46) is AX1 on iOS, and 1.15
+with “Largest” (1.44) is still iOS's largest usual size. The web uses the same factor.
+
+At those sizes:
+
+- Names, titles, banners, error reasons, setting rows, buttons and the rows of a list wrap
+  as far as they need. A banner's actions are never wider than the banner: their words
+  wrap too.
+- Tabs that share the width scroll sideways instead, each as wide as its name (the
+  account's on Android, as the web's already do). The words of segmented choices wrap on
+  Android and the web; iOS draws its system's segmented control as it does.
+- The room's name and the line under it wrap too. The bar over a conversation keeps its
+  height on iOS and Android, so they move to a band of their own under it. On the web the
+  bar grows: they take a line of their own in it, under its buttons. Other bars' titles
+  keep one line.
+- A preview of what was said keeps three lines: a room's last message in the room list, a
+  thread in the room's threads and under its message, and the message a reply quotes. The
+  whole is a touch away, and a list whose rows grew without end would show one room to a
+  screen. iOS's accessibility audit lets these, and fields of one line, be cut short; it
+  fails on anything else that is.
+- Link previews, pinned messages and a room's topic in its preview keep the limits they
+  already have.
+
 ## Layout and interaction
 
 - Reserve room for images and previews while they load. A typing indicator,
