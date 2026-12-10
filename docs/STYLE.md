@@ -64,18 +64,23 @@ At those sizes:
   keep their size. So, on the web and Android, does whatever else stands at a row's end, a
   room's time and badge or someone's role, where beside it a word of the row would break
   (beside its time “Mosaic workshop” was “Mosa”, “ic”, “works”, “hop” on the web, “Glazing
-  masterclass” “masterclas”, “s” on Android), and the two answers of a call that rings,
-  together, where they begin (a caller's “Bartholome”, “w”); on the web the × of the card of
-  what is answered too. A preview of what was said, which breaks where it must (a link), has
-  no say in it. A drawing or a small control stays beside them. iOS's drawings at a row's start and end
-  (a box to tick, a choice, a drawing) grow with the text, and their frame grows with them, so that
-  the 16 points between them and the words stay (the tick of “Select all” touched its
-  words). Buttons side by side that do not fit go one under the other (the profile's
-  “Change name” and “Change picture” on Android; how many devices are chosen and the way to
-  sign them out, in iOS's bar under the list; an invitation's answers, the tools over a
-  picture looked at, on the web). The attach panel, on the web and Android, puts as many of
-  its round buttons to a line as fit whole, two at least, rather than four that share the
-  width (“Formatt”, “ing” on the web, “Forma”, “tting” on Android).
+  masterclass” “masterclas”, “s” on Android; not yet on iOS, where at AX5 it is “Glazin”,
+  “g”, its time “11:28A”, “M”); and so, in all three, do the two answers of a call that
+  rings, together, where they begin (a caller's “Bartholome”, “w” on the web, “Bartholo”,
+  “mew” on iOS); on the web the × of the card of what is answered too. (iOS measures a
+  ring's words one by one, where for a row's button it measures its lines.) A preview of
+  what was said, which breaks where it must (a link), has no say in it. A drawing or a small
+  control stays beside them. iOS's drawings at a row's start and end (a box to tick, a
+  choice, a drawing) grow with the text, and their frame grows with them, so that the 16
+  points between them and the words stay (the tick of “Select all” touched its words).
+  Buttons side by side that do not fit go one under the other (the profile's “Change name”
+  and “Change picture” on Android; how many devices are chosen and the way to sign them out,
+  in iOS's bar under the list; an invitation's answers, the tools over a picture looked at,
+  on the web). The attach panel puts as many of its round buttons to a line as fit whole,
+  two at least, rather than four that share the width (“Formatt”, “ing” on the web, “Forma”,
+  “tting” on Android, “Format…”, made smaller, on iOS). On iOS a word of a name that is
+  wider than half the line even so is made smaller, on one line, as before, rather than
+  broken.
 - The message box keeps room for its words. On the web, whose buttons grow with the text,
   the words take a line of their own in the box, with the plus and the emoji under them at
   its foot, at its start and its end. Android's and iOS's buttons keep their size, and the
@@ -112,11 +117,11 @@ At those sizes:
   bar grows: they take a line of their own in it, under its buttons. Other bars' titles
   keep one line.
 - A preview of what was said keeps three lines: a room's last message in the room list, a
-  thread in the room's threads and under its message, and the message a reply quotes (on
-  the web and Android over the message box too, while the answer is written, whose heading
-  wraps). The whole is a touch away, and a list whose rows grew without end would show one room to a
-  screen. iOS's accessibility audit lets these, and fields of one line, be cut short; it
-  fails on anything else that is.
+  thread in the room's threads and under its message, and the message a reply quotes (over
+  the message box too, while the answer is written, whose heading wraps). The whole is a
+  touch away, and a list whose rows grew without end would show one room to a screen. iOS's
+  accessibility audit lets these, and fields of one line, be cut short; it fails on anything
+  else that is.
 - Link previews, pinned messages and a room's topic in its preview keep the limits they
   already have.
 

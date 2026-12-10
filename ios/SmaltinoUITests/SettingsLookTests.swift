@@ -445,6 +445,214 @@ final class SettingsLookTests: RoomTest {
         }
     }
 
+    /// At the largest size of text (AX5), what stands beside words it would break goes under
+    /// them, where they begin, as on Android and the web (docs/STYLE.md, "Large text"): a
+    /// ring's two answers, together (where the lab server has an SFU to call through). (A
+    /// room's time and badge at its row's end do not yet on iOS.) The attach panel puts as
+    /// many of its round buttons to a line as fit whole, each at most half of it, and the card
+    /// of what is answered keeps three lines of the message. Pictured at AX5 and at the usual
+    /// size (`ends-large-…`, `ends-usual-…`), where nothing of this changes.
+    func testAtTheLargestTextWhatStandsBesideWordsGoesUnderThem() async throws {
+        // (Every size pictured, even where something before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "pew\(run)"
+        let mine = try await lab.register(me, "pew-secret-1", signedIn: true)
+        let bo = try await lab.register("bo\(run)", "bo-secret-1", signedIn: true)
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(bo.userId)/displayname", ["displayname": "Bartholomew Vermeer"], token: bo.token)
+        // Kiln club, where Ada (a heading of one line) says something long; Glazing
+        // masterclass, where Bo (one of several lines at AX5) says "ok".
+        let ada = try await lab.register("ada\(run)", "ada-secret-1", signedIn: true)
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(ada.userId)/displayname", ["displayname": "Ada"], token: ada.token)
+        let kiln = "Kiln club \(run)"
+        let kilnId = try await bo.createRoom(named: kiln, invite: [mine.userId, ada.userId])
+        try await mine.join(kilnId)
+        try await ada.join(kilnId)
+        try await bo.send("the kiln is warm", to: kilnId)
+        let long = "The kiln reached cone six overnight and the glazes came out glossy"
+        try await ada.send(long, to: kilnId)
+        let glazing = "Glazing masterclass \(run)"
+        let glazingId = try await bo.createRoom(named: glazing, invite: [mine.userId])
+        try await mine.join(glazingId)
+        try await bo.send("the shelf is full", to: glazingId)
+        try await bo.send("ok", to: glazingId)
+        // Bo rings from a device of his own, where there is an SFU to call through.
+        let sfu = !(ProcessInfo.processInfo.environment["SMALTINO_SFU"] ?? "").isEmpty
+        var bob: Peer?
+        if sfu { bob = try await Peer.signIn(lab, "bo\(run)", "bo-secret-1") }
+
+        let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launchArguments += ["--no-microphone"] + largest
+        signIn(lab, me, "pew-secret-1")
+        try await ends("large", room: glazing, roomId: glazingId, kiln: kiln, long: long, bob: bob)
+        // The same at the usual size, pictured, the room unread again.
+        try await bo.send("and the kiln is cool", to: glazingId)
+        app.terminate()
+        app.launchArguments = app.launchArguments.filter { !largest.contains($0) && $0 != "--forget-everything" }
+        app.launch()
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "the app, at the usual size")
+        if app.buttons["room-title"].waitForExistence(timeout: 5) {
+            back()
+            _ = app.buttons["room-title"].waitForNonExistence(timeout: 10)
+        }
+        try await ends("usual", room: glazing, roomId: glazingId, kiln: kiln, long: long, bob: bob)
+    }
+
+    /// A ring, the card of what is answered and the attach panel at one size
+    /// (`size`: "large" is AX5, where they are measured; "usual" is pictured only).
+    private func ends(_ size: String, room: String, roomId: String, kiln: String, long: String, bob: Peer?) async throws {
+        let large = size == "large"
+        // The room's row, unread, in sight. (What is known at its end does not go under its
+        // words yet on iOS: docs/STYLE.md. At AX5 it stands at the list's foot, under the
+        // banner of recovery: the list drawn up until it is whole in sight, or at the top. In
+        // the margin, as `bringInto` drags.)
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "\(size): the room in the list")
+        try await eventually("\(size): its badge", seconds: 30) { row.label.contains("unread") }
+        let window = app.windows.firstMatch
+        for _ in 0..<8 where row.frame.maxY > window.frame.maxY - 8 && row.frame.minY > window.frame.minY + 120 {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.75)).withOffset(CGVector(dx: 8, dy: 0))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.45)).withOffset(CGVector(dx: 8, dy: 0)),
+                       withVelocity: .default, thenHoldForDuration: 0.3)
+        }
+        settle()
+
+        // Bo rings: the two answers under who is calling, together, where the words begin.
+        if let bob {
+            let atBob = CallSeen()
+            let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: false, standIn: true) { atBob.state = $0 }
+            bobs.start()
+            let told = element("ring-told")
+            try await eventually("\(size): the ring", seconds: 60) { told.exists && told.label.contains(room) }
+            settle()
+            shot("ends-\(size)-ring")
+            let said = told.frame
+            let answer = element("ring-answer").frame
+            let decline = element("ring-decline").frame
+            note("\(size): the ring's words \(said), its answer \(answer), its decline \(decline)")
+            if large {
+                check(answer.minY >= said.maxY - 1, "the answer under who is calling: \(answer), \(said)")
+                check(abs(answer.minX - said.minX) < 2, "the answer where the words begin: \(answer), \(said)")
+                check(abs(decline.midY - answer.midY) < 1 && decline.minX > answer.maxX, "the two answers side by side: \(answer), \(decline)")
+            }
+            element("ring-decline").tap()
+            try await eventually("\(size): the ring gone") { !self.element("ring").exists }
+            try await atBob.eventually("\(size): bo out of the call", seconds: 60, in: self) { atBob.state?.over == true }
+            bobs.leave()
+        }
+
+        // The card of what is answered: Bo's name in it on more lines than one at AX5, rather
+        // than cut short, over his "ok" (a line); three lines of Ada's long message under her
+        // name (a line), in Kiln club. The × beside them. Its heading and its words are in the same size, the
+        // subheadline's, 2 apart. (Answering brings the keyboard up, which at AX5 leaves no
+        // message in sight: one answer in each room, after the panel behind the plus there.)
+        let line = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: UITraitCollection(
+            preferredContentSizeCategory: large ? .accessibilityExtraExtraExtraLarge : .large)).lineHeight
+        let drafting = element("drafting")
+        func answering(_ text: String) -> Int {
+            pressInSight(message(text), until: element("action-reply"), "\(size): what can be done with \(text)")
+            element("action-reply").tap()
+            XCTAssertTrue(drafting.waitForExistence(timeout: 10), "\(size): the card of what is answered")
+            settle()
+            let said = drafting.frame
+            let cancel = element("draft-cancel").frame
+            note("\(size): the card over \(text): \(said), its × \(cancel), a line \(line)")
+            check(cancel.minX >= said.maxX - 1 && cancel.minY < said.midY, "the × beside the words: \(cancel), \(said)")
+            return Int(((said.height - 2) / line).rounded())
+        }
+        tap(row, until: message("ok"), "\(size): the conversation in \(room)")
+        let named = answering("ok") - 1
+        shot("ends-\(size)-answering-named")
+        note("\(size): Bo's name in the card, \(named) lines")
+        if large { check(named > 1, "Bo's name on more lines than one: \(named)") }
+        element("draft-cancel").tap()
+        XCTAssertTrue(drafting.waitForNonExistence(timeout: 10), "\(size): the answer given up")
+        back()
+
+        // The attach panel, in Kiln club: at AX5 as many to a line as fit whole, each at most
+        // half of it.
+        let other = app.buttons["room \(kiln)"]
+        bringInto(other, "\(size): \(kiln) in the list")
+        tap(other, until: message(long), "\(size): the conversation in \(kiln)")
+        tap(element("attach"), until: element("attach-formatting"), "\(size): the panel behind the plus")
+        // (iOS's question whether the app may see the photos, the first time: not now.)
+        let deny = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons
+            .matching(identifier: "kTCCServicePhotos-deny-button").element(boundBy: 0)
+        if deny.waitForExistence(timeout: 3) { deny.tap() }
+        settle()
+        shot("ends-\(size)-attach")
+        let ids = ["attach-pictures", "attach-photo", "attach-video", "attach-file", "attach-poll", "attach-location", "attach-formatting"]
+        let frames = ids.map { element($0).frame }
+        let screen = window.frame
+        // (Those that stand beside the first: a grid's cells stand in the middle of their row.)
+        let first = frames.filter { $0.minY < frames[0].maxY - 1 }.count
+        note("\(size): the attach panel's buttons \(frames), \(first) on the first line")
+        if large {
+            check(first < 4, "fewer than four to a line: \(first)")
+            check(frames.allSatisfy { $0.minX >= screen.minX - 1 && $0.maxX <= screen.maxX + 1 && $0.width <= screen.width / 2 }, "each within the window, at most half of it: \(frames)")
+            // The last of them, drawn up into sight: a word wider than half the line
+            // ("Formatting") is made smaller on one line, rather than broken.
+            let formatting = element("attach-formatting")
+            for _ in 0..<3 where formatting.frame.maxY > screen.maxY - 8 {
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))
+                    .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)),
+                           withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+            settle()
+            shot("ends-\(size)-attach-foot")
+            let last = formatting.frame
+            note("\(size): Formatting \(last), Gallery \(frames[0])")
+            check(last.height < frames[0].height + 20, "Formatting on one line, as Gallery: \(last), \(frames[0])")
+        } else {
+            check(first == 4, "four to a line at the usual size: \(first)")
+        }
+        // (Put away as a hand does, from its top edge: drawn up, it is let down first.)
+        let panel = element("attach-panel")
+        for _ in 0..<3 where panel.exists {
+            panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 8))
+                .press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)),
+                       withVelocity: .fast, thenHoldForDuration: 0)
+            _ = panel.waitForNonExistence(timeout: 5)
+        }
+
+        let lines = answering(long) - 1
+        shot("ends-\(size)-answering")
+        note("\(size): Ada's message in the card, \(lines) lines")
+        if large { check(lines == 3, "the message's lines in the card: \(lines)") }
+        element("draft-cancel").tap()
+        XCTAssertTrue(drafting.waitForNonExistence(timeout: 10), "\(size): the answer given up again")
+        back()
+    }
+
+    /// Presses the part of `target` that is in sight, between the bars over the conversation
+    /// and the box, long, until `then` appears: at AX5 a message is often taller than that,
+    /// or above it, where the conversation is drawn down to it first.
+    private func pressInSight(_ target: XCUIElement, until then: XCUIElement, _ what: String) {
+        let window = app.windows.firstMatch
+        func seen() -> CGRect {
+            guard target.exists else { return .null }
+            let band = element("title-band")
+            let top = max(app.navigationBars.firstMatch.frame.maxY, band.exists ? band.frame.maxY : 0) + 8
+            let foot = element("composer").frame.minY - 8
+            return target.frame.intersection(CGRect(x: 0, y: top, width: window.frame.width, height: max(0, foot - top)))
+        }
+        // (At its end, clear of the messages of others, which stand at its start.)
+        for _ in 0..<8 where seen().isNull || seen().height < 44 {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.4))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.6)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        for _ in 0..<3 where !then.exists {
+            notNowToSavingThePassword(seconds: 0)
+            let part = seen()
+            guard !part.isNull, part.height > 4 else { break }
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: part.midX, dy: part.midY)).press(forDuration: 1)
+            _ = then.waitForExistence(timeout: 8)
+        }
+        XCTAssertTrue(then.waitForExistence(timeout: 10), what)
+    }
+
     // Signing in, the lock, the account's screen and its pages in the theme's roles (design
     // step 9d), pictured in light, dark and black as `step9d-<what>-<look>`, before and after.
 

@@ -396,7 +396,8 @@ struct Quote: View {
 }
 
 /// The card at the top of the box for what is being answered or corrected: [heading] (who
-/// sent it) over up to two lines of [words], and a cross that gives it up. As Android's
+/// sent it) over up to two lines of [words] (three at an accessibility size of text, where the
+/// heading wraps), and a cross that gives it up. As Android's
 /// (ui/Room.kt, `DraftCard`): rounded by 20 (the box's 28 less the 8 it stands in), on the
 /// conversation's own ground set into the box's filled one (ComposerRow.swift), the words 16
 /// points in from its edge, the cross a plain one at its top right, 44 points to touch.
@@ -410,9 +411,11 @@ struct DraftCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(heading).font(.labelLarge).lineLimit(1)
+                // (At an accessibility size of text, LargeText.swift, who sent it wraps, and
+                // three lines of the message are kept, as the quote in a message keeps them.)
+                Text(heading).font(.labelLarge).lines(1)
                 if let words {
-                    Text(words).font(.bodyMedium).foregroundStyle(InChat.onSurfaceVariant).lineLimit(2)
+                    Text(words).font(.bodyMedium).foregroundStyle(InChat.onSurfaceVariant).lines(2, large: previewLines)
                 }
             }
             .padding(.top, Space.xxs)

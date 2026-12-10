@@ -252,6 +252,7 @@ private struct RingButton: View {
 /// to be left alone. Nothing while nobody is.
 struct RingingBar: View {
     let session: Session
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let rings = Ringing.shared.rings
@@ -262,17 +263,20 @@ struct RingingBar: View {
                         // Who is calling, by their picture, as on Android and the web.
                         Avatar(session: session, id: ring.caller.userId, name: ring.caller.displayName ?? localpart(ring.caller.userId),
                                mxc: ring.caller.avatarUrl, size: 36)
-                        Text(ringWording(ring))
-                            .font(.titleSmall)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityIdentifier("ring-told")
-                        // Drawn as a telephone's, without words, as on
-                        // Android and the web: the words are what VoiceOver says. Declining in
-                        // iOS's own red, as its call screens have it (design step 9, Q2).
-                        RingButton(symbol: "phone.fill", label: ring.rings ? t("Answer") : t("Join the call"),
-                                   ground: RingButton.answerGreen, id: "ring-answer") { Ringing.shared.answer(ring) }
-                        RingButton(symbol: ring.rings ? "phone.down.fill" : "xmark", label: ring.rings ? t("Decline") : t("Not now"),
-                                   ground: ring.rings ? .red : nil, id: "ring-decline") { Ringing.shared.decline(ring) }
+                        // At an accessibility size of text (LargeText.swift) the two answers
+                        // stand under the words, together, where they begin, where beside them
+                        // the longest of the words would break (`BesideOrUnder`), as on Android
+                        // and the web: beside them the caller's name broke.
+                        if typeSize.isAccessibilitySize {
+                            BesideOrUnder(gap: Space.s, under: Space.s) {
+                                told(ring)
+                                HStack(spacing: Space.s) { answers(ring) }
+                                HiddenWords(text: ringWording(ring), font: .titleSmall)
+                            }
+                        } else {
+                            told(ring)
+                            answers(ring)
+                        }
                     }
                     .padding(.leading, Space.m)
                     .padding(.trailing, Space.s)
@@ -286,6 +290,24 @@ struct RingingBar: View {
             .padding(.horizontal, Space.m)
             .padding(.top, Space.xs)
         }
+    }
+
+    /// Who is calling, and where.
+    private func told(_ ring: Ring) -> some View {
+        Text(ringWording(ring))
+            .font(.titleSmall)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("ring-told")
+    }
+
+    /// The two answers, side by side. Drawn as a telephone's, without words, as on Android
+    /// and the web: the words are what VoiceOver says. Declining in iOS's own red, as its call
+    /// screens have it (design step 9, Q2).
+    @ViewBuilder private func answers(_ ring: Ring) -> some View {
+        RingButton(symbol: "phone.fill", label: ring.rings ? t("Answer") : t("Join the call"),
+                   ground: RingButton.answerGreen, id: "ring-answer") { Ringing.shared.answer(ring) }
+        RingButton(symbol: ring.rings ? "phone.down.fill" : "xmark", label: ring.rings ? t("Decline") : t("Not now"),
+                   ground: ring.rings ? .red : nil, id: "ring-decline") { Ringing.shared.decline(ring) }
     }
 }
 

@@ -27,7 +27,7 @@ import XCTest
 //   other tabs' icons are.
 // - Contrast, size of text and text cut off, where the element is not wholly on the screen
 //   (cut off by its edge, under the keyboard, or under a bar or the box under a conversation,
-//   where iOS fades the page out); contrast where it is switched off (WCAG asks nothing of
+//   where iOS fades the page out, or the card of a call that rings, laid over the page); contrast where it is switched off (WCAG asks nothing of
 //   that), or where its words are 4.5:1 or more on their ground in the picture (the audit
 //   measures the whole frame, lines and pictures in it too), or where nothing is drawn there.
 // - Touch targets that are not controls (words, a spinner, a line of a conversation), and the
@@ -247,14 +247,17 @@ final class AuditScene {
     /// The band under the bar over a conversation that holds the room's name at an
     /// accessibility size of text (RoomView.swift), where there is one.
     private lazy var band: XCUIElement = app.descendants(matching: .any)["title-band"]
+    /// The card of a call that rings, laid over the page (Ringing.swift), where there is one.
+    private lazy var ring: XCUIElement = app.descendants(matching: .any)["ring"]
     /// Where what the navigation bars hold stands (rather than what scrolled under them).
     private lazy var heldInNavigation: [CGRect] = Self.frames(in: app.navigationBars.allElementsBoundByIndex)
-    /// Where what the bars hold stands: the navigation bars, the band under one and the box
-    /// under a conversation.
+    /// Where what the bars hold stands: the navigation bars, the band under one, the box under
+    /// a conversation and the card of a call that rings.
     private lazy var held: [CGRect] = heldInNavigation + (box.exists ? Self.frames(in: [box]) : [])
-        + (band.exists ? Self.frames(in: [band]) : [])
-    /// The bars over the page (iOS's navigation bars, the band under one, and the box under a
-    /// conversation): what
+        + (band.exists ? Self.frames(in: [band]) : []) + (ring.exists ? Self.frames(in: [ring]) : [])
+    /// The bars over the page (iOS's navigation bars, the band under one, the box under a
+    /// conversation, and the card of a call that rings, which at an accessibility size of text
+    /// covers rows whole): what
     /// scrolls under one is cut off there; under a bar at the top, also all the way up to the
     /// screen's top, where iOS fades the page out.
     private lazy var bars: [(bar: CGRect, band: CGRect)] = {
@@ -262,6 +265,7 @@ final class AuditScene {
         var bars = self.navigation
         if self.box.exists { bars.append(CGRect(x: window.minX, y: self.box.frame.minY, width: window.width, height: self.box.frame.height)) }
         if self.band.exists { bars.append(self.band.frame) }
+        if self.ring.exists { bars.append(self.ring.frame) }
         return bars.map { bar in
             (bar, bar.minY < 120 ? CGRect(x: bar.minX, y: window.minY, width: bar.width, height: bar.maxY - window.minY) : bar)
         }

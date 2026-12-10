@@ -73,6 +73,7 @@ struct AttachPanel: View {
 
     @State private var photos = RecentPhotos()
     @State private var detent = PresentationDetent.medium
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The photos and videos chosen, by their IDs in the library, in the order chosen.
     @State private var picked: [String] = []
     /// The correction panel fits its one button.
@@ -231,14 +232,24 @@ struct AttachPanel: View {
         .accessibilityIdentifier("photos-allow")
     }
 
-    /// The round buttons, four to a row.
-    private var buttons: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s), count: 4), spacing: Space.l) {
-            ForEach(choices) { choice in
-                RoundChoice(choice: choice, lit: choice == .formatting && formatting) { chosen(choice) }
+    /// The round buttons, four to a row; at an accessibility size of text (LargeText.swift) as
+    /// many as fit with their names whole, two at least (`RoundsAtLargeText`).
+    @ViewBuilder private var buttons: some View {
+        if typeSize.isAccessibilitySize {
+            RoundsAtLargeText(spacing: Space.s, lineSpacing: Space.l) {
+                ForEach(choices) { choice in
+                    RoundChoice(choice: choice, lit: choice == .formatting && formatting) { chosen(choice) }
+                }
             }
+            .padding(.horizontal, Space.l)
+        } else {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s), count: 4), spacing: Space.l) {
+                ForEach(choices) { choice in
+                    RoundChoice(choice: choice, lit: choice == .formatting && formatting) { chosen(choice) }
+                }
+            }
+            .padding(.horizontal, Space.l)
         }
-        .padding(.horizontal, Space.l)
     }
 
     /// Only assets still visible to this app can be added, in the order they were selected.
@@ -391,6 +402,7 @@ private struct RoundChoice: View {
     /// Lit: what it switches on is on (the formatting bar).
     let lit: Bool
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button(action: action) {
@@ -403,11 +415,22 @@ private struct RoundChoice: View {
                     .frame(width: 56, height: 56)
                     .background(Circle().fill(lit ? Theme.primary : Theme.secondaryContainer))
                     .accessibilityHidden(true)
-                Text(choice.title)
-                    .font(.labelMedium)
-                    .foregroundStyle(Theme.onSurface)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                if typeSize.isAccessibilitySize {
+                    // (At an accessibility size of text its name wraps, where it must, rather
+                    // than being made smaller and cut short ("Format…"); a word of it that is
+                    // wider than its button, half a line wide, is made smaller on one line
+                    // still, rather than broken.)
+                    ViewThatFits(in: .horizontal) {
+                        ZStack {
+                            HiddenWords(text: choice.title, font: .labelMedium).frame(height: 0)
+                            name.fixedSize(horizontal: false, vertical: true)
+                                .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
+                        }
+                        name.lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                } else {
+                    name.lineLimit(1).minimumScaleFactor(0.8)
+                }
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -416,6 +439,58 @@ private struct RoundChoice: View {
         .accessibilityLabel(choice.title)
         .accessibilityAddTraits(lit ? .isSelected : [])
         .accessibilityIdentifier(choice.identifier)
+    }
+
+    private var name: some View {
+        Text(choice.title)
+            .font(.labelMedium)
+            .foregroundStyle(Theme.onSurface)
+            .multilineTextAlignment(.center)
+    }
+}
+
+/// The panel's round buttons at an accessibility size of text: as many to a row as the widest
+/// of them fits, the longest word of its name whole, and two at least, each then as wide as
+/// the others; rows `lineSpacing` apart. Four that shared the width cut their names short
+/// ("Format…"), made smaller first. As Android's and the web's panels have them.
+private struct RoundsAtLargeText: Layout {
+    let spacing: CGFloat
+    let lineSpacing: CGFloat
+
+    /// How many to a row in `width`, and how wide each is.
+    private func columns(_ width: CGFloat, _ subviews: Subviews) -> (count: Int, width: CGFloat) {
+        let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        let count = min(4, max(2, Int((width + spacing) / (widest + spacing))))
+        return (count, (width - spacing * CGFloat(count - 1)) / CGFloat(count))
+    }
+
+    /// The height of each row, each as tall as its tallest.
+    private func heights(_ columns: (count: Int, width: CGFloat), _ subviews: Subviews) -> [CGFloat] {
+        stride(from: 0, to: subviews.count, by: columns.count).map { first in
+            subviews[first..<min(first + columns.count, subviews.count)]
+                .map { $0.sizeThatFits(ProposedViewSize(width: columns.width, height: nil)).height }.max() ?? 0
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+            ?? subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0) { $0 + $1 + spacing }
+        let rows = heights(columns(width, subviews), subviews)
+        return CGSize(width: width, height: rows.reduce(0, +) + lineSpacing * CGFloat(max(rows.count - 1, 0)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let fit = columns(bounds.width, subviews)
+        let rows = heights(fit, subviews)
+        var y = bounds.minY
+        for (row, height) in rows.enumerated() {
+            for column in 0..<fit.count where row * fit.count + column < subviews.count {
+                subviews[row * fit.count + column].place(
+                    at: CGPoint(x: bounds.minX + CGFloat(column) * (fit.width + spacing), y: y),
+                    proposal: ProposedViewSize(width: fit.width, height: height))
+            }
+            y += height + lineSpacing
+        }
     }
 }
 
