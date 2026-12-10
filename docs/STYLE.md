@@ -61,19 +61,25 @@ At those sizes:
   beside them a word of the row would break, on iOS unless each of the row's lines fits
   beside it unwrapped. On the web a setting's switch and a theme's swatch do too, as they
   grow with the text there (beside “Effects” the switch left “E”, “ff”); Android's and iOS's
-  keep their size. A drawing or a small control stays beside them. iOS's drawings at a row's start and end (a box to
-  tick, a choice, a drawing) grow with the text, and their frame grows with them, so that
+  keep their size. So, on the web, does whatever else stands at a row's end, a room's time
+  and badge or someone's role (beside its time “Mosaic workshop” was “Mosa”, “ic”, “works”,
+  “hop”), the two answers of a call that rings, and the × of the card of what is answered.
+  A drawing or a small control stays beside them. iOS's drawings at a row's start and end
+  (a box to tick, a choice, a drawing) grow with the text, and their frame grows with them, so that
   the 16 points between them and the words stay (the tick of “Select all” touched its
   words). Buttons side by side that do not fit go one under the other (the profile's
   “Change name” and “Change picture” on Android; how many devices are chosen and the way to
-  sign them out, in iOS's bar under the list).
+  sign them out, in iOS's bar under the list; an invitation's answers, the tools over a
+  picture looked at, on the web). The web's attach panel puts as many of its round buttons
+  to a line as fit whole, rather than four that share the width (“Formatt”, “ing”).
 - The message box keeps room for its words. On the web, whose buttons grow with the text,
   the words take a line of their own in the box, with the plus and the emoji under them at
   its foot, at its start and its end. Android's and iOS's buttons keep their size, and the
   words keep their room beside them (“Message…” fits there at 2.0 and at AX5).
 - Tabs that share the width scroll sideways instead, each as wide as its name (the
-  account's on Android, as the web's already do). Segmented choices become chips, one for
-  each choice, the chosen one ticked, that go whole to the next line where they do not fit.
+  account's on Android, as the web's already do; the web's groups of emoji too).
+  Segmented choices become chips, one for each choice, the chosen one ticked, that go whole
+  to the next line where they do not fit.
   A segment's share of the width broke their words on Android, iOS cut them short (“Lar…”
   for both “Larger” and “Largest”), and on the web the appearance's four reached past the
   account dialog's edge (“Dar”, “La”). The web draws the same buttons as chips, so that the
@@ -89,7 +95,8 @@ At those sizes:
   bar grows: they take a line of their own in it, under its buttons. Other bars' titles
   keep one line.
 - A preview of what was said keeps three lines: a room's last message in the room list, a
-  thread in the room's threads and under its message, and the message a reply quotes. The
+  thread in the room's threads and under its message, and the message a reply quotes (on
+  the web over the message box too, while the answer is written). The
   whole is a touch away, and a list whose rows grew without end would show one room to a
   screen. iOS's accessibility audit lets these, and fields of one line, be cut short; it
   fails on anything else that is.

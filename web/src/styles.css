@@ -2266,6 +2266,8 @@ body { letter-spacing: var(--interface-spacing, normal); }
 }
 .ring p { flex: 1; min-width: 0; margin: 0; font: var(--md-sys-typescale-title-small); overflow-wrap: anywhere; }
 .ring button { flex: none; }
+/* (Its two answers, side by side: at the usual sizes as if they were the card's own.) */
+.ring-answers { display: contents; }
 /* Its answers drawn as a telephone's, round: green to answer or join, red to decline, as on
    Android and iOS (the same green on all three). */
 .ring button.icon-button.answer, .ring button.icon-button.decline { width: 2.75rem; height: 2.75rem; }
@@ -2459,31 +2461,70 @@ body { letter-spacing: var(--interface-spacing, normal); }
    sideways is as wide as its words.) */
 :root[data-large-text] .chip { height: auto; min-height: 2rem; padding-block: var(--space-xxs); white-space: normal; }
 :root[data-large-text] .chip > .chip-words { overflow-wrap: break-word; }
-/* (A control, a switch or a theme's swatch at a row's end that beside its words would break the
-   longest of them stands under them instead, where they begin, 8 under them, as Android's and
-   iOS's do: these grow with the text here, and beside a setting's words a switch left them a
-   letter or two to a line ("E", "ff" of "Effects"). Where the longest word fits beside it, it
-   stays there, as a small one (a ×) does. The row wraps it onto a line of its own where its
+/* (A control, a switch, a theme's swatch or what else is at a row's end (a room's time and its
+   badge, someone's role) that beside its words would break the longest of them stands under them
+   instead, where they begin, 8 under them, as Android's and iOS's do: these grow with the text
+   here, and beside a setting's words a switch left them a letter or two to a line ("E", "ff" of
+   "Effects"), beside a room's name its time "Mosa", "ic", "works", "hop". Where the longest word
+   fits beside it, it stays there, as a small one (a ×) does. The row wraps it onto a line of its own where its
    words, as wide as their longest word (`min-content`, of words in a column: a grid of words
    that are cut short has none), and it do not fit side by side; it then stands the room of what
    is at the row's start further in (`--lead-room`), which the words give back on their own
    line, so that beside each other nothing moves.) */
 :root[data-large-text] .list-row { --lead-room: 0px; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta .swatch) { flex-wrap: wrap; row-gap: var(--space-s); align-content: center; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) { flex-wrap: wrap; row-gap: var(--space-s); align-content: center; }
 :root[data-large-text] .list-row:has(> :is(.avatar, .list-row-emoji)) { --lead-room: calc(var(--row-picture) + var(--space-l)); }
 :root[data-large-text] .list-row:has(> :is(.icon, .list-row-box, .list-row-radio), > .list-row-hit > :is(.icon, .list-row-box)) { --lead-room: calc(1.5rem + var(--space-l)); }
 :root[data-large-text] .list-row:has(> .list-row-thumbnail) { --lead-room: calc(3.5rem + var(--space-l)); }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta .swatch) > :is(.list-row-text, .list-row-hit) {
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) > :is(.list-row-text, .list-row-hit) {
   flex: 1 1 auto; width: min-content; max-width: calc(100% - var(--lead-room)); margin-inline-end: calc(-1 * var(--lead-room));
 }
 /* (A box at the start and the words are one label, which holds the room of what is at the start
    itself.) */
 :root[data-large-text] .list-row.stretched:has(> .list-row-control) > .list-row-hit { max-width: 100%; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta .swatch) .list-row-text { display: flex; flex-direction: column; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta .swatch) :is(.list-row-headline, .list-row-supporting, .list-row-mark > span) {
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) .list-row-text { display: flex; flex-direction: column; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) :is(.list-row-headline, .list-row-supporting, .list-row-mark > span) {
   overflow-wrap: break-word;
 }
-:root[data-large-text] .list-row > :is(.list-row-control, .list-row-switch, .list-row-meta:has(.swatch)) { margin-inline-start: var(--lead-room); }
+:root[data-large-text] .list-row > :is(.list-row-control, .list-row-switch, .list-row-meta) { margin-inline-start: var(--lead-room); }
 :root[data-large-text] :is(.list-row.preview .list-row-supporting, .quote-text, .thread-under .muted) {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; white-space: normal; overflow-wrap: anywhere;
 }
+/* (A call that rings: its answers under its words, where they begin, where beside them the
+   longest of the words would break, as a row's control is (above): the two round buttons, which
+   grow with the text, and the caller's picture left the words a letter to a line, and the card
+   reached past the window's edge. Where the longest word fits, they stay beside them.) */
+:root[data-large-text] .ring { --lead-room: calc(2.4rem + var(--space-m)); flex-wrap: wrap; row-gap: var(--space-s); }
+:root[data-large-text] .ring p { flex: 1 1 auto; width: min-content; max-width: calc(100% - var(--lead-room)); margin-inline-end: calc(-1 * var(--lead-room)); overflow-wrap: break-word; }
+:root[data-large-text] .ring-answers { display: flex; gap: var(--space-m); margin-inline-start: var(--lead-room); }
+/* (The attach panel's round buttons as many to a line as fit whole, each at most half of it,
+   rather than four that share the width: their words broke ("Formatt", "ing") and their rounds
+   stood past the panel's edge.) */
+:root[data-large-text] .attach-buttons { display: flex; flex-wrap: wrap; justify-content: center; }
+:root[data-large-text] button.attach-button { flex: 1 0 auto; max-width: calc(50% - var(--space-xs)); }
+:root[data-large-text] .attach-label { overflow-wrap: break-word; }
+/* (The card of what is answered keeps three lines of it, as the quote in a message does, and its
+   words whole: its × goes under them, where they begin, where beside them the longest would
+   break, as a row's control does.) */
+:root[data-large-text] .drafting { flex-wrap: wrap; row-gap: var(--space-xs); }
+:root[data-large-text] .drafting-words { flex: 1 1 auto; width: min-content; }
+:root[data-large-text] .drafting-words :is(strong, span) { overflow-wrap: break-word; }
+:root[data-large-text] .drafting-words span { -webkit-line-clamp: 3; line-clamp: 3; }
+/* (The groups of emoji scroll sideways, each as wide as it is, as tabs that share the width do:
+   at this size they reached past the panel's edge.) */
+:root[data-large-text] .emoji-groups { overflow-x: auto; scrollbar-width: none; }
+:root[data-large-text] .emoji-groups button { flex: none; }
+/* (Over a picture looked at, the tools go under the way back where they do not fit beside it,
+   and to more lines than one where they do not fit on one: they reached past the window's
+   edge.) */
+:root[data-large-text] .viewer > header { flex-wrap: wrap; row-gap: var(--space-xs); }
+:root[data-large-text] .viewer-tools { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; min-width: 0; }
+/* (An invitation's words wrap within the window, and the inviter's address too, which has
+   nowhere else to break: it stood the whole past the window's edges. Its answers, one under the
+   other where they do not fit beside each other, in its middle as its words are.) */
+:root[data-large-text] .invitation { max-width: 100%; }
+:root[data-large-text] .invitation > p { max-width: 100%; overflow-wrap: anywhere; }
+:root[data-large-text] .invitation > .actions { justify-content: center; }
+/* (A menu no wider than the window, less its margins: its least width, 12 of the text's size,
+   reached past its edge.) */
+:root[data-large-text] .menu { min-width: min(12rem, calc(100vw - 2 * var(--space-s))); }

@@ -58,22 +58,25 @@ export function Ringing({ client, onAnswer }: { client: Client; onAnswer: (roomI
             <Avatar client={client} id={one.caller.user_id} url={one.caller.avatar_url} name={name} />
             <p>{saying(one)}</p>
             {/* Drawn as a telephone's, without words; the words are
-                what a screen reader says, and what shows under the pointer. */}
-            <IconButton
-              icon="phone"
-              label={one.rings ? t("Answer") : t("Join the call")}
-              className="answer"
-              onClick={() => {
-                void client.dismissRing(one.room_id);
-                onAnswer(one.room_id);
-              }}
-            />
-            <IconButton
-              icon={one.rings ? "hang-up" : "close"}
-              label={one.rings ? t("Decline") : t("Not now")}
-              className={one.rings ? "decline" : "not-now"}
-              onClick={() => void client.declineRing(one.room_id).catch((e: unknown) => console.warn("could not decline the call", e))}
-            />
+                what a screen reader says, and what shows under the pointer. (Held together, to go
+                under the words together at a large size of text: styles.css.) */}
+            <span className="ring-answers">
+              <IconButton
+                icon="phone"
+                label={one.rings ? t("Answer") : t("Join the call")}
+                className="answer"
+                onClick={() => {
+                  void client.dismissRing(one.room_id);
+                  onAnswer(one.room_id);
+                }}
+              />
+              <IconButton
+                icon={one.rings ? "hang-up" : "close"}
+                label={one.rings ? t("Decline") : t("Not now")}
+                className={one.rings ? "decline" : "not-now"}
+                onClick={() => void client.declineRing(one.room_id).catch((e: unknown) => console.warn("could not decline the call", e))}
+              />
+            </span>
           </div>
         );
       })}
