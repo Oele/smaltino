@@ -34,8 +34,10 @@ import SwiftUI
 // At the accessibility sizes of text (LargeText.swift) its words wrap, as many lines as they
 // need, rather than being cut short; the lines under the headline of a row whose words are a
 // preview of what was said (`preview`: a room's last message, a thread) keep three lines each
-// there; a control at its end stands under its words unless they keep their lines beside it.
-// Below those sizes its lines are as said above.
+// there; a control at its end stands under its words unless they keep their lines beside it;
+// and what is drawn at its start or end (a drawing, a box to tick, a choice), which grows with
+// the text, keeps a frame as large as it is, so that it stands clear of the words. Below those
+// sizes its lines are as said above.
 
 /// How tall a row is at least, and how large its picture.
 enum RowDensity {
@@ -168,9 +170,16 @@ struct ListRow: View {
 
     @Environment(\.isEnabled) private var enabled
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// A drawing's frame grown with the text, as the drawing in it is (in `.title3`).
+    @ScaledMetric(relativeTo: .title3) private var grownDrawing: CGFloat = drawing
 
     /// At an accessibility size of text (LargeText.swift): its words wrap.
     private var large: Bool { typeSize.isAccessibilitySize }
+    /// The frame of a drawing at its start or end: 24 points, as Android's icons are; at an
+    /// accessibility size of text as large as the drawing has grown. (Its symbol is drawn in
+    /// `.title3`, some 50 points at AX5, and in its frame of 24 it reached over the 16 points
+    /// between it and the words: the tick of "Select all" touched the "S".)
+    private var drawingSide: CGFloat { large ? max(drawing, grownDrawing) : drawing }
     /// How many lines each line under the headline may take at an accessibility size: all
     /// that it needs, or three of a preview.
     private var largeLines: Int? { preview ? previewLines : nil }
@@ -301,7 +310,7 @@ struct ListRow: View {
         switch leading {
         case .none: 0
         case .picture, .reaction: rows.picture + Space.l
-        case .icon, .check, .radio: drawing + Space.l
+        case .icon, .check, .radio: drawingSide + Space.l
         case .thumbnail: Leading.thumbnailSize + Space.l
         }
     }
@@ -418,19 +427,19 @@ struct ListRow: View {
             Image(systemName: symbol)
                 .font(.title3)
                 .foregroundStyle(danger ? Theme.error : Theme.onSurfaceVariant)
-                .frame(width: drawing, height: drawing)
+                .frame(width: drawingSide, height: drawingSide)
                 .accessibilityHidden(true)
         case let .check(on):
             Image(systemName: on ? "checkmark.circle.fill" : "circle")
                 .font(.title3)
                 .foregroundStyle(on ? Theme.primary : Theme.onSurfaceVariant)
-                .frame(width: drawing, height: drawing)
+                .frame(width: drawingSide, height: drawingSide)
                 .accessibilityHidden(true)
         case let .radio(on):
             Image(systemName: on ? "largecircle.fill.circle" : "circle")
                 .font(.title3)
                 .foregroundStyle(on ? Theme.primary : Theme.onSurfaceVariant)
-                .frame(width: drawing, height: drawing)
+                .frame(width: drawingSide, height: drawingSide)
                 .accessibilityHidden(true)
         case let .thumbnail(view):
             view
@@ -452,7 +461,7 @@ struct ListRow: View {
             Image(systemName: on ? "checkmark.circle.fill" : "circle")
                 .font(.title3)
                 .foregroundStyle(on ? Theme.primary : Theme.onSurfaceVariant)
-                .frame(width: drawing, height: drawing)
+                .frame(width: drawingSide, height: drawingSide)
                 .accessibilityHidden(true)
         case let .meta(text, badge):
             VStack(alignment: .trailing, spacing: Space.xs) {

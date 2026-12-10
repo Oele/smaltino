@@ -300,8 +300,9 @@ final class SettingsLookTests: RoomTest {
 
     /// At the largest size of text (AX5), a button that would squeeze the words beside it
     /// stands under them instead (LargeText.swift, docs/STYLE.md): the way to sign the chosen
-    /// devices out under how many are chosen, a device's Verify under its words; and the
-    /// segmented choices of how the app looks are a chip each, on as many lines as they need.
+    /// devices out under how many are chosen, a device's Verify under its words; the tick of
+    /// "Select all" stands clear of its words; and the segmented choices of how the app looks
+    /// are a chip each, on as many lines as they need.
     /// The box a message is written in, which keeps its row, is noted. Kept as pictures
     /// (`largest-…`).
     func testAtTheLargestTextAButtonStandsUnderWordsItWouldSqueeze() async throws {
@@ -402,6 +403,28 @@ final class SettingsLookTests: RoomTest {
         XCTAssertTrue(count.waitForExistence(timeout: 10), "both chosen")
         settle()
         shot("largest-devices-chosen")
+        // The tick of "Select all" clear of its words: the drawing grows with the text, and its
+        // frame with it (ListRow.swift, `drawingSide`), so that the 16 points between them stay.
+        // In a frame of 24 it reached over them and touched the "S". Measured as the dark ink
+        // across the row's middle, the tick and then the words, apart; above the bar of how
+        // many are chosen, which covers the foot of the screen at this size (and whose words
+        // were measured instead where the row lay under it): the list drawn up until the row
+        // stands clear of it, in the margin beside the cards, as `bringInto` drags.
+        let clear = { all.frame.maxY < count.frame.minY - 24 && all.frame.minY > window.frame.minY + 140 }
+        for _ in 0..<6 where !clear() {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 8, dy: 0))
+                .press(forDuration: 0.05,
+                       thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.35)).withOffset(CGVector(dx: 8, dy: 0)),
+                       withVelocity: .default, thenHoldForDuration: 0.3)
+        }
+        settle()
+        let ticked = all.frame
+        check(clear(), "\"Select all\" clear of the bar of how many are chosen: \(ticked), \(count.frame)")
+        let ink = inkRuns(in: CGRect(x: ticked.minX, y: ticked.midY - 8, width: ticked.width, height: 16), gap: 4)
+        shot("largest-devices-select-all")
+        note("largest: select all \(ticked), its ink \(ink)")
+        check(ink.count >= 2 && ink[0].lowerBound < ticked.minX + 48 && ink[1].lowerBound - ink[0].upperBound >= 8,
+              "the tick of \"Select all\" at the row's start, clear of its words, 8 points or more: \(ink)")
         let signOut = app.buttons["sign out chosen"]
         note("largest: how many chosen \(count.frame), the way to sign them out \(signOut.frame)")
         check(signOut.frame.minY >= count.frame.maxY - 1, "the way to sign them out under how many: \(signOut.frame), \(count.frame)")
