@@ -1933,7 +1933,7 @@ button.me .avatar { flex: none; width: 2rem; height: 2rem; font-size: 0.875rem; 
 .emoji-groups button:hover, .emoji-grid button:hover, .emoji-grid button:focus-visible { background: var(--hover); }
 .emoji-groups button[aria-selected="true"] { background: var(--md-sys-color-secondary-container); box-shadow: none; }
 .emoji-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
-.emoji-list h4 { margin: var(--space-s) 0 var(--space-xxs); font-size: 0.75rem; font-weight: 600; color: var(--muted); }
+.emoji-list h3 { margin: var(--space-s) 0 var(--space-xxs); font-size: 0.75rem; font-weight: 600; color: var(--muted); }
 .emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(2.25rem, 1fr)); }
 .emoji-grid button { height: 2.25rem; font-size: 1.375rem; }
 /* The room's own emoji (custom emoji): their pictures in their own shape, as big as the emoji

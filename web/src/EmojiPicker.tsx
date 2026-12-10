@@ -304,9 +304,12 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
             <EmptyState text={t("No emoji by that name.")} />
           )
         ) : (
+          // Each a group under its heading, of the third level: the picker opens under the
+          // room's name (h2), or a panel's (h3). A group, not a landmark of the page: a room's
+          // sticker pack has the room's name, as the room's own landmark has (axe, screens.spec.ts).
           sections.map((section) => (
-            <section key={section.key} aria-label={section.title}>
-              <h4>{section.title}</h4>
+            <section key={section.key} role="group" aria-label={section.title}>
+              <h3>{section.title}</h3>
               {section.body}
             </section>
           ))

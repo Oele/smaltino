@@ -2067,7 +2067,7 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   await signIn(b2, bob);
   await row(b2, alice.name).click();
   await b2.getByRole("button", { name: "Emoji", exact: true }).click();
-  const often = b2.getByRole("dialog", { name: "Emoji" }).getByRole("region", { name: "Picked most often" });
+  const often = b2.getByRole("dialog", { name: "Emoji" }).getByRole("group", { name: "Picked most often" });
   await expect(often.getByRole("button").first()).toHaveAccessibleName("fire engine");
   await expect(often.getByRole("button", { name: "fire", exact: true })).toBeVisible();
   await b2.keyboard.press("Escape");
@@ -5715,8 +5715,8 @@ test("a room's stickers are added, sent, taken along and taken out", async ({ br
   // under the pack of one's own.
   await openStickers(a);
   const picker = a.getByRole("dialog", { name: "Stickers" });
-  const ofRoom = picker.getByRole("region", { name: roomName });
-  await expect(picker.getByRole("region").first()).toHaveAccessibleName("My stickers");
+  const ofRoom = picker.getByRole("group", { name: roomName });
+  await expect(picker.getByRole("group").first()).toHaveAccessibleName("My stickers");
   await expect(ofRoom.getByRole("button", { name: "Add", exact: true })).toBeVisible();
   // (A plus drawn over the word: a character before it before.)
   await expect(ofRoom.getByRole("button", { name: "Add", exact: true }).locator("svg.icon")).toHaveCount(1);
@@ -5816,7 +5816,7 @@ test("a sticker has no ground behind its clear parts, one's own as another's", a
   // Abel's own sticker, from the room's pack, as the picker sends one.
   await openStickers(a);
   const picker = a.getByRole("dialog", { name: "Stickers" });
-  const ofRoom = picker.getByRole("region", { name: roomName });
+  const ofRoom = picker.getByRole("group", { name: roomName });
   const chooser = a.waitForEvent("filechooser");
   await ofRoom.getByRole("button", { name: "Add", exact: true }).click();
   await (await chooser).setFiles(STICKER);
@@ -6907,7 +6907,7 @@ test("an emoji of one's own is added from the emoji", async ({ browser }) => {
   await expect(composer(a)).toHaveValue(":glaze_kiln:");
   // An emoji only: not among the stickers.
   await picker.getByRole("tab", { name: "Stickers", exact: true }).click();
-  await expect(picker.getByRole("region", { name: "My stickers" })).toBeVisible();
+  await expect(picker.getByRole("group", { name: "My stickers" })).toBeVisible();
   await expect(picker.getByRole("button", { name: /Send sticker: glaze_kiln/ })).toHaveCount(0);
 });
 
@@ -7338,13 +7338,13 @@ test("the room's own emoji are written and reacted with", async ({ browser }) =>
   await openStickers(a);
   const picker = a.getByRole("dialog", { name: "Stickers" });
   const chooser = a.waitForEvent("filechooser");
-  await picker.getByRole("region", { name: roomName }).getByRole("button", { name: "Add", exact: true }).click();
+  await picker.getByRole("group", { name: roomName }).getByRole("button", { name: "Add", exact: true }).click();
   await (await chooser).setFiles(PICTURE);
   await expect(picker.getByRole("button", { name: "Send sticker: picture" })).toBeVisible();
 
   // In the emoji, the room's pack comes first, with a tab of its own.
   await picker.getByRole("tab", { name: "Emoji" }).click();
-  const own = picker.getByRole("region", { name: roomName });
+  const own = picker.getByRole("group", { name: roomName });
   await expect(own.getByRole("button", { name: ":picture:" }).locator("img")).toBeVisible();
   await expect(picker.getByRole("tablist", { name: "Groups of emoji" }).getByRole("tab").first()).toHaveAccessibleName(roomName);
   await own.getByRole("button", { name: ":picture:" }).click();
@@ -7407,8 +7407,8 @@ test("one's own stickers: a picture added anywhere, and the pack that comes with
   // In a room that is not hers, her own pack is the one there is, and she may add to it.
   await openStickers(z);
   const picker = z.getByRole("dialog", { name: "Stickers" });
-  const mine = picker.getByRole("region", { name: "My stickers" });
-  await expect(picker.getByRole("region")).toHaveCount(1);
+  const mine = picker.getByRole("group", { name: "My stickers" });
+  await expect(picker.getByRole("group")).toHaveCount(1);
   const chooser = z.waitForEvent("filechooser");
   await mine.getByRole("button", { name: "Add", exact: true }).click();
   await (await chooser).setFiles(PICTURE);
@@ -10206,7 +10206,7 @@ test("what lies ready to be sent is there again after a reload, until it is sent
   await openStickers(a);
   const picker = a.getByRole("dialog", { name: "Stickers" });
   const chooser = a.waitForEvent("filechooser");
-  await picker.getByRole("region", { name: roomName }).getByRole("button", { name: "Add", exact: true }).click();
+  await picker.getByRole("group", { name: roomName }).getByRole("button", { name: "Add", exact: true }).click();
   await (await chooser).setFiles(STICKER);
   const sticker = picker.getByRole("button", { name: "Send sticker: sticker" });
   await expect(sticker).toBeVisible();

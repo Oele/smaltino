@@ -420,8 +420,10 @@ export function Picker({
           />
         ) : (
           packs.map((pack) => (
-            <section key={`${pack.room_id ?? ""} ${pack.key}`} aria-label={pack.name}>
-              <h4 className="sticker-pack">
+            // (A group under a third-level heading, as the emoji's are, EmojiPicker.tsx: a
+            // room's pack has the room's name, which the room's landmark has already.)
+            <section key={`${pack.room_id ?? ""} ${pack.key}`} role="group" aria-label={pack.name}>
+              <h3 className="sticker-pack">
                 <span>{pack.name}</span>
                 {pack.room_id === null && !pack.images.some((i) => i.name.startsWith("openmoji_")) && (
                   <button type="button" className="link" disabled={busy} title={t("36 stickers from OpenMoji, put into your own pack.")} onClick={addBundled}>
@@ -441,7 +443,7 @@ export function Picker({
                     {pack.everywhere ? t("In every room") : t("Use in every room")}
                   </Button>
                 )}
-              </h4>
+              </h3>
               <div className="sticker-grid">
                 {pack.images.map((image) => (
                   <span key={image.name} className="sticker-cell">
