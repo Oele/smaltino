@@ -22,9 +22,17 @@ async function signIn(page: Page, name: string, password: string) {
 
 /**
  * With A11Y=1 every screen that is passed through is also looked over by axe, for what can
- * be told by rule about its accessibility (names, roles, contrast, landmarks, headings),
- * in a light desktop window and a dark phone-sized one. Anything it finds fails the test,
- * which is how scripts/check.sh runs it; the pictures are only kept with SHOTS=1.
+ * be told by rule about its accessibility (names, roles, contrast, landmarks, headings, the
+ * size of what is clicked), in a light desktop window and a dark phone-sized one. Anything
+ * it finds fails the test, which is how scripts/check.sh runs it; the pictures are only
+ * kept with SHOTS=1.
+ *
+ * The size of what is clicked (`target-size`, WCAG 2.2's 2.5.8) axe leaves out unless it
+ * is asked for, and it is, as iOS's audit has its touch targets of 44 points (Audit.swift)
+ * and Android's checks theirs of 40 dp (AppTest.kt): 24 px each way, or less with room
+ * enough around it that a circle of 24 about its middle reaches no other target. axe
+ * weighs each element as it is laid out, at a mouse's pointer: the larger area a finger
+ * is given (styles.css, "Touch") is a pseudo-element, which it does not see.
  */
 // (The pages are asked for less motion: a thing is looked over as it stands once it has
 // come, not half-way through coming.)
@@ -34,7 +42,7 @@ function watched(page: Page): Page {
   page.screenshot = async (options) => {
     if (process.env.A11Y) {
       const screen = String(options?.path ?? "").split("/").pop() ?? "";
-      const { violations } = await new AxeBuilder({ page }).analyze();
+      const { violations } = await new AxeBuilder({ page }).options({ rules: { "target-size": { enabled: true } } }).analyze();
       for (const v of violations) {
         // (With the element as it stood, cut short: what it was is half of what was wrong with it.)
         for (const n of v.nodes) found.push(`${screen}: ${v.id} (${v.impact}) at ${n.target.join(" ")}: ${n.any.map((c) => c.message).join("; ") || v.help} | ${n.html.slice(0, 260)}`);
