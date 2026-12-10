@@ -346,7 +346,9 @@ private fun fromFormatted(
         for (piece in shown.getStringAnnotations(INLINE, 0, shown.length)) {
             val words = piece.item.toIntOrNull()?.let(inline::getOrNull) ?: continue
             if (piece.end <= piece.start || linked.any { it.start < piece.end && piece.start < it.end }) continue
-            addLink(LinkAnnotation.Clickable(INLINE) { onCode(words) }, piece.start, piece.end)
+            // (With a style of its own that keeps its look: one without is drawn as a link,
+            // underlined, which code is not, on the web and iOS either.)
+            addLink(LinkAnnotation.Clickable(INLINE, CODE_LOOKS) { onCode(words) }, piece.start, piece.end)
             addStringAnnotation(COPY_INLINE, words, piece.start, piece.end)
         }
         val quotes = quotesIn(shown)
@@ -676,6 +678,9 @@ private const val COPY = "smaltino-copy"
  * screen read, the message has an action for each: "Copy code" ([Words]).
  */
 private const val INLINE = "smaltino-inline"
+
+/** How a piece of code among words that copies itself looks as a link: as it did, not underlined. */
+private val CODE_LOOKS = TextLinkStyles(SpanStyle(textDecoration = TextDecoration.None))
 private const val COPY_INLINE = "smaltino-copy-inline"
 
 /** A block of code in the formatting: what it holds is the first group. */

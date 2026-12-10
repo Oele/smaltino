@@ -52,6 +52,7 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
@@ -2371,6 +2372,14 @@ class ChatTest : AppTest() {
             listOf(" cone_six " to true, " $glazed " to true, " the_kiln " to false),
             links.map { said.substring(it.start, it.end) to (it.item is LinkAnnotation.Clickable) },
         )
+        // The pieces that copy look as code, not as links: not underlined (2026-12-10).
+        for (piece in links.filter { it.item is LinkAnnotation.Clickable }) {
+            assertEquals(
+                "the look of ${said.substring(piece.start, piece.end)}",
+                TextDecoration.None,
+                (piece.item as LinkAnnotation.Clickable).styles?.style?.textDecoration,
+            )
+        }
 
         // A touch on a piece copies its words as written. Android says so itself from Android
         // 13 on; before that, the app's toast does. No actions come up for it.
