@@ -259,12 +259,16 @@ struct SharesToRooms: ViewModifier {
     let open: (String) -> Void
 
     @State private var sending: SendingTo?
-    /// Whether what waits is offered: a moment after it came, once what handed it over
-    /// (iOS's sheet for sharing) has gone from the screen.
-    @State private var offering = false
+    /// Which share is offered (by `ShareInbox.arrivals`): each a moment after it came, once
+    /// what handed it over (iOS's sheet for sharing) has gone from the screen. A number and
+    /// not a flag: one left standing from the share before offered the next at the instant
+    /// it came, and the sheet came, went and came again (2026-12-10).
+    @State private var offered = 0
 
     private var showing: Binding<Bool> {
-        Binding(get: { sending != nil || (offering && ShareInbox.shared.waiting != nil) }, set: { shown in
+        Binding(get: {
+            sending != nil || (offered == ShareInbox.shared.arrivals && ShareInbox.shared.waiting != nil)
+        }, set: { shown in
             guard !shown else { return }
             if sending != nil { sending = nil } else { ShareInbox.shared.cancel() }
         })
@@ -273,10 +277,10 @@ struct SharesToRooms: ViewModifier {
     func body(content: Content) -> some View {
         content
             .task(id: ShareInbox.shared.arrivals) {
-                offering = false
+                let arrival = ShareInbox.shared.arrivals
                 guard ShareInbox.shared.waiting != nil else { return }
                 try? await Task.sleep(for: .milliseconds(600))
-                if !Task.isCancelled { offering = true }
+                if !Task.isCancelled { offered = arrival }
             }
             .sheet(isPresented: showing) {
                 if let sending {
