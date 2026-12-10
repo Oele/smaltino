@@ -4399,6 +4399,34 @@ test("light or dark as chosen in the settings, whatever the browser says", async
   expect(await measure()).toBeCloseTo(normal, 1);
 });
 
+// The browser's own size of text is the page's as it comes, as Android and iOS take the system's
+// (textSize.ts): a browser set to 24 px shows the page's text at 24, which is an accessibility
+// size (1.5 times the usual 16), with "Normal" chosen; the app's own sizes go on top of it.
+// (It was fixed at 16 px, and such a browser showed the page as small as ever.)
+test("the browser's own size of text is the page's as it comes, the app's own on top", async ({ browser, browserName }) => {
+  test.skip(browserName !== "chromium", "the browser's size of text is set through Chromium's DevTools");
+  const run = runId();
+  const ida = await register(`ida${run}`);
+  await createPlainRoom(await apiToken(ida), "Tile sizes", []);
+  const page = await openPage(browser, undefined, { viewport: { width: 1200, height: 760 } });
+  // (As the browser's settings set it, chrome://settings/fonts: its size of text for the page.)
+  const devtools = await page.context().newCDPSession(page);
+  await devtools.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
+  await signIn(page, ida);
+  const root = () => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+  expect(await root()).toBe(24);
+  await expect(page.locator("html")).toHaveAttribute("data-large-text", "");
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Settings" }).click();
+  const textSize = page.getByRole("radiogroup", { name: "Text size" });
+  await expect(textSize.getByRole("radio", { name: "Normal" })).toHaveAttribute("aria-checked", "true");
+  await textSize.getByRole("radio", { name: "Larger" }).click();
+  expect(await root()).toBe(27);
+  await textSize.getByRole("radio", { name: "Normal" }).click();
+  expect(await root()).toBe(24);
+  await expect(page.locator("html")).toHaveAttribute("data-large-text", "");
+});
+
 // The theme is the account's (the design lead, 2026-11-28): smaltino's own with one of its
 // accents, or one of the known colour schemes, each in its own ground and accent, the
 // conversation in its colours too; chosen on one device, shown on every other.

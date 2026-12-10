@@ -35,7 +35,11 @@
   --danger: var(--md-sys-color-error);
   --hover: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), var(--md-sys-color-surface));
   font-family: var(--md-ref-typeface);
-  font-size: 16px;
+  /* The browser's own size of text, as it comes (16 px unless its reader chose otherwise), as
+     Android and iOS take the system's: everything here is measured against it, in rem, and the
+     app's own Larger and Largest go on top of it (textSize.ts). (It was fixed at 16 px once, and
+     a browser set to larger text showed the page as small as ever.) */
+  font-size: 100%;
   line-height: 1.375;
   color-scheme: light dark;
 }

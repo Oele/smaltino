@@ -1,6 +1,8 @@
 // How large the text is: as it comes, or larger, for whoever reads better that way. Kept in
 // this browser and put on the page as the size everything else is measured against (nearly
-// every size here is in rem). The Android app has the same choice (TextSize in ui/Theme.kt).
+// every size here is in rem). As it comes is the browser's own size of text (styles.css's root),
+// as Android and iOS take the system's; larger is that much over it. The Android app has the
+// same choice (TextSize in ui/Theme.kt).
 //
 // Text at the accessibility sizes: where the page's size of text (that choice, on the
 // browser's own size of text, or its zoom of text alone) comes to 1.45 times the usual 16 px
