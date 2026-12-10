@@ -11289,6 +11289,19 @@ test("on a touch screen, small things take a touch 48 px each way and are drawn 
   const day = await touched(messages(a).locator(".day-line").first());
   expect(day.missed.filter((miss) => !/^-?\d,1:/.test(miss))).toEqual([]);
   expect(day.height).toBe(20);
+
+  // The lock before the room's name, by the same rules, but for the name and the line under
+  // it, which keep their touches for the title, as on Android (RoomLock.kt, besideTheLock): a
+  // touch left of the lock or over it is the lock's, one right of it or under it the title's.
+  // (Over and under the drawing, in the name's line beside it, the lock's as well. The bar
+  // stands at the window's top, past which the lock's area reaches: over the lock, a touch is
+  // tried at the window's edge.)
+  const lock = a.locator(".room > header").getByRole("button", { name: "Not encrypted", exact: true });
+  const middle = await lock.evaluate((e) => e.getBoundingClientRect().top + e.getBoundingClientRect().height / 2);
+  const locked = await touched(lock, 23, Math.min(23, Math.floor(middle)));
+  expect(locked.missed).toEqual(["0,1", "1,0", "1,1"].map((at) => expect.stringMatching(new RegExp(`^${at}: <button class="title-button"`))));
+  expect([locked.width, locked.height]).toEqual([16, 16]);
+  expect((await touched(lock, 0, 11)).missed).toEqual([]);
 });
 
 // On a device's narrow screen (390 px, and 320), nothing on any tab of the account's dialog is

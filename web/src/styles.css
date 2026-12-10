@@ -1832,7 +1832,8 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 /* Whether the room is encrypted (RoomLock.tsx): a lock before its name, as a browser's before an
    address, 16 across and in the name's colour; open where it is not encrypted. A button, whose
    area reaches 8 around it (32 across), over the name's own area, with a button's layers for
-   the pointer and the keyboard's focus. Its panel, as the browser's "Connection is secure":
+   the pointer and the keyboard's focus. (For a finger 48 across, but not over the name and the
+   line under it: "Touch", below.) Its panel, as the browser's "Connection is secure":
    under the bar, its start in line with the lock (kept within the window), on a menu's ground;
    its title, what that means, and rows that lead on. */
 .room-name-line { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; }
@@ -2058,8 +2059,23 @@ body { font: var(--md-sys-typescale-body-large); }
   }
   :where(button.icon-button:not(.sticker-remove), button.link, button.filled, button.outlined, .voice-play, button.voice-speed, button.readers,
     .avatar-button, .day-line, .shield-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
-    .emoji-groups button, .jump-unread button, .room-more, .choose-mark)::before {
+    .emoji-groups button, .jump-unread button, .room-more, .choose-mark, .room-lock)::before {
     content: ""; position: absolute; inset: min(0px, calc(50% - 24px));
+  }
+  /* The lock before a room's name (RoomLock.tsx) takes a touch within 24 of its middle as the
+     rest do, but not one on the name or the line under it, which stays the title's (the
+     room's info), as on Android (RoomLock.kt, besideTheLock). Its area lies over the title's;
+     over that lies a second area of the name's button, over the words beside and under the
+     lock (in from the heading's start by the room's picture and the gap after it); over that,
+     the lock's drawing, taking touches as high as the name's line beside it (title-medium's
+     24, for its 16). The lock is no layer of its own here, so that its area and its drawing
+     can lie at different heights. */
+  .room-lock { z-index: auto; }
+  .room-lock::before { z-index: 1; }
+  .room-heading .title-button::before { content: ""; position: absolute; z-index: 2; inset-block: 0; inset-inline: calc(2rem + var(--space-m)) 0; }
+  .room-lock .icon {
+    position: relative; z-index: 3;
+    box-sizing: content-box; padding-block: calc((1.5rem - 1rem) / 2); margin-block: calc((1rem - 1.5rem) / 2);
   }
   /* (The dots on a row stand at the list's edge: their area stops there, or the list would
      scroll sideways by what lies past it.) */
