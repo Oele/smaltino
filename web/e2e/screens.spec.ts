@@ -279,6 +279,161 @@ test("screenshots", async ({ browser }) => {
   await g.evaluate(() => document.documentElement.style.removeProperty("font-size"));
   await expect(html).not.toHaveAttribute("data-large-text");
 
+  // What opens over or beside the conversation, at each size: what is pinned (with Unpin for
+  // Ada, who may change it); the emoji and the stickers; the attach panel, the formatting
+  // bar, a poll asked and answered; a reply and a correction in the making; a thread and the
+  // room's threads; a picture looked at; a search; the room's settings; someone's details.
+  await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
+  await g.getByRole("textbox", { name: "Message" }).waitFor();
+  const deep = line(a, "Deep blue. Smaltino");
+  await deep.locator(".text").hover();
+  await deep.getByRole("button", { name: "More", exact: true }).click();
+  await a.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Pin", exact: true }).click();
+  const pinned = (page: Page) => page.getByRole("complementary", { name: "Pinned messages" });
+  const pins = (page: Page) => page.locator(".room > header").getByRole("button", { name: "1 pinned message" });
+  await pins(a).click();
+  await pinned(a).getByRole("button", { name: "Unpin" }).waitFor();
+  await a.screenshot({ path: `${SHOTS}/pinned-desktop.png` });
+  await pinned(a).getByRole("button", { name: "Close" }).click();
+
+  // (Here and below the desktop and the phone at once, each on its own: looking each screen
+  // over takes its time.)
+  const both = (each: (page: Page, name: string) => Promise<void>) => Promise.all([each(a, "desktop"), each(g, "phone-dark")]);
+  await both(async (page, name) => {
+    await page.getByRole("button", { name: "Emoji", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+    await picker.getByRole("tablist", { name: "Groups of emoji" }).waitFor();
+    await page.screenshot({ path: `${SHOTS}/emoji-${name}.png` });
+    await picker.getByRole("tab", { name: "Stickers" }).click();
+    await expect(picker.getByRole("tab", { name: "Stickers" })).toHaveAttribute("aria-selected", "true");
+    await expect(picker.getByText("Fetching the stickers…")).toHaveCount(0);
+    await page.screenshot({ path: `${SHOTS}/stickers-${name}.png` });
+    await page.keyboard.press("Escape");
+    await picker.waitFor({ state: "detached" });
+
+    const attach = page.getByRole("dialog", { name: "Attach" });
+    await page.getByRole("button", { name: "Attach" }).click();
+    await attach.getByRole("button", { name: "Formatting" }).waitFor();
+    await page.screenshot({ path: `${SHOTS}/attach-${name}.png` });
+    await attach.getByRole("button", { name: "Formatting" }).click();
+    await page.getByRole("textbox", { name: "Message" }).fill("the **pale** blue");
+    await page.getByRole("toolbar", { name: "Text formatting" }).waitFor();
+    await page.screenshot({ path: `${SHOTS}/formatting-${name}.png` });
+    await page.getByRole("button", { name: "Close text formatting" }).click();
+    await page.getByRole("textbox", { name: "Message" }).fill("");
+  });
+
+  await a.getByRole("button", { name: "Attach" }).click();
+  await a.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Poll" }).click();
+  const asking = a.getByRole("dialog", { name: "Poll" });
+  await asking.getByLabel("Question", { exact: true }).fill("Which grout for the border?");
+  await asking.getByLabel("Answer 1", { exact: true }).fill("Charcoal");
+  await asking.getByLabel("Answer 2", { exact: true }).fill("Ivory");
+  await a.screenshot({ path: `${SHOTS}/poll-dialog-desktop.png` });
+  await asking.getByRole("button", { name: "Ask" }).click();
+  const poll = (page: Page) => page.getByRole("list", { name: "Messages" }).getByRole("group", { name: "Poll: Which grout for the border?" });
+  await poll(g).getByRole("button", { name: "Charcoal" }).click();
+  await poll(a).getByText("1 person voted.").waitFor();
+  await a.screenshot({ path: `${SHOTS}/poll-desktop.png` });
+  await g.screenshot({ path: `${SHOTS}/poll-phone-dark.png` });
+  // (What is pinned is asked again as something happens in the room: Grace has it since the poll.)
+  await pins(g).click();
+  await pinned(g).getByRole("listitem").waitFor();
+  await g.screenshot({ path: `${SHOTS}/pinned-phone-dark.png` });
+  await pinned(g).getByRole("button", { name: "Close" }).click();
+  await pins(a).click();
+  await pinned(a).getByRole("button", { name: "Unpin" }).click();
+  await pinned(a).getByText("Nothing is pinned here any more.").waitFor();
+  await pinned(a).getByRole("button", { name: "Close" }).click();
+
+  // An answer begun on the phone, a correction on the desktop.
+  await line(g, "Three sheets, all intact.").locator(".line").click();
+  await line(g, "Three sheets, all intact.").getByRole("button", { name: "Reply", exact: true }).click();
+  await g.getByRole("group", { name: /^Replying to/ }).waitFor();
+  await g.screenshot({ path: `${SHOTS}/replying-phone-dark.png` });
+  await g.getByRole("group", { name: /^Replying to/ }).getByRole("button", { name: "Cancel" }).click();
+  await line(a, "The cobalt glass arrived").hover();
+  await line(a, "The cobalt glass arrived").getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(a.getByRole("textbox", { name: "Message" })).toHaveValue("The cobalt glass arrived this morning.");
+  await a.screenshot({ path: `${SHOTS}/editing-desktop.png` });
+  await a.keyboard.press("Escape");
+  await expect(a.getByRole("group", { name: "Editing your message" })).toHaveCount(0);
+
+  // A thread, begun by Ada and read by Grace; then the room's threads, and its settings.
+  const sheets = line(a, "Three sheets, all intact.");
+  await sheets.locator(".text").hover();
+  await sheets.getByRole("button", { name: "More", exact: true }).click();
+  await a.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Reply in thread" }).click();
+  const thread = (page: Page) => page.getByRole("complementary", { name: "Thread" });
+  await thread(a).getByRole("textbox", { name: "Message" }).fill("One of them has a chipped corner after all.");
+  await thread(a).getByRole("textbox", { name: "Message" }).press("Enter");
+  await thread(a).getByRole("list", { name: "Messages" }).getByText("One of them has a chipped corner").waitFor();
+  await a.screenshot({ path: `${SHOTS}/thread-desktop.png` });
+  await thread(a).getByRole("button", { name: "Close" }).click();
+  await g.getByRole("list", { name: "Messages" }).getByRole("button", { name: /1 reply/ }).click();
+  await thread(g).getByRole("list", { name: "Messages" }).getByText("One of them has a chipped corner").waitFor();
+  await g.screenshot({ path: `${SHOTS}/thread-phone-dark.png` });
+  await thread(g).getByRole("button", { name: "Close" }).click();
+  const threads = await roomInfo(a, "Threads");
+  await threads.getByRole("list", { name: "Threads" }).getByRole("button").waitFor();
+  await a.screenshot({ path: `${SHOTS}/threads-desktop.png` });
+  await a.getByRole("button", { name: "Back to the room info" }).click();
+  await a.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^Settings/ }).click();
+  await a.getByRole("complementary", { name: "Room settings" }).waitFor();
+  await a.screenshot({ path: `${SHOTS}/room-settings-desktop.png` });
+  await a.getByRole("complementary", { name: "Room settings" }).getByRole("button", { name: "Close" }).click();
+
+  // The picture, the search and someone's details, at both sizes.
+  await both(async (page, name) => {
+    const other = page === a ? grace.name : "Ada Mosaic";
+    await page.getByRole("button", { name: "Show picture: The sheets, unpacked" }).click();
+    const viewer = page.getByRole("dialog", { name: /The sheets, unpacked/ });
+    await viewer.locator("img").first().waitFor();
+    await page.screenshot({ path: `${SHOTS}/viewer-${name}.png` });
+    await page.keyboard.press("Escape");
+    await viewer.waitFor({ state: "detached" });
+
+    await page.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();
+    const search = page.getByRole("complementary", { name: "Search" });
+    await search.getByRole("searchbox").fill("cobalt");
+    await search.getByRole("list", { name: "Results" }).getByRole("listitem").first().waitFor();
+    await page.screenshot({ path: `${SHOTS}/search-${name}.png` });
+    await search.getByRole("button", { name: "Close" }).click();
+
+    await page.getByRole("list", { name: "Messages" }).getByRole("button", { name: `About ${other}` }).first().click();
+    const about = page.getByRole("complementary", { name: `About ${other}` });
+    await about.getByRole("button", { name: "Close" }).waitFor();
+    await page.screenshot({ path: `${SHOTS}/person-${name}.png` });
+    await about.getByRole("button", { name: "Close" }).click();
+  });
+
+  // The keys there are, and a new space, on the desktop; the account's tabs on the phone.
+  await Promise.all([
+    (async () => {
+      await a.keyboard.press("ControlOrMeta+/");
+      await a.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
+      await a.screenshot({ path: `${SHOTS}/shortcuts.png` });
+      await a.keyboard.press("Escape");
+      await startNew(a, "New space");
+      const space = a.getByRole("dialog", { name: "New space" });
+      await space.getByLabel("Space name").fill("Studio");
+      await a.screenshot({ path: `${SHOTS}/new-space.png` });
+      await space.getByRole("button", { name: "Close" }).click();
+    })(),
+    (async () => {
+      await g.getByRole("button", { name: "Back to rooms" }).click();
+      await g.getByTitle("Account", { exact: true }).click();
+      for (const tab of ["Profile", "Settings", "Security", "Devices"]) {
+        await g.getByRole("tab", { name: tab }).click();
+        await expect(g.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
+        // (Once what the tab fetches is there.)
+        await expect(g.getByRole("dialog").locator(".loading, .loading-rows")).toHaveCount(0);
+        await g.screenshot({ path: `${SHOTS}/account-${tab.toLowerCase()}-phone-dark.png` });
+      }
+      await g.getByRole("button", { name: "Close" }).click();
+    })(),
+  ]);
+
   // Security: a new account is asked to set up recovery and gets a key to keep. Another
   // sign-in to the same account is then asked to prove itself.
   await a.getByRole("button", { name: "Set up recovery" }).click();
