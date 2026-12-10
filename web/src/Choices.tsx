@@ -77,8 +77,15 @@ export function Select<T extends string>({
  * Material's segmented buttons, 40 high, fully round at the ends, outlined, as wide as each
  * other (as wide as the longest needs, sharing what there is where that is less, words that
  * do not fit going to a second line inside their button); the chosen one on the secondary
- * container with a tick before its words. To a screen reader a radio group, named `label`:
- * Tab goes to the chosen one, the arrows to the one beside it, choosing it, as radios do.
+ * container, without a tick (room for its words, as on Android). To a screen reader a radio
+ * group, named `label`: Tab goes to the chosen one, the arrows to the one beside it, choosing
+ * it, as radios do.
+ *
+ * At an accessibility size of text (textSize.ts) the same buttons are drawn as choice chips
+ * instead (styles.css), one for each choice, the chosen one ticked, that go whole to the next
+ * line where they do not fit: a share of the width held a letter or two of their words, and
+ * the four of the appearance reached past the dialog's edge. As Android's and iOS's. The same
+ * elements, names and keys, so that one that has the focus keeps it as the size changes.
  */
 export function Segmented<T extends string | number | boolean>({
   label,
@@ -124,6 +131,8 @@ export function Segmented<T extends string | number | boolean>({
           disabled={disabled}
           onClick={() => choose(index)}
         >
+          {/* (The chosen one's tick, drawn only where it is a chip: at an accessibility size of text.) */}
+          {one === value && <Icon name="save" />}
           <span>{words}</span>
         </button>
       ))}

@@ -247,7 +247,8 @@ test("screenshots", async ({ browser }) => {
   // At an accessibility size of text (textSize.ts: the page's text at 1.45 times the usual or
   // more; here twice, as the browser's own size of text would have it): what the design holds
   // to a line or two wraps rather than being cut short, the room's name and the line under it
-  // in the bar too, and a room's last message keeps three lines (docs/STYLE.md).
+  // in the bar too, a room's last message keeps three lines, and the settings keep their words
+  // whole within the dialog (docs/STYLE.md).
   const html = g.locator("html");
   await expect(html).not.toHaveAttribute("data-large-text");
   await g.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
@@ -276,6 +277,81 @@ test("screenshots", async ({ browser }) => {
   expect(box.room, `room for "Message…" (${box.asked} px) on one line`).toBeGreaterThanOrEqual(box.asked);
   await g.screenshot({ path: `${SHOTS}/large-text-room-phone-dark.png` });
   await g.getByRole("button", { name: "Back to rooms" }).click();
+  // The account's settings: their segmented choices are chips there, one for each, the chosen
+  // one ticked, going whole to the next line; a switch or a button at a row's end that would
+  // break the longest of its words stands under them (the switch of "Effects" left them a
+  // letter or two to a line, and the appearance's four reached past the dialog's edge). Nothing
+  // reaches past the dialog's edge but in what scrolls sideways (its tabs), no word is broken
+  // that would fit on a line of the dialog, and a chip is chosen as a segment was.
+  await g.getByTitle("Account", { exact: true }).click();
+  await g.getByRole("tab", { name: "Settings" }).click();
+  const account = g.getByRole("dialog");
+  await expect(account.locator(".loading, .loading-rows")).toHaveCount(0);
+  const appearance = account.getByRole("radiogroup", { name: "Appearance" });
+  await appearance.waitFor();
+  const laidOut = await account.evaluate((dialog) => {
+    const body = dialog.querySelector(".dialog-body") as HTMLElement;
+    const padded = getComputedStyle(body);
+    const line = body.clientWidth - parseFloat(padded.paddingLeft) - parseFloat(padded.paddingRight);
+    // A word (between spaces, hyphens and slashes, where a line may break) on more than one line,
+    // that would have fitted on a line of the dialog by itself.
+    const broken: string[] = [];
+    const walker = document.createTreeWalker(dialog, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const word of (node.textContent ?? "").matchAll(/[^\s\-\u2010-\u2014/]+/g)) {
+        const range = document.createRange();
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        const lines = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.bottom)));
+        if (lines.size < 2) continue;
+        const probe = document.createElement("span");
+        probe.style.cssText = "position: fixed; visibility: hidden; white-space: pre;";
+        probe.style.font = getComputedStyle(node.parentElement!).font;
+        probe.textContent = word[0];
+        document.body.append(probe);
+        const wide = probe.getBoundingClientRect().width;
+        probe.remove();
+        if (wide <= line) broken.push(`"${word[0]}" (${Math.round(wide)} of ${Math.round(line)} px) in ${node.parentElement!.className}`);
+      }
+    }
+    const edge = dialog.getBoundingClientRect();
+    const scrolled = (e: Element) => {
+      for (let up = e.parentElement; up && up !== dialog; up = up.parentElement) {
+        if (["auto", "scroll"].includes(getComputedStyle(up).overflowX) && up.scrollWidth > up.clientWidth) return true;
+      }
+      return false;
+    };
+    const past = [...dialog.querySelectorAll("*")]
+      .filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && (r.left < edge.left - 1 || r.right > edge.right + 1) && !scrolled(e);
+      })
+      .map((e) => `${e.tagName.toLowerCase()}.${e.className} "${(e.textContent ?? "").slice(0, 30)}"`);
+    return { broken, past };
+  });
+  expect(laidOut.past, "nothing past the dialog's edge").toEqual([]);
+  expect(laidOut.broken, "no word broken that fits on a line").toEqual([]);
+  const chips = await appearance.getByRole("radio").all();
+  expect(new Set(await Promise.all(chips.map(async (one) => Math.round((await one.boundingBox())!.y)))).size, "the appearance's chips on more lines than one").toBeGreaterThan(1);
+  const effects = account.getByRole("switch", { name: "Effects", exact: true });
+  const [words, turned] = await Promise.all([effects.locator(".list-row-text").boundingBox(), effects.locator(".list-row-switch").boundingBox()]);
+  expect(turned!.y, "the switch of Effects under its words").toBeGreaterThanOrEqual(words!.y + words!.height);
+  expect(Math.abs(turned!.x - words!.x), "the switch of Effects where its words begin").toBeLessThan(1);
+  await g.screenshot({ path: `${SHOTS}/large-text-settings-phone-dark.png` });
+  // A chip chosen, ticked, alone; and the one before chosen again.
+  const dark = appearance.getByRole("radio", { name: "Dark" });
+  const system = appearance.getByRole("radio", { name: "System" });
+  await expect(system.locator("svg.icon")).toBeVisible();
+  await dark.click();
+  await expect(dark).toHaveAttribute("aria-checked", "true");
+  await expect(system).toHaveAttribute("aria-checked", "false");
+  await expect(dark.locator("svg.icon")).toBeVisible();
+  await expect(appearance.locator("svg.icon")).toHaveCount(1);
+  await effects.scrollIntoViewIfNeeded();
+  await g.screenshot({ path: `${SHOTS}/large-text-settings-effects-phone-dark.png` });
+  await system.click();
+  await expect(system).toHaveAttribute("aria-checked", "true");
+  await account.getByRole("button", { name: "Close" }).click();
   await g.evaluate(() => document.documentElement.style.removeProperty("font-size"));
   await expect(html).not.toHaveAttribute("data-large-text");
 

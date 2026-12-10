@@ -1440,9 +1440,10 @@ input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface
 
 /* Segmented buttons: one of a few, side by side, as wide as each other (as the longest needs,
    or sharing what there is, a longer one keeping the room its words need); 40 high, outlined,
-   fully round at the ends; the chosen one on the secondary container with a tick of 18 before
-   its words, on one line (in the account dialog on a device, words that do not fit go to a
-   second line inside their button: below). */
+   fully round at the ends; the chosen one on the secondary container, its words on one line
+   (in the account dialog on a device, words that do not fit go to a second line inside their
+   button: below). Its tick is drawn only where they are chips, at an accessibility size of
+   text (below, at the end). */
 .segmented { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; width: fit-content; max-width: 100%; }
 .segmented > button {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-s); min-height: 2.5rem; padding: var(--space-xs) var(--space-m);
@@ -1457,6 +1458,7 @@ input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface
 .segmented > button[aria-checked="true"]:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container));
 }
+.segmented > button > .icon { display: none; }
 /* Disabled: its edge at 12% of the words' colour, the words at 38% (Material's). */
 .segmented > button:disabled { opacity: 1; border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent); color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); }
 
@@ -2425,6 +2427,63 @@ body { letter-spacing: var(--interface-spacing, normal); }
 :root[data-large-text] .composer .box { flex-wrap: wrap; justify-content: space-between; }
 :root[data-large-text] .composer .box > .field { order: 1; flex-basis: 100%; }
 :root[data-large-text] .composer .box > button.icon-button { order: 2; }
+/* (A dialog's spacing as at the usual sizes, as Android's and iOS's is, in dp and points, which
+   the size of text leaves as they are; and its margins from the window's edges (the browser's
+   own, in em) too: the room goes to the words. Grown with the text, the padding of a device's
+   dialog and of its cards took half its width at 200 %, and "Account" and "Conversations"
+   broke in two. The margins of no weight, so that a dialog's own measures hold.) */
+:root[data-large-text] dialog {
+  --space-xxs: 2px; --space-xs: 4px; --space-s: 8px; --space-m: 12px; --space-l: 16px; --space-xl: 24px; --space-xxl: 32px;
+}
+:where(:root[data-large-text] dialog:modal) { max-width: calc(100% - 6px - 2 * 16px); max-height: calc(100% - 6px - 2 * 16px); }
+/* (Segmented choices as choice chips (Choices.tsx, `Segmented`): the same buttons, each a chip of
+   its own, as Android's and iOS's are there, the chosen one ticked; a chip that does not fit goes
+   whole to the next line, and its words wrap only where one alone is wider than the line. Side
+   by side, a share of the width held a letter or two of their words, and the appearance's four
+   reached past the dialog's edge.) */
+:root[data-large-text] .segmented { display: flex; flex-wrap: wrap; gap: var(--space-s); width: auto; max-width: 100%; }
+:root[data-large-text] .segmented > button {
+  flex: 0 1 auto; min-width: 0; min-height: 2rem; padding: var(--space-xxs) var(--space-l);
+  border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--radius-s);
+  color: var(--md-sys-color-on-surface-variant); text-align: start; white-space: normal; overflow-wrap: break-word;
+}
+:root[data-large-text] .segmented > button[aria-checked="true"] { padding-inline-start: var(--space-s); border-color: transparent; color: var(--md-sys-color-on-secondary-container); }
+:root[data-large-text] .segmented > button[aria-checked="true"] > .icon { display: block; width: 1.125rem; height: 1.125rem; }
+:root[data-large-text] .segmented > button:hover:not(:disabled, [aria-checked="true"]) { background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) var(--md-sys-state-hover), transparent); }
+:root[data-large-text] .segmented > button:disabled { border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent); color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); }
+:root[data-large-text] .segmented > button[aria-checked="true"]:disabled { border-color: transparent; }
+/* (Someone's role still in the middle of their panel.) */
+:root[data-large-text] .person-role { justify-content: center; }
+/* (A chip's words wrap where it alone is wider than the line, rather than being cut short, as
+   Android's do: "Mentions and keywords" was "Mentions and keyw…". A chip in a row that scrolls
+   sideways is as wide as its words.) */
+:root[data-large-text] .chip { height: auto; min-height: 2rem; padding-block: var(--space-xxs); white-space: normal; }
+:root[data-large-text] .chip > .chip-words { overflow-wrap: break-word; }
+/* (A control, a switch or a theme's swatch at a row's end that beside its words would break the
+   longest of them stands under them instead, where they begin, 8 under them, as Android's and
+   iOS's do: these grow with the text here, and beside a setting's words a switch left them a
+   letter or two to a line ("E", "ff" of "Effects"). Where the longest word fits beside it, it
+   stays there, as a small one (a ×) does. The row wraps it onto a line of its own where its
+   words, as wide as their longest word (`min-content`, of words in a column: a grid of words
+   that are cut short has none), and it do not fit side by side; it then stands the room of what
+   is at the row's start further in (`--lead-room`), which the words give back on their own
+   line, so that beside each other nothing moves.) */
+:root[data-large-text] .list-row { --lead-room: 0px; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta .swatch) { flex-wrap: wrap; row-gap: var(--space-s); align-content: center; }
+:root[data-large-text] .list-row:has(> :is(.avatar, .list-row-emoji)) { --lead-room: calc(var(--row-picture) + var(--space-l)); }
+:root[data-large-text] .list-row:has(> :is(.icon, .list-row-box, .list-row-radio), > .list-row-hit > :is(.icon, .list-row-box)) { --lead-room: calc(1.5rem + var(--space-l)); }
+:root[data-large-text] .list-row:has(> .list-row-thumbnail) { --lead-room: calc(3.5rem + var(--space-l)); }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta .swatch) > :is(.list-row-text, .list-row-hit) {
+  flex: 1 1 auto; width: min-content; max-width: calc(100% - var(--lead-room)); margin-inline-end: calc(-1 * var(--lead-room));
+}
+/* (A box at the start and the words are one label, which holds the room of what is at the start
+   itself.) */
+:root[data-large-text] .list-row.stretched:has(> .list-row-control) > .list-row-hit { max-width: 100%; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta .swatch) .list-row-text { display: flex; flex-direction: column; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta .swatch) :is(.list-row-headline, .list-row-supporting, .list-row-mark > span) {
+  overflow-wrap: break-word;
+}
+:root[data-large-text] .list-row > :is(.list-row-control, .list-row-switch, .list-row-meta:has(.swatch)) { margin-inline-start: var(--lead-room); }
 :root[data-large-text] :is(.list-row.preview .list-row-supporting, .quote-text, .thread-under .muted) {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; white-space: normal; overflow-wrap: anywhere;
 }

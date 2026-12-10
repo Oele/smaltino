@@ -13362,7 +13362,8 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
         weight: seen.fontWeight,
       };
     });
-  const ticks = (target: Locator) => target.locator("svg.icon");
+  // (Those drawn: a segment's tick is there, unseen, for its chip at a large size of text.)
+  const ticks = (target: Locator) => target.locator("svg.icon:visible");
   /** A chip: 32 high, the small radius, label-large; chosen on the secondary container, else outlined; never a tick (as on Android). */
   const chip = async (page: Page, target: Locator, chosen: boolean, what: string, drawings = 0) => {
     near((await box(target)).height, 32, `${what}: 32 high`);

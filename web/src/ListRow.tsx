@@ -23,7 +23,9 @@ import { Icon, type IconName } from "./Icon";
 //
 // At an accessibility size of text (textSize.ts) its words wrap, as many lines as they need,
 // rather than being cut short; the lines under the headline of a row whose words are a preview
-// of what was said (`preview`: a room's last message, a thread) keep three lines each there.
+// of what was said (`preview`: a room's last message, a thread) keep three lines each there;
+// and a control, a switch or a theme's swatch at its end that beside its words would break the
+// longest of them stands under them, where they begin (styles.css), as on Android and iOS.
 // Below that size its lines are as said here.
 //
 // A setting is a row too: a switch at its end that the whole row turns, its words wrapping
