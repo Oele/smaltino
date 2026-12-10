@@ -1,9 +1,11 @@
 // A walk through the screens of a populated account. With SHOTS=1 it saves screenshots to
 // .lab/shots/ so that whoever changes the interface (human or AI) can look at the result;
 // with A11Y=1 it has each screen looked over for accessibility, and fails on what is found.
+// Either way it takes the walk a second time with the text at twice its size, each screen of a
+// device's width measured for what docs/STYLE.md asks there, and fails on what is found.
 // Runs only when asked: SHOTS=1 pnpm exec playwright test screens
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { type Browser, expect, type Page, test } from "@playwright/test";
 import { THEMES } from "../src/themes";
 import { apiToken, createEncryptedRoom, LAB, register, roomInfo, runId, setAccountData, startNew } from "./lab";
 
@@ -36,26 +38,285 @@ async function signIn(page: Page, name: string, password: string) {
  */
 // (The pages are asked for less motion: a thing is looked over as it stands once it has
 // come, not half-way through coming.)
-const found: string[] = [];
-function watched(page: Page): Page {
+//
+// The walk is taken twice, side by side: at the usual size of text, looked over by axe, and with
+// the text at twice its size (an accessibility size, textSize.ts) in a device's width, each
+// screen measured for what docs/STYLE.md's "Large text" asks there (`largeTextFaults`).
+interface Walk {
+  /** The walk with the text at twice its size, ... */
+  large: boolean;
+  /** ... which these pages have (a device's width; the desktop's only leads the way). */
+  twice: Set<Page>;
+  /** What was found on the screens passed through. */
+  found: string[];
+}
+function watched(page: Page, walk: Walk): Page {
   const picture = page.screenshot.bind(page);
   page.screenshot = async (options) => {
-    if (process.env.A11Y) {
-      const screen = String(options?.path ?? "").split("/").pop() ?? "";
+    const path = String(options?.path ?? "");
+    const screen = path.split("/").pop() ?? "";
+    if (walk.large) {
+      // (The desktop's window, at the usual size there, only leads the way.)
+      if (!walk.twice.has(page)) return Buffer.alloc(0);
+      for (const fault of await page.evaluate(largeTextFaults, { onPurpose: CUT_ON_PURPOSE, waiting: WAITING })) walk.found.push(`${screen}: ${fault}`);
+    } else if (process.env.A11Y) {
       const { violations } = await new AxeBuilder({ page }).options({ rules: { "target-size": { enabled: true } } }).analyze();
       for (const v of violations) {
         // (With the element as it stood, cut short: what it was is half of what was wrong with it.)
-        for (const n of v.nodes) found.push(`${screen}: ${v.id} (${v.impact}) at ${n.target.join(" ")}: ${n.any.map((c) => c.message).join("; ") || v.help} | ${n.html.slice(0, 260)}`);
+        for (const n of v.nodes) walk.found.push(`${screen}: ${v.id} (${v.impact}) at ${n.target.join(" ")}: ${n.any.map((c) => c.message).join("; ") || v.help} | ${n.html.slice(0, 260)}`);
       }
     }
-    return process.env.SHOTS ? picture(options) : Buffer.alloc(0);
+    // (At twice the size, beside the usual ones: 200-<screen>.png.)
+    return process.env.SHOTS ? picture({ ...options, path: walk.large ? path.replace(/[^/]+$/, "200-$&") : path }) : Buffer.alloc(0);
   };
   return page;
+}
+
+/**
+ * The page's text at twice the usual size from its start, 32 px at its root over what the page
+ * itself sets there, as a zoom of the text alone puts it: the page is marked as at an
+ * accessibility size of text (textSize.ts) as it starts.
+ */
+async function twiceTheText(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const put = () => {
+      const twice = document.createElement("style");
+      twice.textContent = ":root { font-size: 200% !important; }";
+      document.head.append(twice);
+    };
+    if (document.head) put();
+    else document.addEventListener("DOMContentLoaded", put, { once: true });
+  });
+}
+
+/**
+ * What is cut short on purpose at an accessibility size of text too (docs/STYLE.md, "Large
+ * text"), which `largeTextFaults` lets be: everything else that is cut short there is a fault.
+ */
+const CUT_ON_PURPOSE = [
+  // A preview of what was said keeps three lines: a room's last message, a thread in the room's
+  // threads and under its message, the message a reply quotes (in the message, and over the box
+  // while the answer is written), a pinned message.
+  ".list-row.preview .list-row-supporting",
+  ".thread-under .muted",
+  ".quote-text",
+  ".pinned-message > span",
+  ".drafting-words span",
+  // Link previews and a room's topic in its preview keep the limits they have.
+  ".link-card-words strong",
+  ".link-card-about",
+  ".room-seen-topic",
+  // The titles of the bars but the room's keep their line: a side panel's, the account's name in
+  // the list's, and the room's name over a picture looked at.
+  ".side-head h3",
+  "button.me",
+  ".me-name",
+  ".viewer-back span",
+].join(", ");
+
+/**
+ * What waits on a choice of design at an accessibility size of text, which `largeTextFaults`
+ * passes over until it is made (as asked of the owner on 2026-12-10).
+ */
+const WAITING = [
+  // A dialog's title beside its ×, which grows with the text here (80 px at 200 %): a long word of
+  // it breaks ("Leave Mosaic workshop?" as "workshop", "?"). STYLE.md lets a small control (a ×)
+  // stay beside a row's words; whether the × keeps its usual size here, as Android's 48 dp does,
+  // or goes elsewhere, is not yet chosen.
+  ".dialog-body > header h2",
+].join(", ");
+
+/**
+ * At an accessibility size of text, what a screen does that docs/STYLE.md's "Large text" says it
+ * should not, measured in the page as it stands (run in it: nothing from outside):
+ *
+ * - A word broken over two lines that would have fitted, by itself, between where its words
+ *   begin and the far edge of what it stands in (its dialog, menu or side panel, the list of
+ *   rooms, the conversation, or else the window): whatever stands beside it at the end, or a
+ *   share of the width, left it too little room. (What stands before its words, a row's picture
+ *   or drawing, stays beside them.) A word is what lies between where a line may break: spaces,
+ *   hyphens, dashes, slashes and emoji.
+ * - The page scrolling sideways; or something reaching sideways past the edge of what holds
+ *   it: the nearest that scrolls or cuts off sideways, or else what it stands in (the same, or
+ *   the window). What scrolls sideways (a row of tabs) may hold more than its width; what is
+ *   cut off is a fault, but for a picture, or what is cut short on purpose or ends in an
+ *   ellipsis (told of as words cut short).
+ * - Words cut short, with an ellipsis or without, or lines held to a number of them (a clamp),
+ *   where wrapped they would be whole: but for what is cut short on purpose (`onPurpose`).
+ *
+ * What is in `waiting` is passed over.
+ */
+function largeTextFaults({ onPurpose, waiting }: { onPurpose: string; waiting: string }): string[] {
+  const faults: string[] = [];
+  const named = (e: Element) => {
+    const classes = typeof e.className === "string" ? e.className.trim().split(/\s+/).filter(Boolean).slice(0, 3) : [];
+    return [e.tagName.toLowerCase(), ...classes].join(".");
+  };
+  const said = (e: Element) => (e.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+  const shown = (e: Element) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  const window = new DOMRect(0, 0, document.documentElement.clientWidth, innerHeight);
+  // What a thing stands in, whose edges it keeps within: a modal dialog, a menu that floats or
+  // anything that stands fixed is in the window wherever it is in the document.
+  const FRAMES = 'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], aside, nav, main';
+  // (A message's words are within its bubble, and a quote's within the quote, which are as wide
+  // as they may be where they wrap.)
+  const WORDS_IN = `${FRAMES}, .speech, .quote`;
+  // (While a modal dialog is open, what is in it: what lies under its scrim is measured elsewhere.)
+  const modals = [...document.querySelectorAll("dialog:modal")];
+  const looked = (e: Element) => (modals.length === 0 || modals.some((modal) => modal.contains(e))) && !e.closest(waiting);
+  // (One that is no box of its own, `display: contents`, is passed over.)
+  const frameOf = (e: Element, frames = FRAMES): Element | null => {
+    if (getComputedStyle(e).position === "fixed" || e.matches("dialog:modal, :popover-open")) return null;
+    let frame = e.parentElement?.closest(frames) ?? null;
+    while (frame && getComputedStyle(frame).display === "contents") frame = frame.parentElement?.closest(frames) ?? null;
+    return frame;
+  };
+  const edges = (frame: Element | null) => (frame ? frame.getBoundingClientRect() : window);
+  /** Where the inside of `e` (within its padding) begins and ends, sideways. */
+  const inside = (e: Element) => {
+    const r = e.getBoundingClientRect();
+    const style = getComputedStyle(e);
+    const start = r.left + e.clientLeft + parseFloat(style.paddingLeft);
+    return { start, end: r.left + e.clientLeft + e.clientWidth - parseFloat(style.paddingRight) };
+  };
+
+  if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
+    faults.push(`the page scrolls sideways (${document.documentElement.scrollWidth} of ${document.documentElement.clientWidth} px)`);
+  }
+
+  // Each thing within what holds it sideways: the nearest that scrolls or cuts off sideways, or
+  // else its frame. (Where that is something that scrolls sideways, it reaches past it on purpose;
+  // where it cuts off, what reaches past it is cut off: a fault but in a picture, or where the
+  // cut is on purpose or ends in an ellipsis, which is told of below.)
+  const past = new Set<Element>();
+  for (const e of document.body.querySelectorAll("*")) {
+    if (!looked(e) || [...past].some((out) => out.contains(e)) || !shown(e)) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    const frame = frameOf(e);
+    let holder: Element | null = null;
+    for (let up = e.parentElement; up && up !== frame && up !== document.body; up = up.parentElement) {
+      if (getComputedStyle(up).overflowX !== "visible" && getComputedStyle(up).display !== "contents") {
+        holder = up;
+        break;
+      }
+    }
+    const edge = holder ? holder.getBoundingClientRect() : edges(frame);
+    const over = Math.max(edge.left - r.left, r.right - edge.right);
+    if (over <= 1) continue;
+    if (holder) {
+      const held = getComputedStyle(holder);
+      if (["auto", "scroll"].includes(held.overflowX) || held.textOverflow === "ellipsis" || holder.closest(onPurpose)) continue;
+      if (e.matches("img, video, canvas, picture, svg, svg *")) continue;
+      past.add(e);
+      faults.push(`${named(e)} "${said(e)}" cut off at the edge of ${named(holder)} by ${Math.round(over)} px`);
+      continue;
+    }
+    past.add(e);
+    faults.push(`${named(e)} "${said(e)}" past the edge of ${frame ? named(frame) : "the window"} by ${Math.round(over)} px`);
+  }
+
+  const probe = document.createElement("span");
+  probe.style.cssText = "position: fixed; top: 0; left: 0; visibility: hidden; white-space: pre;";
+  document.body.append(probe);
+  const wide = (word: string, style: CSSStyleDeclaration) => {
+    probe.style.font = style.font;
+    probe.style.letterSpacing = style.letterSpacing;
+    probe.style.textTransform = style.textTransform;
+    probe.textContent = word;
+    return probe.getBoundingClientRect().width;
+  };
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (!parent || parent === probe || !looked(parent) || !shown(parent)) continue;
+    const box = parent.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) continue;
+    const style = getComputedStyle(parent);
+    for (const word of (node.textContent ?? "").matchAll(/[^\s\-\u2010-\u2014/\p{Extended_Pictographic}\u200d\ufe0f]+/gu)) {
+      const range = document.createRange();
+      range.setStart(node, word.index);
+      range.setEnd(node, word.index + word[0].length);
+      const lines = new Set([...range.getClientRects()].filter((line) => line.width > 0).map((line) => Math.round(line.bottom)));
+      if (lines.size < 2) continue;
+      // From where its words begin (in the box their lines are laid out in) to the frame's far edge,
+      // less what keeps the boxes between from it at that end (their padding, border and margin):
+      // that is drawn as it is, where what stands beside the words may move.
+      let block = parent;
+      while (block.parentElement && getComputedStyle(block).display === "inline") block = block.parentElement;
+      const frame = frameOf(parent, WORDS_IN);
+      let end = frame ? inside(frame).end : window.width;
+      for (let up: Element | null = block; up && up !== frame && up !== document.body; up = up.parentElement) {
+        const kept = getComputedStyle(up);
+        end -= parseFloat(kept.paddingRight) + parseFloat(kept.borderRightWidth) + Math.max(0, parseFloat(kept.marginRight));
+      }
+      const room = end - inside(block).start;
+      // (And what stands before it in its own box on its line, where nothing between may break: a
+      // mention's picture in its pill.)
+      let lead = 0;
+      if (word.index === 0 && style.display === "inline") {
+        const own = parent.getClientRects()[0];
+        const first = [...range.getClientRects()].find((line) => line.width > 0);
+        if (own && first && Math.abs(own.top - first.top) < first.height / 2) lead = first.left - own.left;
+      }
+      const needs = wide(word[0], style) + lead;
+      if (needs <= room) faults.push(`"${word[0]}" broken in ${named(parent)} (${Math.round(needs)} px, ${Math.round(room)} to the edge of ${frame ? named(frame) : "the window"})`);
+    }
+  }
+  probe.remove();
+
+  for (const e of document.body.querySelectorAll("*")) {
+    if (!looked(e) || e.closest(onPurpose) || !shown(e)) continue;
+    const box = e.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) continue;
+    const style = getComputedStyle(e);
+    if (style.webkitLineClamp !== "none" && style.webkitLineClamp !== "" && e.scrollHeight > e.clientHeight + 1) {
+      faults.push(`${named(e)} "${said(e)}" held to ${style.webkitLineClamp} lines`);
+      continue;
+    }
+    if (style.overflowX === "visible" || e.matches("input, textarea, select")) continue;
+    // Its own words, where they reach past its edge (as far as its padding).
+    const { start, end } = inside(e);
+    for (const node of e.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE || !node.textContent?.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const words = range.getBoundingClientRect();
+      if (words.width > 0 && (words.right > end + 1 || words.left < start - 1)) {
+        faults.push(`${named(e)} "${said(e)}" cut short${style.textOverflow === "ellipsis" ? " (…)" : ""}`);
+        break;
+      }
+    }
+  }
+  return faults;
 }
 
 test("screenshots", async ({ browser }) => {
   // Looking each screen over takes its time.
   if (process.env.A11Y) test.setTimeout(300_000);
+  await screens(browser, false);
+});
+
+// At twice the usual size of text, each screen of a device's width measured as `largeTextFaults`
+// says. (Not a desktop's: its layout goes by the window's width in the usual size of text, so
+// that at twice the text a window of 1200 is laid out as a desktop's with half the room, a
+// conversation of a dozen words to a line beside the list.)
+test("screenshots at 200 % text", async ({ browser }) => {
+  test.setTimeout(300_000);
+  await screens(browser, true);
+});
+
+async function screens(browser: Browser, large: boolean) {
+  const walk: Walk = { large, twice: new Set(), found: [] };
+  // At twice the size of text, the device's: there words run out of room first. (A desktop's
+  // window is not measured there: see "screenshots at 200 % text".)
+  const opened = async (page: Page, device: boolean) => {
+    if (large && device) {
+      await twiceTheText(page);
+      walk.twice.add(page);
+    }
+    return watched(page, walk);
+  };
   const run = runId();
   const ada = await register(`ada${run}`);
   const grace = await register(`grace${run}`);
@@ -63,8 +324,12 @@ test("screenshots", async ({ browser }) => {
   await createEncryptedRoom(adaToken, "Mosaic workshop", [grace]);
   await createEncryptedRoom(adaToken, "Kiln schedule", [grace]);
 
-  const a = watched(await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 1200, height: 760 } })).newPage());
-  const g = watched(await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 390, height: 780 }, colorScheme: "dark" })).newPage());
+  const a = await opened(await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 1200, height: 760 } })).newPage(), false);
+  // (At twice the size of text a device's window is taller than most: the room's bar and the
+  // message box, which grow with the text, left the conversation between them too little room
+  // to click in. Its width is a device's, as it is that which words run out of.)
+  const device = { width: 390, height: large ? 1100 : 780 };
+  const g = await opened(await (await browser.newContext({ reducedMotion: "reduce", viewport: device, colorScheme: "dark" })).newPage(), true);
   await a.goto("/");
   // The form once it is there: before, the page is still starting (no heading yet), and axe
   // looked at that instead on a busy machine (2026-11-28).
@@ -248,112 +513,77 @@ test("screenshots", async ({ browser }) => {
   // more; here twice, as the browser's own size of text would have it): what the design holds
   // to a line or two wraps rather than being cut short, the room's name and the line under it
   // in the bar too, a room's last message keeps three lines, and the settings keep their words
-  // whole within the dialog (docs/STYLE.md).
-  const html = g.locator("html");
-  await expect(html).not.toHaveAttribute("data-large-text");
-  await g.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
-  await expect(html).toHaveAttribute("data-large-text", "");
-  await g.screenshot({ path: `${SHOTS}/large-text-list-phone-dark.png` });
-  const cutShort = (selector: string) =>
-    g.locator(selector).evaluateAll((all) => all.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent));
-  expect(await cutShort(".list-row-headline"), "no room's name cut short").toEqual([]);
-  await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
-  await g.locator(".room > header h2").getByText("Mosaic workshop").waitFor();
-  expect(await cutShort(".room > header :is(h2, .title-button, .room-about)"), "the bar's words whole").toEqual([]);
-  // The message box keeps room for its words: they have a line of their own in it, the plus
-  // and the emoji under them, and what it asks for fits on that line.
-  const box = await g.locator(".composer textarea").evaluate((field: HTMLTextAreaElement) => {
-    const style = getComputedStyle(field);
-    const probe = document.createElement("span");
-    probe.style.cssText = "position: fixed; visibility: hidden; white-space: pre;";
-    probe.style.font = style.font;
-    probe.style.letterSpacing = style.letterSpacing;
-    probe.textContent = field.placeholder;
-    document.body.append(probe);
-    const asked = probe.getBoundingClientRect().width;
-    probe.remove();
-    return { asked, room: field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
-  });
-  expect(box.room, `room for "Message…" (${box.asked} px) on one line`).toBeGreaterThanOrEqual(box.asked);
-  await g.screenshot({ path: `${SHOTS}/large-text-room-phone-dark.png` });
-  await g.getByRole("button", { name: "Back to rooms" }).click();
-  // The account's settings: their segmented choices are chips there, one for each, the chosen
-  // one ticked, going whole to the next line; a switch or a button at a row's end that would
-  // break the longest of its words stands under them (the switch of "Effects" left them a
-  // letter or two to a line, and the appearance's four reached past the dialog's edge). Nothing
-  // reaches past the dialog's edge but in what scrolls sideways (its tabs), no word is broken
-  // that would fit on a line of the dialog, and a chip is chosen as a segment was.
-  await g.getByTitle("Account", { exact: true }).click();
-  await g.getByRole("tab", { name: "Settings" }).click();
-  const account = g.getByRole("dialog");
-  await expect(account.locator(".loading, .loading-rows")).toHaveCount(0);
-  const appearance = account.getByRole("radiogroup", { name: "Appearance" });
-  await appearance.waitFor();
-  const laidOut = await account.evaluate((dialog) => {
-    const body = dialog.querySelector(".dialog-body") as HTMLElement;
-    const padded = getComputedStyle(body);
-    const line = body.clientWidth - parseFloat(padded.paddingLeft) - parseFloat(padded.paddingRight);
-    // A word (between spaces, hyphens and slashes, where a line may break) on more than one line,
-    // that would have fitted on a line of the dialog by itself.
-    const broken: string[] = [];
-    const walker = document.createTreeWalker(dialog, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      for (const word of (node.textContent ?? "").matchAll(/[^\s\-\u2010-\u2014/]+/g)) {
-        const range = document.createRange();
-        range.setStart(node, word.index);
-        range.setEnd(node, word.index + word[0].length);
-        const lines = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.bottom)));
-        if (lines.size < 2) continue;
-        const probe = document.createElement("span");
-        probe.style.cssText = "position: fixed; visibility: hidden; white-space: pre;";
-        probe.style.font = getComputedStyle(node.parentElement!).font;
-        probe.textContent = word[0];
-        document.body.append(probe);
-        const wide = probe.getBoundingClientRect().width;
-        probe.remove();
-        if (wide <= line) broken.push(`"${word[0]}" (${Math.round(wide)} of ${Math.round(line)} px) in ${node.parentElement!.className}`);
-      }
-    }
-    const edge = dialog.getBoundingClientRect();
-    const scrolled = (e: Element) => {
-      for (let up = e.parentElement; up && up !== dialog; up = up.parentElement) {
-        if (["auto", "scroll"].includes(getComputedStyle(up).overflowX) && up.scrollWidth > up.clientWidth) return true;
-      }
-      return false;
-    };
-    const past = [...dialog.querySelectorAll("*")]
-      .filter((e) => {
-        const r = e.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && (r.left < edge.left - 1 || r.right > edge.right + 1) && !scrolled(e);
-      })
-      .map((e) => `${e.tagName.toLowerCase()}.${e.className} "${(e.textContent ?? "").slice(0, 30)}"`);
-    return { broken, past };
-  });
-  expect(laidOut.past, "nothing past the dialog's edge").toEqual([]);
-  expect(laidOut.broken, "no word broken that fits on a line").toEqual([]);
-  const chips = await appearance.getByRole("radio").all();
-  expect(new Set(await Promise.all(chips.map(async (one) => Math.round((await one.boundingBox())!.y)))).size, "the appearance's chips on more lines than one").toBeGreaterThan(1);
-  const effects = account.getByRole("switch", { name: "Effects", exact: true });
-  const [words, turned] = await Promise.all([effects.locator(".list-row-text").boundingBox(), effects.locator(".list-row-switch").boundingBox()]);
-  expect(turned!.y, "the switch of Effects under its words").toBeGreaterThanOrEqual(words!.y + words!.height);
-  expect(Math.abs(turned!.x - words!.x), "the switch of Effects where its words begin").toBeLessThan(1);
-  await g.screenshot({ path: `${SHOTS}/large-text-settings-phone-dark.png` });
-  // A chip chosen, ticked, alone; and the one before chosen again.
-  const dark = appearance.getByRole("radio", { name: "Dark" });
-  const system = appearance.getByRole("radio", { name: "System" });
-  await expect(system.locator("svg.icon")).toBeVisible();
-  await dark.click();
-  await expect(dark).toHaveAttribute("aria-checked", "true");
-  await expect(system).toHaveAttribute("aria-checked", "false");
-  await expect(dark.locator("svg.icon")).toBeVisible();
-  await expect(appearance.locator("svg.icon")).toHaveCount(1);
-  await effects.scrollIntoViewIfNeeded();
-  await g.screenshot({ path: `${SHOTS}/large-text-settings-effects-phone-dark.png` });
-  await system.click();
-  await expect(system).toHaveAttribute("aria-checked", "true");
-  await account.getByRole("button", { name: "Close" }).click();
-  await g.evaluate(() => document.documentElement.style.removeProperty("font-size"));
-  await expect(html).not.toHaveAttribute("data-large-text");
+  // whole within the dialog (docs/STYLE.md). (In the walk at the usual size: the one at twice
+  // it measures each of its screens for these on its own.)
+  if (!large) {
+    const html = g.locator("html");
+    await expect(html).not.toHaveAttribute("data-large-text");
+    await g.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
+    await expect(html).toHaveAttribute("data-large-text", "");
+    await g.screenshot({ path: `${SHOTS}/large-text-list-phone-dark.png` });
+    const cutShort = (selector: string) =>
+      g.locator(selector).evaluateAll((all) => all.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent));
+    expect(await cutShort(".list-row-headline"), "no room's name cut short").toEqual([]);
+    await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
+    await g.locator(".room > header h2").getByText("Mosaic workshop").waitFor();
+    expect(await cutShort(".room > header :is(h2, .title-button, .room-about)"), "the bar's words whole").toEqual([]);
+    // The message box keeps room for its words: they have a line of their own in it, the plus
+    // and the emoji under them, and what it asks for fits on that line.
+    const box = await g.locator(".composer textarea").evaluate((field: HTMLTextAreaElement) => {
+      const style = getComputedStyle(field);
+      const probe = document.createElement("span");
+      probe.style.cssText = "position: fixed; visibility: hidden; white-space: pre;";
+      probe.style.font = style.font;
+      probe.style.letterSpacing = style.letterSpacing;
+      probe.textContent = field.placeholder;
+      document.body.append(probe);
+      const asked = probe.getBoundingClientRect().width;
+      probe.remove();
+      return { asked, room: field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
+    });
+    expect(box.room, `room for "Message…" (${box.asked} px) on one line`).toBeGreaterThanOrEqual(box.asked);
+    await g.screenshot({ path: `${SHOTS}/large-text-room-phone-dark.png` });
+    await g.getByRole("button", { name: "Back to rooms" }).click();
+    // The account's settings: their segmented choices are chips there, one for each, the chosen
+    // one ticked, going whole to the next line; a switch or a button at a row's end that would
+    // break the longest of its words stands under them (the switch of "Effects" left them a
+    // letter or two to a line, and the appearance's four reached past the dialog's edge). Nothing
+    // reaches past the dialog's edge but in what scrolls sideways (its tabs), no word is broken
+    // that would fit between where its words begin and the dialog's edge, nothing is cut short
+    // (`largeTextFaults`), and a chip is chosen as a segment was.
+    await g.getByTitle("Account", { exact: true }).click();
+    await g.getByRole("tab", { name: "Settings" }).click();
+    const account = g.getByRole("dialog");
+    await expect(account.locator(".loading, .loading-rows")).toHaveCount(0);
+    const appearance = account.getByRole("radiogroup", { name: "Appearance" });
+    await appearance.waitFor();
+    // (As each screen of the walk at that size is measured; the dialog's title too.)
+    const laidOut = await g.evaluate(largeTextFaults, { onPurpose: CUT_ON_PURPOSE, waiting: ":not(*)" });
+    expect(laidOut, "no word broken that fits, nothing past the dialog's edge, nothing cut short").toEqual([]);
+    const chips = await appearance.getByRole("radio").all();
+    expect(new Set(await Promise.all(chips.map(async (one) => Math.round((await one.boundingBox())!.y)))).size, "the appearance's chips on more lines than one").toBeGreaterThan(1);
+    const effects = account.getByRole("switch", { name: "Effects", exact: true });
+    const [words, turned] = await Promise.all([effects.locator(".list-row-text").boundingBox(), effects.locator(".list-row-switch").boundingBox()]);
+    expect(turned!.y, "the switch of Effects under its words").toBeGreaterThanOrEqual(words!.y + words!.height);
+    expect(Math.abs(turned!.x - words!.x), "the switch of Effects where its words begin").toBeLessThan(1);
+    await g.screenshot({ path: `${SHOTS}/large-text-settings-phone-dark.png` });
+    // A chip chosen, ticked, alone; and the one before chosen again.
+    const dark = appearance.getByRole("radio", { name: "Dark" });
+    const system = appearance.getByRole("radio", { name: "System" });
+    await expect(system.locator("svg.icon")).toBeVisible();
+    await dark.click();
+    await expect(dark).toHaveAttribute("aria-checked", "true");
+    await expect(system).toHaveAttribute("aria-checked", "false");
+    await expect(dark.locator("svg.icon")).toBeVisible();
+    await expect(appearance.locator("svg.icon")).toHaveCount(1);
+    await effects.scrollIntoViewIfNeeded();
+    await g.screenshot({ path: `${SHOTS}/large-text-settings-effects-phone-dark.png` });
+    await system.click();
+    await expect(system).toHaveAttribute("aria-checked", "true");
+    await account.getByRole("button", { name: "Close" }).click();
+    await g.evaluate(() => document.documentElement.style.removeProperty("font-size"));
+    await expect(html).not.toHaveAttribute("data-large-text");
+  }
 
   // What opens over or beside the conversation, at each size: what is pinned (with Unpin for
   // Ada, who may change it); the emoji and the stickers; the attach panel, the formatting
@@ -476,7 +706,13 @@ test("screenshots", async ({ browser }) => {
     await page.screenshot({ path: `${SHOTS}/search-${name}.png` });
     await search.getByRole("button", { name: "Close" }).click();
 
-    await page.getByRole("list", { name: "Messages" }).getByRole("button", { name: `About ${other}` }).first().click();
+    const sender = page.getByRole("list", { name: "Messages" }).getByRole("button", { name: `About ${other}` }).first();
+    // (By the keyboard at twice the size of text: in a device's width the actions of the message
+    // under the pointer lie over its sender's name there.)
+    if (walk.twice.has(page)) {
+      await sender.focus();
+      await page.keyboard.press("Enter");
+    } else await sender.click();
     const about = page.getByRole("complementary", { name: `About ${other}` });
     await about.getByRole("button", { name: "Close" }).waitFor();
     await page.screenshot({ path: `${SHOTS}/person-${name}.png` });
@@ -524,7 +760,7 @@ test("screenshots", async ({ browser }) => {
   await a.getByRole("dialog").getByRole("status").filter({ hasText: "This device is verified" }).waitFor();
   await a.screenshot({ path: `${SHOTS}/security-ok.png` });
   await a.getByRole("button", { name: "Close" }).click();
-  const a2 = watched(await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 390, height: 780 }, colorScheme: "dark" })).newPage());
+  const a2 = await opened(await (await browser.newContext({ reducedMotion: "reduce", viewport: device, colorScheme: "dark" })).newPage(), true);
   await signIn(a2, ada.name, ada.password);
   await a2.getByRole("button", { name: "Verify", exact: true }).waitFor();
   await a2.screenshot({ path: `${SHOTS}/security-banner-phone-dark.png` });
@@ -598,13 +834,13 @@ test("screenshots", async ({ browser }) => {
   await g.screenshot({ path: `${SHOTS}/leave-phone-dark.png` });
 
   // A second tab of the same browser is told that the session is in use.
-  const tab = watched(await a.context().newPage());
+  const tab = await opened(await a.context().newPage(), false);
   await tab.goto("/");
   await tab.getByRole("button", { name: "Use it here" }).waitFor();
   await tab.screenshot({ path: `${SHOTS}/elsewhere.png` });
   await tab.close();
-  expect(found, "what axe found on the screens passed through").toEqual([]);
-});
+  expect(walk.found, large ? "what was found at twice the size of text" : "what axe found on the screens passed through").toEqual([]);
+}
 
 // Each theme (themes.ts), pictured: the room list beside a conversation at a desktop's width
 // (theme-<name>-rooms), and a conversation at a device's width (theme-<name>-conversation), in

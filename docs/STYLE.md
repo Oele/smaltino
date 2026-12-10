@@ -103,6 +103,12 @@ At those sizes:
 - Link previews, pinned messages and a room's topic in its preview keep the limits they
   already have.
 
+The web's walk through its screens (web/e2e/screens.spec.ts, with `A11Y=1` or `SHOTS=1`)
+is taken a second time with the text at 200 %, and measures each screen of a device's width
+for these: no word broken over two lines that would fit between where its words begin and
+the edge of what it stands in, nothing past the edge of its dialog, panel or window
+sideways but in what scrolls sideways, and nothing cut short but what this section lets be.
+
 ## Layout and interaction
 
 - Reserve room for images and previews while they load. A typing indicator,
