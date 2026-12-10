@@ -706,13 +706,18 @@ async function screens(browser: Browser, large: boolean) {
     await page.screenshot({ path: `${SHOTS}/search-${name}.png` });
     await search.getByRole("button", { name: "Close" }).click();
 
-    const sender = page.getByRole("list", { name: "Messages" }).getByRole("button", { name: `About ${other}` }).first();
-    // (By the keyboard at twice the size of text: in a device's width the actions of the message
-    // under the pointer lie over its sender's name there.)
-    if (walk.twice.has(page)) {
-      await sender.focus();
-      await page.keyboard.press("Enter");
-    } else await sender.click();
+    // With the pointer on a sender's name, at either size, the actions of its message come up
+    // clear of the name, which takes the click: in a device's width they lay over it (over the
+    // top end of the ground, under the name), and the click met them.
+    const named = page.getByRole("list", { name: "Messages" }).getByRole("listitem").filter({ has: page.getByRole("button", { name: `About ${other}` }) }).first();
+    const sender = named.getByRole("button", { name: `About ${other}` });
+    await sender.hover();
+    const actions = named.getByRole("group", { name: "Message actions" });
+    await actions.waitFor();
+    const [box, bar] = await Promise.all([sender.boundingBox(), actions.boundingBox()]);
+    const clear = bar!.x >= box!.x + box!.width - 1 || bar!.x + bar!.width <= box!.x + 1 || bar!.y >= box!.y + box!.height - 1 || bar!.y + bar!.height <= box!.y + 1;
+    expect(clear, `the actions (${JSON.stringify(bar)}) clear of the name (${JSON.stringify(box)})`).toBe(true);
+    await sender.click();
     const about = page.getByRole("complementary", { name: `About ${other}` });
     await about.getByRole("button", { name: "Close" }).waitFor();
     await page.screenshot({ path: `${SHOTS}/person-${name}.png` });

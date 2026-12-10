@@ -279,7 +279,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 /* At a device's width, as on Android and iOS (GROUND_SHARE in Room.kt, MessageMeasure.widest):
    78% of the whole width the conversation takes, its edges at the sides with it, which is
    the screen's. (Without the room kept beside a ground for what can be done with it, which
-   comes up over the ground's top end here: a ground was little more than half the screen.) */
+   comes up over the message here: a ground was little more than half the screen.) */
 @container window (max-width: 40rem) {
   .messages { --widest: calc((100cqw + var(--space-m) + var(--space-l)) * 0.78); }
 }
@@ -303,12 +303,19 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 /* (reserve room beside each message for its actions when the details pane is open) */
 .speech { position: relative; display: flex; flex-direction: column; align-items: flex-start; width: fit-content; max-width: min(78%, calc(100cqw - 14rem - var(--gutter))); margin-left: calc(var(--gutter) - var(--halo-across)); }
 /* What can be done with a message comes up beside its ground, on the side away from the
-   edge it stands at; over the ground's top end where there is no room beside it. */
+   edge it stands at; over the message, at the conversation's end, where there is no room
+   beside it. */
 .speech > .message-actions { top: 0; left: calc(100% + 0.25rem); right: auto; }
 .message.own .speech > .message-actions { left: auto; right: calc(100% + 0.25rem); }
 @container window (max-width: 40rem) {
   .speech { max-width: var(--widest); }
-  .speech > .message-actions, .message.own .speech > .message-actions { top: -2.5rem; left: auto; right: 0; }
+  /* (Placed in the message here, not in its ground: above the whole message, at the conversation's
+     end, as Element's are, so above the name too where someone's run begins. Above the ground's
+     top end they lay over that name, which a click then missed, and beside a short ground they
+     reached past the conversation's start and were cut off there. Their foot is on the message's
+     top: the pointer goes from the message to them without leaving it.) */
+  .message > .speech { position: static; }
+  .speech > .message-actions, .message.own .speech > .message-actions { top: auto; bottom: 100%; left: auto; right: 0; }
 }
 .message.own .speech { align-items: flex-end; margin-left: auto; }
 .bubble {
