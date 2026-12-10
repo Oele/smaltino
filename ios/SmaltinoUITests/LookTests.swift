@@ -262,7 +262,7 @@ final class LookTests: RoomTest {
         tap(app.buttons["room \(room)"], until: message("the easel is set"), "Ivo's message")
 
         // A place to send: a sheet that is no list, its ground pure black beside its buttons.
-        tap(element("attach"), until: element("attach-location"), "what can be attached")
+        openAttachPanel(until: element("attach-location"), "what can be attached")
         element("attach-location").tap()
         XCTAssertTrue(element("map").waitForExistence(timeout: 30), "the map")
         let asked = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow While Using App"]

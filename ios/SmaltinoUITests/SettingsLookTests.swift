@@ -646,7 +646,7 @@ final class SettingsLookTests: RoomTest {
         XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation again")
 
         // A poll: whether several answers may be chosen, and when the results show.
-        tap(element("attach"), until: element("attach-poll"), "what can be attached")
+        openAttachPanel(until: element("attach-poll"), "what can be attached")
         element("attach-poll").tap()
         XCTAssertTrue(app.buttons["poll-ask"].waitForExistence(timeout: 10), "the poll's form")
         settle()

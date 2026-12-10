@@ -129,6 +129,31 @@ class AppTest: XCTestCase {
         XCTAssertTrue(then.waitForExistence(timeout: timeout), what)
     }
 
+    /// Opens the panel behind the plus beside the box (AttachPanel.swift) until `shown` is
+    /// there, and answers iOS's question whether the app may see the photos, which it asks as
+    /// the panel first opens, "Allow Full Access", as scripts/ios.sh allows them. That
+    /// allowance did not always reach the copies Xcode makes of a whole suite's second
+    /// simulator (the Synapse runs of two nights, 2026-12-06 and 2026-12-10): the question
+    /// stood over the screen that came next, in its picture and in front of its audit, which
+    /// could not run then (Audit.swift); or XCTest answered it "Don't Allow" at the next
+    /// touch, and the panel had no photos.
+    func openAttachPanel(until shown: XCUIElement, _ what: String) {
+        tap(element("attach"), until: shown, what)
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons
+            .matching(identifier: "kTCCServicePhotos-allow-button").element(boundBy: 0)
+        // (Not asked where the panel shows the photos already, or the tile that asks for them.)
+        let decided = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier IN {'recent-photo', 'recent-video', 'photos-allow', 'photos-more'}")).firstMatch
+        let until = Date().addingTimeInterval(10)
+        while !allow.exists, !decided.exists, Date() < until { Thread.sleep(forTimeInterval: 0.2) }
+        guard allow.exists else { return }
+        allow.tap()
+        _ = allow.waitForNonExistence(timeout: 5)
+        // (A second question of the kind, where iOS asks one: AttachPanelTests.)
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        XCTAssertTrue(allow.waitForNonExistence(timeout: 10), "iOS's question for the photos, answered")
+    }
+
     /// Waits until `element` stands where it stood a moment before. As the app comes back
     /// to the front (`app.activate()`), iOS draws it in out of its icon for half a second;
     /// XCTest reads where a button is from that moving picture, and touched there once the

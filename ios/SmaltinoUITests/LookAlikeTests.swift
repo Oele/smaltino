@@ -888,7 +888,7 @@ final class LookAlikeTests: FurnitureTest {
             press(asked, until: element("action-reply"), "\(look): what can be done with Ugo's question")
             element("action-reply").tap()
             XCTAssertTrue(element("drafting").waitForExistence(timeout: 10), "\(look): the card of what is answered")
-            tap(element("attach"), until: element("attach-formatting"), "\(look): the panel behind the plus")
+            openAttachPanel(until: element("attach-formatting"), "\(look): the panel behind the plus")
             tap(element("attach-formatting"), until: element("format-bar"), "\(look): the formatting bar")
             composer.tap()
             composer.typeText("slowly, over a night")
