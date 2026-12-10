@@ -56,9 +56,23 @@ At those sizes:
 - Names, titles, banners, error reasons, setting rows, buttons and the rows of a list wrap
   as far as they need. A banner's actions are never wider than the banner: their words
   wrap too.
+- What stands beside words never squeezes them to a letter or two a line. A button at the
+  end of a row moves under the row's words, where they begin: on Android where beside them
+  a word of the row would break, on iOS unless each of the row's lines fits beside it
+  unwrapped. A drawing or a small control stays beside them. Buttons side by side that do
+  not fit go one under the other (the profile's “Change name” and “Change picture” on
+  Android; how many devices are chosen and the way to sign them out, in iOS's bar under
+  the list).
+- The message box keeps room for its words. On the web, whose buttons grow with the text,
+  the words take a line of their own in the box, with the plus and the emoji under them at
+  its foot, at its start and its end. Android's and iOS's buttons keep their size, and the
+  words keep their room beside them (“Message…” fits there at 2.0 and at AX5).
 - Tabs that share the width scroll sideways instead, each as wide as its name (the
-  account's on Android, as the web's already do). The words of segmented choices wrap on
-  Android and the web; iOS draws its system's segmented control as it does.
+  account's on Android, as the web's already do). Segmented choices become chips on
+  Android and iOS, one for each choice, the chosen one ticked, that go whole to the next
+  line where they do not fit. A segment's share of the width broke their words on Android,
+  and iOS cut them short (“Lar…” for both “Larger” and “Largest”). On the web they stay
+  segmented buttons.
 - The room's name and the line under it wrap too. The bar over a conversation keeps its
   height on iOS and Android, so they move to a band of their own under it. On the web the
   bar grows: they take a line of their own in it, under its buttons. Other bars' titles
