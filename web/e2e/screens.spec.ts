@@ -259,6 +259,21 @@ test("screenshots", async ({ browser }) => {
   await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
   await g.locator(".room > header h2").getByText("Mosaic workshop").waitFor();
   expect(await cutShort(".room > header :is(h2, .title-button, .room-about)"), "the bar's words whole").toEqual([]);
+  // The message box keeps room for its words: they have a line of their own in it, the plus
+  // and the emoji under them, and what it asks for fits on that line.
+  const box = await g.locator(".composer textarea").evaluate((field: HTMLTextAreaElement) => {
+    const style = getComputedStyle(field);
+    const probe = document.createElement("span");
+    probe.style.cssText = "position: fixed; visibility: hidden; white-space: pre;";
+    probe.style.font = style.font;
+    probe.style.letterSpacing = style.letterSpacing;
+    probe.textContent = field.placeholder;
+    document.body.append(probe);
+    const asked = probe.getBoundingClientRect().width;
+    probe.remove();
+    return { asked, room: field.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
+  });
+  expect(box.room, `room for "Message…" (${box.asked} px) on one line`).toBeGreaterThanOrEqual(box.asked);
   await g.screenshot({ path: `${SHOTS}/large-text-room-phone-dark.png` });
   await g.getByRole("button", { name: "Back to rooms" }).click();
   await g.evaluate(() => document.documentElement.style.removeProperty("font-size"));

@@ -2403,6 +2403,12 @@ body { letter-spacing: var(--interface-spacing, normal); }
    way back and the room's buttons, as Android and iOS have them in a band under theirs.) */
 :root[data-large-text] .room > header { flex-wrap: wrap; row-gap: var(--space-s); }
 :root[data-large-text] .room > header > .room-title { order: 1; flex-basis: 100%; }
+/* (The words of the message box on a line of their own in it, the plus and the emoji under them
+   at its foot, at its start and its end: between the two, which grow with the text, the words
+   had room for a letter or two. The card of what is answered stays over them all.) */
+:root[data-large-text] .composer .box { flex-wrap: wrap; justify-content: space-between; }
+:root[data-large-text] .composer .box > .field { order: 1; flex-basis: 100%; }
+:root[data-large-text] .composer .box > button.icon-button { order: 2; }
 :root[data-large-text] :is(.list-row.preview .list-row-supporting, .quote-text, .thread-under .muted) {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; white-space: normal; overflow-wrap: anywhere;
 }
