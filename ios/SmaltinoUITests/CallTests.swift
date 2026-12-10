@@ -581,11 +581,19 @@ final class CallTests: RoomTest {
             // it shows through. (It was a tint of the accent, and with text this large the
             // conversation's first lines stood in it.)
             let bar = element("in-call-bar").frame
+            // (From the foot of the band with the room's name, which stands over the bar at this
+            // size of text (RoomView.swift). The bar's frame reaches past that, up to the top of
+            // the screen: its ground goes on into the safe area over it, as SwiftUI's
+            // `background` of a colour does, under the band and the navigation bar; what is seen
+            // there is the band's ground, drawn over it. Where there is no band, the bar's own.)
+            let band = element("title-band")
+            let top = band.exists ? max(bar.minY, band.frame.maxY) : bar.minY
+            XCTAssertGreaterThanOrEqual(bar.maxY - top, 44, "the bar, under the band: \(bar), \(band.exists ? band.frame : .null)")
             let seen = XCUIScreen.main.screenshot().image
-            for y in stride(from: bar.minY + 2, through: bar.maxY - 2, by: 4) {
+            for y in stride(from: top + 2, through: bar.maxY - 2, by: 4) {
                 let ground = colour(at: CGPoint(x: bar.minX + 6, y: y), in: seen)
                 XCTAssertTrue(abs(ground.red - 0xFA) <= 4 && abs(ground.green - 0xDE) <= 4 && abs(ground.blue - 0xBC) <= 4,
-                              "the bar's own ground at \(Int(y - bar.minY)) of \(Int(bar.height)): \(ground)")
+                              "the bar's own ground at \(Int(y - top)) of \(Int(bar.maxY - top)): \(ground)")
             }
             // (Its circle is drawn 32 points large there, smaller than on the call's screen,
             // and touched over 44, as iOS asks of anything to be touched: its frame.)
