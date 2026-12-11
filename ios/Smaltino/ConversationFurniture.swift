@@ -506,6 +506,8 @@ struct HoldsThePlaceRead: ViewModifier {
 private struct PlaceHeld: ViewModifier {
     let conversation: Conversation
     @State private var position = ScrollPosition()
+    /// How many times the place read was held (below): only the last one is gone to again.
+    @State private var held = 0
 
     /// What is measured of the scroll view: how high its content is, how far down it is
     /// scrolled (as `scrollTo(y:)` counts it), and how far its end lies below what is in sight.
@@ -530,8 +532,19 @@ private struct PlaceHeld: ViewModifier {
                 conversation.grewAbove = nil
                 let to = now.down + grown
                 position.scrollTo(y: to)
-                // (Once more after this pass: in it, iOS at times went by the top's inset further.)
-                DispatchQueue.main.async { position.scrollTo(y: to) }
+                // Again after this pass, and twice more. In the pass in which the content grew,
+                // iOS went to it by the top's inset further, and 12 points to the side (the
+                // messages' inset), and only a later pass put that right. Twice it was found
+                // just so wrong a while after, as messages came in below: what was read 116
+                // points up and 12 to the left (ConversationTests, 12-09 and 12-11). (Not once
+                // the reader has moved it, nor for a place held since.)
+                held += 1
+                let this = held
+                for after in [0, 0.15, 0.5] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + after) {
+                        if held == this && !position.isPositionedByUser { position.scrollTo(y: to) }
+                    }
+                }
             }
     }
 }
