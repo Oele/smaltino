@@ -106,26 +106,6 @@ extension ToolbarContent {
     }
 }
 
-/// Among what can be done with a message: answering it in a thread of its own, which is
-/// begun by the first answer, or gone on with. Offered for a message that is with the
-/// server, where there is a way into threads. A row of one line with its drawing, as the
-/// others there (`ListRow`).
-struct ThreadAction: View {
-    let message: Message
-    @Environment(\.openThread) private var openThread
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        if let openThread, message.actionable, let under = message.eventId {
-            ListRow(t("Reply in thread"), leading: .icon("bubble.left.and.bubble.right"), density: .oneLine) {
-                dismiss()
-                openThread(under)
-            }
-            .accessibilityIdentifier("action-thread")
-        }
-    }
-}
-
 /// The thread under a message, at the foot of the message's ground (MessageView), as on
 /// Android and the web: how many answers, and who gave the latest and what it says, once
 /// that is known, in a frame of a thin line. A touch opens the thread. None in a thread.

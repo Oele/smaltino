@@ -60,6 +60,8 @@ struct MessageActions: View {
     @Environment(\.suspended) private var suspended
     /// The room and account the message is in, for the emoji picked most often.
     @Environment(\.emojiHome) private var home
+    /// Opens the thread under a message, where there are threads (ThreadView.swift).
+    @Environment(\.openThread) private var openThread
     /// The emoji picked most often, as they were when this opened (Emojis.kept): the reactions
     /// one touch away come from them. Until the account's are read, this device's own for the
     /// account, as they were when this opened (`home` is not there before).
@@ -266,8 +268,13 @@ struct MessageActions: View {
                         dismiss()
                     }
                 }
+                // A link to the message itself, for others to open. (Each thing to do here is a
+                // row of its own under an `if` of its own: rows that came from one `if` with
+                // several in it, or from a view of its own that may have none, were made anew
+                // as the size of text changed, and the accessibility audit at the end of a test,
+                // which reads them at one size and looks for them at the others, found them cut
+                // off: LargeText.swift, `BesideOrUnder`.)
                 if let more {
-                    // A link to the message itself, for others to open.
                     action(t("Copy link to message"), "link.badge.plus", "action-permalink") {
                         Task {
                             if let link = await more.permalink(message) {
@@ -277,39 +284,43 @@ struct MessageActions: View {
                             dismiss()
                         }
                     }
-                    // Begins choosing several messages to forward together, with this one.
-                    if forwards && !suspended {
-                        action(t("Select"), "checkmark.circle", "action-select") {
-                            more.chosen = [message.id]
-                            dismiss()
-                        }
+                }
+                // Begins choosing several messages to forward together, with this one.
+                if forwards && !suspended, let more {
+                    action(t("Select"), "checkmark.circle", "action-select") {
+                        more.chosen = [message.id]
+                        dismiss()
                     }
-                    // What a corrected message said before.
-                    if versioned {
-                        action(t("Earlier versions"), "clock.arrow.circlepath", "action-versions") {
-                            Task {
-                                if let versions = await more.versions(of: message) {
-                                    further = .versions(versions)
-                                } else {
-                                    dismiss()
-                                }
+                }
+                // What a corrected message said before.
+                if versioned, let more {
+                    action(t("Earlier versions"), "clock.arrow.circlepath", "action-versions") {
+                        Task {
+                            if let versions = await more.versions(of: message) {
+                                further = .versions(versions)
+                            } else {
+                                dismiss()
                             }
                         }
                     }
                 }
-                // In a thread of its own under the message (ThreadView.swift): after the
+                // Answering it in a thread of its own under it (ThreadView.swift), begun by the
+                // first answer or gone on with, where there is a way into threads: after the
                 // earlier versions and before pinning, as Android has it.
-                ThreadAction(message: message)
-                if let more {
-                    if let pinned, let eventId = message.eventId, !suspended {
-                        action(pinned ? t("Unpin") : t("Pin"), pinned ? "pin.slash" : "pin", "action-pin") {
-                            more.pin(eventId, !pinned)
-                            dismiss()
-                        }
+                if let openThread, message.actionable, let under = message.eventId {
+                    action(t("Reply in thread"), "bubble.left.and.bubble.right", "action-thread") {
+                        dismiss()
+                        openThread(under)
                     }
-                    if forwards && !suspended {
-                        action(t("Forward"), "arrowshape.turn.up.right", "action-forward") { further = .forwarding }
+                }
+                if let more, let pinned, let eventId = message.eventId, !suspended {
+                    action(pinned ? t("Unpin") : t("Pin"), pinned ? "pin.slash" : "pin", "action-pin") {
+                        more.pin(eventId, !pinned)
+                        dismiss()
                     }
+                }
+                if forwards && !suspended {
+                    action(t("Forward"), "arrowshape.turn.up.right", "action-forward") { further = .forwarding }
                 }
                 // A picture's or a video's details: who sent it and when, its name, kind, size,
                 // width and height, a video's length and coding. Last of what leaves it as it is.
