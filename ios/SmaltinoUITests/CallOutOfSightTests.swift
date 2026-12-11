@@ -79,8 +79,7 @@ final class CallOutOfSightTests: RoomTest {
         XCTAssertEqual(told.label, "In the call with bob\(run).", "still in the call with bob")
         XCTAssertEqual(atBob.state?.members.count, 2, "ann still in the call, at bob")
         shot("in-call-from-its-notification")
-        pullDown()
-        XCTAssertTrue(inCall.waitForExistence(timeout: 10), "the call's notification, pulled down over the call")
+        try await notificationsPulledDown(until: inCall, "the call's notification, pulled down over the call")
         pushUp()
         try await eventually("the app on screen again", seconds: 15) { screen.exists && screen.isHittable }
 
@@ -369,15 +368,45 @@ final class CallOutOfSightTests: RoomTest {
         if app.state != .runningForeground { app.activate() }
     }
 
-    /// Pulls the notifications down until `wanted` is among them. The pull is tried again
-    /// where it did not take.
-    private func notificationsPulledDown(until wanted: XCUIElement, _ what: String) async throws {
-        pullDown()
-        for _ in 0..<3 {
-            if wanted.waitForExistence(timeout: 8) { return }
-            pullDown()
+    /// Pulls the notifications down until `wanted` is among them, for up to `seconds` in all;
+    /// the pull is tried again whenever they are not down (it did not take). The app says the
+    /// call's notification as it leaves the screen, which a pull over it is too, and iOS can
+    /// take its time to show it: it waits on its own guess of what the notification is worth
+    /// (usernotificationsd's "Waiting for inference", for suggestd), which took about 10
+    /// seconds (9.7 to 10.5) on copies of the simulator that Xcode made, under a loaded Mac
+    /// (2026-12-11): as long as was waited after a pull over the call. (Where iOS asked the
+    /// app whether to show it, as the app left the screen, it never came: Push.swift,
+    /// `willPresent`.) Where it does not come, what was seen is said: whether the
+    /// notifications were down, and the app's own among them.
+    private func notificationsPulledDown(until wanted: XCUIElement, seconds: Double = 45, _ what: String) async throws {
+        let start = Date()
+        var pulls = 0
+        repeat {
+            if pulls == 0 || !notificationsDown() {
+                pullDown()
+                pulls += 1
+            }
+            if wanted.waitForExistence(timeout: 3) {
+                NSLog("smaltino-test: %@ after %.1f s, %d pulls", what, Date().timeIntervalSince(start), pulls)
+                return
+            }
+        } while Date().timeIntervalSince(start) < seconds
+        let down = notificationsDown() ? "down" : "not down"
+        let away = app.state == .runningForeground ? "in front" : "out of sight"
+        // (Each is there twice: the notification and what is in it.)
+        var ours: [String] = []
+        for label in Phone.notifications(springboard)
+            .matching(NSPredicate(format: "label BEGINSWITH[c] %@", "smaltino, "))
+            .allElementsBoundByIndex.map(\.label) where !ours.contains("\"\(label)\"") {
+            ours.append("\"\(label)\"")
         }
-        XCTAssertTrue(wanted.waitForExistence(timeout: 5), what)
+        let seen = ours.isEmpty ? "none of the app's" : "the app's: \(ours.joined(separator: "; "))"
+        XCTFail("not within \(Int(seconds)) s (\(pulls) pulls): \(what); the notifications were \(down), the app \(away), with \(seen)")
+    }
+
+    /// Whether the notifications are pulled down: iOS's window for them is there only then.
+    private func notificationsDown() -> Bool {
+        springboard.windows["SBCoverSheetWindow"].exists
     }
 
     /// The notification itself that says `words`, among the others pulled down: the smallest
