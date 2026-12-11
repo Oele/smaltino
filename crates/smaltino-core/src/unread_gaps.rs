@@ -25,9 +25,10 @@
 //! the SDK takes for a receipt (the implicit one: their joining, at least), or to the room's
 //! start. Without a receipt that is where the user has read up to, and where the line above
 //! what is new goes in a room without `m.fully_read`: the SDK draws it under the user's
-//! latest receipt among the events it holds when a timeline opens, so the line is there only
-//! once the room is paged back so far. Neither form of sliding sync leaves a receipt out:
-//! its receipts extension gives a room that comes for the first time all the user's own
+//! latest receipt among the events it holds when a timeline opens, and the core under their
+//! own latest event once that is loaded, where the timeline opened before that
+//! (`Left::under_own_latest` in timeline.rs). Neither form of sliding sync leaves a receipt
+//! out: its receipts extension gives a room that comes for the first time all the user's own
 //! receipts, as MSC4551 has it for `/v4/sync` and as Synapse does in the unstable form, so a
 //! room that came without one has none. A fresh sign-in said "1" for a room with six messages
 //! waiting, and no mention unless the newest named the user (`/v4/sync`, until 28 November

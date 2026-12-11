@@ -1602,7 +1602,9 @@ const NEW_LINE: &str = "new-line";
 /// timeline it puts the line at the top of that batch and leaves it there as older
 /// events are loaded above it, which is somewhere in the middle of what is new. Where
 /// the place the reader left at is known, the SDK's line is taken out and this one put
-/// in; where it is not (they never left this conversation yet), the SDK's stays. (The
+/// in; where it is not (they never left this conversation yet), the SDK's stays, under
+/// their latest read receipt, unless the room was opened without one: then this one goes
+/// under their own latest event (`Left::under_own_latest`). (The
 /// SDK's goes under the reader's own messages too. This one did not: a message of their
 /// own, sent with the conversation open, came in under a line, and two pictures pushed
 /// that line out of sight, where "Jump to first unread" led to it, 2 December 2026.)
@@ -2755,7 +2757,11 @@ impl App {
             delivery.send(snapshot(&items, &mut views, &mut hidden, &sent_order, left));
         })
         .await;
-        let left = Left::opened(left, &room, &focus, &self.pausing);
+        let unplaced = match (&left, &focus) {
+            (None, Focus::Live) => newest_where_unplaced(&room, &items),
+            _ => None,
+        };
+        let left = Left::opened(left, &room, &focus, &self.pausing, unplaced);
         let changes = Arc::new(Mutex::new(VecDeque::with_capacity(REMEMBERED_CHANGES)));
         let former = Arc::new(Former::default());
         let updates = Subscription::spawn({
@@ -2810,6 +2816,7 @@ impl App {
                     recipients.note_joins(&items, &mut seen_joins, &own_user);
                     load_answered_messages(&timeline, &items, &mut asked_for);
                     views.learn(&room, &items).await;
+                    left.under_own_latest(&items);
                     let shown = snapshot(
                         &items,
                         &mut views,
@@ -2921,6 +2928,22 @@ fn left_at_noted(room: &Room) -> Option<OwnedEventId> {
         .cloned()
 }
 
+/// The newest event among `items`, where nothing says up to where the user had read `room`:
+/// the device knows no read receipt of theirs in it, neither one it counts from (the SDK
+/// takes their own latest event for one, and one kept from the sync where it holds no event
+/// of theirs) nor one whose event it waits for, and the room has no place where they left
+/// it (the caller knows). None where something does.
+fn newest_where_unplaced(room: &Room, items: &Vector<Arc<SdkItem>>) -> Option<OwnedEventId> {
+    let seen = room.read_receipts();
+    if seen.latest_active.is_some() || !seen.pending.is_empty() {
+        return None;
+    }
+    items
+        .iter()
+        .rev()
+        .find_map(|item| item.as_event()?.event_id().map(ToOwned::to_owned))
+}
+
 /// Where the reader left a room as sync last brought it.
 async fn left_at_synced(room: &Room) -> Option<OwnedEventId> {
     let kept = room
@@ -2950,6 +2973,11 @@ struct Left {
     forwarded: tokio::sync::Mutex<tokio::sync::watch::Receiver<()>>,
     /// Told when the place moved, for the line to be drawn anew.
     moved: tokio::sync::Notify,
+    /// Where nothing said up to where the reader had read as the timeline opened (no place
+    /// where they left it, no read receipt of theirs): the newest event the room held then,
+    /// until the line is placed under the reader's own latest event up to there
+    /// (`under_own_latest`).
+    own_latest_before: Mutex<Option<OwnedEventId>>,
 }
 
 impl Left {
@@ -2957,11 +2985,15 @@ impl Left {
     /// counts where something was unread then: the event may be one that never shows (a
     /// reaction, an edit), and then "not among the items" would mean "unread above" for
     /// ever.
+    ///
+    /// `unplaced` is the newest event the room held, where nothing said up to where the
+    /// reader had read (see `newest_where_unplaced`).
     fn opened(
         left: Option<OwnedEventId>,
         room: &Room,
         focus: &Focus,
         pausing: &Arc<Pausing>,
+        unplaced: Option<OwnedEventId>,
     ) -> Arc<Self> {
         let then = left.clone().filter(|_| room.num_unread_messages() > 0);
         Arc::new(Self {
@@ -2972,7 +3004,42 @@ impl Left {
             pausing: pausing.clone(),
             forwarded: tokio::sync::Mutex::new(forwarded_here().subscribe()),
             moved: tokio::sync::Notify::new(),
+            own_latest_before: Mutex::new(unplaced),
         })
+    }
+
+    /// Where the room was opened with nothing to say up to where the reader had read, the
+    /// line goes under their own latest event among what the room held then, once that is
+    /// among `items`: what one wrote (or one's joining) one has read, as the SDK takes it
+    /// too. The SDK draws its line under the reader's latest receipt only as a timeline
+    /// opens, and so drew none after a fresh sign-in where the room was opened before it was
+    /// paged back to the reader's own message (`unread_gaps.rs`), or where that lay further
+    /// back than the filling of gaps goes, however far up the reader went (December 2026).
+    /// Not where the reader has left at a place since: that one counts.
+    fn under_own_latest(&self, items: &Vector<Arc<SdkItem>>) {
+        let mut before = self
+            .own_latest_before
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(newest) = before.as_ref() else {
+            return;
+        };
+        if self.place().0.is_some() {
+            *before = None;
+            return;
+        }
+        let Some(own) = items
+            .iter()
+            .rev()
+            .filter_map(|item| item.as_event())
+            .skip_while(|event| event.event_id() != Some(newest))
+            .find(|event| event.is_own())
+            .and_then(|event| event.event_id().map(ToOwned::to_owned))
+        else {
+            return;
+        };
+        *before = None;
+        self.place().0 = Some(own);
     }
 
     /// What the reader wrote after the place they left at is read: what one writes oneself

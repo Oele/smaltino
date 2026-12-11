@@ -15988,6 +15988,96 @@ async fn a_fresh_sign_in_draws_the_new_line_under_ones_own_last_message() {
     }
 }
 
+/// Opened before the device has paged the room back to the user's own last message (at
+/// once after a fresh sign-in), a conversation draws the line above what is new under that
+/// message as soon as it is loaded. The SDK draws its line only as a timeline opens, and
+/// drew none then (December 2026). Here the room's pages are held at the proxy until the
+/// conversation is open.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_new_line_comes_under_ones_own_message_loaded_after_opening() {
+    let Some(lab) = lab_url() else { return };
+    // Mia through the proxy, which holds the pages of the room she asks for.
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (mia_name, ned_name) = (format!("linemia{run}"), format!("linened{run}"));
+    let mia = register(&lab, &mia_name, "mia-secret-1").await;
+    register(&lab, &ned_name, "ned-secret-1").await;
+    let mia_token = common::api_login(&lab, &mia_name, "mia-secret-1").await;
+    let ned_token = common::api_login(&lab, &ned_name, "ned-secret-1").await;
+    let http = reqwest::Client::new();
+    let created: serde_json::Value = http
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(&ned_token)
+        .json(&serde_json::json!({"name": "Late line", "preset": "private_chat", "invite": [mia]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room = created["room_id"].as_str().unwrap().to_owned();
+    http.post(format!("{lab}/_matrix/client/v3/join/{room}"))
+        .bearer_auth(&mia_token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut said = vec![
+        (ned_token.clone(), "the clay came".to_owned()),
+        (mia_token, "I will fetch it".to_owned()),
+    ];
+    said.extend((1..=4).map(|n| (ned_token.clone(), format!("since {n}"))));
+    for (token, text) in &said {
+        http.put(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/send/m.room.message/{}",
+            uuid_like(text)
+        ))
+        .bearer_auth(token)
+        .json(&serde_json::json!({"msgtype": "m.text", "body": text}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    }
+
+    let held = proxy
+        .add(&serde_json::json!({"action": "hold", "path": "/messages"}))
+        .await;
+    let (mia_app, _mia_sub, mut mia_rooms) =
+        syncing(&store, proxy.url(), &mia_name, "mia-secret-1").await;
+    wait_for(&mut mia_rooms, "the room, its newest message", |rooms| {
+        (find(rooms, &room)?.latest.as_ref()?.text == "since 4").then_some(())
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = mia_app.open_timeline(&room, on_items).await.unwrap();
+    proxy.remove(held).await;
+    wait_for(&mut items, "the line under Mia's answer", |items| {
+        (texts_and_new_line(items)
+            == [
+                "the clay came",
+                "I will fetch it",
+                "(new)",
+                "since 1",
+                "since 2",
+                "since 3",
+                "since 4",
+            ])
+        .then_some(())
+    })
+    .await;
+}
+
 /// How many messages came in while the app was away, counted when it comes back. On iOS
 /// the app is paused from the moment it leaves the screen; overnight many messages come
 /// into rooms it had read. The sync then brings each room of the list its newest event
