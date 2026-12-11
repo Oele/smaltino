@@ -69,11 +69,49 @@ extension Notifying {
 }
 
 /// The pages behind a room's info, each a row that leads to it.
-private enum InfoPage: Hashable, Identifiable {
+enum InfoPage: Hashable, Identifiable {
     case people, files, threads, settings, developer
     /// Someone looked at closely: the other person of a conversation of two.
     case person(String)
     var id: Self { self }
+}
+
+/// What a page behind a room's info takes from it: the room's details as the info keeps them
+/// up to date, and what the info has of its surroundings, handed on (a page pushed as a value
+/// of the stack's path does not have them).
+struct FromInfo: Hashable {
+    let roomId: String
+    let info: RoomInfo
+    let stay: RoomStay?
+    let showInConversation: ((String) -> Void)?
+
+    static func == (one: FromInfo, other: FromInfo) -> Bool { one.info === other.info }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(info)) }
+}
+
+/// A page behind a room's info (`InfoPage`): `push` pushes another behind it as a value of the
+/// stack's path, where it is one (`RoomPage.behindInfo`); `back` takes it away.
+struct InfoPageView: View {
+    let session: Session
+    let page: InfoPage
+    let from: FromInfo
+    let push: ((InfoPage) -> Void)?
+    let back: () -> Void
+
+    var body: some View {
+        Group {
+            switch page {
+            case .people: RoomPeoplePage(session: session, roomId: from.roomId, info: from.info, show: push)
+            case .files: RoomFilesPage(session: session, roomId: from.roomId)
+            case .threads: RoomThreadsPage(session: session, roomId: from.roomId)
+            case .settings: RoomSettingsPage(session: session, roomId: from.roomId)
+            case .developer: RoomDeveloperTools(session: session, roomId: from.roomId)
+            case .person(let userId): PersonPage(session: session, roomId: from.roomId, userId: userId, info: from.info) { back() }
+            }
+        }
+        .environment(\.showInConversation, from.showInConversation)
+        .environment(\.roomStay, from.stay)
+    }
 }
 
 /// A room's info, from its name over its conversation (RoomTitle.swift): its picture, name and
@@ -95,10 +133,15 @@ struct RoomInfoView: View {
     var pinned = 0
     /// Shows them over the conversation, as its bar does (PinnedPage.swift).
     var showPinned: (() -> Void)?
+    /// Pushes a page behind the info as a value of the stack's path, where the info is one
+    /// (`RoomPage.behindInfo`, RoomsView.swift); without it, the info presents them itself.
+    var push: ((RoomPage) -> Void)?
     /// Whether that was gone to: once, not again when the info is back on screen.
     @State private var started = false
     /// The way from a file to its message in the conversation (RoomFilesPage.swift).
     @Environment(\.showInConversation) private var showInConversation
+    /// The stay in the room the info is of, handed on to the pages behind it (Found.swift).
+    @Environment(\.roomStay) private var stay
     /// Whether the account is suspended (Restricted.swift).
     private var suspended: Bool { session.account == .suspended }
 
@@ -305,7 +348,7 @@ struct RoomInfoView: View {
         .task {
             guard let start, !started else { return }
             started = true
-            page = start == .people ? .people : .settings
+            go(start == .people ? .people : .settings)
         }
         .task { await askTending() }
         // And again whenever sync brings the account's rules: a choice made on another device,
@@ -328,15 +371,7 @@ struct RoomInfoView: View {
         }
         .sheet(isPresented: $exporting) { ExportView(session: session, roomId: roomId, roomName: name) }
         .navigationDestination(item: $page) { page in
-            switch page {
-            case .people: RoomPeoplePage(session: session, roomId: roomId, info: info)
-            // (A page pushed here does not have the info's surroundings: handed on.)
-            case .files: RoomFilesPage(session: session, roomId: roomId).environment(\.showInConversation, showInConversation)
-            case .threads: RoomThreadsPage(session: session, roomId: roomId)
-            case .settings: RoomSettingsPage(session: session, roomId: roomId)
-            case .developer: RoomDeveloperTools(session: session, roomId: roomId)
-            case .person(let userId): PersonPage(session: session, roomId: roomId, userId: userId, info: info) { self.page = nil }
-            }
+            InfoPageView(session: session, page: page, from: from, push: nil) { self.page = nil }
         }
         .alert(t("Report this room?"), isPresented: $reporting) {
             TextField(t("Reason (optional)"), text: $why)
@@ -357,6 +392,17 @@ struct RoomInfoView: View {
         }
     }
 
+    /// Goes to a page behind the info: pushed over it where the info is a page of the stack's
+    /// path (`push`), else presented by it.
+    private func go(_ to: InfoPage) {
+        if let push { push(.behindInfo(to, of: from)) } else { page = to }
+    }
+
+    /// What the pages behind the info take from it.
+    private var from: FromInfo {
+        FromInfo(roomId: roomId, info: info, stay: stay, showInConversation: showInConversation)
+    }
+
     /// The ways to the pages behind the info: the room's people (how many are banned before
     /// the chevron, where any are), its files, its threads, and how it is run.
     private var pages: some View {
@@ -367,10 +413,10 @@ struct RoomInfoView: View {
             if let other {
                 let them = info.details?.members.first { $0.userId == other }
                 row(t("About {name}", ["name": them?.displayName ?? localpart(other)]), "person",
-                    trailing: .chevron(aside: them?.verified == true ? t("Verified") : nil)) { page = .person(other) }
+                    trailing: .chevron(aside: them?.verified == true ? t("Verified") : nil)) { go(.person(other)) }
                     .accessibilityIdentifier("direct-person")
             }
-            row(peopleWords, "person.2", trailing: .chevron(aside: banned > 0 ? t("{n} banned", ["n": banned]) : nil)) { page = .people }
+            row(peopleWords, "person.2", trailing: .chevron(aside: banned > 0 ? t("{n} banned", ["n": banned]) : nil)) { go(.people) }
                 .accessibilityIdentifier("people-row")
             // What the room keeps pinned, how many at the row's end, as in Element X: the list
             // the conversation's bar opens. Only where something is.
@@ -379,18 +425,18 @@ struct RoomInfoView: View {
                     .accessibilityHint(t("Show the pinned messages"))
                     .accessibilityIdentifier("pinned-row")
             }
-            row(t("Files"), "folder", trailing: .chevron()) { page = .files }
+            row(t("Files"), "folder", trailing: .chevron()) { go(.files) }
                 .accessibilityIdentifier("files-row")
-            row(t("Threads"), "bubble.left.and.bubble.right", trailing: .chevron()) { page = .threads }
+            row(t("Threads"), "bubble.left.and.bubble.right", trailing: .chevron()) { go(.threads) }
                 .accessibilityIdentifier("threads-row")
             // How the room is run, for a room of more than two.
             if room?.isDirect != true && !ParentalControl.shared.locked {
-                row(t("Settings"), "gearshape", trailing: .chevron()) { page = .settings }
+                row(t("Settings"), "gearshape", trailing: .chevron()) { go(.settings) }
                     .accessibilityIdentifier("room-settings")
             }
             // With developer mode on: what the room is made of, read-only (Sources.swift).
             if DeveloperMode.shared.on {
-                row(t("Developer tools"), "chevron.left.forwardslash.chevron.right", trailing: .chevron()) { page = .developer }
+                row(t("Developer tools"), "chevron.left.forwardslash.chevron.right", trailing: .chevron()) { go(.developer) }
                     .accessibilityHint(t("Show the developer tools"))
                     .accessibilityIdentifier("developer-row")
             }

@@ -523,17 +523,19 @@ private struct BesideStack<Content: View>: View {
 
 /// A page over the conversation the list opened, or over the search, which its stack takes as
 /// a value of its path (`RoomsView`): the room's info, from its name in the bar or the lock's
-/// popover; the search of its messages; and a conversation a search led to. Not a view the
-/// page under it presents (`navigationDestination(isPresented:)` or `(item:)`, as a thread
-/// still is): a page presented so, pushed while the app was busy (just started, messages
-/// coming in), now and then set SwiftUI's navigation laying the stack out again and again
-/// within one pass, the app frozen from a fraction of a second to minutes, until UIKit's
-/// layout loop debugger (`AppTest`) stopped it ("Layout feedback loop detected"). The info did
-/// so as it opened: in RoomInfoTests at every run, and in a loop of infos opened with messages
-/// coming in about once in thirty, most often the first in a run; as well with a page of one
-/// line of text, or with the conversation a page presented by the list too. As a value of the
-/// path, as the conversation itself always was, it did not, in 105 (2026-12-11). The search
-/// the list presents so did it too, in SearchTests, once the info no longer did.
+/// popover, and the pages behind it; the search of its messages; and a conversation a search
+/// led to. Not a view the page under it presents (`navigationDestination(isPresented:)` or
+/// `(item:)`, as a thread still is): a page presented so, pushed while the app was busy (just
+/// started, messages coming in), now and then set SwiftUI's navigation laying the stack out
+/// again and again within one pass, the app frozen from a fraction of a second to minutes,
+/// until UIKit's layout loop debugger (`AppTest`) stopped it ("Layout feedback loop
+/// detected"). The info did so as it opened: in RoomInfoTests at every run, and in a loop of
+/// infos opened with messages coming in about once in thirty, most often the first in a run;
+/// as well with a page of one line of text, or with the conversation a page presented by the
+/// list too. As a value of the path, as the conversation itself always was, it did not, in 105
+/// (2026-12-11). The search the list presented so did it too, in SearchTests, once the info no
+/// longer did; and someone presented by the people behind the info laid the stack out for half
+/// a minute.
 enum RoomPage: Hashable {
     /// The room's info; or, from the lock's popover, a page behind it at once (RoomLock.swift).
     case info(roomId: String, start: InfoStart?, over: FromConversation)
@@ -542,6 +544,9 @@ enum RoomPage: Hashable {
     /// A conversation a search led to: one found by its name, or the one a message found was
     /// said in, at that message (`sought`).
     case found(roomId: String, sought: String?)
+    /// A page behind the room's info: its people, someone among them, its files, threads,
+    /// settings (RoomInfo.swift).
+    case behindInfo(InfoPage, of: FromInfo)
 }
 
 /// The conversation a page over it was pushed from, for what the page does there: the same
@@ -574,7 +579,7 @@ struct RoomPageView: View {
                              // What is pinned, from its row in the info: over the conversation, once it is back.
                              back()
                              over.work.showPinnedWhenBack()
-                         })
+                         }, push: push)
                 // (A file's message, gone to from the room's files: RoomFilesPage.swift.)
                 .environment(\.showInConversation) { eventId in
                     back()
@@ -586,6 +591,8 @@ struct RoomPageView: View {
         case let .found(roomId, sought):
             // (Closed, back to the search: its room was left.)
             FoundRoom(session: session, roomId: roomId, sought: sought, close: back, pages: push)
+        case let .behindInfo(page, from):
+            InfoPageView(session: session, page: page, from: from, push: { push(.behindInfo($0, of: from)) }, back: back)
         }
     }
 }

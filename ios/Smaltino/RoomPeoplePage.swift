@@ -17,6 +17,9 @@ struct RoomPeoplePage: View {
     let roomId: String
     /// The room's details, kept up to date by the info this page is behind.
     let info: RoomInfo
+    /// Shows someone on a page behind this one as a value of the stack's path, where this
+    /// page is one (`InfoPageView`); without it, the page presents theirs itself.
+    var show: ((InfoPage) -> Void)?
 
     /// The name sought among the people.
     @State private var sought = ""
@@ -107,8 +110,10 @@ struct RoomPeoplePage: View {
     /// Someone in a row, with what there is to say of them at its end; a touch shows them,
     /// on a page behind this one.
     private func row(_ person: Person, aside: String?, id: String) -> some View {
-        PersonRow(session: session, person: person, trailing: .chevron(aside: aside)) { looking = Looked(id: person.userId) }
-            .accessibilityIdentifier("\(id) \(person.displayName ?? localpart(person.userId))")
+        PersonRow(session: session, person: person, trailing: .chevron(aside: aside)) {
+            if let show { show(.person(person.userId)) } else { looking = Looked(id: person.userId) }
+        }
+        .accessibilityIdentifier("\(id) \(person.displayName ?? localpart(person.userId))")
     }
 
     /// How many placeholder rows stand for the people while they come: as many as the room
