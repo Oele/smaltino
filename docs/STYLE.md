@@ -89,6 +89,12 @@ At those sizes:
   reactions one touch away over a message's actions, six emoji and the way to more in equal
   shares of the sheet's width, grow on iOS only as far as its largest usual size, as a
   drawing does: at AX5 each emoji filled its share and touched the next.
+- A name of one word that is wider than the line, as a Matrix ID often is, goes to a line of
+  its own in the conversation and breaks where it reaches the line's end, in a line of who
+  came and went (“You invited …”) and over a message, rather than being cut off. A word that
+  fits on a line is not broken. Android's and iOS's text breaks such a word of itself; the
+  web's does where `overflow-wrap: anywhere` says so (at any size there), which a line of who
+  came lacked: at 200 % “You invited”, “bartholomewvermeerm” ran past the conversation's edge.
 - The message box keeps room for its words. On the web, whose buttons grow with the text,
   the words take a line of their own in the box, with the plus and the emoji under them at
   its foot, at its start and its end. Android's and iOS's buttons keep their size, and the

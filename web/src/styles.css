@@ -2062,8 +2062,11 @@ body { font: var(--md-sys-typescale-body-large); }
   position: relative; margin-top: 4px; padding: var(--space-xxs) 0 var(--space-xxs) calc(var(--gutter) + var(--narration-picture) + var(--space-xs));
   font-size: 0.875rem; line-height: 1.25rem; color: var(--muted);
 }
-/* The line is a button, which looks like the line it is: it shows whom it is about. */
-.narration button { padding: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; text-align: left; }
+/* The line is a button, which looks like the line it is: it shows whom it is about. A name of
+   one word that is wider than the line (a Matrix ID) goes to a line of its own and breaks where
+   it reaches the line's end, rather than running past the conversation's edge, which cut it
+   off ("You invited", "bartholomewvermeerm" at 200 %), as on Android and iOS. */
+.narration button { padding: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; }
 .narration button:hover { text-decoration: underline; }
 /* The way into a call that goes on, after its word: a small action, in the accent, beside the
    line rather than under it. */
