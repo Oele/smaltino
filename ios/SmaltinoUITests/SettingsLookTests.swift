@@ -1032,7 +1032,8 @@ final class SettingsLookTests: RoomTest {
         if element("tab-Emoji").exists { element("emoji-button").tap() }
         back()
 
-        // A new room: in which space, and whether it is encrypted.
+        // A new room: in which space, whether it is public (and its address), and whether it
+        // is encrypted.
         start("room")
         let name = element("room-name")
         XCTAssertTrue(name.waitForExistence(timeout: 30), "the room's name")
@@ -1043,6 +1044,14 @@ final class SettingsLookTests: RoomTest {
         shot("settings-new-room")
         switchRow("encrypted", "End-to-end encrypted", words: name.frame.minX)
         header("Room name", "room-name-head", at: name.frame.minX)
+        // Public: its address under it, headed as the name is, the server's part after it.
+        switchRow("public-room", "Public room", words: name.frame.minX, turned: true)
+        let publicRoom = app.switches["public-room"]
+        publicRoom.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 30, dy: 0)).tap()
+        XCTAssertTrue(element("room-address").waitForExistence(timeout: 10), "the address of a public room")
+        settle()
+        shot("settings-new-room-public")
+        header("Address", "room-address-head", at: name.frame.minX)
         // Made from the sheet's bar, at its end.
         inTheBar(app.buttons["create-room"], wayOut: app.buttons["cancel"], "creating the room")
         app.buttons["cancel"].tap()

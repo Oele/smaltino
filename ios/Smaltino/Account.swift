@@ -784,7 +784,7 @@ extension ClientError {
     /// What went wrong, in words for the user.
     var said: String {
         switch self {
-        case .Failed(let message): message
+        case .Failed(let message), .AddressTaken(let message), .AddressInvalid(let message): message
         }
     }
 }

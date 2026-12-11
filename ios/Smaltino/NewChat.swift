@@ -37,6 +37,9 @@ struct NewChatView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var busy = false
     @State private var problem: String?
+    /// What is filled in for a new room: kept here while it is being made (the form goes
+    /// then), and there again where the server refused it (its address, say), to be changed.
+    @State private var room = RoomForm()
 
     var body: some View {
         NavigationStack {
@@ -54,9 +57,13 @@ struct NewChatView: View {
                         }
                         .raised()
                     case .room:
-                        NewRoom(session: session) { name, invited, encrypted, space in
+                        NewRoom(session: session, form: room) {
+                            let form = room
                             start {
-                                let roomId = try await session.client.createRoom(name: name, invite: invited, encrypted: encrypted, space: space)
+                                let roomId = try await session.client.createRoom(
+                                    name: form.name.trimmed.isEmpty ? nil : form.name.trimmed, invite: form.invited.map(\.userId),
+                                    encrypted: form.encrypted, space: form.space, publicRoom: form.publicRoom,
+                                    address: form.publicRoom && !form.address.isEmpty ? form.address : nil)
                                 // (The space's rooms are asked again: RoomList.swift.)
                                 session.listState.made += 1
                                 return roomId
@@ -113,11 +120,19 @@ struct NewChatView: View {
     private func start(_ make: @escaping () async throws -> String) {
         busy = true
         problem = nil
+        room.addressProblem = nil
         Task {
             do {
                 let roomId = try await make()
                 dismiss()
                 opened(roomId)
+            } catch ClientError.AddressTaken {
+                // What was wrong with the address is said beside it, where it is changed.
+                room.addressProblem = t("Another room has this address. Choose another.")
+                busy = false
+            } catch ClientError.AddressInvalid {
+                room.addressProblem = t("This address cannot be used. Choose another.")
+                busy = false
             } catch {
                 problem = said(error)
                 busy = false
@@ -239,33 +254,55 @@ struct PeoplePicker: View {
     }
 }
 
-/// A new room: its name, the space it goes into (if any), whether it is encrypted, and who
-/// is invited as it is made.
+/// What is filled in for a new room (`NewRoom`), kept by the sheet. A public room's address
+/// is the part before the colon, made from the name until the user writes one of their own
+/// (as Element X proposes one). As on Android (ui/NewChat.kt).
+@Observable @MainActor
+final class RoomForm {
+    var name = ""
+    var encrypted = true
+    /// Those who are invited as the room is made; more can be invited later.
+    var invited: [Person] = []
+    /// The space it goes into: the one chosen above the list, to begin with (once: `begun`).
+    var space: String?
+    var begun = false
+    var publicRoom = false
+    /// The address the user wrote; until then, the one proposed from the name.
+    var ownAddress: String?
+    /// What the server said of the address, until it is changed.
+    var addressProblem: String?
+
+    /// The address the room is to have: the part before the colon.
+    var address: String { ownAddress ?? roomAddressProposal(name: name) }
+}
+
+/// A new room: its name, the space it goes into (if any), whether it is public, and then
+/// its address (the server's part said after it, not typed), whether it is encrypted, and
+/// who is invited as it is made.
 private struct NewRoom: View {
     let session: Session
-    let create: (String?, [String], Bool, String?) -> Void
-    @State private var name = ""
-    @State private var encrypted = true
-    /// Those who are invited as the room is made; more can be invited later.
-    @State private var invited: [Person] = []
-    /// The spaces it can be put in: those the user is in and may add to, asked once. And
-    /// the one it goes into: the one chosen above the list, to begin with.
+    @Bindable var form: RoomForm
+    let create: () -> Void
+    /// The spaces it can be put in: those the user is in and may add to, asked once.
     @State private var offered: [RoomSummary] = []
-    @State private var space: String?
     @FocusState private var naming: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    /// The user's own server, the part of the address after the colon.
+    private var server: String {
+        session.userId.firstIndex(of: ":").map { String(session.userId[session.userId.index(after: $0)...]) } ?? ""
+    }
 
     var body: some View {
         Section {
-            TextField(t("Room name"), text: $name, prompt: Text(t("For example: Weekend plans")))
+            TextField(t("Room name"), text: $form.name, prompt: Text(t("For example: Weekend plans")))
                 .focused($naming)
                 .accessibilityIdentifier("room-name")
                 // Made from the sheet's bar, at its end (Buttons.swift). (On the one row that
                 // is always there: on a view of several sections it would be on each.)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        SheetAnswer(title: t("Create room"), id: "create-room") {
-                            create(name.trimmed.isEmpty ? nil : name.trimmed, invited.map(\.userId), encrypted, space)
-                        }
+                        SheetAnswer(title: t("Create room"), id: "create-room", action: create)
                     }
                 }
         } header: {
@@ -273,7 +310,7 @@ private struct NewRoom: View {
         }
         if !offered.isEmpty {
             Section {
-                Picker(t("In space"), selection: $space) {
+                Picker(t("In space"), selection: $form.space) {
                     Text(t("None")).tag(String?.none)
                     ForEach(offered) { one in
                         Text(one.name.isEmpty ? t("Unnamed space") : one.name).tag(String?.some(one.id))
@@ -281,23 +318,75 @@ private struct NewRoom: View {
                 }
                 .accessibilityIdentifier("in-space")
             } footer: {
-                if space != nil {
+                if form.space != nil {
                     Text(t("Members of the space can join it without being invited.")).formNote()
                 }
             }
         }
         Section {
             // A setting: what it means under it, the whole row its switch.
+            ListRow(t("Public room"), supporting: t("Anyone can find it in the server's room directory and join without being invited."),
+                    trailing: .toggle(form.publicRoom, change: { on in
+                        withAnimation(reduced ? nil : Motion.standard()) { form.publicRoom = on }
+                    }), highlight: .card, wrap: true)
+                .accessibilityIdentifier("public-room")
+        }
+        // Its address, while it is public: what is typed made into one as it is typed.
+        if form.publicRoom {
+            Section {
+                HStack(spacing: 0) {
+                    Text(verbatim: "#").foregroundStyle(Theme.onSurfaceVariant)
+                    Field(t("Address"), text: Binding(get: { form.address }, set: { typed in
+                              form.ownAddress = typed
+                              form.addressProblem = nil
+                          }),
+                          id: "room-address", supporting: t("Others can join by this address. It can be left empty."),
+                          error: form.addressProblem, errorId: "room-address-problem",
+                          keyboard: .URL, asTyped: true, row: true)
+                    // (Measured before the field, which would take the whole row: cut short in
+                    // its middle only where a server's name leaves the field no room.)
+                    Text(verbatim: ":\(server)")
+                        .foregroundStyle(Theme.onSurfaceVariant)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .layoutPriority(1)
+                        .accessibilityIdentifier("room-address-server")
+                }
+                // Made an address as it is typed: capitals small, white space a `-`, what may
+                // not be in one left out. (Put right once it is in the field, as `Field` keeps
+                // a code to its digits: a value put right in the binding itself, the same as
+                // before, left the field showing what was typed.)
+                .onChange(of: form.ownAddress) { _, typed in
+                    guard let typed else { return }
+                    let made = roomAddressPart(typed: typed)
+                    if made != typed { form.ownAddress = made }
+                }
+            } header: {
+                SettingsHeader(t("Address"), id: "room-address-head")
+            } footer: {
+                // (What was wrong with it in the place of what it is for.)
+                if let problem = form.addressProblem {
+                    ErrorText(problem, kind: .field, id: "room-address-problem")
+                } else {
+                    Text(t("Others can join by this address. It can be left empty.")).formNote()
+                }
+            }
+        }
+        Section {
+            // A setting: what it means under it, the whole row its switch.
             ListRow(t("End-to-end encrypted"), supporting: t("Cannot be turned off later. Only the people in the room can read what is said."),
-                    trailing: .toggle(encrypted, change: { encrypted = $0 }), highlight: .card, wrap: true)
+                    trailing: .toggle(form.encrypted, change: { form.encrypted = $0 }), highlight: .card, wrap: true)
                 .accessibilityIdentifier("encrypted")
         }
-        Inviting(session: session, invited: $invited)
+        Inviting(session: session, invited: $form.invited)
             .onAppear { naming = true }
         .task {
             let addable = Set(await session.client.spacesToAddTo())
             offered = session.rooms.filter { $0.isSpace && $0.membership == .joined && addable.contains($0.id) }
-            if let chosen = session.listState.space, offered.contains(where: { $0.id == chosen }) { space = chosen }
+            if !form.begun {
+                form.begun = true
+                if let chosen = session.listState.space, offered.contains(where: { $0.id == chosen }) { form.space = chosen }
+            }
         }
     }
 }

@@ -181,6 +181,69 @@ final class RoomListMoreTests: RoomListTest {
         try await eventually("Bea is in the room") { try await bea.joined(in: roomId).contains(bea.userId) }
     }
 
+    /// A public room is offered an address made from its name, as Element X offers one: it
+    /// follows the name until it is written over, the server's part said after it. One that
+    /// another room has is said at the field, and what was filled in stays to be changed.
+    func testANewPublicRoomIsOfferedAnAddressFromItsName() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1", signedIn: true)
+        // An address another room has already.
+        _ = try await mine.createPublicRoom(named: "Taken \(run)", alias: "kiln-\(run)")
+        let erase = { (count: Int) in String(repeating: XCUIKeyboardKey.delete.rawValue, count: count) }
+
+        signIn(lab, me, "ida-secret-1")
+        XCTAssertTrue(app.buttons["room Taken \(run)"].waitForExistence(timeout: 60), "the room list")
+        start("room")
+        write("Raku Firing \(run)", in: "room-name")
+        // A private room has none to propose.
+        let address = element("room-address")
+        XCTAssertFalse(address.exists, "no address for a private room")
+        let publicRoom = app.switches["public-room"]
+        reach(publicRoom, "the switch for a public room")
+        publicRoom.tap()
+        reach(address, "the address, proposed")
+        try await eventually("the address made from the name") { address.value as? String == "raku-firing-\(run)" }
+        // The server's part is said after it, and not typed: there to be read, beside it.
+        let serverPart = element("room-address-server")
+        XCTAssertEqual(serverPart.label, ":\(mine.server)", "the server's part")
+        XCTAssertGreaterThan(serverPart.frame.width, 40, "the server's part, to be read")
+        XCTAssertGreaterThanOrEqual(serverPart.frame.minX, address.frame.maxX - 1, "the server's part, after the address")
+        shot("new-room-public")
+        // It follows the name.
+        let name = element("room-name")
+        name.tap()
+        name.typeText(erase(40) + "Kiln \(run)")
+        try await eventually("the address following the name") { address.value as? String == "kiln-\(run)" }
+
+        // Taken: said at the field; what was filled in stays.
+        let taken = element("room-address-problem")
+        tap(app.buttons["create-room"], until: taken, "that the address is taken, at the field")
+        XCTAssertEqual(taken.label, "Another room has this address. Choose another.")
+        XCTAssertEqual(name.value as? String, "Kiln \(run)")
+        XCTAssertEqual(address.value as? String, "kiln-\(run)")
+        shot("new-room-address-taken")
+
+        // Written over, it is made an address as it is typed, and the name no longer leads it.
+        reach(address, "the address")
+        address.tap()
+        address.typeText(erase(40) + "Kiln Room \(run)!")
+        try await eventually("the address as written, made one") { address.value as? String == "kiln-room-\(run)" }
+        XCTAssertFalse(taken.exists, "the error gone once the address is changed")
+        reach(name, "the room's name")
+        name.tap()
+        name.typeText(erase(40) + "Kiln room \(run)")
+        XCTAssertEqual(address.value as? String, "kiln-room-\(run)")
+        tap(app.buttons["create-room"], until: element("composer"), "the new room")
+
+        // Its settings: anyone may join, by that address.
+        tap(app.buttons["room-title"], until: element("room-settings"), "the room's info")
+        tap(element("room-settings"), until: element("joining-anyone"), "the room's settings")
+        try await eventually("anyone may join") { self.element("joining-anyone").isSelected }
+        try await eventually("its address") { self.element("room-address").value as? String == "#kiln-room-\(run):\(mine.server)" }
+    }
+
     /// What is written and not sent stays with its conversation, also over a new start of
     /// the app, which comes back to the conversation that was open; sent, it is kept no more.
     func testTheAppComesBackToTheOpenConversationAndToWhatWasWritten() async throws {
