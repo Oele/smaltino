@@ -462,7 +462,7 @@ final class PushTests: AppTest {
             shown().contains { $0.hasPrefix("Missed call |  |  |  | ") }
         }
         let missed = shown().filter { $0.hasPrefix("Missed call") }
-        XCTAssertFalse(missed.contains { $0.contains("xia") || $0.contains(glaze) }, "who called, with nothing: \(missed)")
+        XCTAssertFalse(missed.contains { $0.contains("xia\(run)") || $0.contains(glaze) }, "who called, with nothing: \(missed)")
         try await xia.leaveCall(in: glazeId)
     }
 

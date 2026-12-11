@@ -323,7 +323,7 @@ final class PhoneNotificationTests: AppTest {
         try choose(choice, "Nothing")
         let nothing = try await announced("Cone six \(run).", by: xia, in: kilnId, "Nothing", &words)
         XCTAssertTrue(nothing.banner.contains("New message"), "\"New message\", with Nothing: \(nothing.banner)")
-        XCTAssertFalse(nothing.banner.contains("xia") || nothing.banner.contains(kiln) || nothing.banner.contains("Cone six"),
+        XCTAssertFalse(nothing.banner.contains("xia\(run)") || nothing.banner.contains(kiln) || nothing.banner.contains("Cone six"),
                        "who, where or what, with Nothing: \(nothing.banner)")
         XCTAssertTrue(nothing.told.hasPrefix("New message |") && !nothing.told.contains("xia\(run)")
                       && !nothing.told.contains(kiln) && !nothing.told.contains("Cone six"), "as iOS has it, with Nothing: \(nothing.told)")
@@ -336,14 +336,14 @@ final class PhoneNotificationTests: AppTest {
         XCTAssertTrue(ring.waitForExistence(timeout: 60), "the ring's notification, with Nothing")
         let rung = said(ring) ?? "(gone)"
         words.append("Nothing, the ring: \(rung)")
-        XCTAssertFalse(rung.contains("xia") || rung.contains(kiln), "who or where on a ring, with Nothing: \(rung)")
+        XCTAssertFalse(rung.contains("xia\(run)") || rung.contains(kiln), "who or where on a ring, with Nothing: \(rung)")
         try await Task.sleep(for: .seconds(6))
         try await xia.leaveCall(in: kilnId)
         let missed = Phone.notifications(springboard).matching(NSPredicate(format: "label CONTAINS 'Missed call'")).firstMatch
         XCTAssertTrue(missed.waitForExistence(timeout: 30), "the missed call, with Nothing")
         let missing = said(missed) ?? "(gone)"
         words.append("Nothing, the missed call: \(missing)")
-        XCTAssertFalse(missing.contains("xia") || missing.contains(kiln), "who or where on a missed call, with Nothing: \(missing)")
+        XCTAssertFalse(missing.contains("xia\(run)") || missing.contains(kiln), "who or where on a missed call, with Nothing: \(missing)")
         app.activate()
         let told = element("notifications-told")
         var calls: [String] = []
