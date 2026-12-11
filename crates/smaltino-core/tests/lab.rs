@@ -5618,10 +5618,11 @@ async fn a_public_room_is_made_with_an_address_and_found_by_it() {
         key: None,
     };
     let run = common::run();
-    let (wout_name, xan_name) = (format!("wout{run}"), format!("xana{run}"));
-    let wout_id = register(&lab, &wout_name, "wout-secret-1").await;
+    let (wout_name, xan_name) = (format!("woutpub{run}"), format!("xana{run}"));
+    let wout_id = register(&lab, &wout_name, "woutpub-secret-1").await;
     register(&lab, &xan_name, "xana-secret-1").await;
-    let (wout, _wout_sub, _wout_rooms) = syncing(&store, &lab, &wout_name, "wout-secret-1").await;
+    let (wout, _wout_sub, _wout_rooms) =
+        syncing(&store, &lab, &wout_name, "woutpub-secret-1").await;
     let (xana, _xana_sub, mut xana_rooms) = syncing(&store, &lab, &xan_name, "xana-secret-1").await;
 
     let name = format!("Raku Firing {run}");
