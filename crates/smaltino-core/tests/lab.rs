@@ -4183,6 +4183,7 @@ async fn room_details() {
     .await;
     assert_eq!(details.name.as_deref(), Some("Studio"));
     assert_eq!(details.topic, None);
+    assert_eq!(details.address, None, "no address yet");
     assert!(details.can_rename && details.can_change_topic && details.can_invite);
     assert!(details.can_set_picture);
     let own = listed(&details, &hana_id).expect("hana is listed");
@@ -4265,6 +4266,17 @@ async fn room_details() {
         },
     )
     .await;
+
+    // An address, which the details carry for everyone: an interface shows it under the
+    // room's name, as Element X does.
+    let address = format!("#workshop-{run}:{}", hana_id.server_name());
+    hana.set_address(&room, Some(&address)).await.unwrap();
+    for (details, whose) in [(&mut hana_details, "hana"), (&mut igor_details, "igor")] {
+        wait_for(details, &format!("the address at {whose}"), |d| {
+            (d.as_ref()?.address.as_deref() == Some(address.as_str())).then_some(())
+        })
+        .await;
+    }
 
     // A picture for the room reaches everyone too, in the details and in the room list.
     hana.set_room_picture(&room, "image/png", PICTURE.to_vec())

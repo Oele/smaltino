@@ -69,6 +69,9 @@ pub struct RoomDetails {
     /// people in it.
     pub name: Option<String>,
     pub topic: Option<String>,
+    /// The address the room goes by, such as `#pottery:example.org`, if it has one: shown
+    /// under its name, as Element X shows it.
+    pub address: Option<String>,
     /// `mxc://` URI of the room's own picture; a conversation between two shows the other
     /// person's instead, in the room list.
     pub avatar_url: Option<String>,
@@ -234,6 +237,7 @@ async fn details(room: &Room, members_complete: bool) -> Result<(RoomDetails, bo
             .filter(|name| !name.is_empty())
             .map(crate::bidi::cleaned),
         topic: room.topic().filter(|topic| !topic.is_empty()),
+        address: room.canonical_alias().map(|alias| alias.to_string()),
         avatar_url: room.avatar_url().map(|url| url.to_string()),
         members,
         members_complete,
