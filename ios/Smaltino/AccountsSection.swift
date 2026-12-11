@@ -34,9 +34,6 @@ struct AccountsSection: View {
                         trailing: .control(AnyView(switching)), highlight: .card)
                     .accessibilityIdentifier("account \(other)")
             }
-            if let problem = account.switchProblem {
-                ErrorText(problem, id: "switch-problem")
-            }
             Quiet(t("You can be signed in to several accounts here. All of them notify you; one is shown at a time."))
             ListRow(t("Add account"), leading: .icon("person.badge.plus"), density: .oneLine, highlight: .card) { account.add() }
                 .disabled(account.switching != nil || Calls.shared.going)

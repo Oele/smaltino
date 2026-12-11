@@ -4,12 +4,16 @@ import SwiftUI
 /// The sign-in form: a server, a name and a password; or, where the server has its own
 /// sign-in page, that page in the browser. With `again`, it signs in again as the device of
 /// an account whose server ended its sign-in but kept the device: its server and name are
-/// given, and cannot be changed; or the account is signed out of here instead.
+/// given, and cannot be changed; or the account is signed out of here instead. With `unread`,
+/// it is for an account whose kept session could not be brought back (`Unread`): read again
+/// when the user says, where it may be read later; signed in to again, as a new device in its
+/// place; or signed out of here instead.
 struct SignInView: View {
     @Environment(Account.self) private var account
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     let notice: String?
     var again: Again?
+    var unread: Unread?
 
     @State private var server = ""
     @State private var username = ""
@@ -65,6 +69,23 @@ struct SignInView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!complete || busy)
                 .accessibilityIdentifier("sign-in")
+                // Read again, where it may be read now: its store could not be opened for a
+                // while, say.
+                if let unread, !unread.lost {
+                    Button(t("Try again")) {
+                        busy = true
+                        problem = nil
+                        Task {
+                            await account.readAgain(unread.userId)
+                            // (Still here: it could not be brought back this time either, and stays kept.)
+                            problem = notice
+                            busy = false
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .disabled(busy)
+                    .accessibilityIdentifier("read-again")
+                }
                 if throughBrowser && known?.password == true && again?.oauth != true {
                     Button(t("Sign in at the server's own page instead"), action: signInInBrowser)
                         .frame(maxWidth: .infinity)
@@ -77,10 +98,10 @@ struct SignInView: View {
                     QrSignInButton(server: known?.browser == true ? server.trimmed : nil, disabled: busy)
                 }
                 // Or not again: the account let go of here, with what its device kept.
-                if let again {
+                if let forgotten = again?.userId ?? unread?.userId {
                     Button(t("Sign out instead")) {
                         busy = true
-                        Task { await account.forgetWaiting(again.userId) }
+                        Task { await account.forgetWaiting(forgotten) }
                     }
                     .frame(maxWidth: .infinity)
                     .disabled(busy)
@@ -103,6 +124,10 @@ struct SignInView: View {
             if let again {
                 server = again.server
                 username = again.userId
+            }
+            if let unread {
+                server = unread.server
+                username = unread.userId
             }
             if server.isEmpty { server = account.lastServer }
             if problem == nil { problem = notice }

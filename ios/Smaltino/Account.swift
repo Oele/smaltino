@@ -6,9 +6,23 @@ import UIKit
 enum Stage {
     case starting
     /// The sign-in form, with something to tell the user on it. With `again`, the form signs
-    /// in again as that account's device (`Again`).
-    case signedOut(notice: String?, again: Again? = nil)
+    /// in again as that account's device (`Again`); with `unread`, it is for an account whose
+    /// kept session could not be brought back (`Unread`).
+    case signedOut(notice: String?, again: Again? = nil, unread: Unread? = nil)
     case signedIn(Session)
+}
+
+/// An account whose kept session could not be brought back: its store could not be opened
+/// just then, say. What was kept stays as it is, never let go of for that, and is read again
+/// at the next start of the app, or when the user asks (`Account.readAgain`). `lost`: it
+/// never can be: the store it was made with is gone (the core's StoreGone), or what was kept
+/// is no session. The user signs in again, which takes its place, or lets it go
+/// (`Account.forgetWaiting`). `server`: where its server is, as what was kept says, if it
+/// does. As on Android (`Unread`, Account.kt).
+struct Unread: Equatable {
+    let userId: String
+    let server: String
+    let lost: Bool
 }
 
 /// An account whose server ended its sign-in but kept its device (a "soft logout": the core's
@@ -56,8 +70,6 @@ final class Account {
     private(set) var adding: String?
     /// The account being brought on screen, while it is.
     private(set) var switching: String?
-    /// What went wrong bringing an account on screen, for the account's screen to say.
-    var switchProblem: String?
     /// The names of the accounts as their servers last gave them, for the list of them.
     private(set) var names: [String: String] = [:]
 
@@ -144,6 +156,13 @@ final class Account {
         Keychain.moveToShared()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--kept-token-ran-out") { KeptSessions.letTheTokensRunOut() }
+        // For the tests, the store of every account kept here gone, as if its folder were
+        // lost: what was kept can never be brought back (the core's StoreGone).
+        if ProcessInfo.processInfo.arguments.contains("--kept-store-gone") {
+            for (_, kept) in AccountsHere.all() {
+                if let store = Self.store(of: kept) { try? FileManager.default.removeItem(at: store) }
+            }
+        }
         #endif
         // (A notification touched to start the app is opened once the accounts are back;
         // what is chosen on one is done as its account, once they are.)
@@ -239,8 +258,9 @@ final class Account {
     /// Brings back the account that was on screen last, at the start of the app; the others
     /// are brought back when they are needed. What a build from before there could be
     /// several accounts kept is the first of them (`AccountsHere.all`). One that cannot be
-    /// brought back is not forgotten for that: the next start tries again. Where the keychain
-    /// cannot be read yet, the app waits for it (`waitForTheKeychain`).
+    /// brought back is not forgotten for that: the next start tries again, and its form offers
+    /// to (`Unread`). Where the keychain cannot be read yet, the app waits for it
+    /// (`waitForTheKeychain`).
     private func resume() async {
         guard let kept = AccountsHere.allIfOpen() else { return waitForTheKeychain() }
         names = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:]
@@ -267,7 +287,8 @@ final class Account {
         }
         // Only accounts that are to sign in again: the form for the first.
         if let first = accounts.first(where: waiting.contains) { return showAgainForm(first, back: nil) }
-        stage = .signedOut(notice: t("A sign-in kept on this device could not be read. Sign in again."))
+        // None could be brought back: the form for the one that was on screen, which is kept.
+        showUnreadForm(shown, back: nil)
     }
 
     /// The keychain could not be read at the start: iOS keeps it closed until the device was
@@ -316,8 +337,57 @@ final class Account {
         let kept = AccountsHere.all().first { $0.userId == userId }?.kept
         let again = kept.flatMap { Again(session: $0.session) } ?? Again(userId: userId)
         adding = back ?? accounts.first { $0 != userId && !AccountsHere.toSignInAgain.contains($0) }
-        switchProblem = nil
         stage = .signedOut(notice: t("Sign in again to go on. This device keeps its messages and keys."), again: again)
+    }
+
+    /// The form for an account whose kept session could not be brought back (`Unread`), with
+    /// `back` (or, without, another account) as the way to another account.
+    private func showUnreadForm(_ userId: String, back: String?) {
+        adding = back ?? accounts.first { $0 != userId }
+        stage = .signedOut(notice: t("A sign-in kept on this device could not be read. Sign in again."),
+                           unread: unread(userId))
+    }
+
+    /// What is known of an account whose kept session could not be brought back: whether it
+    /// never can be, as the core's restore fails for good where the store it was made with is
+    /// gone (`StoreGone`), or what was kept is no session. Not where the keychain cannot be
+    /// read now: it may be later.
+    private func unread(_ userId: String) -> Unread {
+        guard let all = AccountsHere.allIfOpen() else { return Unread(userId: userId, server: "", lost: false) }
+        guard let kept = all.first(where: { $0.userId == userId })?.kept, let said = Again(session: kept.session),
+              let store = Self.store(of: kept) else { return Unread(userId: userId, server: "", lost: true) }
+        var isFolder: ObjCBool = false
+        let there = FileManager.default.fileExists(atPath: store.path, isDirectory: &isFolder) && isFolder.boolValue
+        return Unread(userId: userId, server: said.server, lost: !there)
+    }
+
+    /// Reads the kept session of an account that could not be brought back (`Unread`) again,
+    /// as the user asks on its form. Brought back, it comes on screen; otherwise it stays as
+    /// it was, kept, and its form says so again.
+    func readAgain(_ userId: String) async {
+        guard case let .signedOut(_, _, unread) = stage, unread?.userId == userId else { return }
+        let back = adding
+        if let session = await session(for: userId) { return present(session) }
+        // (Unless another form came meanwhile.)
+        guard case let .signedOut(_, _, still) = stage, still?.userId == userId else { return }
+        showUnreadForm(userId, back: back)
+    }
+
+    /// What comes on screen when the account on it is gone, or could not be brought back:
+    /// another that can be, the form to sign in again as one that is to, the form for one that
+    /// could not be brought back, or the sign-in form for anyone.
+    private func showNext() async {
+        let waiting = AccountsHere.toSignInAgain
+        for next in accounts where !waiting.contains(next) {
+            if let session = await session(for: next) {
+                present(session)
+                return
+            }
+        }
+        if let next = accounts.first(where: waiting.contains) { return showAgainForm(next, back: nil) }
+        if let next = accounts.first { return showUnreadForm(next, back: nil) }
+        adding = nil
+        stage = .signedOut(notice: nil)
     }
 
     /// Signs in again with a password as the device of an account whose server ended its
@@ -334,18 +404,12 @@ final class Account {
 
     /// Lets go of an account that is to sign in again, here only (its device stays at the
     /// server, which refuses its tokens): what was kept of it, its store with it. Another
-    /// account comes on screen, if one is signed in.
+    /// account comes on screen, if one is signed in. The same for one whose kept session could
+    /// not be brought back (`Unread`), as the user chooses: only then is that let go of (its
+    /// device stays at the server, which this cannot tell; its store, where it is, goes).
     func forgetWaiting(_ userId: String) async {
         forget(userId, store: nil)
-        for next in accounts where !AccountsHere.toSignInAgain.contains(next) {
-            if let session = await session(for: next) {
-                present(session)
-                return
-            }
-        }
-        if let next = accounts.first { return showAgainForm(next, back: nil) }
-        adding = nil
-        stage = .signedOut(notice: nil)
+        await showNext()
     }
 
     /// Signs in with a password, as a new device. Throws what the server or the core said.
@@ -467,7 +531,6 @@ final class Account {
     /// which goes on as it was meanwhile.
     func add() {
         guard let shown else { return }
-        switchProblem = nil
         adding = shown
         stage = .signedOut(notice: nil)
     }
@@ -476,7 +539,8 @@ final class Account {
     func back() async {
         guard let adding else { return }
         if AccountsHere.toSignInAgain.contains(adding) { return showAgainForm(adding, back: nil) }
-        guard let session = await session(for: adding) else { return }
+        // (One that could not be brought back: its form.)
+        guard let session = await session(for: adding) else { return showUnreadForm(adding, back: nil) }
         present(session)
     }
 
@@ -495,11 +559,14 @@ final class Account {
             return showAgainForm(userId, back: shown)
         }
         switching = userId
-        switchProblem = nil
         defer { switching = nil }
         guard let session = await session(for: userId) else {
-            switchProblem = t("A sign-in kept on this device could not be read. Sign in again.")
-            return
+            // One that could not be brought back: its form, with the way back to the one on
+            // screen, as for one that is to sign in again.
+            let before = shown
+            if let awake, let client = clients[awake] { putAside(client) }
+            awake = nil
+            return showUnreadForm(userId, back: before)
         }
         present(session)
     }
@@ -636,6 +703,9 @@ final class Account {
             // (Read right before: the core may have kept a renewal since.)
             guard let kept = AccountsHere.all().first(where: { $0.userId == userId })?.kept else { return nil }
             do {
+                #if DEBUG
+                try KeptReading.failForTests()
+                #endif
                 let client = try await Client.restoreShared(session: kept.session, storeKey: kept.storeKey,
                                                             storeDir: Self.stores.path, keeper: KeptSessions())
                 self.adopt(client)
@@ -663,7 +733,6 @@ final class Account {
         if let before = awake, before != userId, let client = clients[before] { putAside(client) }
         awake = userId
         adding = nil
-        switchProblem = nil
         AccountsHere.shown = userId
         stage = .signedIn(session)
         // Its stores were let go of if another was shown since, or something was done with
@@ -728,14 +797,7 @@ final class Account {
             stage = .signedOut(notice: notice)
             return
         }
-        for next in accounts where !AccountsHere.toSignInAgain.contains(next) {
-            if let session = await session(for: next) {
-                present(session)
-                return
-            }
-        }
-        if let next = accounts.first { return showAgainForm(next, back: nil) }
-        stage = .signedOut(notice: notice)
+        await showNext()
     }
 
     /// Lets go of an account whose server ended its sign-in but kept its device: what brings
@@ -862,6 +924,23 @@ enum KeychainOpening {
                 }
             }, name as CFString, nil, .deliverImmediately)
         }
+    }
+}
+
+/// For the tests (`--kept-unreadable N`): the next N times a kept session is brought back,
+/// it fails, as where its store cannot be opened just then. As Android's `Kept.readForTests`.
+@MainActor
+enum KeptReading {
+    private static var failures: Int = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "--kept-unreadable") else { return 0 }
+        return at + 1 < arguments.count ? Int(arguments[at + 1]) ?? 1 : 1
+    }()
+
+    static func failForTests() throws {
+        guard failures > 0 else { return }
+        failures -= 1
+        throw ClientError.Failed(message: "(for the tests) the store could not be opened")
     }
 }
 #endif

@@ -121,6 +121,98 @@ final class KeptTests: AppTest {
         shot("keychain-opened")
     }
 
+    /// A kept sign-in that cannot be brought back at a start (`--kept-unreadable N` plays a
+    /// store that cannot be opened just then, for the next N tries) is not lost for that: the
+    /// form says it could not be read, for that account, with "Try again" and "Sign out
+    /// instead". While it still cannot be, "Try again" leaves the form as it was; once it can,
+    /// the account is back, as the same device, and no other is made. As Android's KeptTest.
+    func testAKeptSignInThatCannotBeReadIsTriedAgain() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ivo\(run)"
+        let ivo = try await lab.register(me, "ivo-secret-1", signedIn: true)
+        let room = "Pug mill \(run)"
+        _ = try await ivo.createRoom(named: room, invite: [])
+        signIn(lab, me, "ivo-secret-1")
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room")
+        let devices = try await deviceIds(of: ivo)
+        XCTAssertEqual(devices.count, 2, "two devices: \(devices)")
+
+        // Fails at the start, and at the first "Try again".
+        app.terminate()
+        app.launchArguments = ["--kept-unreadable", "2"]
+        app.launch()
+        XCTAssertTrue(unreadNotice.waitForExistence(timeout: 60), "the form, saying so")
+        XCTAssertEqual(app.textFields["username"].value as? String, ivo.userId, "the account's name, given")
+        let again = app.buttons["read-again"]
+        XCTAssertTrue(again.exists, "a way to try again")
+        XCTAssertEqual(again.label, "Try again")
+        XCTAssertTrue(element("sign-out-instead").exists, "a way out of it too")
+        XCTAssertFalse(row.exists, "no rooms")
+        shot("kept-unreadable")
+
+        // Not yet: the form stays, and says so again.
+        again.tap()
+        XCTAssertTrue(unreadNotice.waitForExistence(timeout: 30), "the form, saying so again")
+        XCTAssertTrue(again.waitForExistence(timeout: 10), "still a way to try again")
+        try await eventually("the way to try again, ready") { again.isEnabled }
+        XCTAssertFalse(row.exists, "still no rooms")
+
+        // Now it can be read.
+        again.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, once what was kept could be read")
+        XCTAssertFalse(app.textFields["server"].exists, "no sign-in form")
+        let now = try await deviceIds(of: ivo)
+        XCTAssertEqual(Set(now), Set(devices), "the same device, and no new one")
+    }
+
+    /// A kept sign-in whose store is gone (`--kept-store-gone`) can never be brought back: the
+    /// form says so for the account, with nothing to try again, and the account's name given
+    /// to sign in again with. It is kept over another start all the same, and goes only when
+    /// the user chooses that ("Sign out instead"), after which no account is kept.
+    func testAKeptSignInWhoseStoreIsGoneGoesOnlyWhenChosen() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "cas\(run)"
+        let cas = try await lab.register(me, "cas-secret-1", signedIn: true)
+        signIn(lab, me, "cas-secret-1")
+        XCTAssertTrue(app.buttons["account"].waitForExistence(timeout: 60), "signed in")
+
+        app.terminate()
+        app.launchArguments = ["--kept-store-gone"]
+        app.launch()
+        XCTAssertTrue(unreadNotice.waitForExistence(timeout: 60), "the form, saying so")
+        XCTAssertEqual(app.textFields["username"].value as? String, cas.userId, "to sign in again as the account")
+        XCTAssertFalse(app.buttons["read-again"].exists, "nothing to try again")
+        XCTAssertTrue(element("sign-out-instead").exists, "a way out of it")
+        shot("kept-lost")
+
+        // Not let go of by another start.
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        XCTAssertTrue(unreadNotice.waitForExistence(timeout: 60), "the form again, after a start")
+        XCTAssertFalse(app.buttons["read-again"].exists, "still nothing to try again")
+
+        // Only as chosen.
+        element("sign-out-instead").tap()
+        XCTAssertTrue(unreadNotice.waitForNonExistence(timeout: 30), "the form for it, gone")
+        XCTAssertTrue(app.textFields["username"].waitForExistence(timeout: 10), "the sign-in form")
+        XCTAssertNotEqual(app.textFields["username"].value as? String, cas.userId, "the sign-in form, for anyone")
+        XCTAssertFalse(element("sign-out-instead").exists, "no account to sign out of")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.textFields["username"].waitForExistence(timeout: 60), "the sign-in form, after a start")
+        XCTAssertFalse(unreadNotice.exists, "nothing kept to say anything of")
+    }
+
+    /// What the sign-in form says of a kept sign-in that could not be read.
+    private var unreadNotice: XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'sign-in-problem' AND label CONTAINS %@", "could not be read")).firstMatch
+    }
+
     /// The account's devices, as the server lists them.
     private func deviceIds(of someone: Someone) async throws -> [String] {
         let answer = try await someone.lab.call("GET", "/_matrix/client/v3/devices", token: someone.token)
