@@ -133,8 +133,10 @@ final class Account {
             Push.keptAsOneAccountDid()
         }
         // For the tests, a start before the device was unlocked once after it started: the
-        // keychain closed (`Keychain.closed`) until the test opens it.
-        if ProcessInfo.processInfo.arguments.contains("--keychain-closed") { KeychainOpening.listen() }
+        // keychain closed (`Keychain.closed`, and the lock's item: `--lock-keychain-closed`)
+        // until the test opens it.
+        let closing = ["--keychain-closed", "--lock-keychain-closed"]
+        if ProcessInfo.processInfo.arguments.contains(where: closing.contains) { KeychainOpening.listen() }
         #endif
         // What an earlier build kept in the app's own places goes to the shared ones, before
         // anything is looked for: the stores (see `stores`), and what brings the account back.
@@ -836,11 +838,12 @@ final class TimeAsked {
 }
 
 #if DEBUG
-/// For the tests (`--keychain-closed`): opens the keychain that `Keychain.closed` keeps shut,
-/// when the test says so by a notification of the system's, which every process on the
-/// device hears. `opens`: as iOS opens it, telling the app so
-/// (`protectedDataDidBecomeAvailableNotification`); `opensQuietly`: without a word, as for
-/// an app that slept through that, and finds it open when it comes to the front.
+/// For the tests (`--keychain-closed`, `--lock-keychain-closed`): opens the keychain that
+/// `Keychain.closed` keeps shut, and the lock's item with it (Lock.swift), when the test
+/// says so by a notification of the system's, which every process on the device hears.
+/// `opens`: as iOS opens it, telling the app so (`protectedDataDidBecomeAvailableNotification`);
+/// `opensQuietly`: without a word, as for an app that slept through that, and finds it open
+/// when it comes to the front.
 enum KeychainOpening {
     static let opens = "net.oele.smaltino.tests.keychain-opens"
     static let opensQuietly = "net.oele.smaltino.tests.keychain-opens-quietly"
@@ -852,6 +855,7 @@ enum KeychainOpening {
                 onMain {
                     NSLog("smaltino: (for the tests) the keychain opens%@", told ? "" : ", quietly")
                     Keychain.closed = false
+                    AppLock.keychainOpensForTests()
                     guard told else { return }
                     NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification,
                                                     object: UIApplication.shared)

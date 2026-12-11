@@ -64,7 +64,8 @@ final class AppLock {
     /// What is kept; nil without a lock.
     @ObservationIgnored private var kept: LockKept?
     /// Whether what is kept could not be read (the keychain is closed until the device was
-    /// unlocked once after it started): locked then, and read again when the app comes back.
+    /// unlocked once after it started): locked then, and read again once it may be read
+    /// (`readAgainIfUnread`).
     @ObservationIgnored private var unread = false
     /// When the app was last left, by the clock that counts sleep too; nil while it is in front.
     @ObservationIgnored private var leftAt: UInt64?
@@ -115,6 +116,7 @@ final class AppLock {
                 (UIApplication.willResignActiveNotification, { AppLock.shared.front(false) }),
                 (UIApplication.didBecomeActiveNotification, { AppLock.shared.front(true) }),
                 (UIScene.didActivateNotification, { AppLock.shared.show() }),
+                (UIApplication.protectedDataDidBecomeAvailableNotification, { AppLock.shared.keychainOpened() }),
             ]
             for (name, work) in heard {
                 center.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated(work) }
@@ -279,13 +281,30 @@ final class AppLock {
         leftAt = Self.now
     }
 
+    /// Reads again what could not be read when the app was started, where it still was not:
+    /// the app stays locked if there is a lock, and opens if there is none. iOS keeps the
+    /// keychain closed until the device was unlocked once after it started, and may start
+    /// the app before that, to have it ready. Read when iOS says the keychain is open, and
+    /// whenever the app comes back or becomes active: after such a start, the first time the
+    /// app is opened need not come with "coming back" (willEnterForeground), and a cover for
+    /// a lock that does not exist stood until any code was typed.
+    private func readAgainIfUnread(_ why: String) {
+        guard unread else { return }
+        read()
+        guard !unread else { return }
+        NSLog("smaltino: what the lock keeps can be read now (%@): %@", why, on ? "there is a lock" : "there is none")
+        locked = on
+    }
+
+    /// iOS says that the keychain is open: the device was unlocked since it started.
+    private func keychainOpened() {
+        readAgainIfUnread("the keychain opened")
+        show()
+    }
+
     /// The app is coming back: locked if it was away long enough.
     private func came() {
-        if unread {
-            // What could not be read when the app was started: locked if there is a lock.
-            read()
-            if !unread { locked = on }
-        }
+        readAgainIfUnread("the app came back")
         if on, !locked, let leftAt, Self.now - leftAt >= Self.away {
             locked = true
             asked = false
@@ -298,6 +317,7 @@ final class AppLock {
     /// way out): covered meanwhile, where it has a lock.
     private func front(_ now: Bool) {
         inFront = now
+        if now { readAgainIfUnread("the app became active") }
         show()
         // Locked, and opened with the face or the fingerprint too: asked at once.
         if now, locked, biometry, !asked { askBiometry() }
@@ -382,6 +402,9 @@ private enum LockKeychain {
     }
 
     static func read() -> Read {
+        #if DEBUG
+        if closed { return .unreadable }
+        #endif
         var asking = query
         asking[kSecReturnData as String] = true
         asking[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -396,6 +419,9 @@ private enum LockKeychain {
     }
 
     static func keep(_ kept: LockKept) -> Bool {
+        #if DEBUG
+        if closed { return false }
+        #endif
         guard let data = try? JSONEncoder().encode(kept) else { return false }
         let changed = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if changed == errSecSuccess { return true }
@@ -409,9 +435,30 @@ private enum LockKeychain {
     }
 
     static func forget() {
+        #if DEBUG
+        if closed { return }
+        #endif
         SecItemDelete(query as CFDictionary)
     }
+
+    #if DEBUG
+    /// For the tests (`--lock-keychain-closed`): the lock's item as iOS has it before the
+    /// device was unlocked once after it started, which refuses every read and write, until
+    /// the test opens it (`KeychainOpening`, in Account.swift). As `Keychain.closed` for what
+    /// brings the accounts back, which `--keychain-closed` closes. (Asked and changed on the
+    /// main thread only, as the lock is.)
+    nonisolated(unsafe) static var closed = ProcessInfo.processInfo.arguments.contains("--lock-keychain-closed")
+    #endif
 }
+
+#if DEBUG
+extension AppLock {
+    /// For the tests: the lock's item in the keychain opens with the rest (`KeychainOpening`).
+    static func keychainOpensForTests() {
+        LockKeychain.closed = false
+    }
+}
+#endif
 
 /// What covers the app while it is locked, and while it has a lock and is not in front: a
 /// window of its own over each of the app's windows, above whatever they show (a sheet, a

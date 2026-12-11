@@ -315,6 +315,83 @@ final class LockTests: AppTest {
         XCTAssertFalse(isOn(again), "the face, to be chosen again")
     }
 
+    /// Started before the device was unlocked once after it started, the app cannot read
+    /// whether it has a lock: iOS keeps the keychain closed until then, and may start the app
+    /// before that, to have it ready. It is covered meanwhile, as if it had one.
+    /// `--lock-keychain-closed` plays that, until the test opens it, as KeptTests does for
+    /// the accounts. Without a lock the cover goes once the keychain opens: where iOS says
+    /// so, and where it said nothing and the app becomes active again without having been
+    /// away (as the first time an app started that way is opened, iOS need not say that it
+    /// comes to the front). Before, the cover stood there until any code was typed. With a
+    /// lock, it stays until the code.
+    func testTheLockWaitsForTheKeychainToOpen() async throws {
+        let lab = try Lab()
+        let name = "ivo\(Lab.run)"
+        try await lab.register(name, "ivo-secret-1")
+        signIn(lab, name, "ivo-secret-1")
+        let rooms = app.buttons["account"]
+        for (opening, how) in [(keychainOpens, "iOS says the keychain is open"),
+                               (keychainOpensQuietly, "the app becomes active again")] {
+            startedWithTheLockClosed()
+            XCTAssertTrue(locked.waitForExistence(timeout: 60), "covered while it cannot be read whether there is a lock (\(how))")
+            XCTAssertFalse(rooms.exists, "nothing of the app (\(how))")
+            shot(opening == keychainOpens ? "app-lock-keychain-closed" : "app-lock-keychain-closed-quietly")
+            post(opening)
+            if opening == keychainOpensQuietly {
+                XCTAssertFalse(locked.waitForNonExistence(timeout: 5), "still covered: nothing told the app yet")
+                activeAgain()
+            }
+            XCTAssertTrue(locked.waitForNonExistence(timeout: 30), "no cover once the keychain opens: there is no lock (\(how))")
+            XCTAssertTrue(rooms.waitForExistence(timeout: 30), "the rooms (\(how))")
+        }
+
+        // With a lock: covered until the code, also once the keychain opens.
+        switchLockOn(with: "1470")
+        startedWithTheLockClosed()
+        XCTAssertTrue(locked.waitForExistence(timeout: 60), "covered while the lock cannot be read")
+        post(keychainOpens)
+        XCTAssertFalse(locked.waitForNonExistence(timeout: 8), "still locked once the keychain opens: there is a lock")
+        activeAgain()
+        XCTAssertTrue(locked.exists, "still locked once the app is active again")
+        enter("1470", in: "lock-code")
+        XCTAssertTrue(locked.waitForNonExistence(timeout: 15), "open after the code")
+        XCTAssertTrue(rooms.waitForExistence(timeout: 30), "the rooms")
+    }
+
+    /// How the tests open the keychain (`KeychainOpening` in the app): as iOS does, saying
+    /// so; or quietly, as for an app that slept through that.
+    private let keychainOpens = "net.oele.smaltino.tests.keychain-opens"
+    private let keychainOpensQuietly = "net.oele.smaltino.tests.keychain-opens-quietly"
+
+    /// The app started again with the lock's item in the keychain closed, as before the
+    /// device was unlocked once after it started.
+    private func startedWithTheLockClosed() {
+        app.terminate()
+        app.launchArguments = startedAgainWith + ["--lock-keychain-closed"]
+        app.launch()
+    }
+
+    /// Says `name` to every process on the device (a notification of the system's).
+    private func post(_ name: String) {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFNotificationName(name as CFString), nil, nil, true)
+    }
+
+    /// Has the app no longer be active and then active again, without leaving it: the
+    /// notifications pulled down over it and pushed up again. (Not by leaving and coming
+    /// back, which iOS tells the app as coming to the front.)
+    private func activeAgain() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.005))
+            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.7)))
+        Thread.sleep(forTimeInterval: 2)
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.995))
+            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+        Thread.sleep(forTimeInterval: 1)
+        // (Where they were not pulled down, the push sent the app away: that is not this.)
+        XCTAssertEqual(app.state, .runningForeground, "the app, still in front")
+    }
+
     /// iOS asks once whether the app may use Face ID: yes.
     private func allowFace() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
