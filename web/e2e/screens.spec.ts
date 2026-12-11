@@ -385,9 +385,15 @@ async function screens(browser: Browser, large: boolean) {
   await a.screenshot({ path: `${SHOTS}/actions-desktop.png` });
   await a.getByRole("textbox", { name: "Message" }).press("Enter");
   await line(g, "The deep one").waitFor();
-  await line(g, "The deep one").locator(".line").click();
+  // On the device, under the pointer, the actions of one's own message, the most there are:
+  // over it, as many to a line as fit. (A click on the middle of the answer went to what it
+  // quotes, the message it answers, which the conversation then scrolled to: what was pictured
+  // was whichever message's actions lay under the pointer by then, Grace's own at times, which
+  // at twice the size of text reached past the conversation's start.)
+  const own = line(g, "Then we can finish the border");
+  await own.locator(".text").hover();
+  await expect(own.getByRole("group", { name: "Message actions" })).toBeVisible();
   await g.screenshot({ path: `${SHOTS}/actions-phone-dark.png` });
-  await line(g, "The deep one").locator(".line").click();
 
   // Naming someone: the list while typing an @, then the name as a pill, and the message
   // marked for Grace on her side.
