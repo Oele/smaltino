@@ -494,7 +494,9 @@ struct MessagesInSight: ViewModifier {
 /// (`scrollPosition(id:)` changed nothing: it keeps a message in sight, not in its place. And
 /// a position that knows the messages' ids keeps the one it last knew in sight: after a way
 /// down that went by `ScrollViewReader`, the next change of size took the reader back up to
-/// it. So the position here knows no ids, only the place it is told to go to.)
+/// it. So the position here knows no ids, only the place it is told to go to; and that place
+/// is let go of once it has been gone to, for iOS went to it again too, at each later change
+/// of size, as `PlaceHeld.letGo` says.)
 struct HoldsThePlaceRead: ViewModifier {
     let conversation: Conversation
 
@@ -513,6 +515,8 @@ private struct PlaceHeld: ViewModifier {
     @State private var position = ScrollPosition()
     /// How many times the place read was held (below): only the last one is gone to again.
     @State private var held = 0
+    /// Whether a place is held: given to the position, and not let go of yet (`letGo`).
+    @State private var holding = false
 
     /// What is measured of the scroll view: how high its content is, how far down it is
     /// scrolled (as `scrollTo(y:)` counts it), and how far its end lies below what is in sight.
@@ -529,6 +533,12 @@ private struct PlaceHeld: ViewModifier {
                 Measures(high: geometry.contentSize.height, down: geometry.contentOffset.y + geometry.contentInsets.top,
                          toEnd: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
             } action: { was, now in
+                // At the end, where a message sent or the button in the corner took the reader
+                // (RoomView's `toLatest`), a place held before is let go of at once: gone to
+                // again after that, it took her back up from what she had sent.
+                if holding, now.toEnd <= 1, was.toEnd > 1 {
+                    letGo()
+                }
                 // Only for what came above just now (older messages), and not at the end,
                 // which iOS keeps to.
                 guard let grew = conversation.grewAbove, Date().timeIntervalSince(grew) < 1 else { return }
@@ -539,18 +549,35 @@ private struct PlaceHeld: ViewModifier {
                 position.scrollTo(y: to)
                 // Again after this pass, and twice more. In the pass in which the content grew,
                 // iOS went to it by the top's inset further, and 12 points to the side (the
-                // messages' inset), and only a later pass put that right. Twice it was found
-                // just so wrong a while after, as messages came in below: what was read 116
-                // points up and 12 to the left (ConversationTests, 12-09 and 12-11). (Not once
-                // the reader has moved it, nor for a place held since.)
+                // messages' inset), and only a later pass put that right. (Not once the reader
+                // has moved it, nor for a place held since.)
                 held += 1
+                holding = true
                 let this = held
                 for after in [0, 0.15, 0.5] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + after) {
                         if held == this && !position.isPositionedByUser { position.scrollTo(y: to) }
                     }
                 }
+                // And then let go of.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                    if held == this { letGo() }
+                }
             }
+    }
+
+    /// Lets go of the place held, so that iOS does not go to it again. It did, at each later
+    /// change of size (the keyboard coming up or going, a message coming in below, the line
+    /// of who is typing), and wrongly then: by the top's inset further and 12 points to the
+    /// side, which was found as what was read 116 points up and 12 to the left
+    /// (ConversationTests, 12-09 and 12-11); and back up there from the latest that a message
+    /// sent had taken the reader to (ChatTests on the phone, where the keyboard goes away
+    /// while the test types and comes back as it sends, 12-11). Without a place, it is as
+    /// before any was held: iOS keeps to the end, and further up stands still.
+    private func letGo() {
+        held += 1
+        holding = false
+        position = ScrollPosition()
     }
 }
 
