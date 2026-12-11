@@ -335,6 +335,8 @@ private fun Chat(signedIn: Account, client: Client) {
     var seeks by remember(client) { mutableStateOf(0) }
     // A thread asked for from the room's info, by room and the message it hangs under.
     var threadTo by remember(client) { mutableStateOf<Pair<String, String>?>(null) }
+    // The room whose pinned messages were asked for from its info, to be shown over its conversation.
+    var pinnedOf by remember(client) { mutableStateOf<String?>(null) }
     // Whether the search was begun from the room list, which is then where it leads back to.
     var searchFromList by remember(client) { mutableStateOf(false) }
     // A room that was asked for before the list holds it: just made, just found, or the one
@@ -637,6 +639,10 @@ private fun Chat(signedIn: Account, client: Client) {
                     details = false
                 },
                 startAt = detailsPage,
+                onPinned = {
+                    pinnedOf = showing.room!!.id
+                    details = false
+                },
             )
             Kind.SEARCH -> SearchScreen(
                 client,
@@ -685,6 +691,8 @@ private fun Chat(signedIn: Account, client: Client) {
                     seeks = seeks,
                     threadAsked = threadTo?.takeIf { it.first == room.id }?.second,
                     onThreadOpened = { threadTo = null },
+                    pinnedAsked = pinnedOf == room.id,
+                    onPinnedOpened = { pinnedOf = null },
                     onBack = back,
                     onDetails = {
                         detailsPage = "info"

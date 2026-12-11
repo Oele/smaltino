@@ -146,6 +146,16 @@ class RoomLockTest : AppTest() {
         waitFor("the room's settings, with the way to switch encryption on", hasText("Switch encryption on…"))
         back()
         waitFor("the room's info", hasTestTag("people-row"))
+        // Its info: not encrypted, in a mark under the name, and no more; under the name Jon's
+        // Matrix ID, and a row to him first, as Element X's profile, which shows him.
+        waitFor("the mark that it is not encrypted", hasTestTag("mark-not-encrypted") and hasText("Not encrypted"))
+        assertTrue("no mark of a public room", app.onAllNodes(hasTestTag("mark-public")).fetchSemanticsNodes().isEmpty())
+        waitFor("jon's Matrix ID under the name", hasTestTag("info-address") and hasText(jon))
+        waitFor("the way to jon", hasTestTag("direct-person") and hasText("About jon$run"))
+        app.onNodeWithTag("direct-person").performClick()
+        waitFor("jon, looked at closely", hasTestTag("person-id") and hasText(jon))
+        back()
+        waitFor("the room's info again", hasTestTag("people-row"))
         back()
         waitFor("the conversation again", hasTestTag("composer"))
         app.onNodeWithContentDescription("Back to rooms").performClick()
@@ -161,5 +171,15 @@ class RoomLockTest : AppTest() {
         app.onNode(lock).performClick()
         waitFor("what it means", hasTestTag("lock-words") and hasText("The server can read these messages."))
         shotInEach("lock-public")
+        back()
+        waitUntil("the sheet put away") { app.onAllNodes(hasTestTag("lock-words")).fetchSemanticsNodes().isEmpty() }
+        // Its info says so in marks under its name, as Element X's: not encrypted, and open to
+        // anyone; and under its name the address it goes by.
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info", hasTestTag("people-row"))
+        waitFor("the address under the name", hasTestTag("info-address") and hasText("#studio$run:${ida.substringAfter(':')}"))
+        waitFor("the mark that it is not encrypted", hasTestTag("mark-not-encrypted"))
+        waitFor("the mark that anyone may join", hasTestTag("mark-public") and hasText("Public room"))
+        shot("room-info-public")
     }
 }

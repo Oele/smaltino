@@ -17,6 +17,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.isOff
+import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -132,6 +134,15 @@ class RoomsTest : AppTest() {
         waitFor("the way to pin it", hasText("Pin"))
         app.onNodeWithText("Pin").performClick()
         waitFor("the pinned ones, in the bar", hasContentDescription("1 pinned message"))
+        // The room's info has a row for what is pinned, how many before its chevron, as in
+        // Element X: it opens the same list, over the conversation.
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the way to what is pinned, in the room's info", hasTestTag("pinned-row") and hasText("1"))
+        app.onNodeWithTag("pinned-row").performClick()
+        waitFor("the pinned message, listed over the conversation", hasTestTag("pinned-message"))
+        back()
+        waitUntil("the sheet put away") { app.onAllNodes(hasTestTag("pinned-list")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the conversation", hasTestTag("composer"))
         app.onNodeWithContentDescription("1 pinned message").performClick()
         waitFor("the pinned message, listed", hasTestTag("pinned-message"))
         shot("pinned")
@@ -424,7 +435,7 @@ class RoomsTest : AppTest() {
      */
     @Test
     fun howMuchToHearOfARoomIsChosenInItsInfo() {
-        register("ida$run", "ida-secret-1")
+        val ida = register("ida$run", "ida-secret-1")
         val elsewhere = peer("ida$run", "ida-secret-1")
         val room = runBlocking { elsewhere.createRoom("Bell tower", emptyList(), false, null) }
         val token = JSONObject(elsewhere.session()).getString("access_token")
@@ -481,6 +492,20 @@ class RoomsTest : AppTest() {
         app.onNodeWithTag("hear-mute").performScrollTo().performClick()
         waitFor("muted, chosen in the info", hasTestTag("hear-mute") and isSelected())
         waitUntil("muted, at the server, again") { kept() == "mute" }
+
+        // Kept among the favourites from the info too, as in Element X: a switch, which the
+        // server keeps as the room's tag; and off again.
+        fun favourite() = JSONObject(
+            send("GET", "/_matrix/client/v3/user/${URLEncoder.encode(ida, "UTF-8")}/rooms/${URLEncoder.encode(room, "UTF-8")}/tags", "", token),
+        ).getJSONObject("tags").has("m.favourite")
+        app.onNodeWithTag("favourite-room").performScrollTo()
+        waitFor("not a favourite, as the room was made", hasTestTag("favourite-room") and isOff())
+        app.onNodeWithTag("favourite-room").performClick()
+        waitFor("a favourite, in the info", hasTestTag("favourite-room") and isOn())
+        waitUntil("a favourite, at the server") { favourite() }
+        app.onNodeWithTag("favourite-room").performClick()
+        waitFor("not a favourite again, in the info", hasTestTag("favourite-room") and isOff())
+        waitUntil("not a favourite, at the server") { !favourite() }
     }
 
     /**

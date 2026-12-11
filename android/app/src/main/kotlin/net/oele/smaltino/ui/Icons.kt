@@ -49,6 +49,8 @@ enum class Drawing(private val lines: String) {
     Lock("M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2ZM8 11V7a4 4 0 0 1 8 0v4"),
     // The same open, its shackle lifted out on one side: a room that is not encrypted.
     LockOpen("M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2ZM8 11V7a4 4 0 0 1 7.9-1"),
+    // A globe: a room anyone may join.
+    Public(circle(12f, 12f, 9f) + "M3 12h18M12 3c2.3 2.4 3.5 5.4 3.5 9s-1.2 6.6-3.5 9c-2.3-2.4-3.5-5.4-3.5-9s1.2-6.6 3.5-9Z"),
     Edit("M13 20h8M16.5 3.6a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"),
     Close("M18 6 6 18M6 6l12 12"),
     // A paper clip, as Material's "attach file" but upright.

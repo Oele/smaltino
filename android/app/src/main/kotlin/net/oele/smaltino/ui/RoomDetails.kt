@@ -132,6 +132,8 @@ fun RoomDetailsScreen(
     onThread: (String) -> Unit = {},
     /** The page it opens on: the info, or one behind it ("people", "settings": from the lock, RoomLock.kt). */
     startAt: String = "info",
+    /** Shows what the room keeps pinned, over the conversation, as its pin does (Room.kt). */
+    onPinned: (() -> Unit)? = null,
 ) {
     val arriving = remember(client, room.id) { MutableStateFlow<RoomDetails?>(null) }
     val details by arriving.collectAsStateWithLifecycle()
@@ -150,6 +152,24 @@ fun RoomDetailsScreen(
         }
         onDispose { subscription?.cancel() }
     }
+
+    // How many messages the room keeps pinned, as the conversation's pin counts them: asked
+    // again when something happens in the room.
+    val pinned by produceState<Int?>(null, client, room.id, room.latest?.timestamp) {
+        value = try {
+            client.pins(room.id).messages.size
+        } catch (_: ClientException) {
+            value
+        }
+    }
+
+    // A conversation of two is about the other person, as Element X has it: their Matrix ID
+    // under the name, where a room has its address, and a row to them.
+    val other = room.directWith?.takeIf { room.isDirect }
+    // Whether it is among the favourites: as chosen here, until the list says the same.
+    var favouriteNow by remember(room.id, room.isFavourite) { mutableStateOf<Boolean?>(null) }
+    var favouriteProblem by remember(room.id) { mutableStateOf<String?>(null) }
+    val favourite = favouriteNow ?: room.isFavourite
 
     var asking by rememberSaveable { mutableStateOf<String?>(null) }
     var looking by remember { mutableStateOf<String?>(null) }
@@ -329,21 +349,36 @@ fun RoomDetailsScreen(
                         TextButton(onClick = { picker.launch("image/*") }) { Text(t("Change picture")) }
                     }
                     Text(name, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                    // The address the room goes by, under its name, as Element X has it (in a
+                    // conversation of two, the other person's): a long press selects it to copy,
+                    // as someone's Matrix ID under theirs (PersonDialog). A room without one has
+                    // no line.
+                    (other ?: details?.address)?.let { address ->
+                        SelectionContainer {
+                            Text(
+                                address,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("info-address"),
+                            )
+                        }
+                    }
                     details?.topic?.takeIf(String::isNotBlank)?.let {
                         Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
-                    // Whether what is said here is end-to-end encrypted: a small mark, as on the web.
-                    if (room.isEncrypted) {
-                        Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(Radius.full)) {
-                            Row(
-                                Modifier.padding(horizontal = Space.s, vertical = Space.xxs),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                            ) {
-                                Icon(Drawing.Lock.image, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Text(t("End-to-end encrypted"), style = MaterialTheme.typography.labelMedium)
-                            }
+                    // What kind of room it is, in small marks as Element X's and the web's:
+                    // whether what is said here is end-to-end encrypted, and whether anyone may join.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(Space.xs, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(Space.xs),
+                    ) {
+                        if (room.isEncrypted) {
+                            RoomMark(Drawing.Lock, t("End-to-end encrypted"), "mark-encrypted", good = true)
+                        } else {
+                            RoomMark(Drawing.LockOpen, t("Not encrypted"), "mark-not-encrypted")
                         }
+                        if (room.isPublic) RoomMark(Drawing.Public, t("Public room"), "mark-public")
                     }
                     problem?.let { ErrorText(it, urgent = true, textAlign = TextAlign.Center) }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally)) {
@@ -362,6 +397,18 @@ fun RoomDetailsScreen(
             val members = details?.members.orEmpty()
             val banned = details?.banned.orEmpty()
             item {
+                // In a conversation of two, the other person first, as Element X's profile: who
+                // they are, whether they are verified, and what can be done about them.
+                other?.let { them ->
+                    val member = members.find { it.userId == them }
+                    PageRow(
+                        Drawing.Account,
+                        t("About {name}", "name" to (member?.displayName ?: localpart(them))),
+                        null,
+                        "direct-person",
+                        aside = t("Verified").takeIf { member?.verified == true },
+                    ) { looking = them }
+                }
                 PageRow(
                     Drawing.People,
                     when {
@@ -373,6 +420,12 @@ fun RoomDetailsScreen(
                     "people-row",
                     aside = if (banned.isNotEmpty()) t("{n} banned", "n" to banned.size) else null,
                 ) { page = "people" }
+                // What the room keeps pinned, how many at the row's end, as in Element X: the
+                // list the conversation's pin opens. Only where something is.
+                val kept = pinned ?: 0
+                if (onPinned != null && kept > 0) {
+                    PageRow(Drawing.Pin, t("Pinned messages"), t("Show the pinned messages"), "pinned-row", aside = "$kept", onClick = onPinned)
+                }
                 PageRow(Drawing.File, t("Files"), t("Show the files"), "files-row") { page = "files" }
                 PageRow(Drawing.Chat, t("Threads"), t("Show the threads"), "threads-row") { page = "threads" }
                 // How the room is run, for a room of more than two.
@@ -385,8 +438,28 @@ fun RoomDetailsScreen(
                 }
                 HorizontalDivider()
                 RoomHearing(client, room.id)
+                HorizontalDivider()
+                // Kept among the favourites, as in Element X: a switch, as in the room's sheet in
+                // the list an entry.
+                ListRow(
+                    t("Favourite"),
+                    Modifier.testTag("favourite-room"),
+                    leading = Leading.Icon(Drawing.Favourite),
+                    trailing = Trailing.Switch(favourite) { on ->
+                        favouriteNow = on
+                        favouriteProblem = null
+                        scope.launch {
+                            try {
+                                client.setFavourite(room.id, on)
+                            } catch (e: ClientException) {
+                                favouriteNow = null
+                                favouriteProblem = e.message
+                            }
+                        }
+                    },
+                )
+                favouriteProblem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
                 if (!locked) {
-                    HorizontalDivider()
                     // What can be done with the room itself: rows as those above, with no
                     // chevron, as none of them leads to a page.
                     Action(Drawing.Download, t("Export conversation"), modifier = Modifier.testTag("export-room")) { asking = "export" }
@@ -903,11 +976,35 @@ fun OwnPicture(client: Client, id: String, url: String?, name: String, size: Dp 
 }
 
 /**
+ * A small mark under a room's name of what kind of room it is: on the primary where it is good
+ * news (encrypted), on the highest container in the muted words that hold there where it is not.
+ */
+@Composable
+private fun RoomMark(drawing: Drawing, words: String, tag: String, good: Boolean = false) {
+    Surface(
+        color = if (good) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (good) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = RoundedCornerShape(Radius.full),
+        // (One thing, read as its words: the drawing says nothing of its own.)
+        modifier = Modifier.testTag(tag).semantics(mergeDescendants = true) {},
+    ) {
+        Row(
+            Modifier.padding(horizontal = Space.s, vertical = Space.xxs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            Icon(drawing.image, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text(words, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+/**
  * A way to a page behind the room's info: a row of one line with its drawing, what it is,
  * and a chevron where it leads, after what is known of that page ([aside]).
  */
 @Composable
-private fun PageRow(drawing: Drawing, label: String, clickLabel: String, tag: String, aside: String? = null, onClick: () -> Unit) {
+private fun PageRow(drawing: Drawing, label: String, clickLabel: String?, tag: String, aside: String? = null, onClick: () -> Unit) {
     ListRow(
         label,
         Modifier.testTag(tag),

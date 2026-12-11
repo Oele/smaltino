@@ -370,7 +370,8 @@ class ActionsLookTest : AppTest() {
         // (All of it on one screen of a device such as the emulator; scrolled to the end where not.)
         app.onNodeWithTag("leave-room").performScrollTo()
         if (checking) {
-            for (action in listOf("export-room", "report-room", "leave-room")) row(action, hasTestTag(action), 56)
+            for (action in listOf("favourite-room", "export-room", "report-room", "leave-room")) row(action, hasTestTag(action), 56)
+            words("keeping it among the favourites", "Favourite", 56f)
             words("exporting", "Export conversation", 56f)
             words("leaving", "Leave room", 56f)
             danger("leaving, on the page as in the sheet", hasText("Leave room"))

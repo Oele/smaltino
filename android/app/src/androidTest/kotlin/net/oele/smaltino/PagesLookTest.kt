@@ -139,6 +139,9 @@ class PagesLookTest : AppTest() {
         say(adaToken, wheel, "The wheel is free")
         say(adaToken, wheel, "Until four")
         check(kiln.isNotEmpty())
+        // An address it goes by, under its name in its info.
+        val address = "#kiln$run:${pia.substringAfter(':')}"
+        runBlocking { mine.setAddress(kiln, address) }
 
         // The list: a count of what waits, and one's own picture and name in its bar.
         waitFor("what waits in ada's room", hasText("Wheel room") and hasContentDescription("2 unread"))
@@ -171,6 +174,7 @@ class PagesLookTest : AppTest() {
         app.onNodeWithTag("room-title").performClick()
         waitFor("the room's info", hasText("Room info"))
         waitFor("the mark that it is encrypted", hasText("End-to-end encrypted"))
+        waitFor("its address under its name", hasTestTag("info-address") and hasText(address))
         still("room-info")
 
         // Its name and topic, in a dialog: the fields 16 apart.

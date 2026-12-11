@@ -281,6 +281,10 @@ fun RoomScreen(
     threadAsked: String? = null,
     /** Called once that thread is open. */
     onThreadOpened: () -> Unit = {},
+    /** Whether what the room keeps pinned was asked for from elsewhere (the room's info). */
+    pinnedAsked: Boolean = false,
+    /** Called once that list is shown. */
+    onPinnedOpened: () -> Unit = {},
     /**
      * Whether its bar has the way back to the rooms: not beside the list on a wide window,
      * where the list is in sight (as on the web). [onBack] is still where the room is left.
@@ -327,6 +331,12 @@ fun RoomScreen(
     // Pins are refreshed when something happens in the room, or when their list opens.
     var pins by remember(room.id) { mutableStateOf<Pins?>(null) }
     var showPinned by remember(room.id) { mutableStateOf(false) }
+    LaunchedEffect(pinnedAsked) {
+        if (pinnedAsked) {
+            showPinned = true
+            onPinnedOpened()
+        }
+    }
     // Who has read a message, listed: asked for by a touch on their pictures under it.
     var readers by remember(room.id) { mutableStateOf<List<Reader>?>(null) }
     // And who gave which reaction to one: asked for by a long press on a reaction.
