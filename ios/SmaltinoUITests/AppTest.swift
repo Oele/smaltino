@@ -119,8 +119,10 @@ class AppTest: XCTestCase {
 
     /// Touches `element` until `then` appears. Right after iOS's password sheet a touch can
     /// be lost (seen on both lab servers, also a second after the sheet was gone): touched
-    /// again while `element` is still there, three times at most.
+    /// again while `element` is still there, three times at most. One that is not there yet
+    /// is waited for first (`comes`).
     func tap(_ element: XCUIElement, until then: XCUIElement, _ what: String, timeout: TimeInterval = 60) {
+        comes(element, or: then, timeout: timeout)
         for _ in 0..<3 where element.exists {
             notNowToSavingThePassword(seconds: 0)
             element.tap()
@@ -180,14 +182,27 @@ class AppTest: XCTestCase {
     }
 
     /// Presses `element` long until `then` appears; as `tap(_:until:_:)`, again if iOS's
-    /// password sheet took the press.
+    /// password sheet took the press, and once it is there.
     func press(_ element: XCUIElement, until then: XCUIElement, _ what: String, timeout: TimeInterval = 30) {
+        comes(element, or: then, timeout: timeout)
         for _ in 0..<3 where element.exists {
             notNowToSavingThePassword(seconds: 0)
             element.press(forDuration: 1)
             if then.waitForExistence(timeout: 8) { return }
         }
         XCTAssertTrue(then.waitForExistence(timeout: timeout), what)
+    }
+
+    /// Waits until `element` is there to be touched, or `then`, what touching it leads to,
+    /// is there already: for up to `timeout`. Touched before it came, it was not touched at
+    /// all, and `then` never came: a room's row right after the sign-in, before the list had
+    /// it, and a message that the lab sent into the open thread a moment before it arrived
+    /// there (ThreadTests, on a busy Mac, five runs in six, 2026-12-11).
+    func comes(_ element: XCUIElement, or then: XCUIElement, timeout: TimeInterval) {
+        let until = Date().addingTimeInterval(timeout)
+        while !element.exists && !then.exists && Date() < until {
+            Thread.sleep(forTimeInterval: 0.3)
+        }
     }
 
     /// Something on screen whose words hold `text`.
