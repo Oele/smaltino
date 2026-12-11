@@ -64,17 +64,31 @@ final class ChatTests: AppTest {
         app.launchArguments = ["--files-moved"]
         app.launch()
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, after an update moved the app's files")
+        shot("after-update")
         tap(row, until: message("Hi Bo, from an iPhone"), "the conversation, after an update")
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["account"].waitForExistence(timeout: 30), "the rooms again")
+        stillSignedIn("the rooms again, after an update")
 
         // Signed out, it forgets the account: started again, it asks for a sign-in.
-        app.buttons["account"].tap()
+        openAccount()
         signOutHere()
         XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 30), "the sign-in form after signing out")
         app.terminate()
         app.launch()
         XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 30), "the sign-in form after a restart")
+    }
+
+    /// The rooms are on screen, `what`. Where the sign-in form is instead, the test fails with
+    /// what the form says, and a picture of it: that the server signed this device out ("This
+    /// device was signed out"), that what was kept could not be read, or nothing (no account
+    /// was found kept).
+    private func stillSignedIn(_ what: String) {
+        if app.buttons["account"].waitForExistence(timeout: 30) { return }
+        shot("not-signed-in")
+        let notice = element("sign-in-problem")
+        let seen = !app.buttons["sign-in"].exists ? "neither they nor the sign-in form"
+            : notice.exists ? "the sign-in form, which says: \(notice.label)" : "the sign-in form, which says nothing"
+        XCTFail("\(what): \(seen)")
     }
 
     /// The reading view: the conversation as one column of words, without grounds, lines of

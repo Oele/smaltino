@@ -289,15 +289,20 @@ extension AppTest {
         let answer = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier IN %@", ["sign-out-anyway", "sign-out-confirm"])).firstMatch
         // The question comes, or signing out goes ahead without it (the button says so, or the
-        // account's screen is gone already).
+        // account's screen is gone already). The button as it was is looked for in one query,
+        // which finds it or not: looked for and then read, it was two, and a sign-out that asks
+        // nothing can end between them, the screen gone with it. Reading what was no longer
+        // there failed the test, which looked as if the app had signed itself out (the lab
+        // Synapse, 2026-12-11: its log has the app's own sign-out, and nothing refused).
+        let untouched = app.buttons
+            .matching(NSPredicate(format: "identifier == 'sign-out' AND label != %@", "Signing out…")).firstMatch
         let until = Date().addingTimeInterval(30)
         while Date() < until {
             if answer.exists {
                 answer.tap()
                 return
             }
-            let button = app.buttons["sign-out"]
-            if !button.exists || button.label == "Signing out…" { return }
+            if !untouched.exists { return }
             Thread.sleep(forTimeInterval: 0.3)
         }
     }
