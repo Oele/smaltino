@@ -863,10 +863,14 @@ final class CallTests: RoomTest {
     }
 
     /// What a call does when the homeserver it goes through, with the SFU inside it (as in
-    /// production since 2026-11-15), goes away for a while: it restarts, as for an upgrade,
-    /// sending everyone a leave with action RECONNECT on its way out; it dies and comes
-    /// straight back (LiveKit's library tries to resume and is sent back to join again); it
-    /// restarts and is gone for five seconds in between. The lab proxy restarts it
+    /// production since 2026-11-15), goes away for a while: it stops answering while a
+    /// microphone is on its way to the SFU, and dies (on 2026-12-11 a homeserver restarted for
+    /// a deploy right as the web app joined a call, and its microphone stayed off for the rest
+    /// of the call); it restarts, as for an upgrade, sending everyone a leave with action
+    /// RECONNECT on its way out; it dies and comes straight back (LiveKit's library tries to
+    /// resume and is sent back to join again); it restarts and is gone for five seconds in
+    /// between. After each, what went out before goes out again, and a microphone that was
+    /// muted stays muted. The lab proxy restarts it
     /// (scripts/lab.sh restart-server). As Android's `aCallComesBackAfterTheServerOrTheSfuRestarts`,
     /// on the lab server of its own for that, which cuts nobody else's calls:
     /// `SMALTINO_IOS_TEST=CallTests/testACallComesBackAfterTheServerOrTheSfuRestarts scripts/ios.sh test restarts`.
@@ -895,13 +899,26 @@ final class CallTests: RoomTest {
         start.tap()
         let told = element("call-told")
         try await eventually("the SFU reached") { self.value(of: told).contains("connected") }
+        // Bob comes into the call. Once his call has reached the SFU, and before his
+        // microphone goes out (the next thing it does, on this thread), the server stops
+        // answering (scripts/lab.sh restart-server freeze); a moment later it dies and comes
+        // back. His microphone goes out all the same.
         let atBob = CallSeen()
-        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        var freezing = false
+        var frozen: Said?
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { state in
+            atBob.state = state
+            guard state.connected, !freezing else { return }
+            freezing = true
+            frozen = Self.freezeLab(proxy)
+        }
         bobs.start()
         let reconnecting = "Reconnecting to the call…"
+        let microphone = element("call-microphone")
         // Each is in the call with the other, with the SFU reached and nothing wrong, and
-        // hears them: what is heard is what came through the SFU since it was reached.
-        func together(_ what: String) async throws {
+        // hears them: what is heard is what came through the SFU since it was reached. All of
+        // Bob that goes out is his microphone. One who is muted stays muted.
+        func together(_ what: String, annMuted: Bool = false) async throws {
             try await eventually("\(what): ann in the call with bob, nothing wrong", seconds: 90) {
                 told.exists && told.label == "In the call with bob\(run)." && self.value(of: told).contains("connected")
             }
@@ -910,8 +927,17 @@ final class CallTests: RoomTest {
             }
             try await eventually("\(what): bob heard, at ann", seconds: 60) { self.value(of: told).contains("heard") }
             try await atBob.eventually("\(what): ann heard, at bob", seconds: 60, in: self) { atBob.state?.heard.isEmpty == false }
+            XCTAssertEqual(atBob.state?.muted, false, "\(what): bob's microphone")
+            XCTAssertEqual(microphone.label, annMuted ? "Unmute the microphone" : "Mute the microphone", "\(what): ann's microphone")
         }
-        try await together("at first")
+        try await atBob.eventually("the server frozen as bob reached the SFU", seconds: 60, in: self) {
+            frozen != nil || atBob.state?.over == true
+        }
+        let said = try XCTUnwrap(frozen, "bob's call over before it reached the SFU: \(atBob)")
+        XCTAssertNil(said.problem, "the server frozen")
+        try await Task.sleep(for: .seconds(2))
+        try await restartLab(proxy, ["restart-server", "kill"])
+        try await together("after the server died while bob's microphone was on its way")
 
         // The homeserver restarts. Right after, ann turns her camera on (when LiveKit's
         // library may not have noticed yet that its connection went), and bob sees it.
@@ -920,13 +946,19 @@ final class CallTests: RoomTest {
         try await atBob.eventually("her camera, at bob", seconds: 90, in: self) { atBob.state?.pictures.count == 1 }
         try await together("after the homeserver restarted")
 
-        // It dies and comes straight back: both are back by themselves. Through the new SFU,
-        // her camera, turned off and on again, reaches bob. (That ann is told is not looked
-        // for here: since LiveKit's Swift SDK 2.21.0 the library joins the new SFU again within
-        // a second of the old one's death, and the words are gone again before the lab proxy
-        // has answered. With the server gone for a while, below, she is told.)
+        // Ann mutes. It dies and comes straight back: both are back by themselves, Ann muted
+        // still. She unmutes. Through the new SFU, her camera, turned off and on again,
+        // reaches bob. (That ann is told is not looked for here: since LiveKit's Swift SDK
+        // 2.21.0 the library joins the new SFU again within a second of the old one's death,
+        // and the words are gone again before the lab proxy has answered. With the server gone
+        // for a while, below, she is told.)
+        microphone.tap()
+        try await eventually("ann's microphone, silent") { microphone.label == "Unmute the microphone" }
         try await restartLab(proxy, ["restart-server", "kill"])
-        try await together("after the SFU came straight back")
+        try await together("after the SFU came straight back", annMuted: true)
+        microphone.tap()
+        try await eventually("ann's microphone, heard again") { microphone.label == "Mute the microphone" }
+        try await together("after ann unmuted")
         element("call-camera").tap()
         try await atBob.eventually("her camera gone, at bob", in: self) { atBob.state?.pictures.isEmpty == true }
         element("call-camera").tap()
@@ -945,6 +977,31 @@ final class CallTests: RoomTest {
         element("call-leave").tap()
         bobs.leave()
         try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
+    }
+
+    /// What the lab proxy said when it was asked to freeze the lab server: nothing wrong, or what was.
+    final class Said: @unchecked Sendable {
+        var problem: String? = "no answer within 60 s"
+    }
+
+    /// Has the lab proxy freeze the lab server (scripts/lab.sh restart-server freeze), and
+    /// waits for that here, holding up the thread it is called on: for what must not go on
+    /// before the server has stopped answering.
+    nonisolated private static func freezeLab(_ proxy: String) -> Said {
+        var asked = URLRequest(url: URL(string: "\(proxy)/_proxy/lab")!)
+        asked.httpMethod = "POST"
+        asked.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        asked.httpBody = try? JSONSerialization.data(withJSONObject: ["restart": ["restart-server", "freeze"]])
+        asked.timeoutInterval = 60
+        let said = Said()
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: asked) { answer, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            said.problem = status == 200 ? nil : "\(status) \(error.map { "\($0)" } ?? String(decoding: answer ?? Data(), as: UTF8.self))"
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 60)
+        return said
     }
 
     /// Has the lab proxy run scripts/lab.sh with these words: nothing on the simulator can.

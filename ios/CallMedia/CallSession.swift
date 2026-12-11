@@ -241,6 +241,8 @@ final class CallSession {
     private var reason: CallProblem?
     /// Whether the camera was last asked to be on (a try again must not undo a later "off").
     private var wantsCamera = false
+    /// Whether the microphone was last asked to be heard (a try again must not undo a later mute).
+    private var wantsMicrophone = true
     /// The pictures made in the camera's place, while they go out.
     private var frames: CallFrames?
     /// The pictures made in the screen's place, while they go out (`share`).
@@ -309,9 +311,10 @@ final class CallSession {
                 if ended { return }
                 change { $0.connected = true }
                 if microphoneAllowed {
-                    try await own.room.localParticipant.setMicrophone(enabled: true, captureOptions: microphoneOptions)
+                    await beHeard(own)
                 } else {
                     // In the call all the same, to listen.
+                    wantsMicrophone = false
                     change {
                         $0.muted = true
                         $0.problem = .microphone(nil)
@@ -578,14 +581,12 @@ final class CallSession {
                     let own = try await connect(try await call.ownSfu(), own: true)
                     // Left while it was being reached: let go of it again.
                     if ended { return hangUp() }
-                    // What went out before goes out again.
-                    if !state.muted && microphoneAllowed {
-                        try await own.room.localParticipant.setMicrophone(enabled: true, captureOptions: microphoneOptions)
-                    }
                     change {
                         $0.connected = true
                         $0.problem = nil
                     }
+                    // What went out before goes out again.
+                    if wantsMicrophone && microphoneAllowed { await beHeard(own) }
                     if state.camera { await publishCamera(true) }
                 } else {
                     // Only while a member who is still in the call is reached through it.
@@ -625,28 +626,71 @@ final class CallSession {
     /// Keeps the microphone silent, or lets it be heard again.
     func mute(_ muted: Bool) {
         guard ownConnection != nil else { return }
+        wantsMicrophone = !muted
         work.append(Task {
             // Being got back: the microphone goes out as it is wanted once it is (getBack).
             guard let own = await settledOwn() else { return change { $0.muted = muted } }
             do {
                 if !muted && !microphoneAllowed {
+                    wantsMicrophone = false
                     return change {
                         $0.muted = true
                         $0.problem = .microphone(nil)
                     }
                 }
-                try await own.room.localParticipant.setMicrophone(enabled: !muted, captureOptions: microphoneOptions)
+                if muted {
+                    try await own.room.localParticipant.setMicrophone(enabled: false, captureOptions: microphoneOptions)
+                } else {
+                    await beHeard(own)
+                }
+                // (What was asked for since says so itself; a microphone that could not be
+                // used has said so.)
+                guard wantsMicrophone == !muted else { return }
                 change {
                     $0.muted = muted
                     if case .microphone = $0.problem { $0.problem = nil }
                 }
             } catch {
-                change {
-                    $0.muted = true
-                    $0.problem = .microphone(callSaid(error))
-                }
+                microphoneFailed(callSaid(error))
             }
         })
+    }
+
+    /// Lets our microphone be heard through our own SFU, for as long as that is wanted. A
+    /// publication on its way to the SFU when the connection goes fails in LiveKit's library
+    /// (its request to add the track is answered with the leave, or dropped with the
+    /// connection), which publishes again only what was published already: a microphone that
+    /// is still wanted is asked for again a moment later, once the library has the connection
+    /// back, as the camera is (`publishCamera`). Where the connection is given up instead, it
+    /// goes out on the new one (`getBack`). One that still does not go out is said to be
+    /// unusable, and kept muted. (On 2026-12-11 a homeserver restarted for a deploy right as
+    /// the web app joined a call, and its microphone stayed off for the rest of the call:
+    /// here the failure ended the call.)
+    private func beHeard(_ own: CallConnection, tries: Int = 0) async {
+        var failure: Error?
+        do {
+            let publication = try await own.room.localParticipant.setMicrophone(enabled: true, captureOptions: microphoneOptions)
+            if publication?.track != nil { return }
+        } catch {
+            failure = error
+        }
+        guard wantsMicrophone, !ended else { return }
+        if tries < 3 {
+            NSLog("smaltino-call: the microphone came to nothing, tried again (%d)%@", tries + 1, failure.map { ": \(callSaid($0))" } ?? "")
+            try? await Task.sleep(for: .seconds(1))
+            // (Got back by us meanwhile: it goes out on the new connection.)
+            guard await settledOwn() === own, wantsMicrophone, !ended else { return }
+            return await beHeard(own, tries: tries + 1)
+        }
+        microphoneFailed(failure.map(callSaid) ?? "LiveKit's library did not publish it")
+    }
+
+    private func microphoneFailed(_ why: String) {
+        wantsMicrophone = false
+        change {
+            $0.muted = true
+            $0.problem = .microphone(why)
+        }
     }
 
     /// Has what the others say come from the loudspeaker, or from the earpiece (or a headset
