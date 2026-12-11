@@ -1,5 +1,20 @@
 import XCTest
 
+/// The app as the tests start it: each time with UIKit's watch for a layout that goes round,
+/// whatever else a test starts it with. Where one view is laid out a hundred times over in
+/// one pass, UIKit says in the app's log what set it going and stops the app, and the test
+/// fails there, at once, rather than waiting it out. Such a loop kept the app busy for up to
+/// minutes as the room's info opened (RoomsView.swift, `RoomPage`), and nothing failed but
+/// the time the tests took.
+final class WatchedApp: XCUIApplication {
+    static let watching = ["-UIViewLayoutFeedbackLoopDebuggingThreshold", "100"]
+
+    override func launch() {
+        if !launchArguments.contains(Self.watching[0]) { launchArguments += Self.watching }
+        super.launch()
+    }
+}
+
 /// What every test of the app does: start it from nothing, sign in through the form, wait,
 /// and keep pictures of the screen.
 @MainActor
@@ -24,7 +39,7 @@ class AppTest: XCTestCase {
         // after a failure XCTest waits for that on the main thread, as WideTests says).
         let test = name.trimmingCharacters(in: CharacterSet(charactersIn: "-[]")).replacingOccurrences(of: " ", with: ".")
         addTeardownBlock { MainActor.assumeIsolated { self.auditTheEnd(); self.auditsSaid(test) } }
-        app = XCUIApplication()
+        app = WatchedApp()
         // Start with an empty account store and mute the simulator's audio output.
         app.launchArguments = ["--forget-everything", "--mute"]
         // And without iOS's offer to keep a password, whose sheet comes when it likes and
