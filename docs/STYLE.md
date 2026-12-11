@@ -76,11 +76,12 @@ At those sizes:
   Buttons side by side that do not fit go one under the other (the profile's “Change name”
   and “Change picture” on Android; how many devices are chosen and the way to sign them out,
   in iOS's bar under the list; an invitation's answers, the tools over a picture looked at,
-  on the web). The attach panel puts as many of its round buttons to a line as fit whole,
-  two at least, rather than four that share the width (“Formatt”, “ing” on the web, “Forma”,
-  “tting” on Android, “Format…”, made smaller, on iOS). On iOS a word of a name that is
-  wider than half the line even so is made smaller, on one line, as before, rather than
-  broken.
+  a message's actions, as many to a line as fit, on the web, where one's own six reached past
+  a device's conversation at 200 %; Android and iOS offer them in a sheet, a row each). The
+  attach panel puts as many of its round buttons to a line as fit whole, two at least,
+  rather than four that share the width (“Formatt”, “ing” on the web, “Forma”, “tting” on
+  Android, “Format…”, made smaller, on iOS). On iOS a word of a name that is wider than half
+  the line even so is made smaller, on one line, as before, rather than broken.
 - The message box keeps room for its words. On the web, whose buttons grow with the text,
   the words take a line of their own in the box, with the plus and the emoji under them at
   its foot, at its start and its end. Android's and iOS's buttons keep their size, and the

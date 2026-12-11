@@ -303,10 +303,11 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 /* (reserve room beside each message for its actions when the details pane is open) */
 .speech { position: relative; display: flex; flex-direction: column; align-items: flex-start; width: fit-content; max-width: min(78%, calc(100cqw - 14rem - var(--gutter))); margin-left: calc(var(--gutter) - var(--halo-across)); }
 /* What can be done with a message comes up beside its ground, on the side away from the
-   edge it stands at; over the message, at the conversation's end, where there is no room
-   beside it. */
+   edge it stands at, in the room kept there (above: 14rem, less the 0.25rem before it); over
+   the message, at the conversation's end, where there is no room beside it, as wide as the
+   conversation at most. (A line of them that is not full lies on the side of the ground.) */
 .speech > .message-actions { top: 0; left: calc(100% + 0.25rem); right: auto; }
-.message.own .speech > .message-actions { left: auto; right: calc(100% + 0.25rem); }
+.message.own .speech > .message-actions { left: auto; right: calc(100% + 0.25rem); justify-content: flex-end; }
 @container window (max-width: 40rem) {
   .speech { max-width: var(--widest); }
   /* (Placed in the message here, not in its ground: above the whole message, at the conversation's
@@ -315,7 +316,9 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
      reached past the conversation's start and were cut off there. Their foot is on the message's
      top: the pointer goes from the message to them without leaving it.) */
   .message > .speech { position: static; }
-  .speech > .message-actions, .message.own .speech > .message-actions { top: auto; bottom: 100%; left: auto; right: 0; }
+  .speech > .message-actions, .message.own .speech > .message-actions {
+    top: auto; bottom: 100%; left: auto; right: 0; justify-content: flex-end; --actions-room: 100cqw;
+  }
 }
 .message.own .speech { align-items: flex-end; margin-left: auto; }
 .bubble {
@@ -1378,11 +1381,24 @@ button.icon-button.on:hover:not(:disabled) {
 .icon { flex: none; width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* What can be done with a message: icon buttons of 32 (drawings of 20) floating at the top right
    of its line, over whatever is above it, as Element's action bar; there while the pointer or
-   the keys are on the message, or it was touched. */
+   the keys are on the message, or it was touched. As many of them to a line as fit in the room
+   it has there (--actions-room), the rest on lines under them, the bar as wide as the buttons on
+   its first line (a pixel over, against rounding): they grow with the text, and at 200 % one's
+   own six were 414 px over a conversation of 334 on a device, 554 with a finger's gaps, and the
+   first of them were cut off at its start. Where they fit, they stay on one line. */
 .message-actions {
-  display: none; position: absolute; top: -1.25rem; right: 0; z-index: 2; gap: var(--space-xxs); padding: var(--space-xxs);
+  --actions-gap: var(--space-xxs);
+  --actions-room: calc(14rem - 0.25rem);
+  display: none; position: absolute; top: -1.25rem; right: 0; z-index: 2; flex-wrap: wrap; gap: var(--actions-gap); padding: var(--space-xxs);
+  width: max-content; max-width: var(--actions-room);
   border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg); font-size: 0.8125rem; line-height: 1.25rem;
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.08);
+}
+@supports (width: round(down, 1px, 1px)) {
+  .message-actions {
+    max-width: calc(round(down, var(--actions-room) - 2 * var(--space-xxs) - 2px + var(--actions-gap), 2rem + var(--actions-gap))
+      - var(--actions-gap) + 2 * var(--space-xxs) + 3px);
+  }
 }
 .message:hover .message-actions, .message:focus-within .message-actions, .message[data-touched] .message-actions { display: flex; }
 .message-actions button.icon-button { width: 2rem; height: 2rem; padding: 0; border-radius: var(--radius-full); }
@@ -2141,7 +2157,7 @@ body { font: var(--md-sys-typescale-body-large); }
   .narration button.call-join { position: relative; }
   .narration button.call-join::before { inset: min(0px, calc(50% - 24px)); }
   /* The actions over a message lie far enough apart for each one's area to be its own. */
-  .message-actions { gap: var(--space-l); }
+  .message-actions { --actions-gap: var(--space-l); }
   /* (Its name is cut short by itself, so that the area is not.) */
   button.me { overflow: visible; }
 }
