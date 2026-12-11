@@ -266,16 +266,12 @@ struct RingingBar: View {
                         // At an accessibility size of text (LargeText.swift) the two answers
                         // stand under the words, together, where they begin, where beside them
                         // the longest of the words would break (`BesideOrUnder`), as on Android
-                        // and the web: beside them the caller's name broke.
-                        if typeSize.isAccessibilitySize {
-                            BesideOrUnder(gap: Space.s, under: Space.s) {
-                                told(ring)
-                                HStack(spacing: Space.s) { answers(ring) }
-                                HiddenWords(text: ringWording(ring), font: .titleSmall)
-                            }
-                        } else {
+                        // and the web: beside them the caller's name broke. Below those sizes
+                        // beside them, by the same layout: the same views at every size.
+                        BesideOrUnder(gap: Space.s, under: Space.s, large: typeSize.isAccessibilitySize) {
                             told(ring)
-                            answers(ring)
+                            HStack(spacing: Space.s) { answers(ring) }
+                            HiddenWords(text: ringWording(ring), font: .titleSmall)
                         }
                     }
                     .padding(.leading, Space.m)

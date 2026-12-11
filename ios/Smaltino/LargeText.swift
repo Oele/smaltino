@@ -46,14 +46,25 @@ private struct LinesAtLargeText: ViewModifier {
 }
 
 /// At the accessibility sizes of text: words, and what stands at their end (a ring's two
-/// answers), beside each other where the longest word of the words fits beside it, and
-/// otherwise that under the words, where they begin. Its three parts, in this order: the
-/// words (with what stands before them, `from` wide, such as a picture), what stands at their
-/// end, and the words one by one, hidden (`HiddenWords`), whose widest says how wide the
-/// longest word is. As Android's `BesideOrUnder` (ui/ListRow.kt) and the web's rows
-/// (styles.css) decide it: beside a caller's picture and the answers, the caller's name broke
-/// ("Bartholo", "mew"). (A control at a row's end goes by whether the row's lines fit beside
-/// it unwrapped instead: ListRow.swift.)
+/// answers, a control at a row's end), beside each other where the words fit beside it, and
+/// otherwise that under the words, `from` into them, where they begin. Its parts, in this
+/// order: the words (with what stands before them, `from` wide, such as a picture), what
+/// stands at their end, and, where there is a third, the words one by one, hidden
+/// (`HiddenWords`), whose widest says how wide the longest word is. With three it goes by
+/// whether the longest word fits beside what stands at their end, as Android's
+/// `BesideOrUnder` (ui/ListRow.kt) and the web's rows (styles.css) decide it: beside a
+/// caller's picture and the answers, the caller's name broke ("Bartholo", "mew"). With two, by
+/// whether all of the words fit beside it unwrapped, each of their lines (a control at a
+/// row's end: ListRow.swift).
+///
+/// Below the accessibility sizes (`large` false), what stands at their end stays beside them,
+/// as an HStack would have it. A view that lays out its parts one way or the other by the size
+/// of text does it with this, at every size, or with an `AnyLayout` of this and a stack, and
+/// not with an `if` on the size or a `ViewThatFits`: those put other views in the place of
+/// the words at another size, and the accessibility audit, which reads the words at one size
+/// and looks for them at the larger sizes it tries, finds them gone (said to be cut off) or
+/// new (ios/SmaltinoUITests/Audit.swift); and a `ViewThatFits` that chooses again by its
+/// own size can go on choosing.
 struct BesideOrUnder: Layout {
     /// Between the words and what stands beside them.
     var gap: CGFloat
@@ -66,6 +77,9 @@ struct BesideOrUnder: Layout {
     /// The two at the top, rather than in the middle of each other, where they stand beside
     /// each other.
     var top = false
+    /// Whether the text is at an accessibility size, where what stands at the words' end may
+    /// go under them; below those sizes it stays beside them.
+    var large = true
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let end = subviews[1].sizeThatFits(.unspecified)
@@ -74,18 +88,19 @@ struct BesideOrUnder: Layout {
             return CGSize(width: words.width + gap + end.width, height: max(words.height, end.height))
         }
         if beside(width, end, subviews) {
-            let words = subviews[0].sizeThatFits(ProposedViewSize(width: width - gap - end.width, height: nil))
+            let words = subviews[0].sizeThatFits(ProposedViewSize(width: max(0, width - gap - end.width), height: nil))
             return CGSize(width: width, height: max(words.height, end.height))
         }
         let words = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
-        return CGSize(width: width, height: words.height + under + end.height + after)
+        let under = underSize(width, end, subviews)
+        return CGSize(width: width, height: words.height + self.under + under.height + after)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let end = subviews[1].sizeThatFits(.unspecified)
         let width = bounds.width
         if beside(width, end, subviews) {
-            let room = ProposedViewSize(width: width - gap - end.width, height: nil)
+            let room = ProposedViewSize(width: max(0, width - gap - end.width), height: nil)
             let words = subviews[0].sizeThatFits(room)
             let height = max(words.height, end.height)
             subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + (top ? 0 : (height - words.height) / 2)), proposal: room)
@@ -95,15 +110,25 @@ struct BesideOrUnder: Layout {
             let room = ProposedViewSize(width: width, height: nil)
             let words = subviews[0].sizeThatFits(room)
             subviews[0].place(at: bounds.origin, proposal: room)
-            subviews[1].place(at: CGPoint(x: bounds.minX + from, y: bounds.minY + words.height + under), proposal: ProposedViewSize(end))
+            subviews[1].place(at: CGPoint(x: bounds.minX + from, y: bounds.minY + words.height + under),
+                              proposal: ProposedViewSize(underSize(width, end, subviews)))
         }
         // (Drawn nowhere: hidden.)
-        subviews[2].place(at: bounds.origin, proposal: .zero)
+        if subviews.count > 2 { subviews[2].place(at: bounds.origin, proposal: .zero) }
     }
 
-    /// Whether the longest word fits beside what stands at the words' end.
+    /// Whether what stands at the words' end stands beside them, in `width`.
     private func beside(_ width: CGFloat, _ end: CGSize, _ subviews: Subviews) -> Bool {
-        subviews[2].sizeThatFits(.unspecified).width <= width - from - gap - end.width
+        guard large else { return true }
+        if subviews.count > 2 { return subviews[2].sizeThatFits(.unspecified).width <= width - from - gap - end.width }
+        return subviews[0].sizeThatFits(.unspecified).width <= width - gap - end.width
+    }
+
+    /// The size of what stands at the words' end, under them: as wide as it would be, or as
+    /// there is room for from where the words begin (a control of words then wraps them).
+    private func underSize(_ width: CGFloat, _ end: CGSize, _ subviews: Subviews) -> CGSize {
+        guard end.width > width - from else { return end }
+        return subviews[1].sizeThatFits(ProposedViewSize(width: max(0, width - from), height: nil))
     }
 }
 

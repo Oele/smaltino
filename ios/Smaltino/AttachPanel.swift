@@ -233,23 +233,15 @@ struct AttachPanel: View {
     }
 
     /// The round buttons, four to a row; at an accessibility size of text (LargeText.swift) as
-    /// many as fit with their names whole, two at least (`RoundsAtLargeText`).
-    @ViewBuilder private var buttons: some View {
-        if typeSize.isAccessibilitySize {
-            RoundsAtLargeText(spacing: Space.s, lineSpacing: Space.l) {
-                ForEach(choices) { choice in
-                    RoundChoice(choice: choice, lit: choice == .formatting && formatting) { chosen(choice) }
-                }
+    /// many as fit with their names whole, two at least (`Rounds`). The same buttons at every
+    /// size, in the one layout (LargeText.swift, `BesideOrUnder`, says why).
+    private var buttons: some View {
+        Rounds(spacing: Space.s, lineSpacing: Space.l, large: typeSize.isAccessibilitySize) {
+            ForEach(choices) { choice in
+                RoundChoice(choice: choice, lit: choice == .formatting && formatting) { chosen(choice) }
             }
-            .padding(.horizontal, Space.l)
-        } else {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s), count: 4), spacing: Space.l) {
-                ForEach(choices) { choice in
-                    RoundChoice(choice: choice, lit: choice == .formatting && formatting) { chosen(choice) }
-                }
-            }
-            .padding(.horizontal, Space.l)
         }
+        .padding(.horizontal, Space.l)
     }
 
     /// Only assets still visible to this app can be added, in the order they were selected.
@@ -397,12 +389,14 @@ private struct RecentTile: View {
 
 /// A round button of the panel: its drawing in a tonal circle 56 across, its name under it, the
 /// whole column one button (as on Android and the web). Lit, the circle is the primary's.
+/// Its name, a word (in every language the app speaks), on one line, made smaller where it
+/// must be, down to 0.8, rather than cut short or broken: at an accessibility size of text a
+/// word wider than its button, half a line wide ("Formatting" at AX5), as below them.
 private struct RoundChoice: View {
     let choice: AttachChoice
     /// Lit: what it switches on is on (the formatting bar).
     let lit: Bool
     let action: () -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button(action: action) {
@@ -415,22 +409,9 @@ private struct RoundChoice: View {
                     .frame(width: 56, height: 56)
                     .background(Circle().fill(lit ? Theme.primary : Theme.secondaryContainer))
                     .accessibilityHidden(true)
-                if typeSize.isAccessibilitySize {
-                    // (At an accessibility size of text its name wraps, where it must, rather
-                    // than being made smaller and cut short ("Format…"); a word of it that is
-                    // wider than its button, half a line wide, is made smaller on one line
-                    // still, rather than broken.)
-                    ViewThatFits(in: .horizontal) {
-                        ZStack {
-                            HiddenWords(text: choice.title, font: .labelMedium).frame(height: 0)
-                            name.fixedSize(horizontal: false, vertical: true)
-                                .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity)
-                        }
-                        name.lineLimit(1).minimumScaleFactor(0.8)
-                    }
-                } else {
-                    name.lineLimit(1).minimumScaleFactor(0.8)
-                }
+                // (One view of it at every size of text: one of two, chosen by the size or by
+                // what fits, was found cut off by the accessibility audit, LargeText.swift.)
+                name.lineLimit(1).minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -449,18 +430,25 @@ private struct RoundChoice: View {
     }
 }
 
-/// The panel's round buttons at an accessibility size of text: as many to a row as the widest
-/// of them fits, the longest word of its name whole, and two at least, each then as wide as
-/// the others; rows `lineSpacing` apart. Four that shared the width cut their names short
-/// ("Format…"), made smaller first. As Android's and the web's panels have them.
-private struct RoundsAtLargeText: Layout {
+/// The panel's round buttons: four to a row, each as wide as the others, `spacing` apart, rows
+/// `lineSpacing` apart, as a grid of four columns has them. At an accessibility size of text
+/// (`large`), as many to a row as the widest of them fits, its name whole, and two at least.
+/// Four that shared the width cut their names short ("Format…"), made smaller first. As
+/// Android's and the web's panels have them.
+private struct Rounds: Layout {
     let spacing: CGFloat
     let lineSpacing: CGFloat
+    var large = true
 
     /// How many to a row in `width`, and how wide each is.
     private func columns(_ width: CGFloat, _ subviews: Subviews) -> (count: Int, width: CGFloat) {
-        let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
-        let count = min(4, max(2, Int((width + spacing) / (widest + spacing))))
+        let count: Int
+        if large {
+            let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+            count = min(4, max(2, Int((width + spacing) / (widest + spacing))))
+        } else {
+            count = 4
+        }
         return (count, (width - spacing * CGFloat(count - 1)) / CGFloat(count))
     }
 

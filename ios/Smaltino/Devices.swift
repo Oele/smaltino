@@ -94,8 +94,10 @@ struct DevicesView: View {
 
     /// How many are chosen, and the way to sign them out at the bar's end. At an accessibility
     /// size of text (LargeText.swift), where the two do not fit beside each other, the way
-    /// under how many, where it begins: beside it, both broke their words.
-    @ViewBuilder private func chosenBar(_ count: Int) -> some View {
+    /// under how many, where it begins: beside it, both broke their words. The same two views
+    /// at every size, in one layout or the other (`BesideOrUnder`, an HStack's below those
+    /// sizes), at least twice `Space.s` apart beside each other, as with a spacer between them.
+    private func chosenBar(_ count: Int) -> some View {
         let said = Text(count == 1 ? t("1 device selected") : t("{n} devices selected", ["n": count]))
             .accessibilityIdentifier("devices-selected")
         // (Red words, never a red ground: Buttons.swift. Asked once more, with the password,
@@ -103,25 +105,12 @@ struct DevicesView: View {
         let signOut = Button(role: .destructive) { asking = true } label: { DangerWords(signOutWords(count)) }
             .buttonStyle(.borderless)
             .accessibilityIdentifier("sign out chosen")
-        if typeSize.isAccessibilitySize {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.s) {
-                    said
-                    Spacer(minLength: 0)
-                    signOut
-                }
-                VStack(alignment: .leading, spacing: Space.s) {
-                    said
-                    signOut
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } else {
-            HStack(spacing: Space.s) {
-                said
-                Spacer(minLength: 0)
-                signOut
-            }
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(BesideOrUnder(gap: Space.s * 2, under: Space.s))
+            : AnyLayout(HStackLayout(spacing: Space.s * 2))
+        return layout {
+            said.frame(maxWidth: .infinity, alignment: .leading)
+            signOut
         }
     }
 

@@ -415,7 +415,10 @@ struct Quote: View {
 /// "w"). And the card is no higher than `draftMostAtLargeText`, its words scrolling within it,
 /// so that the box under it keeps room to write in with the keyboard up: at AX5 a name of two
 /// lines over its message took that room (a field 27 points high was left in sight; with the
-/// cross under the words, as on the web, 5).
+/// cross under the words, as on the web, 5). Below those sizes the cross stands beside the
+/// words, at their top right, and the card is as high as they are. The same views at every
+/// size, in the one layout (`CrossBesideOrOver`): its words in their scroll view below those
+/// sizes too, where it does not scroll (LargeText.swift, `BesideOrUnder`, says why).
 struct DraftCard: View {
     let heading: String
     let words: String?
@@ -426,28 +429,21 @@ struct DraftCard: View {
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        Group {
-            if size.isAccessibilitySize {
-                CrossBesideOrOver(most: draftMostAtLargeText, drawn: crossDrawn) {
-                    ScrollView {
-                        said
-                    }
-                    // (That it scrolls, shown as it comes; a card whose words fit does not.)
-                    .scrollIndicatorsFlash(onAppear: true)
-                    .scrollBounceBehavior(.basedOnSize)
-                    // (Another answer begins at its top again, and shows that it scrolls.)
-                    .id(line)
-                    cross
-                    HiddenWords(text: heading, font: .labelLarge)
-                    // (A line of them, hidden: how high one is.)
-                    Text(verbatim: "X").font(.labelLarge).hidden().accessibilityHidden(true)
-                }
-            } else {
-                HStack(alignment: .top, spacing: 0) {
-                    said
-                    cross
-                }
+        let large = size.isAccessibilitySize
+        CrossBesideOrOver(most: draftMostAtLargeText, drawn: crossDrawn, large: large) {
+            ScrollView {
+                said
             }
+            // (That it scrolls, shown as it comes; a card whose words fit does not.)
+            .scrollIndicatorsFlash(onAppear: true)
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDisabled(!large)
+            // (Another answer begins at its top again, and shows that it scrolls.)
+            .id(line)
+            cross
+            HiddenWords(text: heading, font: .labelLarge)
+            // (A line of them, hidden: how high one is.)
+            Text(verbatim: "X").font(.labelLarge).hidden().accessibilityHidden(true)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, Space.l)
@@ -513,10 +509,13 @@ private let crossDrawn: CGFloat = 15
 /// order: the words, the cross, the heading's words one by one, hidden (`HiddenWords`,
 /// LargeText.swift), whose widest says how wide its longest word is, and a line of the words,
 /// hidden, which says how high one is. (The cross is laid over the words, where it is
-/// touched.)
+/// touched.) Below the accessibility sizes (`large` false), the cross beside the words, and
+/// the words as high as they are.
 private struct CrossBesideOrOver: Layout {
     let most: CGFloat
     let drawn: CGFloat
+    /// Whether the text is at an accessibility size.
+    var large = true
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
@@ -539,12 +538,12 @@ private struct CrossBesideOrOver: Layout {
     /// Where the words and the cross stand in a card `width` wide.
     private func arranged(_ width: CGFloat, _ subviews: Subviews) -> (words: CGRect, cross: CGRect) {
         let cross = subviews[1].sizeThatFits(.unspecified)
-        let beside = subviews[2].sizeThatFits(.unspecified).width <= width - cross.width
+        let beside = !large || subviews[2].sizeThatFits(.unspecified).width <= width - cross.width
         let wide = max(0, beside ? width - cross.width : width)
         let top = beside ? 0 : ((cross.height + drawn) / 2).rounded(.up)
         // (As high as all of them: a scroll view asked for its height without a limit.)
         let high = subviews[0].sizeThatFits(ProposedViewSize(width: wide, height: nil)).height
-        var shown = max(0, min(high, most - top))
+        var shown = max(0, large ? min(high, most - top) : high)
         // Where they do not fit, a whole line or more in sight, and half of the next.
         let line = subviews[3].sizeThatFits(.unspecified).height
         if shown < high, line > 0 {

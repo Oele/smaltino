@@ -282,26 +282,16 @@ struct ListRow: View {
     /// them. At an accessibility size of text (LargeText.swift) the control stands under the
     /// words, where they begin, unless the words keep their lines beside it (a small control,
     /// a word or two): a button of words is as long as its words, and beside the row's it
-    /// left them a letter or two to a line, its own too.
-    @ViewBuilder private func besideOrUnder(_ words: some View, _ control: AnyView) -> some View {
-        if large {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.l) {
-                    words
-                    control
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    words
-                    control
-                        .padding(.leading, sides + wordsFrom)
-                        .padding(.bottom, wrap ? Space.m : Space.s)
-                }
-            }
-        } else {
-            HStack(spacing: Space.l) {
-                words
-                control
-            }
+    /// left them a letter or two to a line, its own too. The same two views at every size, in
+    /// one layout or the other (`BesideOrUnder`, which measures them, and an HStack's below
+    /// those sizes), as `wordsThenMeta` has them.
+    private func besideOrUnder(_ words: some View, _ control: AnyView) -> some View {
+        let layout = large
+            ? AnyLayout(BesideOrUnder(gap: Space.l, from: sides + wordsFrom, after: wrap ? Space.m : Space.s))
+            : AnyLayout(HStackLayout(spacing: Space.l))
+        return layout {
+            words
+            control
         }
     }
 
