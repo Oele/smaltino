@@ -5,6 +5,10 @@ import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertTrue
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import io.livekit.android.room.track.Track
 import kotlin.concurrent.thread
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.hasContentDescription
@@ -705,12 +709,16 @@ class CallsTest : AppTest() {
 
     /**
      * What a call does when the homeserver it goes through, with the SFU inside it (as in
-     * production since 2026-11-15), goes away for a while: it restarts, as for an upgrade,
-     * sending everyone a leave with action RECONNECT on its way out; it dies and comes
-     * straight back (LiveKit's library tries to resume and is sent back to join again); it
-     * restarts and is gone for five seconds in between. The lab proxy restarts it
-     * (scripts/lab.sh restart-server). Every call through the lab's SFU is cut by that, so
-     * scripts/test-android.sh runs this one last, by itself, and says so with smaltinoRestarts.
+     * production since 2026-11-15), goes away for a while: it stops answering while a
+     * microphone is on its way to the SFU, and dies (on 2026-12-11 a homeserver restarted for
+     * a deploy right as the web app joined a call, and its microphone stayed off for the rest
+     * of the call); it restarts, as for an upgrade, sending everyone a leave with action
+     * RECONNECT on its way out; it dies and comes straight back (LiveKit's library tries to
+     * resume and is sent back to join again); it restarts and is gone for five seconds in
+     * between. After each, what went out before goes out again, and a microphone that was
+     * muted stays muted. The lab proxy restarts it (scripts/lab.sh restart-server). Every call
+     * through the lab's SFU is cut by that, so scripts/test-android.sh runs this one last, by
+     * itself, and says so with smaltinoRestarts.
      */
     @Test
     fun aCallComesBackAfterTheServerOrTheSfuRestarts() {
@@ -733,34 +741,100 @@ class CallsTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
         app.onNodeWithTag("call-start").performClick()
         waitUntil("the SFU reached") { Calls.state.value?.connected == true }
+        // Bob comes into the call. Once his call has reached the SFU, and before his
+        // microphone goes out (the next thing it does, on this thread), the server stops
+        // answering (scripts/lab.sh restart-server freeze); a moment later it dies and comes
+        // back. His microphone goes out all the same.
         val atBob = AtomicReference<CallState?>(null)
-        val bobs = CallSession(context, bob, room, "Kiln", true) { atBob.set(it) }
+        val freezing = AtomicBoolean(false)
+        val frozen = CountDownLatch(1)
+        var freezeFailed: Throwable? = null
+        val bobs = CallSession(context, bob, room, "Kiln", true) { state ->
+            atBob.set(state)
+            if (state.connected && freezing.compareAndSet(false, true)) {
+                thread {
+                    try {
+                        restartLab(proxy!!, "restart-server", "freeze")
+                    } catch (e: Throwable) {
+                        freezeFailed = e
+                    }
+                    frozen.countDown()
+                }
+                frozen.await(60, TimeUnit.SECONDS)
+            }
+        }
         instrumentation.runOnMainSync { bobs.start() }
         fun atAnn() = Calls.state.value
         val reconnecting = "Reconnecting to the call…"
+        // Ann's microphone as Bob's SFU has it, read through the room her camera reaches him
+        // by: on (published, unmuted and received), muted, or none; nothing without her camera.
+        fun annsMicrophoneAtBob(): String? {
+            val through = atBob.get()?.pictures?.firstOrNull()?.room ?: return null
+            var said: String? = null
+            instrumentation.runOnMainSync {
+                val her = through.remoteParticipants.values.firstOrNull { it.getTrackPublication(Track.Source.CAMERA) != null }
+                val microphone = her?.getTrackPublication(Track.Source.MICROPHONE)
+                said = when {
+                    her == null -> null
+                    microphone == null -> "none"
+                    microphone.muted -> "muted"
+                    microphone.track != null -> "on"
+                    else -> "not received"
+                }
+            }
+            return said
+        }
         // Each is in the call with the other, with the SFU reached and nothing wrong, and
-        // hears them: what is heard is what came through the SFU since it was reached.
-        fun together(what: String) {
+        // hears them: what is heard is what came through the SFU since it was reached. All of
+        // Bob that goes out is his microphone; Ann's, once her camera goes out as well, is
+        // looked at as Bob's SFU has it. One who is muted stays muted.
+        fun together(what: String, annMuted: Boolean = false) {
             waitUntil("$what: both in the call, nothing wrong") {
                 listOf(atAnn(), atBob.get()).all { it?.connected == true && it.problem == null && it.members.size == 2 }
             }
             waitUntil("$what: bob heard, at ann") { atAnn()?.heard?.isNotEmpty() == true }
             waitUntil("$what: ann heard, at bob") { atBob.get()?.heard?.isNotEmpty() == true }
+            assertTrue("$what: bob's microphone not muted", atBob.get()?.muted == false)
+            assertTrue("$what: ann's microphone ${if (annMuted) "muted" else "not muted"}", atAnn()?.muted == annMuted)
+            // (A muted microphone is not published again after a restart by LiveKit's library:
+            // "Cannot publish muted tracks". Either way nothing of it goes out.)
+            if (atAnn()?.camera == true) {
+                val wanted = if (annMuted) listOf("muted", "none") else listOf("on")
+                var seen: String? = null
+                try {
+                    waitUntil("$what: ann's microphone ${wanted.joinToString(" or ")}, at bob") {
+                        seen = annsMicrophoneAtBob()
+                        seen in wanted
+                    }
+                } catch (e: AssertionError) {
+                    throw AssertionError("${e.message} (it is $seen)", e)
+                }
+            }
         }
-        together("at first")
+        assertTrue("the server frozen", frozen.await(60, TimeUnit.SECONDS))
+        freezeFailed?.let { throw it }
+        Thread.sleep(2_000)
+        restartLab(proxy!!, "restart-server", "kill")
+        together("after the server died while bob's microphone was on its way")
 
         // The homeserver restarts. Right after, Ann turns her camera on (when LiveKit's
         // library may not have noticed yet that its connection went), and bob sees it.
-        restartLab(proxy!!, "restart-server")
+        restartLab(proxy, "restart-server")
         app.onNodeWithTag("call-camera").performClick()
         waitUntil("her camera, at bob") { atBob.get()?.pictures?.size == 1 }
         together("after the homeserver restarted")
 
-        // It dies and comes straight back: Ann is told, and both are back by themselves.
-        // Through the new SFU, her camera, turned off and on again, reaches bob.
+        // Ann mutes. It dies and comes straight back: Ann is told, and both are back by
+        // themselves, Ann muted still. She unmutes. Through the new SFU, her camera, turned
+        // off and on again, reaches bob.
+        app.onNodeWithTag("call-microphone").performClick()
+        waitUntil("ann muted, at bob") { atAnn()?.muted == true && annsMicrophoneAtBob() == "muted" }
         restartLab(proxy, "restart-server", "kill")
         waitUntil("ann told") { atAnn()?.problem == reconnecting }
-        together("after the SFU came straight back")
+        together("after the SFU came straight back", annMuted = true)
+        app.onNodeWithTag("call-microphone").performClick()
+        waitUntil("ann unmuted") { atAnn()?.muted == false }
+        together("after ann unmuted")
         app.onNodeWithTag("call-camera").performClick()
         waitUntil("her camera gone, at bob") { atBob.get()?.pictures?.isEmpty() == true }
         app.onNodeWithTag("call-camera").performClick()

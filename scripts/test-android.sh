@@ -5,6 +5,11 @@
 #   scripts/test-android.sh              against asaroton, and Synapse unless SMALTINO_SKIP_SYNAPSE=1
 #   scripts/test-android.sh asaroton     against one of them
 #
+# The test that restarts a lab server in the middle of a call runs last, against the lab's
+# server for that (see `restart_test`). By itself, as on iOS (scripts/ios.sh test restarts):
+#   SMALTINO_ANDROID_RESTARTS=1 SMALTINO_ANDROID_CLASS=net.oele.smaltino.CallsTest#aCallComesBackAfterTheServerOrTheSfuRestarts \
+#       scripts/test-android.sh restarts
+#
 # Build first: scripts/build-android.sh (for an emulator, `--dev --only x86_64` is enough
 # and quick). The device must be there already; this script starts none. The two emulators
 # the tests run on here, with no window: scripts/android-emulators.sh start.
@@ -355,7 +360,7 @@ for server in "${servers[@]}"; do
     # device reaches the same way: its signalling through the server's own port, its media
     # over TCP. The test of a call is left out where there is none.
     sfu=()
-    if [ "$server" = asaroton ]; then
+    if [ "$server" = asaroton ] || [ "$server" = restarts ]; then
         sfu=("$((port + 880))" "$((port + 881))")
         for p in "${sfu[@]}"; do reverse "$p"; done
         arguments+=(-e smaltinoSfu "${sfu[0]}")
@@ -368,7 +373,12 @@ for server in "${servers[@]}"; do
     proxy_port=${proxy##*:}
     reverse "$proxy_port"
     arguments+=(-e smaltinoProxy "http://localhost:$proxy_port")
-    instrument "$server" "${arguments[@]}"
+    # The lab server that a test restarts in the middle of a call: one run against it at a
+    # time on the whole machine, whichever app's (as `restart_test`, and scripts/ios.sh). Not
+    # handed on to what the run starts.
+    [ "$server" != restarts ] || { exec 7> .lab/test-android-restarts.lock; flock 7; }
+    instrument "$server" "${arguments[@]}" 7>&-
+    [ "$server" != restarts ] || exec 7>&-
     # And once more, the app started in another language, for the one test that walks
     # through everything that switches (LanguageWalkTest): unless one class was asked for.
     # (Where two devices share the servers, on the first of them.)

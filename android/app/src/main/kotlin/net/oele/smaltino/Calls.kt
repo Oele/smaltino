@@ -313,6 +313,9 @@ internal class CallSession(
     /** Whether the camera was last asked to be on (a try again must not undo a later "off"). */
     private var wantsCamera = false
 
+    /** Whether the microphone was last asked to be heard (a try again must not undo a later mute). */
+    private var wantsMicrophone = true
+
     /** Why the call was left, when that is to be said: a ring that was declined. */
     private var reason: String? = null
 
@@ -355,9 +358,10 @@ internal class CallSession(
                     switch.registerAudioDeviceChangeListener { devices, chosen -> scope.launch { hearWhere(devices, chosen) } }
                 }
                 if (allowed(Manifest.permission.RECORD_AUDIO)) {
-                    own.room.localParticipant.setMicrophoneEnabled(true)
+                    beHeard(own)
                 } else {
                     // In the call all the same, to listen.
+                    wantsMicrophone = false
                     change { copy(muted = true, problem = t("The microphone could not be used: {problem}", "problem" to t("Android has not allowed it."))) }
                 }
             } catch (e: ClientException) {
@@ -506,9 +510,9 @@ internal class CallSession(
                     val own = connect(call.ownSfu(), own = true)
                     // Left while it was being reached: let go of it again.
                     if (ended) return hangUp()
-                    // What went out before goes out again.
-                    if (!state.muted && allowed(Manifest.permission.RECORD_AUDIO)) own.room.localParticipant.setMicrophoneEnabled(true)
                     change { copy(connected = true, problem = null) }
+                    // What went out before goes out again.
+                    if (wantsMicrophone && allowed(Manifest.permission.RECORD_AUDIO)) beHeard(own)
                     if (state.camera) publishCamera(true)
                 } else {
                     // Only while a member who is still in the call is reached through it.
@@ -618,17 +622,58 @@ internal class CallSession(
     /** Keeps the microphone silent, or lets it be heard again. */
     fun mute(muted: Boolean) {
         if (ownConnection() == null) return
+        wantsMicrophone = !muted
         scope.launch {
             // Being got back: the microphone goes out as it is wanted once it is (see getBack).
             val own = settledOwn() ?: return@launch change { copy(muted = muted) }
             try {
                 if (!muted && !allowed(Manifest.permission.RECORD_AUDIO)) error(t("Android has not allowed it."))
-                own.room.localParticipant.setMicrophoneEnabled(!muted)
-                change { copy(muted = muted, problem = null) }
+                if (muted) own.room.localParticipant.setMicrophoneEnabled(false) else beHeard(own)
+                // (What was asked for since says so itself; a microphone that could not be
+                // used has said so.)
+                if (wantsMicrophone == !muted) change { copy(muted = muted, problem = null) }
             } catch (e: Exception) {
-                change { copy(muted = true, problem = t("The microphone could not be used: {problem}", "problem" to (e.message ?: e.toString()))) }
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                microphoneFailed(e)
             }
         }
+    }
+
+    /**
+     * Lets our microphone be heard through our own SFU, for as long as that is wanted. A
+     * publication on its way to the SFU when the connection goes comes to nothing in LiveKit's
+     * library ("pending track aborted", and no more than `false`), which publishes again only
+     * what was published already: a microphone that is still wanted is asked for again a moment
+     * later, once the library has the connection back, as the camera is ([publishCamera]).
+     * Where the connection is given up instead, it goes out on the new one (see getBack). One
+     * that still does not go out is said to be unusable, and kept muted. (On 2026-12-11 a
+     * homeserver restarted for a deploy right as the web app joined a call, and its microphone
+     * stayed off for the rest of the call: here it would have stayed off without a word.)
+     */
+    private suspend fun beHeard(own: Connection, tries: Int = 0) {
+        val me = own.room.localParticipant
+        var failure: Exception? = null
+        val published = try {
+            me.setMicrophoneEnabled(true) && me.getTrackPublication(Track.Source.MICROPHONE)?.track != null
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            failure = e
+            false
+        }
+        if (published || !wantsMicrophone || ended) return
+        if (tries < 3) {
+            Log.i(TAG, "the microphone came to nothing, tried again (${tries + 1})${failure?.let { ": $it" }.orEmpty()}")
+            delay(1000)
+            // (Got back by us meanwhile: it goes out on the new connection.)
+            if (settledOwn() !== own || !wantsMicrophone || ended) return
+            return beHeard(own, tries + 1)
+        }
+        microphoneFailed(failure ?: IllegalStateException("LiveKit's library did not publish it"))
+    }
+
+    private fun microphoneFailed(e: Exception) {
+        wantsMicrophone = false
+        change { copy(muted = true, problem = t("The microphone could not be used: {problem}", "problem" to (e.message ?: e.toString()))) }
     }
 
     /**

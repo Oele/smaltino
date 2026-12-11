@@ -10,10 +10,10 @@
 #   scripts/lab.sh update-synapse            fetch the newest Synapse release; restart the lab
 #                                            Synapse on it if that changed it (the nightly
 #                                            soak does this first, so the lab follows Synapse)
-#   scripts/lab.sh restart-server [stop|kill] [SECONDS]
+#   scripts/lab.sh restart-server [stop|kill|freeze] [SECONDS]
 #                                            asaroton only: the homeserver, and the SFU inside
 #                                            it, go down in the middle of what uses them and
-#                                            come up again (see below)
+#                                            come up again, or stop answering (see below)
 #   scripts/lab.sh egress-check              shows that the running server pushes to nothing
 #                                            off this machine (see below)
 #
@@ -118,7 +118,8 @@ asaroton_pid() { [ -f "$LAB/$SERVER.pid" ] && kill -0 "$(cat "$LAB/$SERVER.pid")
 NOEGRESS="$LAB/${NOEGRESS##*/}"
 
 asaroton_stop() {
-    if p=$(asaroton_pid); then kill "$p"; while kill -0 "$p" 2>/dev/null; do sleep 0.2; done; fi
+    # (One left frozen, see below, takes the signal once it runs again.)
+    if p=$(asaroton_pid); then kill "$p"; kill -CONT "$p"; while kill -0 "$p" 2>/dev/null; do sleep 0.2; done; fi
     rm -f "$LAB/$SERVER.pid"
 }
 
@@ -129,14 +130,28 @@ asaroton_stop() {
 #             leave with action RECONNECT on its way out (musivum's shutdown_for_restart)
 #   kill      it dies at once, as a process that crashes: its participants try to resume,
 #             the new one does not know them and sends them back to join again
+#   freeze    it stops answering, as a process that hangs (SIGSTOP): whatever is connected
+#             to it stays connected, and what is asked of it meanwhile (a microphone to be
+#             published) is not answered. Not restarted: `restart-server kill` (or stop) does
+#             that next. It runs on by itself after SECONDS (30 if none are given), so that a
+#             test that stopped half way leaves no server that hangs. (Not on `start`: the
+#             runs that start the lab servers do so before they wait for the test that has
+#             frozen it.)
 # SECONDS is how long it stays down before it starts again.
 asaroton_restart_server() {
     local how="${1:-stop}" down="${2:-0}" p
     p=$(asaroton_pid) || { echo "the lab server $SERVER is not running" >&2; exit 1; }
     case "$how" in
-        stop) kill -TERM "$p" ;;
+        # (One that was frozen takes the signal once it runs again.)
+        stop) kill -TERM "$p"; kill -CONT "$p" ;;
         kill) kill -KILL "$p" ;;
-        *) echo "restart-server [stop|kill] [SECONDS]" >&2; exit 2 ;;
+        freeze)
+            kill -STOP "$p"
+            # (Nothing of the caller's is held meanwhile: the lab proxy waits for its output.)
+            [ "$down" != 0 ] || down=30
+            (sleep "$down"; kill -CONT "$p") < /dev/null > /dev/null 2>&1 &
+            return ;;
+        *) echo "restart-server [stop|kill|freeze] [SECONDS]" >&2; exit 2 ;;
     esac
     while kill -0 "$p" 2>/dev/null; do sleep 0.1; done
     rm -f "$LAB/$SERVER.pid"
