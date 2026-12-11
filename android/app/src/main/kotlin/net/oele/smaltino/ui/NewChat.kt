@@ -40,7 +40,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.roomAddressPart
+import net.oele.smaltino.roomAddressProposal
 
 /** What the list's "+" offers to start, in the order of its sheet. */
 enum class Starting(val id: String, val drawing: Drawing) {
@@ -90,19 +94,31 @@ fun NewChatScreen(
 ) {
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    // What was wrong with a new room's address, said beside it, where it is changed.
+    var addressProblem by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     fun start(make: suspend () -> String) {
         busy = true
         problem = null
+        addressProblem = null
         scope.launch {
             try {
                 onOpened(make())
+            } catch (_: ClientException.AddressTaken) {
+                addressProblem = t("Another room has this address. Choose another.")
+                busy = false
+            } catch (_: ClientException.AddressInvalid) {
+                addressProblem = t("This address cannot be used. Choose another.")
+                busy = false
             } catch (e: ClientException) {
                 problem = e.message
                 busy = false
             }
         }
     }
+    // What was filled in for a new room is kept while it is being made, and there again
+    // where the server refused it (its address, say), to be changed.
+    val forms = rememberSaveableStateHolder()
     // A new space is not opened as a conversation: it is chosen above the list, once the
     // list has it, and its rooms are made from there.
     var made by rememberSaveable { mutableStateOf<String?>(null) }
@@ -142,8 +158,11 @@ fun NewChatScreen(
                     Starting.PERSON -> PeoplePicker(client, t("Who do you want to talk to?"), exclude = setOf(client.userId())) { person ->
                         start { client.startDirectChat(person.userId) }
                     }
-                    Starting.ROOM -> NewRoom(client, spaces, inSpace) { name, invited, encrypted, space ->
-                        start { client.createRoom(name, invited, encrypted, space) }
+                    Starting.ROOM -> forms.SaveableStateProvider(kind.id) {
+                        NewRoom(client, spaces, inSpace, addressProblem, { addressProblem = null }) {
+                                name, invited, encrypted, space, publicRoom, address ->
+                            start { client.createRoom(name, invited, encrypted, space, publicRoom, address) }
+                        }
                     }
                     Starting.SPACE -> NewSpace(client) { name, invited ->
                         busy = true
@@ -203,17 +222,36 @@ private fun Inviting(client: Client, invited: List<Person>, onChange: (List<Pers
     }
 }
 
+/** Those invited, kept as what a Bundle holds: each one's ID, name and picture in a row. */
+private val PeopleKept = listSaver<List<Person>, String?>(
+    save = { people -> people.flatMap { listOf(it.userId, it.displayName, it.avatarUrl) } },
+    restore = { kept -> kept.chunked(3) { (id, name, picture) -> Person(id.orEmpty(), name, picture) } },
+)
+
+/**
+ * A new room: its name, the space it goes into (if any), whether it is public, and then its
+ * address, whether it is encrypted, and who is invited as it is made. A public room's address
+ * is the part before the colon, made from the name until the user writes one of their own (as
+ * Element X proposes one), the server's part said after it; [addressProblem] is what the
+ * server said of it, until it is changed ([onAddressTyped]).
+ */
 @Composable
 private fun NewRoom(
     client: Client,
     spaces: List<RoomSummary>,
     inSpace: String?,
-    onCreate: (String?, List<String>, Boolean, String?) -> Unit,
+    addressProblem: String?,
+    onAddressTyped: () -> Unit,
+    onCreate: (String?, List<String>, Boolean, String?, Boolean, String?) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf("") }
     var encrypted by rememberSaveable { mutableStateOf(true) }
+    var publicRoom by rememberSaveable { mutableStateOf(false) }
+    var ownAddress by rememberSaveable { mutableStateOf<String?>(null) }
+    val address = ownAddress ?: roomAddressProposal(name)
+    val server = client.userId().substringAfter(':')
     // Those who are invited as the room is made; more can be invited later, from its details.
-    var invited by remember { mutableStateOf<List<Person>>(emptyList()) }
+    var invited by rememberSaveable(stateSaver = PeopleKept) { mutableStateOf<List<Person>>(emptyList()) }
     // The spaces it can be put in, asked once; the one chosen above the list, to begin with.
     val addable by produceState(emptyList<String>(), client) { value = client.spacesToAddTo() }
     val offered = spaces.filter { it.id in addable }
@@ -244,7 +282,36 @@ private fun NewRoom(
             supporting = if (space != null) t("Members of the space can join it without being invited.") else null,
         )
     }
-    // A box the whole row ticks, reaching out over the page's padding, its box in line with the field.
+    // Boxes the whole row ticks, reaching out over the page's padding, their box in line with the field.
+    ListRow(
+        t("Public room"),
+        Modifier.outset().testTag("public-room"),
+        supporting = t("Anyone can find it in the server's room directory and join without being invited."),
+        leading = Leading.Check(publicRoom) { publicRoom = it },
+        wrap = true,
+    )
+    // Its address, under it, while it is public: the server's part said, not typed.
+    Band(publicRoom) {
+        TextInput(
+            address,
+            {
+                ownAddress = roomAddressPart(it)
+                onAddressTyped()
+            },
+            Modifier.fillMaxWidth().testTag("room-address"),
+            label = t("Address"),
+            supporting = t("Others can join by this address. It can be left empty."),
+            error = addressProblem,
+            urgent = true,
+            keyboard = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Uri,
+            ),
+            prefix = "#",
+            suffix = ":$server",
+        )
+    }
     ListRow(
         t("End-to-end encrypted"),
         Modifier.outset(),
@@ -254,7 +321,16 @@ private fun NewRoom(
     )
     Inviting(client, invited) { invited = it }
     Button(
-        onClick = { onCreate(name.trim().ifEmpty { null }, invited.map { it.userId }, encrypted, space) },
+        onClick = {
+            onCreate(
+                name.trim().ifEmpty { null },
+                invited.map { it.userId },
+                encrypted,
+                space,
+                publicRoom,
+                address.ifEmpty { null }.takeIf { publicRoom },
+            )
+        },
         modifier = Modifier.testTag("create-room"),
     ) { Text(t("Create room")) }
 }

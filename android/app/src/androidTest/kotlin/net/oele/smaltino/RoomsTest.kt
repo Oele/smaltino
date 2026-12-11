@@ -517,4 +517,68 @@ class RoomsTest : AppTest() {
             app.onAllNodes(hasText("You are in none of this space's rooms yet.")).fetchSemanticsNodes().isEmpty(),
         )
     }
+
+    /**
+     * A public room is offered an address made from its name, as Element X offers one: it
+     * follows the name until it is written over, the server's part said after it. One that
+     * another room has is said at the field, and what was filled in stays to be changed.
+     */
+    @Test
+    fun aNewPublicRoomIsOfferedAnAddressFromItsName() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val server = ida.substringAfter(':')
+        // An address another room has already.
+        val jons = peer("jon$run", "jon-secret-1")
+        runBlocking { jons.createRoom("Taken", emptyList(), false, null, true, "kiln-$run") }
+        fun typed(tag: String) =
+            app.onNodeWithTag(tag).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
+        signIn("ida$run", "ida-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        waitFor("what the + starts", hasTestTag("start-room"))
+        app.onNodeWithTag("start-room").performClick()
+        waitFor("the field for the room's name", hasTestTag("room-name"))
+        app.onNodeWithTag("room-name").performTextReplacement("Raku Firing $run")
+        // A private room has none to propose.
+        assertTrue("no address for a private room", app.onAllNodes(hasTestTag("room-address")).fetchSemanticsNodes().isEmpty())
+        app.onNodeWithTag("public-room").performScrollTo().performClick()
+        waitFor("the address, proposed", hasTestTag("room-address"))
+        waitUntil("the address made from the name") { typed("room-address") == "raku-firing-$run" }
+        // The server's part is said after it, and not typed.
+        waitFor("the server's part", hasText(":$server"))
+        keyboardSettled()
+        shot("new-room-public")
+        // It follows the name.
+        app.onNodeWithTag("room-name").performTextReplacement("Kiln $run")
+        waitUntil("the address following the name") { typed("room-address") == "kiln-$run" }
+
+        // Taken: said at the field; what was filled in stays.
+        keyboardSettled()
+        app.onNodeWithTag("create-room").performScrollTo().performClick()
+        waitFor("that it is taken, at the field", hasText("Another room has this address. Choose another."))
+        assertEquals("Kiln $run", typed("room-name"))
+        assertEquals("kiln-$run", typed("room-address"))
+        shot("new-room-address-taken")
+
+        // Written over, it is made an address as it is typed, and the name no longer leads it.
+        app.onNodeWithTag("room-address").performScrollTo().performTextReplacement("Kiln Room $run!")
+        waitUntil("the address as written, made one") { typed("room-address") == "kiln-room-$run" }
+        assertTrue(
+            "the error gone once the address is changed",
+            app.onAllNodes(hasText("Another room has this address. Choose another.")).fetchSemanticsNodes().isEmpty(),
+        )
+        app.onNodeWithTag("room-name").performScrollTo().performTextReplacement("Kiln room $run")
+        assertEquals("kiln-room-$run", typed("room-address"))
+        keyboardSettled()
+        app.onNodeWithTag("create-room").performScrollTo().performClick()
+        waitFor("the new room", hasTestTag("composer"))
+
+        // Its settings: anyone may join, by that address.
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info", hasTestTag("room-settings"))
+        app.onNodeWithTag("room-settings").performScrollTo().performClick()
+        waitFor("anyone may join", hasTestTag("joining-anyone") and isSelected())
+        waitUntil("its address") { typed("room-address") == "#kiln-room-$run:$server" }
+    }
 }

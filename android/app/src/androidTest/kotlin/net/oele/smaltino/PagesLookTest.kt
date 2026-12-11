@@ -241,9 +241,13 @@ class PagesLookTest : AppTest() {
         measuring("the new room: its field from the window's edge") {
             measure("the new room: its field from the window's edge", at(hasTestTag("room-name")).left, 24f)
         }
-        measuring("the new room: the name's field to whether it is encrypted") {
+        measuring("the new room: the name's field to whether it is public") {
+            val row = at(hasTestTag("public-room"), merged = true)
+            measure("the new room: the name's field to whether it is public", row.top - at(hasTestTag("room-name")).bottom, 16f)
+        }
+        measuring("the new room: whether it is public to whether it is encrypted") {
             val row = at(hasText("End-to-end encrypted") and hasClickAction(), merged = true)
-            measure("the new room: the name's field to whether it is encrypted", row.top - at(hasTestTag("room-name")).bottom, 16f)
+            measure("the new room: whether it is public to whether it is encrypted", row.top - at(hasTestTag("public-room"), merged = true).bottom, 16f)
         }
         app.onNodeWithContentDescription("Back to rooms").performClick()
         waitFor("the room list", me)

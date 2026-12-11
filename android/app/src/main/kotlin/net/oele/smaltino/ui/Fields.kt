@@ -128,7 +128,9 @@ private const val COUNT_FROM = 0.8f
  * page under both, each is marked with it and [saysError] is false. Typing stops at [limit],
  * and at a code's digits. A [FieldKind.Day] opens what [onClick] opens. A [readOnly] field
  * is not typed in (a select's, which its menu fills); [family] shows its words in a typeface
- * of their own (a typeface's name in itself).
+ * of their own (a typeface's name in itself). [prefix] and [suffix] are Material's: words
+ * before and after what is typed, inside the edge (a room address's `#`, and its server,
+ * which is not typed).
  */
 @Composable
 fun TextInput(
@@ -151,6 +153,8 @@ fun TextInput(
     enabled: Boolean = true,
     readOnly: Boolean = false,
     family: FontFamily? = null,
+    prefix: String? = null,
+    suffix: String? = null,
     onClick: () -> Unit = {},
 ) {
     val said = error.takeIf { saysError }
@@ -185,6 +189,9 @@ fun TextInput(
         placeholder = placeholder?.let { { Text(it) } },
         leadingIcon = leading,
         trailingIcon = trailing,
+        prefix = prefix?.let { { Text(it) } },
+        // (The words after it cut short where the field is narrow: what is typed keeps its room.)
+        suffix = suffix?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
         supportingText = line,
         isError = error != null,
         visualTransformation = if (kind == FieldKind.Password || (kind is FieldKind.Code && kind.hidden)) {
