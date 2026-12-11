@@ -407,6 +407,15 @@ struct Quote: View {
 /// (ui/Room.kt, `DraftCard`): rounded by 20 (the box's 28 less the 8 it stands in), on the
 /// conversation's own ground set into the box's filled one (ComposerRow.swift), the words 16
 /// points in from its edge, the cross a plain one at its top right, 44 points to touch.
+///
+/// At an accessibility size of text (LargeText.swift) the cross stands beside the words where
+/// the longest word of the heading fits beside it, and over them, at the card's top right,
+/// where it does not: the words then take the card's whole width under it, as iOS's large
+/// title stands under a sheet's bar, rather than a name breaking beside it ("Bartholome",
+/// "w"). And the card is no higher than `draftMostAtLargeText`, its words scrolling within it,
+/// so that the box under it keeps room to write in with the keyboard up: at AX5 a name of two
+/// lines over its message took that room (a field 27 points high was left in sight; with the
+/// cross under the words, as on the web, 5).
 struct DraftCard: View {
     let heading: String
     let words: String?
@@ -414,32 +423,31 @@ struct DraftCard: View {
     let line: String
     let cancel: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var size
+
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                // (At an accessibility size of text, LargeText.swift, who sent it wraps, and
-                // three lines of the message are kept, as the quote in a message keeps them.)
-                Text(heading).font(.labelLarge).lines(1)
-                if let words {
-                    Text(words).font(.bodyMedium).foregroundStyle(InChat.onSurfaceVariant).lines(2, large: previewLines)
+        Group {
+            if size.isAccessibilitySize {
+                CrossBesideOrOver(most: draftMostAtLargeText, drawn: crossDrawn) {
+                    ScrollView {
+                        said
+                    }
+                    // (That it scrolls, shown as it comes; a card whose words fit does not.)
+                    .scrollIndicatorsFlash(onAppear: true)
+                    .scrollBounceBehavior(.basedOnSize)
+                    // (Another answer begins at its top again, and shows that it scrolls.)
+                    .id(line)
+                    cross
+                    HiddenWords(text: heading, font: .labelLarge)
+                    // (A line of them, hidden: how high one is.)
+                    Text(verbatim: "X").font(.labelLarge).hidden().accessibilityHidden(true)
+                }
+            } else {
+                HStack(alignment: .top, spacing: 0) {
+                    said
+                    cross
                 }
             }
-            .padding(.top, Space.xxs)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(line)
-            .accessibilityIdentifier("drafting")
-            Button(action: cancel) {
-                // (A drawing, not words: kept outside the type roles.)
-                Image(systemName: "xmark")
-                    .font(.system(size: 15))
-                    .foregroundStyle(InChat.onSurface)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.pressed)
-            .accessibilityLabel(t("Cancel"))
-            .accessibilityIdentifier("draft-cancel")
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, Space.l)
@@ -447,6 +455,104 @@ struct DraftCard: View {
         .padding(.bottom, Space.s)
         // The conversation's own ground, set into the box's, as on Android.
         .background(RoundedRectangle(cornerRadius: Radius.xl - Space.s).fill(InChat.surface))
+    }
+
+    /// Who sent it over the words, read out as one.
+    private var said: some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            // (At an accessibility size of text, LargeText.swift, who sent it wraps, and
+            // three lines of the message are kept, as the quote in a message keeps them.)
+            Text(heading).font(.labelLarge).lines(1)
+            if let words {
+                Text(words).font(.bodyMedium).foregroundStyle(InChat.onSurfaceVariant).lines(2, large: previewLines)
+            }
+        }
+        .padding(.top, Space.xxs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line)
+        .accessibilityIdentifier("drafting")
+    }
+
+    /// The cross that gives it up.
+    private var cross: some View {
+        Button(action: cancel) {
+            // (A drawing, not words: kept outside the type roles, as large at every size of
+            // text.)
+            Image(systemName: "xmark")
+                .font(.system(size: crossDrawn))
+                .foregroundStyle(InChat.onSurface)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressed)
+        .accessibilityLabel(t("Cancel"))
+        .accessibilityIdentifier("draft-cancel")
+    }
+}
+
+/// How high the card of what is answered or corrected stands inside its edges at an
+/// accessibility size of text, at most, in points (`DraftCard`): at AX5 a line and a half of
+/// its words in sight, beside the cross or under it. With the keyboard up there is little
+/// room: under a room's name of three lines in the band under the bar, of each point the card
+/// gives up the box under it gains half, and at this height keeps some 54 points of its words
+/// in sight on an iPhone (43 at 126 points, 47 at 118).
+let draftMostAtLargeText: CGFloat = 104
+
+/// The size of the card's cross, at every size of text.
+private let crossDrawn: CGFloat = 15
+
+/// The card's words and its cross at an accessibility size of text (`DraftCard`): the cross
+/// beside the words, at their top right, where the longest word of the heading fits beside
+/// it, and otherwise over them, at the top right, the words under it across the whole width,
+/// from under its drawing (`drawn` high, in the middle of the room it has to be touched in,
+/// whose foot, where nothing is drawn, lies over the room above the words' first letters).
+/// No higher than `most`: the words (in a scroll view) as high as they are, or as what is left,
+/// cut through the middle of a line, which shows that there is more (cut under a line, the
+/// words looked whole: "Ada", "The kiln", of a message of three lines). Its four parts, in this
+/// order: the words, the cross, the heading's words one by one, hidden (`HiddenWords`,
+/// LargeText.swift), whose widest says how wide its longest word is, and a line of the words,
+/// hidden, which says how high one is. (The cross is laid over the words, where it is
+/// touched.)
+private struct CrossBesideOrOver: Layout {
+    let most: CGFloat
+    let drawn: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+            ?? subviews[0].sizeThatFits(.unspecified).width + subviews[1].sizeThatFits(.unspecified).width
+        let (words, cross) = arranged(width, subviews)
+        return CGSize(width: width, height: max(words.maxY, cross.maxY))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (words, cross) = arranged(bounds.width, subviews)
+        subviews[0].place(at: CGPoint(x: bounds.minX + words.minX, y: bounds.minY + words.minY),
+                          proposal: ProposedViewSize(words.size))
+        subviews[1].place(at: CGPoint(x: bounds.minX + cross.minX, y: bounds.minY + cross.minY),
+                          proposal: ProposedViewSize(cross.size))
+        // (Drawn nowhere: hidden.)
+        subviews[2].place(at: bounds.origin, proposal: .zero)
+        subviews[3].place(at: bounds.origin, proposal: .zero)
+    }
+
+    /// Where the words and the cross stand in a card `width` wide.
+    private func arranged(_ width: CGFloat, _ subviews: Subviews) -> (words: CGRect, cross: CGRect) {
+        let cross = subviews[1].sizeThatFits(.unspecified)
+        let beside = subviews[2].sizeThatFits(.unspecified).width <= width - cross.width
+        let wide = max(0, beside ? width - cross.width : width)
+        let top = beside ? 0 : ((cross.height + drawn) / 2).rounded(.up)
+        // (As high as all of them: a scroll view asked for its height without a limit.)
+        let high = subviews[0].sizeThatFits(ProposedViewSize(width: wide, height: nil)).height
+        var shown = max(0, min(high, most - top))
+        // Where they do not fit, a whole line or more in sight, and half of the next.
+        let line = subviews[3].sizeThatFits(.unspecified).height
+        if shown < high, line > 0 {
+            let whole = ((shown - Space.xxs) / line - 0.5).rounded(.down)
+            if whole >= 1 { shown = Space.xxs + (whole + 0.5) * line }
+        }
+        return (CGRect(x: 0, y: top, width: wide, height: shown),
+                CGRect(origin: CGPoint(x: width - cross.width, y: 0), size: cross))
     }
 }
 

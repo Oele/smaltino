@@ -450,8 +450,10 @@ final class SettingsLookTests: RoomTest {
     /// ring's two answers, together (where the lab server has an SFU to call through). (A
     /// room's time and badge at its row's end do not yet on iOS.) The attach panel puts as
     /// many of its round buttons to a line as fit whole, each at most half of it, and the card
-    /// of what is answered keeps three lines of the message. Pictured at AX5 and at the usual
-    /// size (`ends-large-…`, `ends-usual-…`), where nothing of this changes.
+    /// of what is answered keeps three lines of the message, its × over its words where the
+    /// longest word of the name would break beside it, and is no higher than leaves the box
+    /// room to write in over the keyboard, its words scrolling within it. Pictured at AX5 and
+    /// at the usual size (`ends-large-…`, `ends-usual-…`), where nothing of this changes.
     func testAtTheLargestTextWhatStandsBesideWordsGoesUnderThem() async throws {
         // (Every size pictured, even where something before it was not as it should be.)
         continueAfterFailure = true
@@ -544,13 +546,19 @@ final class SettingsLookTests: RoomTest {
 
         // The card of what is answered: Bo's name in it on more lines than one at AX5, rather
         // than cut short, over his "ok" (a line); three lines of Ada's long message under her
-        // name (a line), in Kiln club. The × beside them. Its heading and its words are in the same size, the
-        // subheadline's, 2 apart. (Answering brings the keyboard up, which at AX5 leaves no
+        // name (a line), in Kiln club. Its heading and its words are in the same size, the
+        // subheadline's, 2 apart. The × beside them; at AX5 over them where beside them the
+        // longest word of the name would break ("Bartholome", "w"), the words then reaching
+        // under it, each line of Bo's name a word, whole. And at AX5 the card no higher than
+        // leaves the box at least 44 points of its words in sight over the keyboard (a name of
+        // two lines over its message left 27 of them, and the × under the words 5), its words
+        // scrolling within it. (Answering brings the keyboard up, which at AX5 leaves no
         // message in sight: one answer in each room, after the panel behind the plus there.)
         let line = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: UITraitCollection(
             preferredContentSizeCategory: large ? .accessibilityExtraExtraExtraLarge : .large)).lineHeight
         let drafting = element("drafting")
-        func answering(_ text: String) -> Int {
+        let field = element("composer")
+        func answering(_ text: String, over: Bool = false) -> Int {
             pressInSight(message(text), until: element("action-reply"), "\(size): what can be done with \(text)")
             element("action-reply").tap()
             XCTAssertTrue(drafting.waitForExistence(timeout: 10), "\(size): the card of what is answered")
@@ -558,14 +566,68 @@ final class SettingsLookTests: RoomTest {
             let said = drafting.frame
             let cancel = element("draft-cancel").frame
             note("\(size): the card over \(text): \(said), its × \(cancel), a line \(line)")
-            check(cancel.minX >= said.maxX - 1 && cancel.minY < said.midY, "the × beside the words: \(cancel), \(said)")
+            if over {
+                // (Its foot, where nothing is drawn, over the room above their first letters.)
+                check(cancel.midY < said.minY && said.maxX > cancel.minX + 1,
+                      "the × over the words, which reach under it: \(cancel), \(said)")
+            } else {
+                check(cancel.minX >= said.maxX - 1 && cancel.minY < said.midY, "the × beside the words: \(cancel), \(said)")
+            }
+            // The box's words, in sight over the keyboard.
+            let keyboard = app.keyboards.firstMatch
+            let box = field.frame
+            let seen = keyboard.exists ? min(box.maxY, keyboard.frame.minY) - box.minY : box.height
+            note("\(size): the box's words \(box), the keyboard \(keyboard.exists ? "\(keyboard.frame)" : "down"): \(seen) of them in sight")
+            if large {
+                check(keyboard.exists, "the keyboard up for the answer")
+                check(seen >= 44, "the box's words at least 44 high over the keyboard: \(seen), \(box)")
+            }
             return Int(((said.height - 2) / line).rounded())
         }
         tap(row, until: message("ok"), "\(size): the conversation in \(room)")
-        let named = answering("ok") - 1
+        let named = answering("ok", over: large) - 1
         shot("ends-\(size)-answering-named")
         note("\(size): Bo's name in the card, \(named) lines")
-        if large { check(named > 1, "Bo's name on more lines than one: \(named)") }
+        if large {
+            check(named > 1, "Bo's name on more lines than one: \(named)")
+            // Each line of it a word, whole: one run of ink (a line that ended inside
+            // "Bartholomew" left its "w" before "Vermeer" on the next). Judged where the whole
+            // of the line is in sight in the card, over the box, where the card ends, and under
+            // the ×'s drawing: its first as it comes, the next once the words are drawn up
+            // within the card, which is a drag away, the × staying where it was.
+            let cancel = element("draft-cancel").frame
+            func lines() -> [(rows: ClosedRange<CGFloat>, runs: [ClosedRange<CGFloat>])] {
+                let said = drafting.frame
+                let top = max(said.minY + 4, cancel.midY + 8)
+                return inkLines(in: CGRect(x: said.minX - 2, y: top, width: said.width + 4,
+                                           height: max(0, min(said.maxY, field.frame.minY - 1) - top)), gap: 9)
+            }
+            let first = lines()
+            let said = drafting.frame
+            let foot = min(said.maxY, field.frame.minY - 12)
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: said.minX + 40, dy: foot - 4))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: said.minX + 40, dy: foot - 64)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+            settle()
+            shot("ends-large-answering-named-scrolled")
+            let then = lines()
+            let moved = drafting.frame
+            let still = element("draft-cancel").frame
+            note("large: the card's words drawn up, \(said) to \(moved), its × \(still)")
+            check(moved.minY < said.minY - 8, "the card's words drawn up within it: \(said), \(moved)")
+            check(abs(still.minX - cancel.minX) < 1 && abs(still.minY - cancel.minY) < 1, "the × where it was: \(cancel), \(still)")
+            // (A line cut off at the card's edge is lower than a whole one. Where each stands
+            // among the words, drawn up or not: one seen whole both times is one line.)
+            let tallest = first.map { $0.rows.upperBound - $0.rows.lowerBound }.max() ?? 0
+            let shift = said.minY - moved.minY
+            let whole = first.map { ($0.rows.lowerBound, $0.runs) } + then.map { ($0.rows.lowerBound + shift, $0.runs) }
+            let judged = zip(first + then, whole).filter { $0.0.rows.upperBound - $0.0.rows.lowerBound >= tallest * 0.75 }.map { $0.1 }
+            var places: [CGFloat] = []
+            for place in judged.map({ $0.0 }).sorted() where places.last.map({ place - $0 > 10 }) ?? true { places.append(place) }
+            note("large: the lines of the card in sight, \(first), drawn up \(then)")
+            check(places.count >= 2 && judged.allSatisfy { $0.1.count == 1 },
+                  "each whole line of the card a word, Bo's name whole: \(places.count) lines, \(judged)")
+        }
         element("draft-cancel").tap()
         XCTAssertTrue(drafting.waitForNonExistence(timeout: 10), "\(size): the answer given up")
         back()
@@ -651,6 +713,55 @@ final class SettingsLookTests: RoomTest {
             _ = then.waitForExistence(timeout: 8)
         }
         XCTAssertTrue(then.waitForExistence(timeout: 10), what)
+    }
+
+    /// The lines of dark ink (words) in `rect` (in points from the screen's top left), from
+    /// one picture of the screen, from the top down: each band of rows with ink in it, from
+    /// where it begins to where it ends, with the runs of ink along it as `inkRuns` has them
+    /// (ink less than `gap` apart is one run: the letters of a word; a space between words is
+    /// wider at the largest size of text).
+    private func inkLines(in rect: CGRect, gap: CGFloat) -> [(rows: ClosedRange<CGFloat>, runs: [ClosedRange<CGFloat>])] {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return [] }
+        let scale = CGFloat(image.width) / app.windows.firstMatch.frame.width
+        let x0 = max(0, Int(rect.minX * scale)), x1 = min(image.width, Int(rect.maxX * scale))
+        let y0 = max(0, Int(rect.minY * scale)), y1 = min(image.height, Int(rect.maxY * scale))
+        guard x1 > x0, y1 > y0, let part = image.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)) else { return [] }
+        let (width, height) = (part.width, part.height)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn: Bool = bytes.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.draw(part, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return [] }
+        func dark(_ x: Int, _ y: Int) -> Bool {
+            let at = (y * width + x) * 4
+            return Colour(red: Int(bytes[at]), green: Int(bytes[at + 1]), blue: Int(bytes[at + 2])).dark
+        }
+        // (The bands: rows with ink in them, next to each other.)
+        var bands: [ClosedRange<Int>] = []
+        for y in 0..<height where (0..<width).contains(where: { dark($0, y) }) {
+            if let last = bands.last, last.upperBound == y - 1 {
+                bands[bands.count - 1] = last.lowerBound...y
+            } else {
+                bands.append(y...y)
+            }
+        }
+        return bands.map { band in
+            var runs: [ClosedRange<Int>] = []
+            for x in 0..<width where band.contains(where: { dark(x, $0) }) {
+                if let last = runs.last, CGFloat(x - last.upperBound) < gap * scale {
+                    runs[runs.count - 1] = last.lowerBound...x
+                } else {
+                    runs.append(x...x)
+                }
+            }
+            let point = { (pixel: Int, from: Int) in CGFloat(from + pixel) / scale }
+            return (rows: point(band.lowerBound, y0)...point(band.upperBound + 1, y0),
+                    runs: runs.map { point($0.lowerBound, x0)...point($0.upperBound + 1, x0) })
+        }
     }
 
     // Signing in, the lock, the account's screen and its pages in the theme's roles (design

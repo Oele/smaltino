@@ -67,8 +67,10 @@ At those sizes:
   masterclass” “masterclas”, “s” on Android; not yet on iOS, where at AX5 it is “Glazin”,
   “g”, its time “11:28A”, “M”); and so, in all three, do the two answers of a call that
   rings, together, where they begin (a caller's “Bartholome”, “w” on the web, “Bartholo”,
-  “mew” on iOS); on the web the × of the card of what is answered too. (iOS measures a
-  ring's words one by one, where for a row's button it measures its lines.) A preview of
+  “mew” on iOS); on the web the × of the card of what is answered too, and on iOS that ×
+  goes over the card's words, at its top right, where they then take its whole width
+  (“Bartholome”, “w”). (iOS measures a ring's words and the card's heading one by one,
+  where for a row's button it measures its lines.) A preview of
   what was said, which breaks where it must (a link), has no say in it. A drawing or a small
   control stays beside them. iOS's drawings at a row's start and end (a box to tick, a
   choice, a drawing) grow with the text, and their frame grows with them, so that the 16
@@ -88,7 +90,12 @@ At those sizes:
 - The message box keeps room for its words. On the web, whose buttons grow with the text,
   the words take a line of their own in the box, with the plus and the emoji under them at
   its foot, at its start and its end. Android's and iOS's buttons keep their size, and the
-  words keep their room beside them (“Message…” fits there at 2.0 and at AX5).
+  words keep their room beside them (“Message…” fits there at 2.0 and at AX5). On iOS the
+  card of what is answered or corrected, over the words, is no higher than 104 points at
+  those sizes, its words scrolling within it, cut through the middle of a line so that it
+  shows there is more: at AX5, with the keyboard up and a room's name of three lines in the
+  band under the bar, a name of two lines over its message left 27 points of the box's words
+  in sight (the card's × under its words, 5), and now 54 are.
 - Tabs that share the width scroll sideways instead, each as wide as its name (the
   account's on Android, as the web's already do; the web's groups of emoji too).
   Segmented choices become chips, one for each choice, the chosen one ticked, that go whole
