@@ -91,6 +91,9 @@ struct PictureAlone: View {
     /// Where back leads, by name; without it, back to `name`.
     var backTo: String?
     @Environment(\.dismiss) private var dismiss
+    /// Whether the system is asked for less motion: zoomed by a double touch, and put back in
+    /// the middle, the picture then is there at once.
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var image: UIImage?
     /// Whether `image` is a picture that moves, and is played.
     @State private var moves = false
@@ -169,7 +172,7 @@ struct PictureAlone: View {
         .opacity(scale > 1 ? 1 : max(0.3, 1 - abs(moved.height) / 600))
         .gesture(drag.simultaneously(with: magnify))
         .onTapGesture(count: 2) {
-            withAnimation(.snappy) {
+            withAnimation(reduced ? nil : .snappy) {
                 scale = scale > 1 ? 1 : 2.5
                 settledScale = scale
                 moved = .zero
@@ -275,7 +278,7 @@ struct PictureAlone: View {
             .onEnded { _ in
                 settledScale = scale
                 if scale <= 1 {
-                    withAnimation(.snappy) { moved = .zero }
+                    withAnimation(reduced ? nil : .snappy) { moved = .zero }
                     settledMove = .zero
                 }
             }
@@ -298,7 +301,7 @@ struct PictureAlone: View {
                 } else if abs(value.translation.height) > 120 || abs(value.predictedEndTranslation.height) > 500 {
                     dismiss()
                 } else {
-                    withAnimation(.snappy) { moved = .zero }
+                    withAnimation(reduced ? nil : .snappy) { moved = .zero }
                 }
             }
     }

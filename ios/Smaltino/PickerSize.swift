@@ -135,6 +135,9 @@ struct PickerHandle: View {
     let height: CGFloat
     @Binding var stop: PickerStop
     @Binding var dragged: CGFloat?
+    /// Whether the system is asked for less motion: let go, the picker is then at the height
+    /// it comes to rest at at once.
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         Capsule()
@@ -185,7 +188,7 @@ struct PickerHandle: View {
 
     private func rest(_ at: PickerStop) {
         at.keep()
-        withAnimation(Motion.standard()) {
+        withAnimation(reduced ? nil : Motion.standard()) {
             stop = at
             dragged = nil
         }

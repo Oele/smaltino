@@ -56,6 +56,9 @@ struct RoomSettingsPage: View {
     @State private var encrypting = false
     /// Whether upgrading the room is being asked about.
     @State private var upgrading = false
+    /// Whether the system is asked for less motion: the page then goes to what the server
+    /// refused at once.
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var client: Client { session.client }
 
@@ -184,7 +187,7 @@ struct RoomSettingsPage: View {
         // wherever on it the choice was made.
         ScrollViewReader { reader in
             form.onChange(of: problem) { _, now in
-                if now != nil { withAnimation { reader.scrollTo(Self.problemRow, anchor: .top) } }
+                if now != nil { withAnimation(reduced ? nil : .default) { reader.scrollTo(Self.problemRow, anchor: .top) } }
             }
         }
         .navigationTitle(t("Room settings"))

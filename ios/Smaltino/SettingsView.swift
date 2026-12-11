@@ -75,6 +75,9 @@ struct SettingsView: View {
     /// How much a notification shows on this device (kept where the extension reads it).
     @State private var shows = NotificationShows.chosen
     @Environment(\.colorScheme) private var scheme
+    /// Whether the system is asked for less motion: the page is then brought back to the
+    /// sizes of text at once.
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var client: Client { session.client }
 
@@ -157,7 +160,7 @@ struct SettingsView: View {
             .onChange(of: Look.shared.textSize) {
                 Task {
                     try? await Task.sleep(for: .milliseconds(350))
-                    withAnimation { page.scrollTo(Self.sizes, anchor: .bottom) }
+                    withAnimation(reduced ? nil : .default) { page.scrollTo(Self.sizes, anchor: .bottom) }
                 }
             }
         }

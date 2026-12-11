@@ -23,6 +23,8 @@ enum PictureLoad: Equatable {
 /// flash it): a small wheel and its words, on one line, which fits the shallowest picture.
 struct LoadingPicture: View {
     @State private var shown = false
+    /// Whether the system is asked for less motion: it then shows at once.
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         HStack(spacing: Space.s) {
@@ -36,7 +38,7 @@ struct LoadingPicture: View {
         .opacity(shown ? 1 : 0)
         .task {
             try? await Task.sleep(for: .seconds(Motion.medium))
-            withAnimation(.easeIn(duration: Motion.short)) { shown = true }
+            withAnimation(reduced ? nil : .easeIn(duration: Motion.short)) { shown = true }
         }
     }
 }

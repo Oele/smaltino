@@ -192,6 +192,9 @@ struct ConversationFurniture: ViewModifier {
     @State private var furniture = Furniture()
     @Environment(\.scenePhase) private var phase
     @Environment(\.roomStay) private var stay
+    /// Whether the system is asked for less motion: the ways to the line above what is new and
+    /// to a day then lead there at once.
+    @Environment(\.accessibilityReduceMotion) private var reduced
     /// Where the reader left the room the last time, by event ID; it need not be loaded.
     @State private var leftAt: String?
     /// Up to where the room was told to be read, when it was last left from here.
@@ -269,14 +272,16 @@ struct ConversationFurniture: ViewModifier {
             }
             if dayShown, let topDay {
                 // (In the role of a chip's words, as Android's day chip: as high as a chip, by
-                // its height, the words in its middle.)
+                // its height, the words in its middle.) It fades in and out as the web's does,
+                // and comes and goes at once where the system is asked for less motion, as there
+                // (on Android, as the system's animations go).
                 Text(Days.label(topDay))
                     .font(.labelLarge)
                     .padding(.horizontal, Space.l)
                     .frame(minHeight: MessageMeasure.dayChip)
                     .background(.regularMaterial, in: Capsule())
                     .elevation(.raised)
-                    .transition(.opacity)
+                    .transition(.opacity, taking: Motion.medium)
                     .accessibilityIdentifier("day-chip")
             }
             #if DEBUG
@@ -299,7 +304,7 @@ struct ConversationFurniture: ViewModifier {
     private func toUnread() {
         if let line = conversation.newLine {
             // A third of the way down from the top, with what is new under it.
-            withAnimation { scroller.scrollTo(line, anchor: UnitPoint(x: 0.5, y: 0.33)) }
+            withAnimation(reduced ? nil : .default) { scroller.scrollTo(line, anchor: UnitPoint(x: 0.5, y: 0.33)) }
         } else if let leftAt {
             onAt(leftAt)
         }
@@ -351,7 +356,7 @@ struct ConversationFurniture: ViewModifier {
         hiding?.cancel()
         let day = dayAtTop()
         if let day { topDay = day }
-        withAnimation(.easeInOut(duration: 0.2)) { dayShown = day != nil }
+        dayShown = day != nil
     }
 
     /// It goes again a moment after the reader stops.
@@ -360,7 +365,7 @@ struct ConversationFurniture: ViewModifier {
         hiding = Task {
             try? await Task.sleep(for: .milliseconds(1500))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.3)) { dayShown = false }
+            dayShown = false
         }
     }
 
@@ -374,7 +379,7 @@ struct ConversationFurniture: ViewModifier {
                     return
                 }
                 if let atHand = conversation.items.first(where: { $0.message?.eventId == found }) {
-                    withAnimation { scroller.scrollTo(atHand.id, anchor: UnitPoint(x: 0.5, y: 0.2)) }
+                    withAnimation(reduced ? nil : .default) { scroller.scrollTo(atHand.id, anchor: UnitPoint(x: 0.5, y: 0.2)) }
                 } else {
                     onAt(found)
                 }

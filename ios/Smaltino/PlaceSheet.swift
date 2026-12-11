@@ -26,6 +26,9 @@ struct PlaceSheet: View {
     let sent: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    /// Whether the system is asked for less motion: back to where the device is, the map is
+    /// there at once.
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var position = MapCameraPosition.region(world)
     /// Where the pin is: the middle of the map.
     @State private var middle = world.center
@@ -131,7 +134,7 @@ struct PlaceSheet: View {
         .accessibilityIdentifier("map")
         .overlay(alignment: .bottomTrailing) {
             if let here {
-                Button { withAnimation { position = .region(around(here)) } } label: {
+                Button { withAnimation(reduced ? nil : .default) { position = .region(around(here)) } } label: {
                     // (A circle of 40 points, 8 in from the map's corner, as Android's map
                     // buttons.)
                     Image(systemName: "location.fill")
