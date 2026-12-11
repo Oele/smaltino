@@ -213,14 +213,15 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   .loading > .spinner { animation: none; }
 }
 /* The day of what is at the top of the view, over the conversation while the reader goes
-   through days gone by, as in WhatsApp; under the button to what is new when that is there. */
+   through days gone by, as in WhatsApp; under the button to what is new when that is there.
+   It comes and goes at once where less motion is asked for, and fades otherwise ("Material 3
+   motion" below). */
 .day-chip {
   position: sticky; top: 0.5rem; height: 0; z-index: 2; display: flex; justify-content: center; align-items: flex-start;
   pointer-events: none; visibility: hidden; opacity: 0;
-  transition: opacity var(--motion-medium), visibility var(--motion-medium);
 }
 .day-chip.below { top: 3.5rem; }
-.day-chip.shown { visibility: visible; opacity: 1; transition-duration: var(--motion-short); }
+.day-chip.shown { visibility: visible; opacity: 1; }
 .day-chip span {
   display: block; height: 2rem; padding: 0 var(--space-l); border-radius: var(--radius-full); white-space: nowrap;
   background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface);
@@ -2193,6 +2194,9 @@ body { font: var(--md-sys-typescale-body-large); }
   .mention-list { animation: popup-in var(--motion-short) var(--ease-enter); transform-origin: bottom left; }
   /* What floats over the conversation comes up, not on. */
   .jump-latest button, .jump-unread button { animation: rise-in var(--motion-medium) var(--ease-enter); }
+  /* The day over the conversation fades in quickly, and out less quickly. */
+  .day-chip { transition: opacity var(--motion-medium), visibility var(--motion-medium); }
+  .day-chip.shown { transition-duration: var(--motion-short); }
   /* What is said for a moment rises and fades in, and fades out; who is typing fades in and out. */
   .toast { animation: toast-in var(--motion-medium) var(--ease-enter); }
   .toast.going { opacity: 0; transform: translateY(var(--space-s)); transition: opacity var(--motion-medium) var(--ease-exit), transform var(--motion-medium) var(--ease-exit); }
