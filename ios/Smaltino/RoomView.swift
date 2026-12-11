@@ -510,6 +510,14 @@ struct RoomView: View {
     @State private var recordedFor: TimeInterval = 0
     /// Called when the room is no longer there to show: it was left.
     private let close: () -> Void
+    /// How the room's info and the search in it are pushed over the conversation where its
+    /// stack takes them as values of its path: the conversation the list opened
+    /// (RoomsView.swift, `RoomPage`). Without it (a room opened from the search, a part of the
+    /// room opened at a message), this page presents them itself.
+    private let pages: ((RoomPage) -> Void)?
+    /// What holds for the whole of this stay in the room (Found.swift): for what the info
+    /// leads to, as it does for what the conversation does.
+    @Environment(\.roomStay) private var stay
     /// The message the room is opened for, by its event ID: one that a search found or a link
     /// names (Found.swift); or, not `marking`, a place in it (a day), only brought into view.
     private let sought: String?
@@ -537,10 +545,12 @@ struct RoomView: View {
     @State private var typingHigh: CGFloat = 16
 
     init(session: Session, roomId: String, sought: String? = nil, marking: Bool = true, at: String? = nil, thread: String? = nil,
-         close: @escaping () -> Void = {}, onPlace: ((String) -> Void)? = nil, onAt: @escaping (String?) -> Void = { _ in }) {
+         close: @escaping () -> Void = {}, pages: ((RoomPage) -> Void)? = nil, onPlace: ((String) -> Void)? = nil,
+         onAt: @escaping (String?) -> Void = { _ in }) {
         self.session = session
         self.roomId = roomId
         self.close = close
+        self.pages = pages
         self.sought = sought
         self.marking = marking
         self.at = at
@@ -572,8 +582,12 @@ struct RoomView: View {
             ThreadTitle(room: room?.name ?? "")
         } else {
             RoomTitle(session: session, roomId: roomId) { page in
-                infoAt = page
-                showingInfo = true
+                if let pages {
+                    pages(.info(roomId: roomId, start: page, over: FromConversation(work: work, stay: stay)))
+                } else {
+                    infoAt = page
+                    showingInfo = true
+                }
             }
         }
     }
@@ -762,7 +776,9 @@ struct RoomView: View {
                                    reading.toggle()
                                    Reading.set(roomId, reading)
                                },
-                               search: { searching = true })
+                               search: {
+                                   if let pages { pages(.search(roomId: roomId)) } else { searching = true }
+                               })
             }
             .ofTheRoom(thread)
         }
@@ -783,6 +799,8 @@ struct RoomView: View {
                     .accessibilityIdentifier("title-band")
             }
         }
+        // (Where the conversation pushes them as values of its stack's path, `pages`, these
+        // stay false: RoomsView.swift, `RoomPage`.)
         .navigationDestination(isPresented: $showingInfo) {
             RoomInfoView(session: session, roomId: roomId, left: close, start: infoAt, pinned: work.pins?.messages.count ?? 0,
                          showPinned: {

@@ -21,6 +21,9 @@ struct FoundRoom: View {
     let roomId: String
     /// Called when the room is no longer there to show: it was left.
     let close: () -> Void
+    /// How a page over the conversation is pushed, where its stack takes it as a value of its
+    /// path (RoomsView.swift, `RoomPage`).
+    let pages: ((RoomPage) -> Void)?
 
     /// The message the room is opened at; none for the room as it goes on.
     @State private var at: String?
@@ -42,17 +45,19 @@ struct FoundRoom: View {
 
     /// With `sought`, the room is opened for that message; without, as any room is, and
     /// the reader may ask for a message from there.
-    init(session: Session, roomId: String, sought: String? = nil, close: @escaping () -> Void = {}) {
+    init(session: Session, roomId: String, sought: String? = nil, close: @escaping () -> Void = {},
+         pages: ((RoomPage) -> Void)? = nil) {
         self.session = session
         self.roomId = roomId
         self.close = close
+        self.pages = pages
         _wanted = State(initialValue: sought)
         _placed = State(initialValue: sought == nil)
     }
 
     var body: some View {
         if placed {
-            RoomView(session: session, roomId: roomId, sought: wanted, marking: marking, at: at, close: close,
+            RoomView(session: session, roomId: roomId, sought: wanted, marking: marking, at: at, close: close, pages: pages,
                      onPlace: { place in
                          stay.inOlderPart = true
                          marking = false
