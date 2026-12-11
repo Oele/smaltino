@@ -69,6 +69,64 @@ final class KeptTests: AppTest {
                       "the conversation, from the shared places again")
     }
 
+    /// Started before the device was unlocked once after it started, the app cannot read the
+    /// keychain (iOS refuses until then, and may start it to have it ready, or for what is
+    /// chosen on a notification): `--keychain-closed` plays that, until the test opens it.
+    /// The app waits at its start meanwhile, and shows no sign-in form as if no one were
+    /// signed in: a sign-in there would make a new device in the place of the one kept. Once
+    /// the keychain opens, the account comes back as the same device, and no other is made:
+    /// where iOS says it is open, and where the app slept through that and finds it open when
+    /// it comes to the front.
+    func testASignInKeptWaitsForTheKeychainToOpen() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "uma\(run)"
+        let uma = try await lab.register(me, "uma-secret-1", signedIn: true)
+        let room = "Drying rack \(run)"
+        _ = try await uma.createRoom(named: room, invite: [])
+        signIn(lab, me, "uma-secret-1")
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room")
+        // Hers through the API, and the app's.
+        let devices = try await deviceIds(of: uma)
+        XCTAssertEqual(devices.count, 2, "two devices: \(devices)")
+
+        for (opening, how) in [("net.oele.smaltino.tests.keychain-opens", "iOS says the keychain is open"),
+                               ("net.oele.smaltino.tests.keychain-opens-quietly", "the app comes to the front")] {
+            app.terminate()
+            app.launchArguments = ["--keychain-closed"]
+            app.launch()
+            XCTAssertTrue(element("loading").waitForExistence(timeout: 30), "the start, waiting (\(how))")
+            XCTAssertFalse(app.textFields["server"].waitForExistence(timeout: 8), "no sign-in form while the keychain is closed (\(how))")
+            XCTAssertFalse(row.exists, "no rooms either: nothing is known of the account yet (\(how))")
+            XCTAssertTrue(element("loading").exists, "still waiting (\(how))")
+            shot(opening.hasSuffix("quietly") ? "keychain-closed-quietly" : "keychain-closed")
+
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                 CFNotificationName(opening as CFString), nil, nil, true)
+            if opening.hasSuffix("quietly") {
+                // Not a word from iOS: still waiting, until the app comes to the front again.
+                XCTAssertFalse(row.waitForExistence(timeout: 5), "nothing before the app comes to the front")
+                XCUIDevice.shared.press(.home)
+                let away = app.wait(for: .runningBackground, timeout: 30) || app.state == .runningBackgroundSuspended
+                XCTAssertTrue(away, "the app, off the screen")
+                try await Task.sleep(for: .seconds(2))
+                app.activate()
+            }
+            XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, once the keychain opens (\(how))")
+            XCTAssertFalse(app.textFields["server"].exists, "no sign-in form (\(how))")
+            let now = try await deviceIds(of: uma)
+            XCTAssertEqual(Set(now), Set(devices), "the same device, and no new one (\(how))")
+        }
+        shot("keychain-opened")
+    }
+
+    /// The account's devices, as the server lists them.
+    private func deviceIds(of someone: Someone) async throws -> [String] {
+        let answer = try await someone.lab.call("GET", "/_matrix/client/v3/devices", token: someone.token)
+        return (answer["devices"] as? [[String: Any]] ?? []).compactMap { $0["device_id"] as? String }
+    }
+
     /// The language chosen with an earlier build, which kept it in the app's own settings,
     /// is still spoken by this build, which keeps it in the settings it shares with its
     /// extension for notifications (where a notification's words are chosen by it); and it

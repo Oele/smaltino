@@ -45,6 +45,9 @@ enum Keychain {
     /// the part of the keychain the extension reaches too (`AppGroup`), or, where a build has
     /// no such part, in the app's own.
     static func keep(_ kept: Kept, for userId: String) throws {
+        #if DEBUG
+        if closed { throw KeychainError(status: errSecInteractionNotAllowed) }
+        #endif
         let data = try JSONEncoder().encode(kept)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -83,9 +86,21 @@ enum Keychain {
     }
 
     /// Everything kept, by Matrix ID, the one kept or changed last first: from the shared
-    /// part of the keychain and from the app's own.
+    /// part of the keychain and from the app's own. Nothing where the keychain cannot be read
+    /// now: for what has nothing to do then; whatever would take that for "no one is signed
+    /// in" asks `allIfOpen`.
     static func all() -> [(userId: String, kept: Kept)] {
-        items()
+        allIfOpen() ?? []
+    }
+
+    /// Everything kept, as `all` gives it; nil where the keychain cannot be read now. What is
+    /// kept is readable once the device was unlocked after it started (`add`): before that iOS
+    /// refuses (errSecInteractionNotAllowed), and it may start the app then, to have it ready
+    /// or for what is chosen on a notification. Nothing found then is not "no one is signed
+    /// in", and a sign-in made over it would make a new device in the place of the one kept
+    /// (Account.swift waits).
+    static func allIfOpen() -> [(userId: String, kept: Kept)]? {
+        items()?
             .sorted { $0.changed > $1.changed }
             .map { ($0.userId, $0.kept) }
     }
@@ -99,7 +114,13 @@ enum Keychain {
         let changed: Date
     }
 
-    private static func items() -> [Item] {
+    /// Everything kept; nil where the keychain could not be read. Only "not found" means that
+    /// nothing is kept: any other answer of iOS (errSecInteractionNotAllowed before the first
+    /// unlock above all) says nothing of what is.
+    private static func items() -> [Item]? {
+        #if DEBUG
+        if closed { return nil }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -108,8 +129,12 @@ enum Keychain {
             kSecReturnData as String: true,
         ]
         var found: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess,
-              let items = found as? [[String: Any]] else { return [] }
+        let status = SecItemCopyMatching(query as CFDictionary, &found)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let items = found as? [[String: Any]] else {
+            NSLog("smaltino: the keychain could not be read: \(status)")
+            return nil
+        }
         return items.compactMap { item in
             guard let userId = item[kSecAttrAccount as String] as? String,
                   let data = item[kSecValueData as String] as? Data,
@@ -127,14 +152,13 @@ enum Keychain {
     /// back, and only then taken from where it was: whatever goes wrong on the way, it is
     /// still kept in one of the two, and `all` finds it in either.
     static func moveToShared() {
-        guard AppGroup.folder != nil else { return }
-        let all = items()
+        guard AppGroup.folder != nil, let all = items() else { return }
         for item in all where item.group != AppGroup.group {
             // One of the same account that is there already is the newer: sign-ins since go there.
             let there = all.contains { $0.userId == item.userId && $0.group == AppGroup.group }
             if !there {
                 guard add(item.data, for: item.userId, shared: true) == errSecSuccess,
-                      items().contains(where: { $0.userId == item.userId && $0.group == AppGroup.group && $0.data == item.data })
+                      items()?.contains(where: { $0.userId == item.userId && $0.group == AppGroup.group && $0.data == item.data }) == true
                 else { continue }
             }
             var old: [String: Any] = [
@@ -150,6 +174,9 @@ enum Keychain {
     }
 
     static func forget(_ userId: String) {
+        #if DEBUG
+        if closed { return }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -166,6 +193,18 @@ enum Keychain {
         ]
         SecItemDelete(query as CFDictionary)
     }
+
+    #if DEBUG
+    /// For the tests (`--keychain-closed`): the keychain as iOS has it before the device was
+    /// unlocked once after it started, which refuses every read and write, until the test
+    /// opens it (`KeychainOpening`, in the app). Asked on the core's threads too.
+    static var closed: Bool {
+        get { closing.withLock { closedForTests } }
+        set { closing.withLock { closedForTests = newValue } }
+    }
+    private static let closing = NSLock()
+    nonisolated(unsafe) private static var closedForTests = ProcessInfo.processInfo.arguments.contains("--keychain-closed")
+    #endif
 }
 
 struct KeychainError: LocalizedError {

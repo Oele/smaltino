@@ -94,6 +94,8 @@ final class Account {
     /// What is being done with an account that is not on screen (`aside`), one thing after
     /// another: the last of it, to wait for.
     @ObservationIgnored private var asideWork: [String: Task<Void, Never>] = [:]
+    /// What the app listens to while it waits for the keychain to open (`waitForTheKeychain`).
+    @ObservationIgnored private var keychainWatch: [NSObjectProtocol] = []
 
     init() {
         // Every request of the core names the app (UserAgent): told before its first client.
@@ -130,6 +132,9 @@ final class Account {
             UserDefaults.standard.removeObject(forKey: Self.namesKey)
             Push.keptAsOneAccountDid()
         }
+        // For the tests, a start before the device was unlocked once after it started: the
+        // keychain closed (`Keychain.closed`) until the test opens it.
+        if ProcessInfo.processInfo.arguments.contains("--keychain-closed") { KeychainOpening.listen() }
         #endif
         // What an earlier build kept in the app's own places goes to the shared ones, before
         // anything is looked for: the stores (see `stores`), and what brings the account back.
@@ -138,7 +143,6 @@ final class Account {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--kept-token-ran-out") { KeptSessions.letTheTokensRunOut() }
         #endif
-        names = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:]
         // (A notification touched to start the app is opened once the accounts are back;
         // what is chosen on one is done as its account, once they are.)
         Push.shared.met(self)
@@ -233,9 +237,12 @@ final class Account {
     /// Brings back the account that was on screen last, at the start of the app; the others
     /// are brought back when they are needed. What a build from before there could be
     /// several accounts kept is the first of them (`AccountsHere.all`). One that cannot be
-    /// brought back is not forgotten for that: the next start tries again.
+    /// brought back is not forgotten for that: the next start tries again. Where the keychain
+    /// cannot be read yet, the app waits for it (`waitForTheKeychain`).
     private func resume() async {
-        accounts = AccountsHere.all().map(\.userId)
+        guard let kept = AccountsHere.allIfOpen() else { return waitForTheKeychain() }
+        names = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:]
+        accounts = kept.map(\.userId)
         guard let first = accounts.first else {
             stage = .signedOut(notice: nil)
             return
@@ -259,6 +266,46 @@ final class Account {
         // Only accounts that are to sign in again: the form for the first.
         if let first = accounts.first(where: waiting.contains) { return showAgainForm(first, back: nil) }
         stage = .signedOut(notice: t("A sign-in kept on this device could not be read. Sign in again."))
+    }
+
+    /// The keychain could not be read at the start: iOS keeps it closed until the device was
+    /// unlocked once after it started, and may start the app before that (to have it ready,
+    /// or for what is chosen on a notification), which then stays in memory until it is
+    /// opened. Nothing is known of the accounts meanwhile, and the sign-in form is not shown
+    /// as if none were signed in: a sign-in there would make a new device in the place of the
+    /// one kept, whose keys would be lost. The app stays at its start, and the accounts are
+    /// brought back once iOS says the keychain is open, or else when the app comes to the
+    /// front, as a start of the app then would.
+    private func waitForTheKeychain() {
+        NSLog("smaltino: the keychain cannot be read yet: the accounts are brought back once it can")
+        guard starting, keychainWatch.isEmpty else { return }
+        let center = NotificationCenter.default
+        for name in [UIApplication.protectedDataDidBecomeAvailableNotification,
+                     UIApplication.willEnterForegroundNotification,
+                     UIApplication.didBecomeActiveNotification] {
+            keychainWatch.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.keychainMayBeOpen() }
+            })
+        }
+    }
+
+    /// Goes on with the start, where the keychain can be read now (`waitForTheKeychain`):
+    /// once, and only while the app is still at its start.
+    private func keychainMayBeOpen() {
+        guard !keychainWatch.isEmpty else { return }
+        guard starting else { return stopWatchingTheKeychain() }
+        guard AccountsHere.allIfOpen() != nil else { return }
+        stopWatchingTheKeychain()
+        NSLog("smaltino: the keychain can be read: the accounts are brought back")
+        // What the start did before it looked for the accounts, which found nothing then.
+        Keychain.moveToShared()
+        Push.shared.readAgain()
+        Task { await resume() }
+    }
+
+    private func stopWatchingTheKeychain() {
+        for watch in keychainWatch { NotificationCenter.default.removeObserver(watch) }
+        keychainWatch = []
     }
 
     /// The form for signing in again as `userId`'s device, with `back` (or, without, another
@@ -379,31 +426,39 @@ final class Account {
     /// the new device takes the place of the one it had here, which is signed out.
     private func took(_ client: Client, storeKey: Data?) async throws {
         let userId = client.userId()
+        // What is kept here, read now: a sign-in is kept only where that can be read, and
+        // never in the place of one of the same account that was not signed out first.
+        guard let here = AccountsHere.allIfOpen() else { try await notKept(client) }
         let again = AccountsHere.toSignInAgain.contains(userId)
         if again {
             // One that was to sign in again. As its device, it goes on with its store; as a new
             // one, the store of the one before is of no more use, and its server refuses it.
-            let kept = AccountsHere.all().first { $0.userId == userId }?.kept
+            let kept = here.first { $0.userId == userId }?.kept
             if let before = kept.flatMap(Self.store(of:)),
                before.standardizedFileURL.path != URL(fileURLWithPath: client.storeDir()).standardizedFileURL.path {
                 try? FileManager.default.removeItem(at: before)
             }
-        } else if accounts.contains(userId) || clients[userId] != nil {
+        } else if accounts.contains(userId) || clients[userId] != nil || here.contains(where: { $0.userId == userId }) {
             await leave(userId, atServer: true, notice: nil, then: false)
         }
         do {
             try Keychain.keep(Kept(session: client.session(), storeKey: storeKey), for: userId)
         } catch {
-            // Not kept, it would be lost at the next start: no device is left behind for it.
-            try? await client.logout()
-            try? FileManager.default.removeItem(atPath: client.storeDir())
-            throw ClientError.Failed(message: t("This device could not keep the sign-in. Try again."))
+            try await notKept(client)
         }
         adopt(client)
         // (One that signed in again keeps its place among the accounts.)
         if again { AccountsHere.toSignInAgain.remove(userId) } else { AccountsHere.added(userId) }
         accounts = AccountsHere.all().map(\.userId)
         if let session = await session(for: userId) { present(session) }
+    }
+
+    /// A client that signed in and could not be kept: it would be lost at the next start, so
+    /// no device is left behind for it.
+    private func notKept(_ client: Client) async throws -> Never {
+        try? await client.logout()
+        try? FileManager.default.removeItem(atPath: client.storeDir())
+        throw ClientError.Failed(message: t("This device could not keep the sign-in. Try again."))
     }
 
     /// Shows the sign-in form for a further account, with a way back to the one on screen,
@@ -779,6 +834,33 @@ final class TimeAsked {
         id = .invalid
     }
 }
+
+#if DEBUG
+/// For the tests (`--keychain-closed`): opens the keychain that `Keychain.closed` keeps shut,
+/// when the test says so by a notification of the system's, which every process on the
+/// device hears. `opens`: as iOS opens it, telling the app so
+/// (`protectedDataDidBecomeAvailableNotification`); `opensQuietly`: without a word, as for
+/// an app that slept through that, and finds it open when it comes to the front.
+enum KeychainOpening {
+    static let opens = "net.oele.smaltino.tests.keychain-opens"
+    static let opensQuietly = "net.oele.smaltino.tests.keychain-opens-quietly"
+
+    static func listen() {
+        for name in [opens, opensQuietly] {
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, name, _, _ in
+                let told = name.map { $0.rawValue as String } == KeychainOpening.opens
+                onMain {
+                    NSLog("smaltino: (for the tests) the keychain opens%@", told ? "" : ", quietly")
+                    Keychain.closed = false
+                    guard told else { return }
+                    NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification,
+                                                    object: UIApplication.shared)
+                }
+            }, name as CFString, nil, .deliverImmediately)
+        }
+    }
+}
+#endif
 
 extension ClientError {
     /// What went wrong, in words for the user.

@@ -33,10 +33,18 @@ enum AccountsHere {
     /// signed in here. What was kept before there could be several is the first: it is the
     /// only one, and is in no order yet.
     static func all() -> [(userId: String, kept: Kept)] {
+        allIfOpen() ?? []
+    }
+
+    /// The accounts kept, as `all` gives them; nil where the keychain cannot be read now
+    /// (`Keychain.allIfOpen`: before the device was unlocked once after it started), which
+    /// says nothing of whether any is.
+    static func allIfOpen() -> [(userId: String, kept: Kept)]? {
+        guard let items = Keychain.allIfOpen() else { return nil }
         var found: [(userId: String, kept: Kept)] = []
         // (Twice for a moment while a sign-in moves to the shared part of the keychain:
         // the newer one counts, which `Keychain.all` gives first.)
-        for item in Keychain.all() where !found.contains(where: { $0.userId == item.userId }) {
+        for item in items where !found.contains(where: { $0.userId == item.userId }) {
             found.append(item)
         }
         let order = kept.stringArray(forKey: orderKey) ?? []

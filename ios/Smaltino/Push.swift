@@ -94,6 +94,13 @@ final class Push {
     /// Whether the user is still to be asked: the build can be woken, and they did not say.
     var asks: Bool { Self.built && wanted == nil }
 
+    /// What the user decided, read again: at the start it could not be, where iOS started the
+    /// app before the device was unlocked once after it started (Account.swift waits for
+    /// that), and nothing decided would then be taken for a question still to ask.
+    func readAgain() {
+        wanted = UserDefaults.standard.object(forKey: Self.wantedKey) as? Bool
+    }
+
     /// The accounts are there (at the start of the app).
     func met(_ account: Account) {
         here = account

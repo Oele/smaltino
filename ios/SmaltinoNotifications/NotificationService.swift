@@ -21,7 +21,8 @@ import UserNotifications
 /// it is a missed call at once (`watched`).
 ///
 /// Where the core has nothing better (the message could not be found or read in time, no
-/// account is kept), the notification goes on as it came. So it does where the core says
+/// account is kept, or none can be read yet: before the device was unlocked once after it
+/// started), the notification goes on as it came. So it does where the core says
 /// there is nothing to tell (a message the user's settings pass over, one that was deleted
 /// meanwhile): an extension cannot keep a notification from being shown without a leave
 /// Apple gives on request, which the app does not have. Nothing is written but what
@@ -304,9 +305,12 @@ final class NotificationService: UNNotificationServiceExtension {
             return (asItCame(came, "it names no room and event"), nil, nil)
         }
         guard let stores = AppGroup.stores else { return (asItCame(came, "no shared folder"), nil, nil) }
+        // (Nothing kept can be read before the device was unlocked once after it started: the
+        // push's own words then, which say no more than that something came.)
+        guard let here = AccountsHere.allIfOpen() else { return (asItCame(came, "the keychain is closed"), nil, nil) }
         // (Not those that are to sign in again: their server refuses what they kept.)
         let waiting = AccountsHere.toSignInAgain
-        let accounts = AccountsHere.all().filter { !waiting.contains($0.userId) }
+        let accounts = here.filter { !waiting.contains($0.userId) }
         guard !accounts.isEmpty else { return (asItCame(came, "no account kept"), nil, nil) }
         let asked: [(userId: String, kept: Kept)]
         switch whose {
