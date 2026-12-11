@@ -5593,6 +5593,98 @@ async fn a_public_room_is_found_and_joined_by_its_address() {
     assert_eq!(seen.members, 2);
 }
 
+/// A public room made with an address, as the clients propose one from its name: anyone may
+/// join it, by that address, and it is the room's. Another room cannot have the same, and
+/// one that cannot be an address is not sent; either is an error of its own, which the
+/// clients say beside the address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_room_is_made_with_an_address_and_found_by_it() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (wout_name, xan_name) = (format!("wout{run}"), format!("xana{run}"));
+    let wout_id = register(&lab, &wout_name, "wout-secret-1").await;
+    register(&lab, &xan_name, "xana-secret-1").await;
+    let (wout, _wout_sub, _wout_rooms) = syncing(&store, &lab, &wout_name, "wout-secret-1").await;
+    let (xana, _xana_sub, mut xana_rooms) = syncing(&store, &lab, &xan_name, "xana-secret-1").await;
+
+    let name = format!("Raku Firing {run}");
+    let part = smaltino_core::room_address_proposal(&name);
+    assert_eq!(part, format!("raku-firing-{run}"));
+    let address = format!("#{part}:{}", wout_id.server_name());
+    let room = wout
+        .create_room_with(Some(&name), &[], false, None, true, Some(&part))
+        .await
+        .unwrap();
+
+    // Someone who is not invited finds it by its address, and joins it.
+    let seen = xana.room_preview(&address).await.unwrap();
+    assert_eq!(seen.id, room);
+    assert_eq!(seen.alias.as_deref(), Some(address.as_str()));
+    assert_eq!(seen.access, smaltino_core::Access::Open);
+    assert_eq!(xana.join(&address).await.unwrap(), room);
+    wait_for(&mut xana_rooms, "the room joined by its address", |list| {
+        (find(list, &room)?.membership == Membership::Joined).then_some(())
+    })
+    .await;
+    // Its settings say so, once this device has the room's state: anyone may join, by
+    // that address.
+    let settled = |room: String, joining: Joining, address: Option<String>| {
+        let wout = &wout;
+        async move {
+            let mut now = wout.room_settings(&room).await.unwrap();
+            for _ in 0..50 {
+                if now.joining == joining && now.address == address {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                now = wout.room_settings(&room).await.unwrap();
+            }
+            assert_eq!((now.joining, now.address), (joining, address), "{room}");
+        }
+    };
+    settled(room.clone(), Joining::Anyone, Some(address.clone())).await;
+
+    // The same address again: taken, and said so.
+    let again = wout
+        .create_room_with(Some(&name), &[], false, None, true, Some(&part))
+        .await;
+    assert!(
+        matches!(&again, Err(Error::RoomAddressTaken(taken)) if *taken == address),
+        "{again:?}"
+    );
+    // One that cannot be an address is not sent at all.
+    for wrong in ["Raku Firing", "raku:firing", "raku/firing"] {
+        let made = wout
+            .create_room_with(Some(&name), &[], false, None, true, Some(wrong))
+            .await;
+        assert!(
+            matches!(made, Err(Error::RoomAddressInvalid(_))),
+            "{wrong:?}: {made:?}"
+        );
+    }
+
+    // A public room may be made without an address; a private one with one, which only
+    // those invited may then use.
+    let open = wout
+        .create_room_with(Some("Open studio"), &[], false, None, true, None)
+        .await
+        .unwrap();
+    settled(open, Joining::Anyone, None).await;
+    let notes = format!("glaze-notes-{run}");
+    let kept = wout
+        .create_room_with(Some("Glaze notes"), &[], true, None, false, Some(&notes))
+        .await
+        .unwrap();
+    let notes = format!("#{notes}:{}", wout_id.server_name());
+    settled(kept, Joining::Invited, Some(notes.clone())).await;
+    assert!(xana.join(&notes).await.is_err());
+}
+
 /// What is heard of across the account: every message or only mentions, apart for
 /// conversations of two and groups; "@room"; invitations; keywords. Kept on the server, so
 /// another device of the account has the same.

@@ -57,6 +57,22 @@ fn js_error(e: smaltino_core::Error) -> JsError {
     JsError::new(&e.message())
 }
 
+/// As `js_error`, with the error's `name` telling apart what the page says in its own place:
+/// of an address a new room was to have, `AddressTaken` or `AddressInvalid`.
+fn named_js_error(e: smaltino_core::Error) -> JsValue {
+    let name = match &e {
+        smaltino_core::Error::RoomAddressTaken(_) => Some("AddressTaken"),
+        smaltino_core::Error::RoomAddressInvalid(_) => Some("AddressInvalid"),
+        _ => None,
+    };
+    let error = JsValue::from(js_error(e));
+    if let Some(name) = name {
+        // (An Error's name can be set: this cannot fail.)
+        let _ = js_sys::Reflect::set(&error, &"name".into(), &name.into());
+    }
+    error
+}
+
 /// For a value from the page that is not of the shape a call takes.
 #[allow(clippy::needless_pass_by_value)]
 fn shape_error(e: serde_wasm_bindgen::Error) -> JsError {
@@ -1034,8 +1050,11 @@ impl Client {
         )
     }
 
-    /// Creates a private room and resolves to its ID. Inside the space given, if one is:
-    /// its members may join it.
+    /// Creates a room and resolves to its ID. Inside the space given, if one is: its
+    /// members may join it. A `public_room` anyone may join, and the server lists; by the
+    /// `address` given, if one is, the part before the colon. What is wrong with that address
+    /// is an error named `AddressTaken` or `AddressInvalid`, for the page to say beside it.
+    /// See `App::create_room_with`.
     #[wasm_bindgen(js_name = createRoom)]
     pub async fn create_room(
         &self,
@@ -1043,11 +1062,20 @@ impl Client {
         invite: Vec<String>,
         encrypted: bool,
         space: Option<String>,
-    ) -> Result<String, JsError> {
+        public_room: bool,
+        address: Option<String>,
+    ) -> Result<String, JsValue> {
         self.app
-            .create_room(name.as_deref(), &invite, encrypted, space.as_deref())
+            .create_room_with(
+                name.as_deref(),
+                &invite,
+                encrypted,
+                space.as_deref(),
+                public_room,
+                address.as_deref(),
+            )
             .await
-            .map_err(js_error)
+            .map_err(named_js_error)
     }
 
     /// Creates a space that only those invited may join, and resolves to its ID.

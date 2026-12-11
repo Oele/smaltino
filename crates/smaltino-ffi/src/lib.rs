@@ -238,17 +238,30 @@ mod android {
     }
 }
 
-/// What went wrong, as a message that can be shown to the user.
+/// What went wrong, as a message that can be shown to the user. Of a room that was to be
+/// made with an address, what was wrong with the address is told apart, for the app to say
+/// so beside it (in its own words).
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
 pub enum ClientError {
     #[error("{0}")]
     Failed(String),
+    /// Another room has the address already.
+    #[error("{0}")]
+    AddressTaken(String),
+    /// The address cannot be one.
+    #[error("{0}")]
+    AddressInvalid(String),
 }
 
 impl From<smaltino_core::Error> for ClientError {
     fn from(error: smaltino_core::Error) -> Self {
         let message = error.message();
+        match error {
+            smaltino_core::Error::RoomAddressTaken(_) => return Self::AddressTaken(message),
+            smaltino_core::Error::RoomAddressInvalid(_) => return Self::AddressInvalid(message),
+            _ => {}
+        }
         // A refused certificate comes with one word for a reason. What Android itself
         // said about it tells a certificate that was withdrawn from a check that failed.
         #[cfg(target_os = "android")]
@@ -391,6 +404,23 @@ pub fn voice_message(recording: Vec<u8>) -> Result<VoiceMessage, ClientError> {
         ogg: voice.ogg,
         millis: voice.millis,
     })
+}
+
+/// What is typed as a new room's address, made into one as it is typed: see
+/// `smaltino_core::room_address_part`.
+// (UniFFI hands over what it owns.)
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn room_address_part(typed: String) -> String {
+    smaltino_core::room_address_part(&typed)
+}
+
+/// The address proposed for a new public room of this name, the part before the colon:
+/// see `smaltino_core::room_address_proposal`.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn room_address_proposal(name: String) -> String {
+    smaltino_core::room_address_proposal(&name)
 }
 
 /// Names the app in every request the core makes, as its User-Agent, so that a server's
@@ -1405,19 +1435,32 @@ impl Client {
         in_runtime(async { Ok(self.app.room_files(&room_id, more.as_deref()).await?) }).await
     }
 
-    /// Creates a private room, invites the given people, and returns its ID. Inside the
-    /// space given, if one is: its members may join it.
+    /// Creates a room, invites the given people, and returns its ID. Inside the space
+    /// given, if one is: its members may join it. A `public_room` anyone may join, and the
+    /// server lists; by the `address` given, if one is, the part before the colon (an address
+    /// that cannot be had throws `AddressTaken` or `AddressInvalid`). See
+    /// `App::create_room_with`.
+    #[uniffi::method(default(public_room = false, address = None))]
     pub async fn create_room(
         &self,
         name: Option<String>,
         invite: Vec<String>,
         encrypted: bool,
         space: Option<String>,
+        public_room: bool,
+        address: Option<String>,
     ) -> Result<String, ClientError> {
         in_runtime(async {
             Ok(self
                 .app
-                .create_room(name.as_deref(), &invite, encrypted, space.as_deref())
+                .create_room_with(
+                    name.as_deref(),
+                    &invite,
+                    encrypted,
+                    space.as_deref(),
+                    public_room,
+                    address.as_deref(),
+                )
                 .await?)
         })
         .await

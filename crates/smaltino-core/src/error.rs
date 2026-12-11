@@ -147,6 +147,14 @@ pub enum Error {
     ChoiceNotBack,
     #[error("\"{0}\" is not the address of a room. One looks like #room:server")]
     NotARoomAddress(String),
+    /// A new room was to have an address that another room has (`M_ROOM_IN_USE`): said
+    /// beside the address, which can be changed.
+    #[error("another room has the address {0} already: choose another")]
+    RoomAddressTaken(String),
+    /// A new room was to have an address that cannot be one, as the core or the server
+    /// (`M_INVALID_PARAM`) found: said beside the address too.
+    #[error("{0} cannot be a room's address")]
+    RoomAddressInvalid(String),
     #[error("/{0} needs {1}")]
     CommandNeeds(String, String),
     #[error("nothing was written after /{0}")]

@@ -25,6 +25,9 @@ tokio = { version = "1", default-features = false, features = ["macros", "sync"]
 tracing = "0.1"
 # One emoji, not letters: a status's emoji is shown only if it is one (`status.rs`).
 unicode-segmentation = "1"
+# A letter with an accent made its letter alone, in an address made from a room's name
+# (`room_address.rs`); the SDK brings it along already.
+unicode-normalization = "0.1"
 # What is an emoji, for a message that is nothing else (`emoji_only.rs`); the SDK brings
 # this list along already.
 emojis = "0.9"

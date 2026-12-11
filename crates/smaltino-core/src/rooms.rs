@@ -15,14 +15,20 @@ use matrix_sdk::{
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedMxcUri, OwnedRoomId, OwnedServerName,
         OwnedUserId, RoomId, UserId,
-        api::client::{
-            membership::{
-                invite_user::v3::{
-                    InvitationRecipient, InviteUserId, Request as InviteUserRequest,
+        api::{
+            client::{
+                membership::{
+                    invite_user::v3::{
+                        InvitationRecipient, InviteUserId, Request as InviteUserRequest,
+                    },
+                    joined_rooms,
                 },
-                joined_rooms,
+                room::{
+                    Visibility,
+                    create_room::v3::{CreationContent, Request as CreateRoomRequest, RoomPreset},
+                },
             },
-            room::create_room::v3::{CreationContent, Request as CreateRoomRequest, RoomPreset},
+            error::ErrorKind,
         },
         events::{
             InitialStateEvent, StateEventType, TimelineEventType,
@@ -54,6 +60,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use crate::{
     App, Callback, Error, Person, Result, Subscription,
+    room_address::new_room_alias,
     timeline::describe,
     unread_gaps::{Counted, Filling},
 };
@@ -1029,12 +1036,51 @@ impl App {
         encrypted: bool,
         space: Option<&str>,
     ) -> Result<String> {
+        self.create_room_with(name, invite, encrypted, space, false, None)
+            .await
+    }
+
+    /// Creates a room as [`App::create_room`] does; a `public` one anyone may join without
+    /// being invited, which the server lists in its room directory (as Element X makes a
+    /// public room; where the server lets no one list rooms, it is made unlisted). With an
+    /// `address`, the part of one before the colon, which the room then goes by on the
+    /// user's own server: `pottery` for `#pottery:example.org` ([`room_address_proposal`]
+    /// proposes one from the name). An address that cannot be one is said before the server
+    /// is asked ([`Error::RoomAddressInvalid`]); one another room has already, as the
+    /// server says it ([`Error::RoomAddressTaken`]). Either way no room is made, and a
+    /// client says so beside the address.
+    ///
+    /// [`room_address_proposal`]: crate::room_address_proposal
+    pub async fn create_room_with(
+        &self,
+        name: Option<&str>,
+        invite: &[String],
+        encrypted: bool,
+        space: Option<&str>,
+        public: bool,
+        address: Option<&str>,
+    ) -> Result<String> {
         // Parental control: not while it holds.
         self.parental.check()?;
         let space = space.map(|id| self.room(id)).transpose()?;
+        let alias = match address.map(str::trim).filter(|a| !a.is_empty()) {
+            Some(part) => {
+                let user = self.client.user_id().ok_or(Error::NotSignedIn)?;
+                Some(new_room_alias(part, user.server_name())?)
+            }
+            None => None,
+        };
         let mut request = CreateRoomRequest::new();
         request.name = name.map(str::to_owned).filter(|n| !n.trim().is_empty());
-        request.preset = Some(RoomPreset::PrivateChat);
+        request.preset = Some(if public {
+            RoomPreset::PublicChat
+        } else {
+            RoomPreset::PrivateChat
+        });
+        if public {
+            request.visibility = Visibility::Public;
+        }
+        request.room_alias_name = alias.as_ref().map(|alias| alias.alias().to_owned());
         request.invite = invite
             .iter()
             .map(|id| UserId::parse(id.as_str()))
@@ -1046,18 +1092,21 @@ impl App {
             request.initial_state.push(encryption.to_raw_any());
         }
         if let Some(space) = &space {
-            // The space it belongs to, and who may join: its members.
+            // The space it belongs to, and who may join: its members (a public room, anyone).
             let mut parent = SpaceParentEventContent::new(self.via()?);
             parent.canonical = true;
             request
                 .initial_state
                 .push(InitialStateEvent::new(space.room_id().to_owned(), parent).to_raw_any());
-            let joining = RoomJoinRulesEventContent::restricted(vec![AllowRule::room_membership(
-                space.room_id().to_owned(),
-            )]);
-            request
-                .initial_state
-                .push(InitialStateEvent::with_empty_state_key(joining).to_raw_any());
+            if !public {
+                let joining =
+                    RoomJoinRulesEventContent::restricted(vec![AllowRule::room_membership(
+                        space.room_id().to_owned(),
+                    )]);
+                request
+                    .initial_state
+                    .push(InitialStateEvent::with_empty_state_key(joining).to_raw_any());
+            }
         }
         // Everyone in the room may be in its call: a device says that it is in one with
         // an event in the room's state, which by default only those who run the room may
@@ -1082,7 +1131,17 @@ impl App {
                 },
             }))?,
         ));
-        let room = self.client.create_room(request).await?;
+        let room = self.client.create_room(request).await.map_err(|e| {
+            match (&alias, e.client_api_error_kind()) {
+                (Some(alias), Some(ErrorKind::RoomInUse)) => {
+                    Error::RoomAddressTaken(alias.to_string())
+                }
+                (Some(alias), Some(ErrorKind::InvalidParam)) => {
+                    Error::RoomAddressInvalid(alias.to_string())
+                }
+                _ => e.into(),
+            }
+        })?;
         if encrypted {
             confirm_encrypted(&room).await?;
         }
