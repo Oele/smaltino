@@ -91,6 +91,8 @@ export function RoomInfoPanel({
   onOpenRoom,
   onSaid,
   start,
+  pinned,
+  onPinned,
 }: {
   client: Client;
   room: RoomSummary;
@@ -109,6 +111,10 @@ export function RoomInfoPanel({
   onThread?: (eventId: string) => void;
   /** Opens another room: the one an upgrade made. */
   onOpenRoom?: (roomId: string) => void;
+  /** How many messages the room keeps pinned, as the conversation's bar counts them. */
+  pinned?: number;
+  /** Shows them, in the info's place beside the conversation. */
+  onPinned?: () => void;
 }) {
   // Suspended: what changes the room for others (its name, an invitation) is not offered.
   const suspended = useSuspended();
@@ -138,6 +144,24 @@ export function RoomInfoPanel({
   const titles: Record<Page, string> = { info: t("Room info"), people: t("People"), files: t("Files"), settings: t("Room settings"), threads: t("Threads"), developer: t("Developer tools") };
   // As on Android: everyone in it and invited, once all are known.
   const people = !details ? t("People") : !details.members_complete ? t("People (loading…)") : t("People ({size})", { size: details.members.length });
+  // A conversation of two is about the other person, as Element X has it: their Matrix ID
+  // under the name, where a room has its address, and a row to them.
+  const other = room.is_direct ? (room.direct_with ?? undefined) : undefined;
+  const otherMember = other ? details?.members.find((m) => m.user_id === other) : undefined;
+  const under = other ?? details?.address ?? undefined;
+  // Whether it is among the favourites: as chosen here, until the list says the same.
+  const [favouriteNow, setFavouriteNow] = useState<boolean>();
+  const [favouriteProblem, setFavouriteProblem] = useState<string>();
+  useEffect(() => setFavouriteNow(undefined), [room.id, room.is_favourite]);
+  const favourite = favouriteNow ?? room.is_favourite;
+  function chooseFavourite(on: boolean) {
+    setFavouriteProblem(undefined);
+    setFavouriteNow(on);
+    client.setFavourite(room.id, on).catch((e) => {
+      setFavouriteNow(undefined);
+      setFavouriteProblem(e instanceof Error ? e.message : String(e));
+    });
+  }
 
   function copyLink() {
     setProblem(undefined);
@@ -166,12 +190,30 @@ export function RoomInfoPanel({
             <OwnPicture client={client} id={room.id} url={room.avatar_url} name={name} />
             {details?.can_set_picture && <ChangePicture client={client} roomId={room.id} />}
             <h4>{name}</h4>
+            {/* The address the room goes by, under its name, as Element X has it (in a
+                conversation of two, the other person's): to be selected and copied, as
+                someone's Matrix ID is under theirs (PersonPanel.tsx). A room without one has
+                no line. */}
+            {under && <p className="muted small room-info-address">{under}</p>}
             {topic && <p className="muted room-info-topic">{topic}</p>}
-            {room.is_encrypted && (
-              <span className="mark good">
-                <Icon name="lock" /> {t("End-to-end encrypted")}
-              </span>
-            )}
+            {/* What kind of room it is, in small marks as Element X's: encrypted or not, and
+                whether anyone may join. */}
+            <span className="room-info-marks">
+              {room.is_encrypted ? (
+                <span className="mark good">
+                  <Icon name="lock" /> {t("End-to-end encrypted")}
+                </span>
+              ) : (
+                <span className="mark">
+                  <Icon name="lock-open" /> {t("Not encrypted")}
+                </span>
+              )}
+              {room.is_public && (
+                <span className="mark">
+                  <Icon name="public" /> {t("Public room")}
+                </span>
+              )}
+            </span>
           </div>
           <div className="room-info-actions">
             {(details?.can_rename || details?.can_change_topic) && !suspended && (
@@ -193,6 +235,16 @@ export function RoomInfoPanel({
               people's after how many are banned), as on Android; under them what is done
               from here, leaving and reporting in the error colour. */}
           <nav className="room-info-rows" aria-label={t("Room info")}>
+            {/* In a conversation of two, the other person first, as Element X's profile: who
+                they are, whether they are verified, and what can be done about them. */}
+            {other && (
+              <ListRow
+                headline={t("About {name}", { name: otherMember?.display_name ?? localpart(other) })}
+                leading={{ icon: "person" }}
+                trailing={otherMember?.verified ? { chevron: t("Verified") } : "chevron"}
+                onClick={() => onPerson(other)}
+              />
+            )}
             <ListRow
               title={t("Show the people")}
               headline={people}
@@ -200,6 +252,11 @@ export function RoomInfoPanel({
               trailing={details && details.banned.length > 0 ? { chevron: t("{n} banned", { n: details.banned.length }) } : "chevron"}
               onClick={() => setPage("people")}
             />
+            {/* What the room keeps pinned, how many at the row's end, as in Element X: the list
+                the conversation's pin opens. Only where something is. */}
+            {onPinned && pinned !== undefined && pinned > 0 && (
+              <ListRow title={t("Show the pinned messages")} headline={t("Pinned messages")} leading={{ icon: "pin" }} trailing={{ chevron: String(pinned) }} onClick={onPinned} />
+            )}
             <ListRow title={t("Show the files")} headline={t("Files")} leading={{ icon: "file" }} trailing="chevron" onClick={() => setPage("files")} />
             {onThread && (
               <ListRow title={t("Show the threads")} headline={t("Threads")} leading={{ icon: "thread" }} trailing="chevron" onClick={() => setPage("threads")} />
@@ -233,6 +290,10 @@ export function RoomInfoPanel({
             {hearing.problem && <ErrorText className="inset" text={hearing.problem.text} assertive={!hearing.problem.retry} onRetry={hearing.problem.retry} />}
           </div>
           <div className="room-info-rows">
+            {/* Kept among the favourites, as in Element X: a switch, as in the room's menu in
+                the list an entry. */}
+            <ListRow headline={t("Favourite")} leading={{ icon: "favourite" }} trailing={{ switch: { on: favourite, onChange: chooseFavourite } }} />
+            {favouriteProblem && <ErrorText className="inset" text={favouriteProblem} assertive />}
             <ListRow headline={t("Export conversation")} leading={{ icon: "download" }} onClick={() => setExporting(true)} />
             {/* To those who run the server, as Element X has it; nobody in it is told. */}
             <ListRow headline={t("Report room")} leading={{ icon: "report" }} danger onClick={() => setReporting(true)} />

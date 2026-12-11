@@ -7,7 +7,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { THEMES } from "../src/themes";
-import { apiToken, createEncryptedRoom, LAB, register, roomInfo, runId, setAccountData, startNew } from "./lab";
+import { apiToken, createEncryptedRoom, LAB, register, roomInfo, runId, setAccountData, setRoomAddress, startNew } from "./lab";
 
 test.skip(!process.env.SHOTS && !process.env.A11Y, "set SHOTS=1 to render screenshots, A11Y=1 to look the screens over");
 
@@ -316,8 +316,10 @@ async function screens(browser: Browser, large: boolean) {
   const ada = await register(`ada${run}`);
   const grace = await register(`grace${run}`);
   const adaToken = await apiToken(ada);
-  await createEncryptedRoom(adaToken, "Mosaic workshop", [grace]);
+  const mosaic = await createEncryptedRoom(adaToken, "Mosaic workshop", [grace]);
   await createEncryptedRoom(adaToken, "Kiln schedule", [grace]);
+  // An address it goes by, under its name in its info.
+  await setRoomAddress(adaToken, ada.userId, mosaic, `mosaic${run}`);
 
   const a = await opened(await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 1200, height: 760 } })).newPage(), false);
   // (At twice the size of text a device's window is taller than most: the room's bar and the

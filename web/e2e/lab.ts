@@ -215,6 +215,18 @@ export async function banFromRoom(token: string, roomId: string, user: User, rea
   await call("POST", `/rooms/${encodeURIComponent(roomId)}/ban`, { user_id: user.userId, reason }, token);
 }
 
+/**
+ * Gives a room the address `#alias:server`, on the server of the user `token` belongs to
+ * (`userId`), as another client would: the alias made, then named the room's own. Returns
+ * the address.
+ */
+export async function setRoomAddress(token: string, userId: string, roomId: string, alias: string): Promise<string> {
+  const address = `#${alias}:${userId.slice(userId.indexOf(":") + 1)}`;
+  await call("PUT", `/directory/room/${encodeURIComponent(address)}`, { room_id: roomId }, token);
+  await call("PUT", `/rooms/${encodeURIComponent(roomId)}/state/m.room.canonical_alias/`, { alias: address }, token);
+  return address;
+}
+
 /** Lifts the ban of `user` from a room, over the API. */
 export async function unbanFromRoom(token: string, roomId: string, user: User): Promise<void> {
   await call("POST", `/rooms/${encodeURIComponent(roomId)}/unban`, { user_id: user.userId }, token);

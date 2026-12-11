@@ -1320,5 +1320,7 @@
   "Not sent: your account is suspended.": "No enviado: tu cuenta está suspendida.",
   "Could not be sent.": "No se pudo enviar.",
   "Not sent: you may not send there, or you left it.": "No enviado: no puedes enviar ahí, o la has dejado.",
-  "Not sent: the conversation is gone or was replaced.": "No enviado: la conversación ya no existe o se reemplazó."
+  "Not sent: the conversation is gone or was replaced.": "No enviado: la conversación ya no existe o se reemplazó.",
+  "Show the pinned messages": "Mostrar los mensajes fijados",
+  "Favourite": "Favorito"
 }

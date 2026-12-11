@@ -526,6 +526,9 @@ export function RoomView({
             onThread={(root) => setSide({ thread: root })}
             onOpenRoom={onOpenRoom}
             onJump={goToMessage}
+            // What is pinned takes the info's place, as the pin over the conversation shows it.
+            pinned={pins?.messages.length}
+            onPinned={() => setSide("pinned")}
           />
         ) : side === "pinned" ? (
           // What the room keeps pinned: a click leads to the message, wherever it is.

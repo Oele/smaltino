@@ -974,6 +974,12 @@ audio.player { width: min(100%, 320px); }
 .room-info-topic { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .room-info-head .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
 .room-info-head .mark .icon { width: 0.875rem; height: 0.875rem; }
+/* Its address under its name, in the size of someone's Matrix ID under theirs. */
+.room-info-address { margin: 0; overflow-wrap: anywhere; }
+/* Encrypted or not, and open to anyone: side by side, centred; a mark that is not good news
+   on a ground of its own, in the muted words that hold on it. */
+.room-info-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
+.room-info-head .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
 .room-info-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-s); margin: var(--space-s) 0; }
 /* Edit, Invite, Copy link: Material's outlined buttons, as on Android. */
 /* The ways to the pages behind it, and what is done from here: rows of one line (ListRow.tsx),

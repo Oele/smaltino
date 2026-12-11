@@ -71,6 +71,13 @@ const DRAWINGS = {
       <path d="M8 11V7a4 4 0 0 1 7.9-1" />
     </>
   ),
+  // A globe: a room anyone may join.
+  public: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18M12 3c2.3 2.4 3.5 5.4 3.5 9s-1.2 6.6-3.5 9c-2.3-2.4-3.5-5.4-3.5-9s1.2-6.6 3.5-9Z" />
+    </>
+  ),
   reply: <path d="m9 14-5-5 5-5M4 9h10a6 6 0 0 1 6 6v4" />,
   arrange: <path d="M4 6h16M7 12h10M10 18h4" />,
   forward: <path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0-6 6v4" />,

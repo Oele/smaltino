@@ -38,6 +38,7 @@ import {
   sendRaw,
   sendState,
   setAccountData,
+  setRoomAddress,
   signOut,
   startNew,
   unbanFromRoom,
@@ -3287,6 +3288,24 @@ test("the lock before a room's name says whether it is encrypted, and what that 
   await public_.click();
   await expect(i.getByRole("dialog", { name: "Not encrypted" })).toContainText("The server can read these messages.");
   await themedShots(i, "lock-public");
+  await i.keyboard.press("Escape");
+  // Its info says so in marks under its name, as Element X's: not encrypted, and open to
+  // anyone; and under its name, the address it goes by.
+  const studioInfo = await roomInfo(i);
+  await expect(studioInfo.locator(".room-info-head .mark")).toHaveText(["Not encrypted", "Public room"]);
+  await expect(studioInfo.locator(".room-info-address")).toHaveText(`#studio${run}:${ida.userId.split(":").slice(1).join(":")}`);
+  await studioInfo.getByRole("button", { name: "Close" }).click();
+  // The conversation of the two: not encrypted; under its name Jon's Matrix ID, and a row to
+  // him first, as Element X's profile. It leads to him, in the info's place.
+  await openRow(i, talk);
+  const talkInfo = await roomInfo(i);
+  await expect(talkInfo.locator(".room-info-head .mark")).toHaveText(["Not encrypted"]);
+  await expect(talkInfo.locator(".room-info-address")).toHaveText(jon.userId);
+  const him = talkInfo.getByRole("button", { name: `About ${jon.name}` });
+  await expect(talkInfo.locator(".room-info-rows .list-row-headline").first()).toHaveText(`About ${jon.name}`);
+  await him.click();
+  await expect(i.getByRole("complementary", { name: `About ${jon.name}` }).getByText(jon.userId)).toBeVisible();
+  await expect(talkInfo).toHaveCount(0);
 });
 
 // The local data belongs to one tab at a time. A second tab says so and can take over;
@@ -4729,6 +4748,18 @@ test("room details: its name and topic, and the people in it", async ({ browser 
   // Igor can look, and has nothing to change or to remove anyone with.
   const igorsInfo = await roomInfo(i);
   await expect(igorsInfo.getByText("Glass and grout")).toBeVisible();
+  // Under the room's name, in marks as Element X's, what kind of room it is: encrypted, and
+  // not open to anyone. It has no address yet, and so no line for one.
+  await expect(igorsInfo.locator(".room-info-head .mark")).toHaveText(["End-to-end encrypted"]);
+  await expect(igorsInfo.locator(".room-info-address")).toHaveCount(0);
+  // Hana gives it an address (here from another of her devices): it shows under the room's
+  // name, as in Element X, between the name and the topic.
+  const [studio] = await joinedRooms(hanaToken);
+  const address = await setRoomAddress(hanaToken, hana.userId, studio!, `studio-${run}`);
+  await expect(igorsInfo.locator(".room-info-address")).toHaveText(address);
+  const top = async (at: Locator) => (await at.boundingBox())!.y;
+  expect(await top(igorsInfo.getByRole("heading", { name: newName }))).toBeLessThan(await top(igorsInfo.locator(".room-info-address")));
+  expect(await top(igorsInfo.locator(".room-info-address"))).toBeLessThan(await top(igorsInfo.getByText("Glass and grout")));
   await expect(igorsInfo.getByRole("button", { name: "Edit" })).toHaveCount(0);
   await expect(igorsInfo.getByRole("button", { name: "Change picture" })).toHaveCount(0);
   // A click on the room's picture shows it by itself, whole; two steps in and one drag
@@ -4806,7 +4837,6 @@ test("room details: its name and topic, and the people in it", async ({ browser 
   // What Hana does to someone else's place in the room (here from another of her devices)
   // is said with her name and why: to Igor as hers, to her
   // as what she did. As one line, whatever the reason's lines; never as markup.
-  const [studio] = await joinedRooms(hanaToken);
   await inviteToRoom(hanaToken, studio!, juno);
   await expect(messages(i).getByText(`${hana.name} invited ${juno.name}`)).toBeVisible();
   await expect(messages(h).getByText(`You invited ${juno.name}`)).toBeVisible();
@@ -8899,11 +8929,21 @@ test("a message is pinned, found among the pinned ones, gone to and unpinned", a
   await i.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Pin", exact: true }).click();
   await expect(header.getByRole("button", { name: "1 pinned message" })).toBeVisible();
 
+  // The room's info has a row for what is pinned, how many before its chevron, as in Element
+  // X: it opens the same list, in the info's place.
+  const info = await roomInfo(i);
+  const pinnedRow = info.getByRole("button", { name: /^Pinned messages/ });
+  await expect(pinnedRow.locator(".list-row-aside")).toHaveText("1");
+  await pinnedRow.click();
+  await expect(info).toHaveCount(0);
+  const pinned = i.getByRole("complementary", { name: "Pinned messages" });
+  await expect(pinned.getByRole("listitem")).toContainText("never open it hot");
+  await pinned.getByRole("button", { name: "Close" }).click();
+
   // From the list of what is pinned, a click leads to the message.
   await messages(i).getByText("small talk 30").scrollIntoViewIfNeeded();
   await expect(rule).not.toBeInViewport();
   await header.getByRole("button", { name: "1 pinned message" }).click();
-  const pinned = i.getByRole("complementary", { name: "Pinned messages" });
   await expect(pinned.getByRole("listitem")).toHaveCount(1);
   await expect(pinned.getByRole("listitem")).toContainText("never open it hot");
   await pinned.getByRole("button", { name: /never open it hot/ }).click();
@@ -8932,6 +8972,10 @@ test("a message is pinned, found among the pinned ones, gone to and unpinned", a
   await pinned.getByRole("button", { name: "Unpin" }).click();
   await expect(pinned.getByText("Nothing is pinned here any more.")).toBeVisible();
   await expect(header.getByRole("button", { name: /pinned message/ })).toHaveCount(0);
+  // Nor has the room's info a row for it.
+  await roomInfo(i);
+  await expect(info.getByRole("button", { name: "Files" })).toBeVisible();
+  await expect(info.getByRole("button", { name: /^Pinned messages/ })).toHaveCount(0);
 });
 
 // How a room is run is set from its details, by those its rules let; a role is given from
@@ -12169,6 +12213,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
     "All messages",
     "Mentions only",
     "Mute",
+    "Favourite",
     "Export conversation",
     "Report room",
     "Leave room",
@@ -12186,6 +12231,23 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   near(right(chevronBox), right(peopleBox) - 12, "the chevron's end");
   for (const page of ["Files", "Threads", "Settings"]) await expect(panel.getByRole("button", { name: new RegExp(`^${page}`) }).locator(".list-row-chevron .icon")).toBeVisible();
   await expect(panel.getByRole("button", { name: "Export conversation" }).locator(".list-row-chevron")).toHaveCount(0);
+  // Kept among the favourites or not: a switch at the row's end, as Element X has it, which
+  // the room's menu in the list follows.
+  const favourite = panel.getByRole("switch", { name: "Favourite" });
+  await expect(favourite).toHaveAttribute("aria-checked", "false");
+  await favourite.click();
+  await expect(favourite).toHaveAttribute("aria-checked", "true");
+  const tags = async () => {
+    const response = await fetch(`${LAB}/_matrix/client/v3/user/${encodeURIComponent(ada.userId)}/rooms/${encodeURIComponent(roomId)}/tags`, {
+      headers: { authorization: `Bearer ${adaToken}` },
+    });
+    return Object.keys(((await response.json()) as { tags: Record<string, unknown> }).tags);
+  };
+  await expect.poll(tags).toContain("m.favourite");
+  // And off again, as it was.
+  await favourite.click();
+  await expect(favourite).toHaveAttribute("aria-checked", "false");
+  await expect.poll(tags).not.toContain("m.favourite");
 
   // Its files: a row of two lines with the thumbnail of 56 in line with the title, and the way
   // to the message under its words, in line with them.

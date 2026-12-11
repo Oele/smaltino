@@ -1320,5 +1320,7 @@
   "Not sent: your account is suspended.": "Niet verzonden: je account is opgeschort.",
   "Could not be sent.": "Kon niet worden verzonden.",
   "Not sent: you may not send there, or you left it.": "Niet verzonden: je mag daar niet verzenden, of je ging weg.",
-  "Not sent: the conversation is gone or was replaced.": "Niet verzonden: het gesprek is weg of vervangen."
+  "Not sent: the conversation is gone or was replaced.": "Niet verzonden: het gesprek is weg of vervangen.",
+  "Show the pinned messages": "Vastgemaakte berichten tonen",
+  "Favourite": "Favoriet"
 }

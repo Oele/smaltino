@@ -13,6 +13,11 @@ export type RoomDetails = { id: string,
  */
 name: string | null, topic: string | null, 
 /**
+ * The address the room goes by, such as `#pottery:example.org`, if it has one: shown
+ * under its name, as Element X shows it.
+ */
+address: string | null, 
+/**
  * `mxc://` URI of the room's own picture; a conversation between two shows the other
  * person's instead, in the room list.
  */
