@@ -555,11 +555,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             await CallNotifications.cameOnScreen(notification.request)
             return []
         }
-        // (Not a test notification, which the settings say came; nor that of the call that goes
-        // on, which is for while the app is out of sight: InCallNotification.swift.)
+        // (That of the call that goes on is for while the app is out of sight, and is said as
+        // the app leaves the screen (InCallNotification.swift): iOS can ask here still, the app
+        // not yet out of sight in its eyes, and does with it only what it is told here. Told
+        // nothing, it was neither shown nor among the notifications, where it was looked for
+        // after a pull of them over the call (CallOutOfSightTests, 2026-12-11). Into the list,
+        // then, quiet as it is; as a banner too only where a build for testing has it come so.)
+        if told[InCallNotification.marker] != nil {
+            return notification.request.content.interruptionLevel == .passive ? [.list] : [.banner, .list]
+        }
+        // (Not a test notification, which the settings say came.)
         guard let roomId = told["room_id"] as? String,
-              (told["event_id"] as? String)?.hasPrefix(PushTest.mark) != true,
-              told[InCallNotification.marker] == nil else { return [] }
+              (told["event_id"] as? String)?.hasPrefix(PushTest.mark) != true else { return [] }
         // (Whose it is, as the extension read it; not said where it could not tell.)
         let account = told["account"] as? String
         if await MainActor.run(body: { Push.shared.onScreen(roomId, of: account) }) { return [] }
