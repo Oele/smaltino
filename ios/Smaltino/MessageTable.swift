@@ -38,9 +38,11 @@ struct MessageTableView<Cell: View>: View {
 
     var body: some View {
         // As wide as its columns where the message has room for that; else as wide as the
-        // message, scrolling sideways.
-        ViewThatFits(in: .horizontal) {
-            grid
+        // message, scrolling sideways. (In its scroll view either way, which then does not
+        // scroll: one view at every width, rather than a ViewThatFits of the grid and of the
+        // grid in a scroll view, which chooses again as what it measures changes, LargeText.swift,
+        // `BesideOrUnder`.)
+        AsWideAsItsContent {
             ScrollView(.horizontal, showsIndicators: false) {
                 grid
             }
@@ -81,6 +83,20 @@ struct MessageTableView<Cell: View>: View {
 
     private func across(_ align: TextAlignment) -> HorizontalAlignment {
         align == .center ? .center : align == .trailing ? .trailing : .leading
+    }
+}
+
+/// A view as wide as it would be (a scroll view: as its content), where it is offered that
+/// much room, else as wide as it is offered; and as high as it then is.
+private struct AsWideAsItsContent: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let only = subviews.first else { return .zero }
+        let width = min(only.sizeThatFits(.unspecified).width, proposal.width ?? .infinity)
+        return CGSize(width: width, height: only.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

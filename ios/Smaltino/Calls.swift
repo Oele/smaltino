@@ -236,10 +236,7 @@ struct CallBar: View {
                     saying
                     // (Closer together where they would not fit: a narrow device, a camera
                     // to turn to; on two lines where even that is too wide, as on Android.)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Space.m) { buttons }
-                        CallButtonRows(spacing: Space.xs) { buttons }
-                    }
+                    CallButtonRows(wide: Space.m, spacing: Space.xs) { buttons }
                 }
                 .padding(.horizontal, Space.l)
                 .padding(.vertical, Space.s)
@@ -395,52 +392,65 @@ private struct CallButton: View {
     }
 }
 
-/// The call's buttons side by side, centred, on as many lines as they need where one is too
-/// narrow for them all (a device with two cameras and an earpiece, with the camera on, and
-/// the screen's button), as Android's and the web's wrap.
+/// The call's buttons side by side, centred, `wide` apart where that leaves them room on one
+/// line; else `spacing` apart, on as many lines as they need where one is too narrow for them
+/// all (a device with two cameras and an earpiece, with the camera on, and the screen's
+/// button), as Android's and the web's wrap. (One layout, rather than a `ViewThatFits` of a
+/// stack and this, which can go on choosing again: LargeText.swift, `BesideOrUnder`.)
 private struct CallButtonRows: Layout {
+    let wide: CGFloat
     let spacing: CGFloat
 
-    /// Which buttons go on which line, within `width`.
-    private func lines(_ width: CGFloat?, _ subviews: Subviews) -> [[LayoutSubviews.Element]] {
+    /// How far apart the buttons stand in `width`: `wide` where they all fit on one line so.
+    private func apart(_ width: CGFloat?, _ subviews: Subviews) -> CGFloat {
+        guard let width else { return wide }
+        let all = subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +)
+        return all + wide * CGFloat(max(subviews.count - 1, 0)) <= width ? wide : spacing
+    }
+
+    /// Which buttons go on which line, within `width`, `apart` apart.
+    private func lines(_ width: CGFloat?, _ apart: CGFloat, _ subviews: Subviews) -> [[LayoutSubviews.Element]] {
         var lines: [[LayoutSubviews.Element]] = []
         var used: CGFloat = 0
         for subview in subviews {
             let size = subview.sizeThatFits(.unspecified).width
-            if let width, let line = lines.last, !line.isEmpty, used + spacing + size > width {
+            if let width, let line = lines.last, !line.isEmpty, used + apart + size > width {
                 lines.append([])
                 used = 0
             }
             if lines.isEmpty { lines.append([]) }
-            used += (lines[lines.count - 1].isEmpty ? 0 : spacing) + size
+            used += (lines[lines.count - 1].isEmpty ? 0 : apart) + size
             lines[lines.count - 1].append(subview)
         }
         return lines
     }
 
-    private func size(of line: [LayoutSubviews.Element]) -> CGSize {
+    private func size(of line: [LayoutSubviews.Element], _ apart: CGFloat) -> CGSize {
         let sizes = line.map { $0.sizeThatFits(.unspecified) }
-        return CGSize(width: sizes.map(\.width).reduce(0, +) + spacing * CGFloat(max(line.count - 1, 0)),
+        return CGSize(width: sizes.map(\.width).reduce(0, +) + apart * CGFloat(max(line.count - 1, 0)),
                       height: sizes.map(\.height).max() ?? 0)
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = lines(proposal.width, subviews).map(size(of:))
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let apart = apart(width, subviews)
+        let sizes = lines(width, apart, subviews).map { size(of: $0, apart) }
         return CGSize(width: sizes.map(\.width).max() ?? 0,
-                      height: sizes.map(\.height).reduce(0, +) + spacing * CGFloat(max(sizes.count - 1, 0)))
+                      height: sizes.map(\.height).reduce(0, +) + apart * CGFloat(max(sizes.count - 1, 0)))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let apart = apart(bounds.width, subviews)
         var y = bounds.minY
-        for line in lines(bounds.width, subviews) {
-            let whole = size(of: line)
+        for line in lines(bounds.width, apart, subviews) {
+            let whole = size(of: line, apart)
             var x = bounds.midX - whole.width / 2
             for subview in line {
                 let size = subview.sizeThatFits(.unspecified)
                 subview.place(at: CGPoint(x: x, y: y + whole.height / 2), anchor: .leading, proposal: ProposedViewSize(size))
-                x += size.width + spacing
+                x += size.width + apart
             }
-            y += whole.height + spacing
+            y += whole.height + apart
         }
     }
 }
