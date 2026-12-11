@@ -258,9 +258,89 @@ final class ActionsLookTests: RoomTest {
         }
         XCTAssertFalse(more.exists, "put away")
         // Back to the rooms: this test is about the sheet, and the conversation at AX5 is looked at
-        // on its own (a long name in a line of who came is cut short there, which is not this).
+        // on its own (`testAtTheLargestTextALongNameInTheConversationShowsWhole`).
         back()
         XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the room list again")
+    }
+
+    /// At the largest size of text (AX5), a long name of one word in the conversation shows
+    /// whole: in a line of who came ("You invited …") and over its owner's message. A name that
+    /// fits on a line goes to one of its own, unbroken; one wider than a line breaks where it
+    /// reaches the line's end, as the web's `overflow-wrap: anywhere` breaks a Matrix ID
+    /// (docs/STYLE.md, "Large text"). The test ends on that conversation at AX5, which the
+    /// audit of the screen a test ends on looks over (Audit.swift). That audit finds such a
+    /// line of two lines cut off there ("You invited", "carlxip9afi"; "adamxip9afi" on Synapse),
+    /// where it is whole: it passes over the line, and the line's lines are measured here
+    /// instead. Pictured at the usual size and at AX5 (`who-came-usual`, `who-came-largest`).
+    func testAtTheLargestTextALongNameInTheConversationShowsWhole() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let pia = try await lab.register("pia\(run)", "pia-secret-1", signedIn: true)
+        // A name wider than a line at AX5, over a message; one that fits a line there by
+        // itself, but not after "You invited" (a user's ID, as a name not chosen is); and a
+        // short one.
+        let bart = "bartholomewvermeer"
+        let bartholomew = try await lab.register("bart\(run)", "bart-secret-1", signedIn: true)
+        try await bartholomew.callItself(bart)
+        let carl = try await lab.register("carl\(run)", "carl-secret-1", signedIn: true)
+        try await carl.callItself("carlxip9afi")
+        let ann = try await lab.register("ann\(run)", "ann-secret-1", signedIn: true)
+        try await ann.callItself("Ann")
+        // Bart in the room; Ann and Carl invited; Bart's word last, under them.
+        let kiln = try await pia.createRoom(named: "Kiln club", invite: [bartholomew.userId])
+        try await bartholomew.join(kiln)
+        try await pia.invite(ann.userId, to: kiln)
+        try await pia.invite(carl.userId, to: kiln)
+        let said = "Hot"
+        try await bartholomew.send(said, to: kiln)
+
+        signIn(lab, "pia\(run)", "pia-secret-1")
+        let room = app.buttons["room Kiln club"]
+        XCTAssertTrue(room.waitForExistence(timeout: 60), "the room in the list")
+        let short = lineOfWhoCame("You invited Ann")
+        let long = lineOfWhoCame("You invited carlxip9afi")
+        tap(room, until: message(said), "the conversation")
+        XCTAssertTrue(long.waitForExistence(timeout: 30), "the line of who came")
+        settle()
+        shot("who-came-usual")
+        note("usual: the lines \(short.frame) and \(long.frame), the name \(nameOver(bart).frame)")
+        // (At the usual size, each on one line.)
+        XCTAssertEqual(long.frame.height, short.frame.height, accuracy: 1, "\"You invited carlxip9afi\" on one line at the usual size")
+
+        // At AX5: the app started again, at the conversation that was open.
+        let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.terminate()
+        app.launchArguments = app.launchArguments.filter { $0 != "--forget-everything" } + largest
+        app.launch()
+        XCTAssertTrue(message(said).waitForExistence(timeout: 60), "the conversation, at AX5")
+        XCTAssertTrue(long.waitForExistence(timeout: 30), "the line of who came, at AX5")
+        settle()
+        shot("who-came-largest")
+        let window = app.windows.firstMatch.frame
+        let name = nameOver(bart)
+        note("largest: the lines \(short.frame) and \(long.frame), the name \(name.frame), the message \(message(said).frame), in \(window)")
+        for (what, element) in [("\"You invited Ann\"", short), ("\"You invited carlxip9afi\"", long), ("the name over Bart's message", name)] {
+            guard there(element, what) else { continue }
+            XCTAssertTrue(window.insetBy(dx: -0.5, dy: -0.5).contains(element.frame), "\(what) wholly on the screen: \(element.frame) in \(window)")
+        }
+        // "You invited", and the name on a line of its own: two lines, as high as two of the
+        // one line of "You invited Ann" (cut short, it would be one). The long name over
+        // Bart's message, broken where it reaches the line's end, higher than two of those:
+        // more than one line of its larger words.
+        let line = short.frame.height
+        XCTAssertEqual(long.frame.height, 2 * line, accuracy: 2, "\"You invited carlxip9afi\" on two lines at AX5: \(long.frame.height) for one of \(line)")
+        XCTAssertGreaterThan(name.frame.height, 2 * line, "the name over Bart's message on more than one line at AX5: \(name.frame)")
+        // (The test ends here, on the conversation at AX5, for the audit.)
+    }
+
+    /// A line of who came and went, by its words.
+    private func lineOfWhoCame(_ words: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", words)).firstMatch
+    }
+
+    /// The name over a message, by its words.
+    private func nameOver(_ name: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
     }
 
     /// Whether the looks are checked as well as shown (false only to take pictures of the

@@ -54,7 +54,17 @@ import XCTest
 //   warning until you withdraw the verification or verify them again." needs three (it
 //   passed with a limit of three; at AX1 to AX5 the states lab shows all of it). The band
 //   under the bar over a conversation that holds the room's name at those sizes is a bar too:
-//   what scrolls under it is out of sight.
+//   what scrolls under it is out of sight. And a line of who came and went in a conversation
+//   (NarrationLine, MessageLook.swift; known by the small picture at its start, as an
+//   identifier on it made the app crash in a loop of layout under the tests' queries), whose
+//   words have no limit of lines at any size: at AX5 the audit finds such a line of two lines
+//   cut off, a user's ID on a line of its own ("You invited", "adamxip9afi"; "bartxip9afi"
+//   and "carlxip9afi" every time, "corneliavanrijn" not), and none of one or of three lines,
+//   where the pictures show them whole, also while and after the audit tries its sizes; a
+//   line as wide as the conversation, one whose height is fixed by its words, or one read by
+//   its label alone changed nothing (11 December 2026). ActionsLookTests'
+//   `testAtTheLargestTextALongNameInTheConversationShowsWhole` measures that such a line
+//   takes all its lines there.
 //
 // Never left to the contrast audit: an element just past the screen's top (`slivers`).
 // iOS's contrast audit cuts each element's picture out of the screen's with a 330th of the
@@ -255,6 +265,16 @@ final class AuditScene {
     private lazy var band: XCUIElement = app.descendants(matching: .any)["title-band"]
     /// The card of a call that rings, laid over the page (Ringing.swift), where there is one.
     private lazy var ring: XCUIElement = app.descendants(matching: .any)["ring"]
+    /// Where the small pictures that begin the lines of who came and went in a conversation
+    /// stand (NarrationLine, MessageLook.swift: a picture of 14 points, here its letter, which
+    /// the tests' users have): a line is known by one at its start.
+    private lazy var narrationPictures: [CGRect] = app.staticTexts.matching(identifier: "initial").allElementsBoundByIndex
+        .map(\.frame).filter { abs($0.width - 14) < 1 && abs($0.height - 14) < 1 }
+
+    /// Whether `frame` is that of a line of who came and went: its picture at its start.
+    private func isNarration(_ frame: CGRect) -> Bool {
+        narrationPictures.contains { abs($0.minX - frame.minX) < 1 && frame.minY <= $0.midY && $0.midY <= frame.maxY }
+    }
     /// Where what the navigation bars hold stands (rather than what scrolled under them).
     private lazy var heldInNavigation: [CGRect] = Self.frames(in: app.navigationBars.allElementsBoundByIndex)
     /// Where what the bars hold stands: the navigation bars, the band under one, the box under
@@ -339,6 +359,9 @@ final class AuditScene {
             }
             if item.identifier == "preview" {
                 return "a preview of what was said: three lines at the accessibility sizes (LargeText.swift), the whole a touch away"
+            }
+            if isNarration(item.frame) {
+                return "a line of who came and went: no limit of lines at any size (MessageLook.swift), found cut off at AX5 where the pictures show it whole; its lines measured by ActionsLookTests"
             }
             if item.identifier == "banner-words" {
                 return "a banner's words: two lines below the accessibility sizes, as on Android and the web, which a long one fills at the larger usual size the audit also tries; whole at those sizes (LargeText.swift)"
