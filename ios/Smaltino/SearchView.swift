@@ -473,7 +473,7 @@ struct SearchView: View {
                     .accessibilityIdentifier("search-from-anyone")
                 }
                 .raised()
-                PeoplePicker(session: session, label: t("From whom?"), localPerson: person) { person in
+                PeoplePicker(session: session, label: t("From whom?"), localPerson: person, atOnce: true) { person in
                     search.sender = person
                     choosing = nil
                 }

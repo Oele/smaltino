@@ -105,8 +105,9 @@ final class PeopleTests: RoomTest {
 
         // Someone invited, found by their address.
         XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the info again")
+        // (Its field ready to type in, untouched, as the sheet comes.)
         touch(app.buttons["invite"], until: element("people"), "the invitation")
-        write(fay.userId, in: "people")
+        writeAtOnce(fay.userId, in: "people")
         let fays = found("fay\(run)")
         settle()
         shot("people-invite")

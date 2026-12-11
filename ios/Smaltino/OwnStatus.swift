@@ -63,6 +63,7 @@ private struct StatusSheet: View {
     @State private var emoji: String
     @State private var text: String
     @State private var problem: String?
+    @FocusState private var writing: Bool
 
     init(status: Status?, cancel: @escaping () -> Void, save: @escaping (Status?) async throws -> Void) {
         had = status != nil
@@ -98,7 +99,9 @@ private struct StatusSheet: View {
                             if written.count > 1, let last = written.last { emoji = String(last) }
                         }
                     Divider()
-                    Field(t("Status"), text: $text, prompt: t("What are you up to?"), id: "status-text", limit: statusLimit, row: true)
+                    Field(t("Status"), text: $text, prompt: t("What are you up to?"), id: "status-text", limit: statusLimit, row: true,
+                          focus: $writing)
+                        .focusedAtOnce($writing)
                 }
             } footer: {
                 // (How much of a status is typed, at the end, from 80% of what it may be.)

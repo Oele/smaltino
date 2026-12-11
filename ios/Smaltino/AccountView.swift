@@ -284,12 +284,15 @@ struct Asked<Content: View>: View {
 private struct NameSheet: View {
     @State var name: String
     let done: (String?) -> Void
+    @FocusState private var naming: Bool
 
     var body: some View {
         Asked(title: t("Your name"), cancel: { done(nil) },
               answer: SheetAnswer(title: t("Save"), id: "own-name-save", enabled: !name.trimmed.isEmpty) { done(name.trimmed) }) {
             TextField(t("Name"), text: $name)
                 .autocorrectionDisabled()
+                .focused($naming)
+                .focusedAtOnce($naming)
                 .accessibilityIdentifier("own-name")
         }
         .presentationDetents([.medium])

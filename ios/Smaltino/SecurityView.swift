@@ -177,6 +177,7 @@ private struct ResetIdentityView: View {
     @State private var password = ""
     @State private var busy = false
     @State private var problem: String?
+    @FocusState private var typing: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.m) {
@@ -190,7 +191,8 @@ private struct ResetIdentityView: View {
                 confirm(withPassword: false)
             } else {
                 Text(t("Your server asks for your password to allow this."))
-                Field(t("Password"), text: $password, id: "reset-password", kind: .password)
+                Field(t("Password"), text: $password, id: "reset-password", kind: .password, focus: $typing)
+                    .focusedAtOnce($typing)
                 confirm(withPassword: true)
             }
             if let problem { ErrorText(problem, id: "reset-problem") }

@@ -52,7 +52,7 @@ struct NewChatView: View {
                     switch kind {
                     // The conversation with them, if there is one, or a new one: encrypted.
                     case .person:
-                        PeoplePicker(session: session, label: t("Who do you want to talk to?"), exclude: [session.userId]) { person in
+                        PeoplePicker(session: session, label: t("Who do you want to talk to?"), exclude: [session.userId], atOnce: true) { person in
                             start { try await session.client.startDirectChat(userId: person.userId) }
                         }
                         .raised()
@@ -169,8 +169,12 @@ struct PeoplePicker: View {
     let label: String
     var exclude: Set<String> = []
     var localPerson: Person? = nil
+    /// Whether the field has the keyboard as it comes: where finding someone is what the sheet
+    /// is for (not among the fields of a new room, whose name has it).
+    var atOnce = false
     let pick: (Person) -> Void
     @State private var query = ""
+    @FocusState private var typing: Bool
     @State private var people: [Person] = []
     /// What to say under the field, if anything.
     @State private var status: String?
@@ -191,6 +195,8 @@ struct PeoplePicker: View {
             TextField(label, text: $query, prompt: Text(t("Name or @user:server")))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .focused($typing)
+                .focusedAtOnce($typing, atOnce)
                 .accessibilityIdentifier("people")
             // What came of the search: still asked, nobody, or a failure (whose words say to
             // try again: typing again asks again).
@@ -540,6 +546,7 @@ private struct JoinRoom: View {
     /// Whether the room at the address lets in only those who ask; and why the user asks.
     @State private var asking = false
     @State private var reason = ""
+    @FocusState private var seeking: Bool
 
     private var typed: String { sought.trimmed }
     private var address: String? { typed.wholeMatch(of: roomAddress) != nil ? typed : nil }
@@ -549,6 +556,8 @@ private struct JoinRoom: View {
             TextField(t("Room name or address"), text: $sought, prompt: Text(t("pottery, or #pottery:example.org")))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .focused($seeking)
+                .focusedAtOnce($seeking)
                 .accessibilityIdentifier("join-sought")
                 // The public rooms, asked a moment after the typing stops; an older question is
                 // given up for the newer. (On the field, which stays: on the section of the

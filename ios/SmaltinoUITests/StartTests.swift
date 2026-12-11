@@ -19,8 +19,9 @@ final class StartTests: AppTest {
 
         // A conversation with someone found by their address: it opens, and they are invited.
         // (By address: a server's directory need not know someone who is in no room yet.)
+        // Each sheet from the "+" has its field ready to type in, untouched.
         start("person")
-        write("@ned\(run):\(server)", in: "people")
+        writeAtOnce("@ned\(run):\(server)", in: "people")
         tap(found("ned\(run)"), until: element("composer"), "the conversation with Ned")
         try await eventually("Ned is invited to talk") { try await ned.invitations().count == 1 }
         shot("direct")
@@ -28,7 +29,7 @@ final class StartTests: AppTest {
 
         // A room of one's own, with a name, and someone invited as it is made.
         start("room")
-        write("Kiln rota", in: "room-name")
+        writeAtOnce("Kiln rota", in: "room-name")
         write("@oda\(run):\(server)", in: "people")
         tap(found("oda\(run)"), until: app.buttons["Do not invite oda\(run)"], "Oda among those to invite")
         shot("new-room")
@@ -38,7 +39,7 @@ final class StartTests: AppTest {
 
         // A room that is there already, by its address: what it is, and then in it.
         start("join")
-        write("#kiln\(run):\(server)", in: "join-sought")
+        writeAtOnce("#kiln\(run):\(server)", in: "join-sought")
         XCTAssertTrue(element("room-preview").waitForExistence(timeout: 30), "what the room is, before joining")
         shot("join")
         tap(app.buttons["join-address"], until: message("the kiln is free on Friday"), "the room, joined")

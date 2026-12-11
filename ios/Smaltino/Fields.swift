@@ -408,3 +408,13 @@ struct SearchField: View {
         return focused ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
     }
 }
+
+extension View {
+    /// For the field of a sheet, or a screen, that is opened to write in it: the field has the
+    /// keyboard as soon as it is there, without a touch on it first, as on Android
+    /// (`focusedAtOnce`) and the web (a dialog's field with autoFocus). `focus` is the field's
+    /// own (`.focused`); only when `wanted` (not a field that cannot be written in).
+    func focusedAtOnce(_ focus: FocusState<Bool>.Binding, _ wanted: Bool = true) -> some View {
+        onAppear { if wanted { focus.wrappedValue = true } }
+    }
+}

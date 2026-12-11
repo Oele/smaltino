@@ -98,13 +98,17 @@ private struct ChangePassword: View {
     @State private var again = ""
     @State private var busy = false
     @State private var problem: String?
+    @FocusState private var typing: Bool
 
     var body: some View {
         Asked(title: t("Change password"), cancel: { done(false) },
               answer: SheetAnswer(title: busy ? t("Saving…") : t("Change password"), id: "password-change",
                                   enabled: !(busy || old.isEmpty || password.isEmpty || password != again), action: change)) {
             Section {
-                SecureField(t("Current password"), text: $old).accessibilityIdentifier("password-old")
+                SecureField(t("Current password"), text: $old)
+                    .focused($typing)
+                    .focusedAtOnce($typing)
+                    .accessibilityIdentifier("password-old")
                 SecureField(t("New password"), text: $password).accessibilityIdentifier("password-new")
                 SecureField(t("New password again"), text: $again).accessibilityIdentifier("password-again")
             } footer: {
@@ -288,6 +292,8 @@ private struct AddEmail: View {
     @State private var again = false
     @State private var busy = false
     @State private var problem: String?
+    @FocusState private var typingAddress: Bool
+    @FocusState private var typingCode: Bool
 
     var body: some View {
         Asked(title: t("Add an email address"), cancel: { done(nil) }, answer: answer) {
@@ -297,6 +303,8 @@ private struct AddEmail: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.emailAddress)
+                        .focused($typingAddress)
+                        .focusedAtOnce($typingAddress)
                         .accessibilityIdentifier("email-address")
                 } footer: {
                     Text(t("Your server mails a code to it, to be sure it is yours.")).formNote()
@@ -305,6 +313,8 @@ private struct AddEmail: View {
                 Text(t("A mail is on its way to {address}. Give the code from it here, or open the link in it and leave the code empty.", ["address": address.trimmed]))
                 TextField(t("Code from the mail"), text: $code)
                     .keyboardType(.numberPad)
+                    .focused($typingCode)
+                    .focusedAtOnce($typingCode)
                     .accessibilityIdentifier("email-code")
                 SecureField(t("Password"), text: $password).accessibilityIdentifier("email-password")
                 if again { Quiet(t("Another mail is on its way.")) }

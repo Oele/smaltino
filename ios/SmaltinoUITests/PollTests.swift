@@ -78,7 +78,8 @@ final class PollTests: FurnitureTest {
         let ask = app.buttons["poll-ask"]
         XCTAssertTrue(ask.waitForExistence(timeout: 10), "the poll's form")
         XCTAssertFalse(ask.isEnabled, "nothing to ask yet")
-        write("Which glazes?", in: "poll-question")
+        // (The question's field ready to type in, untouched, as the sheet comes.)
+        writeAtOnce("Which glazes?", in: "poll-question")
         write("celadon", in: "poll-answer-0")
         XCTAssertFalse(ask.isEnabled, "one answer is no poll")
         write("tenmoku", in: "poll-answer-1")

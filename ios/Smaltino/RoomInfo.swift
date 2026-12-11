@@ -331,7 +331,7 @@ struct RoomInfoView: View {
         NavigationStack {
             Form {
                 PeoplePicker(session: session, label: t("Who do you want to invite?"),
-                             exclude: Set((info.details?.members ?? []).map(\.userId))) { person in
+                             exclude: Set((info.details?.members ?? []).map(\.userId)), atOnce: true) { person in
                     inviting = false
                     attempt(t("Invited {who}.", ["who": person.displayName ?? localpart(person.userId)])) {
                         try await client.invite(roomId: roomId, userId: person.userId)
@@ -455,6 +455,7 @@ private struct EditRoom: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var topic: String
+    @FocusState private var naming: Bool
 
     init(details: RoomDetails, save: @escaping (String?, String?) -> Void) {
         self.details = details
@@ -469,6 +470,8 @@ private struct EditRoom: View {
                 Section {
                     TextField(t("Room name"), text: $name)
                         .disabled(!details.canRename)
+                        .focused($naming)
+                        .focusedAtOnce($naming, details.canRename)
                         .accessibilityIdentifier("edit-name")
                 } header: {
                     SectionHeader(t("Room name"), tone: .primary, inCards: true)

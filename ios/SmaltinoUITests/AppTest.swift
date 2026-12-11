@@ -219,6 +219,19 @@ class AppTest: XCTestCase {
         box.typeText(text)
     }
 
+    /// Writes `text` where the keyboard is, without a touch on the field first: the field the
+    /// tests know as `field` must have the keyboard by itself as it comes, as the field of a
+    /// sheet that is there to be typed in has (`focusedAtOnce`). The words are then in it.
+    func writeAtOnce(_ text: String, in field: String) {
+        let box = element(field)
+        XCTAssertTrue(box.waitForExistence(timeout: 30), "the field \(field)")
+        notNowToSavingThePassword(seconds: 0)
+        let has = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: box)
+        XCTAssertEqual(XCTWaiter().wait(for: [has], timeout: 10), .completed, "the field \(field) with the keyboard, untouched")
+        app.typeText(text)
+        XCTAssertEqual(box.value as? String, text, "what was typed, in the field \(field)")
+    }
+
     /// The person of that name among those a search for people found, once the server has
     /// answered.
     func found(_ name: String) -> XCUIElement {

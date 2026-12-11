@@ -172,6 +172,7 @@ struct PollSheet: View {
     @State private var hidden = false
     @State private var busy = false
     @State private var problem: String?
+    @FocusState private var asking: Bool
 
     private var filled: [String] { answers.map(\.trimmed).filter { !$0.isEmpty } }
 
@@ -180,6 +181,8 @@ struct PollSheet: View {
             Form {
                 Section {
                     TextField(t("Question"), text: $question, axis: .vertical)
+                        .focused($asking)
+                        .focusedAtOnce($asking)
                         .accessibilityIdentifier("poll-question")
                 }
                 .raised()
