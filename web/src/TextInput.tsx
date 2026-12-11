@@ -29,6 +29,10 @@ type Shared = {
  * `urgent`, where the user just pressed what failed); and from 80% of a `limit` (which typing
  * stops at) the count at the line's end, "64/80", heard as "64 of 80 characters".
  *
+ * Words that stand before and after what is typed, inside the edge, as Material's prefix and
+ * suffix: `prefix` and `suffix` (a room address's `#`, and its server, which is not typed). A
+ * press on them puts the caret in the field.
+ *
  * Kinds: `password` (hidden as typed: the caller says which `autoComplete`); `code` (digits
  * only, `digits` of them at most where that is known, centred in figures of one width, as
  * wide as they need, numeric keys); `multiline` (grows from one line to `lines`, then
@@ -48,6 +52,8 @@ export function TextInput({
   digits,
   lines = 4,
   monospace = false,
+  prefix,
+  suffix,
   className,
   id,
   ...field
@@ -63,9 +69,12 @@ export function TextInput({
   /** How many lines a multi-line field grows to before it scrolls. */
   lines?: number;
   monospace?: boolean;
+  /** Words before and after what is typed, inside the edge (a one-line field's). */
+  prefix?: string;
+  suffix?: string;
   /** On the whole: the label, the field and the line under it. */
   className?: string;
-} & Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "className" | "size">) {
+} & Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "className" | "size" | "prefix">) {
   const own = useId();
   const fieldId = id ?? own;
   const underId = `${fieldId}-under`;
@@ -75,6 +84,7 @@ export function TextInput({
 
   // A multi-line field as high as its lines, up to `lines` of them (then it scrolls).
   const area = useRef<HTMLTextAreaElement>(null);
+  const line = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => fit(area.current), [value, kind]);
   // (And again once it is laid out, or laid out wider or narrower: a dialog shows what is in it
   // only after it is made, when its words had no width to wrap in.)
@@ -123,6 +133,16 @@ export function TextInput({
       )}
     </div>
   );
+  const input = (
+    <input
+      type={kind === "password" ? "password" : kind === "date" ? "date" : undefined}
+      inputMode={kind === "code" ? "numeric" : undefined}
+      {...field}
+      {...shared}
+      ref={line}
+      onChange={(e) => onChange(kind === "code" && digits !== undefined ? e.target.value.replace(/\D/g, "").slice(0, digits) : e.target.value)}
+    />
+  );
   return (
     <div className={classes} data-kind={kind} style={digits !== undefined ? ({ "--digits": digits } as CSSProperties) : undefined}>
       {label && <label htmlFor={fieldId}>{label}</label>}
@@ -135,14 +155,22 @@ export function TextInput({
           style={{ "--lines": lines } as CSSProperties}
           onChange={(e) => onChange(e.target.value)}
         />
+      ) : prefix || suffix ? (
+        // The edge round the words before and after as well; a press on them goes to the field.
+        <div
+          className="text-input-box"
+          onMouseDown={(e) => {
+            if (e.target === line.current) return;
+            e.preventDefault();
+            line.current?.focus();
+          }}
+        >
+          {prefix && <span className="text-input-affix">{prefix}</span>}
+          {input}
+          {suffix && <span className="text-input-affix">{suffix}</span>}
+        </div>
       ) : (
-        <input
-          type={kind === "password" ? "password" : kind === "date" ? "date" : undefined}
-          inputMode={kind === "code" ? "numeric" : undefined}
-          {...field}
-          {...shared}
-          onChange={(e) => onChange(kind === "code" && digits !== undefined ? e.target.value.replace(/\D/g, "").slice(0, digits) : e.target.value)}
-        />
+        input
       )}
       {/* A field with help has its line from the start, the error fading in in the help's
           place; without, the line opens out as an error or the count comes. */}

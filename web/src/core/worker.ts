@@ -45,8 +45,11 @@ export type Request = { id: number } & (
   | { op: "closeTimeline"; handle: number }
 );
 
-/** What comes back: the outcome of a request, or a new value for a listener. */
-export type Reply = { id: number; ok: unknown } | { id: number; error: string } | { event: number; value: unknown };
+/**
+ * What comes back: the outcome of a request, or a new value for a listener. A failure's
+ * `name`, where the core gave its error one (`AddressTaken`), tells it apart from the rest.
+ */
+export type Reply = { id: number; ok: unknown } | { id: number; error: string; name?: string } | { event: number; value: unknown };
 
 /** What the page needs to know about the signed-in device without asking again. */
 export interface SignedIn {
@@ -267,6 +270,11 @@ scope.onmessage = ({ data: request }) => {
       const transfer = ok instanceof Uint8Array ? [ok.buffer] : [];
       scope.postMessage({ id: request.id, ok }, transfer);
     },
-    (error) => scope.postMessage({ id: request.id, error: error instanceof Error ? error.message : String(error) }),
+    (error) =>
+      scope.postMessage({
+        id: request.id,
+        error: error instanceof Error ? error.message : String(error),
+        name: error instanceof Error && error.name !== "Error" ? error.name : undefined,
+      }),
   );
 };

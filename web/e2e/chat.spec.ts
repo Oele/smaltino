@@ -5523,6 +5523,57 @@ test("joining a public room: found in the server's list, or by its address", asy
   await expect(x.locator(".room > header").getByRole("heading", { name: `Glaze swap ${run}` })).toBeVisible();
 });
 
+// A public room is offered an address made from its name, as Element X offers one: it
+// follows the name until it is written over, the server's part said after it. One that
+// another room has is said at the field, and the dialog stays.
+test("a new public room is offered an address from its name, which can be changed", async ({ browser }) => {
+  const run = runId();
+  const ruth = await register(`ruth${run}`);
+  const server = ruth.userId.split(":").slice(1).join(":");
+  // An address another room has already.
+  await createPublicRoom(await apiToken(ruth), `Taken ${run}`, `kiln-${run}`, "First");
+  const r = await openPage(browser);
+  await signIn(r, ruth);
+  await startNew(r, "New room");
+  const dialog = r.getByRole("dialog", { name: "New room" });
+  const address = dialog.getByLabel("Address", { exact: true });
+  await dialog.getByLabel("Room name", { exact: true }).fill(`Raku Firing ${run}`);
+  // A private room has none to propose.
+  await expect(address).toHaveCount(0);
+  await dialog.getByRole("checkbox", { name: "Public room" }).check();
+  await expect(address).toHaveValue(`raku-firing-${run}`);
+  // The server's part is said after it, and not typed.
+  await expect(dialog.getByText("#", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(`:${server}`, { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Others can join by this address. It can be left empty.")).toBeVisible();
+  // It follows the name.
+  await dialog.getByLabel("Room name", { exact: true }).fill(`Kiln ${run}`);
+  await expect(address).toHaveValue(`kiln-${run}`);
+
+  // Taken: said at the field, which is marked; what was filled in stays.
+  await dialog.getByRole("button", { name: "Create room" }).click();
+  await expect(dialog.getByText("Another room has this address. Choose another.")).toBeVisible();
+  await expect(address).toHaveAttribute("aria-invalid", "true");
+  await expect(dialog.getByLabel("Room name", { exact: true })).toHaveValue(`Kiln ${run}`);
+  await expect(dialog.getByRole("checkbox", { name: "Public room" })).toBeChecked();
+
+  // Written over, it is made an address as it is typed, and the name no longer leads it.
+  await address.fill(`Kiln Room ${run}!`);
+  await expect(address).toHaveValue(`kiln-room-${run}`);
+  await expect(dialog.getByText("Another room has this address. Choose another.")).toHaveCount(0);
+  await dialog.getByLabel("Room name", { exact: true }).fill(`Kiln room ${run}`);
+  await expect(address).toHaveValue(`kiln-room-${run}`);
+  await dialog.getByRole("button", { name: "Create room" }).click();
+  await expect(r.locator(".room > header").getByRole("heading", { name: `Kiln room ${run}` })).toBeVisible();
+
+  // Its settings: anyone may join, by that address.
+  const settings = await roomInfo(r, "Settings");
+  await expect(settings.getByLabel("Room address")).toHaveValue(`#kiln-room-${run}:${server}`);
+  await expect(
+    settings.getByRole("group", { name: "Who may join" }).getByRole("radio", { name: "Anyone who has the address or finds the room" }),
+  ).toBeChecked();
+});
+
 // A space is a group of rooms: chosen above the list, it narrows the list down to its
 // rooms and offers those the user is not in yet.
 test("a space narrows the list down to its rooms, and offers the others to join", async ({ browser }) => {

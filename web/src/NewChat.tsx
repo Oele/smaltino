@@ -13,6 +13,8 @@ import { ErrorText } from "./ErrorText";
 import { EmptyState } from "./EmptyState";
 import { LoadingRows, LoadingView } from "./Loading";
 import { TextInput } from "./TextInput";
+import { Unfold } from "./Unfold";
+import { ADDRESS_INVALID, ADDRESS_TAKEN, roomAddressPart, roomAddressProposal } from "./roomAddress";
 
 /** What the list's "+" offers to start. */
 export type Starting = "person" | "room" | "space" | "join";
@@ -54,6 +56,13 @@ export function NewChat({
   const [name, setName] = useState("");
   const [invited, setInvited] = useState<Person[]>([]);
   const [encrypted, setEncrypted] = useState(true);
+  // A public room, and its address: the part before the colon, made from the name until the
+  // user writes one of their own (as Element X proposes one); what the server said of it.
+  const [publicRoom, setPublicRoom] = useState(false);
+  const [ownAddress, setOwnAddress] = useState<string>();
+  const [addressProblem, setAddressProblem] = useState<string>();
+  const address = ownAddress ?? roomAddressProposal(name);
+  const server = client.userId.slice(client.userId.indexOf(":") + 1);
   // The spaces a room can be put in: asked once.
   const [addable, setAddable] = useState<string[]>([]);
   const [space, setSpace] = useState("");
@@ -77,17 +86,31 @@ export function NewChat({
   async function open(action: () => Promise<string>) {
     setBusy(true);
     setProblem(undefined);
+    setAddressProblem(undefined);
     try {
       onOpened(await action());
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      // What was wrong with the address is said beside it, where it is changed.
+      const named = e instanceof Error ? e.name : undefined;
+      if (named === ADDRESS_TAKEN) setAddressProblem(t("Another room has this address. Choose another."));
+      else if (named === ADDRESS_INVALID) setAddressProblem(t("This address cannot be used. Choose another."));
+      else setProblem(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
   }
 
   function createRoom(event: FormEvent) {
     event.preventDefault();
-    void open(() => client.createRoom({ name: name.trim() || undefined, invite: invited.map((p) => p.user_id), encrypted, space: space || undefined }));
+    void open(() =>
+      client.createRoom({
+        name: name.trim() || undefined,
+        invite: invited.map((p) => p.user_id),
+        encrypted,
+        space: space || undefined,
+        public: publicRoom,
+        address: publicRoom ? address || undefined : undefined,
+      }),
+    );
   }
 
   // A new space is not opened as a conversation: it is chosen above the list, once the
@@ -188,7 +211,8 @@ export function NewChat({
       ) : (
         <form className="stack" onSubmit={createRoom}>
           <TextInput label={t("Room name")} value={name} onChange={setName} placeholder={t("For example: Weekend plans")} autoFocus />
-          {/* The order of Android's: the name, the space, encryption, then who is invited. */}
+          {/* The order of Android's: the name, the space, whether it is public (and its address),
+              encryption, then who is invited. */}
           {/* A select, as on iOS: the spaces one is in are a list that grows. */}
           {offered.length > 0 && (
             <Select
@@ -199,7 +223,35 @@ export function NewChat({
               supporting={space ? t("Members of the space can join it without being invited.") : undefined}
             />
           )}
-          {/* A box the whole row ticks, reaching out over the dialog's padding: its box in line with the field. */}
+          {/* Boxes the whole row ticks, reaching out over the dialog's padding: their box in line with the field. */}
+          <ListRow
+            className="outset"
+            wrap
+            leading={{ check: { checked: publicRoom, onChange: setPublicRoom } }}
+            headline={t("Public room")}
+            supporting={t("Anyone can find it in the server's room directory and join without being invited.")}
+          />
+          {/* Its address, under it, while it is public: the server's part said, not typed. */}
+          <Unfold>
+            {publicRoom && (
+              <TextInput
+                label={t("Address")}
+                value={address}
+                onChange={(typed) => {
+                  setOwnAddress(roomAddressPart(typed));
+                  setAddressProblem(undefined);
+                }}
+                prefix="#"
+                suffix={`:${server}`}
+                supporting={t("Others can join by this address. It can be left empty.")}
+                error={addressProblem}
+                urgent
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            )}
+          </Unfold>
           <ListRow
             className="outset"
             wrap

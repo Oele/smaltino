@@ -186,7 +186,11 @@ worker.onmessage = ({ data: reply }: MessageEvent<Reply>) => {
   }
   const request = waiting.get(reply.id);
   waiting.delete(reply.id);
-  if ("error" in reply) request?.reject(new Error(reply.error));
+  if ("error" in reply) {
+    const error = new Error(reply.error);
+    if (reply.name) error.name = reply.name;
+    request?.reject(error);
+  }
   else request?.resolve(reply.ok);
 };
 // Something broke in the worker outside any request, a crash of the core for instance.
@@ -1528,11 +1532,21 @@ export class Client {
   }
 
   /**
-   * Creates a private room and resolves to its ID. Encrypted unless said otherwise. Inside a
-   * space, if one is given (one of spacesToAddTo): its members may join it.
+   * Creates a room and resolves to its ID. Encrypted unless said otherwise. Inside a space, if
+   * one is given (one of spacesToAddTo): its members may join it. A `public` one anyone may
+   * join, and the server lists; by `address`, if one is given: the part before the colon,
+   * as roomAddress.ts makes it. An address that cannot be had fails with an error named
+   * `AddressTaken` or `AddressInvalid`.
    */
-  createRoom(options: { name?: string; invite?: string[]; encrypted?: boolean; space?: string }): Promise<string> {
-    return this.call("createRoom", [options.name, options.invite ?? [], options.encrypted ?? true, options.space]);
+  createRoom(options: { name?: string; invite?: string[]; encrypted?: boolean; space?: string; public?: boolean; address?: string }): Promise<string> {
+    return this.call("createRoom", [
+      options.name,
+      options.invite ?? [],
+      options.encrypted ?? true,
+      options.space,
+      options.public ?? false,
+      options.address,
+    ]);
   }
 
   /** Creates a space that only those invited may join, and resolves to its ID. */

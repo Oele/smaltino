@@ -809,6 +809,10 @@ async function screens(browser: Browser, large: boolean) {
   await a.getByLabel("Invite someone (optional)").fill(grace.userId);
   await a.getByRole("button", { name: grace.userId }).click();
   await a.screenshot({ path: `${SHOTS}/new-chat-room.png` });
+  // A public one, with the address proposed from its name.
+  await a.getByRole("checkbox", { name: "Public room" }).check();
+  await a.getByLabel("Address", { exact: true }).waitFor();
+  await a.screenshot({ path: `${SHOTS}/new-chat-room-public.png` });
   await a.getByRole("button", { name: "Close" }).click();
 
   await startNew(g, "Chat with someone");

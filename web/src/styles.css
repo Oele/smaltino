@@ -1420,6 +1420,25 @@ input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface
 .text-input[data-kind="code"] > input { text-align: center; font-variant-numeric: tabular-nums; letter-spacing: 0.1em; }
 .text-input.digits { justify-items: center; }
 .text-input.digits > input { width: calc(var(--digits) * 1.1em + 2 * var(--space-xxl)); max-width: 100%; }
+/* Words before and after what is typed (a room address's `#` and its server), as Material's
+   prefix and suffix: the edge round all of them, in the words' own colour, what is typed
+   between them, and the words after it cut short where the field is narrow. */
+.text-input-box {
+  display: flex; align-items: center; min-width: 0; min-height: var(--field-height); padding: 0 var(--space-l);
+  border: 1px solid var(--md-sys-color-outline); border-radius: var(--radius-xs); cursor: text;
+  color: var(--md-sys-color-on-surface-variant); font: var(--md-sys-typescale-body-large);
+}
+.text-input .text-input-box > input, .text-input .text-input-box > input:is(:hover, :focus) {
+  flex: 1 1 4ch; width: auto; min-height: calc(var(--field-height) - 2px); padding-inline: 0; border: none; box-shadow: none;
+}
+.text-input-affix { flex: none; white-space: pre; }
+.text-input-affix:last-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.text-input-box:hover:not(:focus-within) { border-color: var(--md-sys-color-on-surface); }
+.text-input-box:focus-within { border-color: var(--md-sys-color-primary); box-shadow: inset 0 0 0 1px var(--md-sys-color-primary); }
+.text-input.invalid > .text-input-box, .text-input.invalid > .text-input-box:hover { border-color: var(--md-sys-color-error); }
+.text-input.invalid > .text-input-box:focus-within { box-shadow: inset 0 0 0 1px var(--md-sys-color-error); }
+.text-input.invalid > .text-input-box > input { caret-color: var(--md-sys-color-error); }
+.text-input.disabled > .text-input-box { border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent); color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); }
 /* Under it: help or the error, and the count at its end, in line with the words above. */
 .text-input-under { display: flex; align-items: baseline; gap: var(--space-l); padding: var(--space-xs) var(--space-l) 0; }
 .text-input .text-input-supporting { flex: 1; margin: 0; font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
