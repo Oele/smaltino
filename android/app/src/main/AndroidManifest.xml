@@ -38,6 +38,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- To hand a newer version of itself to Android, which asks the user: Updater.kt. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Whether the network costs nothing (Wi-Fi, Ethernet), over which a newer version is
+         fetched ahead, unasked: Updater.kt. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- No backups: the app's files hold the access token and the keys to the user's
          messages, which belong on this device only. From Android 12 on, the app's data is

@@ -599,6 +599,8 @@
   "A new version of smaltino is ready ({name}).": "Er staat een nieuwe versie van smaltino klaar ({name}).",
   "Later": "Later",
   "Install": "Installeren",
+  "Install now": "Nu installeren",
+  "The new version of smaltino has been fetched ({name}).": "De nieuwe versie van smaltino is opgehaald ({name}).",
   "Vote": "Stemmen",
   "Choose up to {n}.": "Kies er hoogstens {n}.",
   "Back to the conversation": "Terug naar het gesprek",

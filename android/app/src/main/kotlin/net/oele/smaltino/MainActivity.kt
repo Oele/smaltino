@@ -227,6 +227,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         pip.value = isInPictureInPictureMode
     }
 
+    override fun onResume() {
+        super.onResume()
+        Updater.front(true)
+    }
+
+    override fun onPause() {
+        Updater.front(false)
+        super.onPause()
+    }
+
     override fun onStop() {
         Updater.seen(false)
         AppLock.left()

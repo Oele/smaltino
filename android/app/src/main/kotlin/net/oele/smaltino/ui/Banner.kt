@@ -101,9 +101,10 @@ fun bannerColours(tone: Tone): BannerColours {
 /**
  * A banner: [text] (at most two lines, the whole of it said to a screen reader), under an
  * optional [title]; a drawing at its start ([icon], or a small spinner while [busy], when
- * its actions wait); "Not now" ([onDismiss], with [dismissLabel]) and up to two [actions],
- * the way out first and the main one last, at the end. [problem]: what went wrong with the
- * last action, under the words (ErrorText's block).
+ * its actions wait: a ring that fills as it goes where [done] says how far it is, from 0 to
+ * 1); "Not now" ([onDismiss], with [dismissLabel]) and up to two [actions], the way out
+ * first and the main one last, at the end. [problem]: what went wrong with the last action,
+ * under the words (ErrorText's block).
  *
  * The words and the actions share a line where the words fit on one line beside them, 56 dp
  * high; else the actions take a line of their own under the words, at the end. One node to
@@ -121,6 +122,7 @@ fun Banner(
     onDismiss: (() -> Unit)? = null,
     dismissLabel: String = t("Not now"),
     busy: Boolean = false,
+    done: Float? = null,
     problem: String? = null,
     placement: Placement = Placement.Top,
 ) {
@@ -146,7 +148,17 @@ fun Banner(
                 busy -> {
                     {
                         Box(Modifier.size(BANNER_ICON), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(SPINNER_SMALL), strokeWidth = Space.xxs, color = inkOfIcon)
+                            if (done != null) {
+                                CircularProgressIndicator(
+                                    progress = { done },
+                                    modifier = Modifier.size(SPINNER_SMALL),
+                                    strokeWidth = Space.xxs,
+                                    color = inkOfIcon,
+                                    trackColor = inkOfIcon.copy(alpha = 0.24f),
+                                )
+                            } else {
+                                CircularProgressIndicator(Modifier.size(SPINNER_SMALL), strokeWidth = Space.xxs, color = inkOfIcon)
+                            }
                         }
                     }
                 }

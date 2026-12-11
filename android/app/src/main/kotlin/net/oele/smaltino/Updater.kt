@@ -5,8 +5,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
@@ -17,17 +21,20 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.security.DigestInputStream
 import java.security.MessageDigest
-import java.util.UUID
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -41,10 +48,18 @@ import org.json.JSONObject
  * looks there for `version.json` when it starts, whenever it comes on screen, every
  * twenty seconds while it is on screen and every five minutes while it is not: the newest
  * version's number, the name of its file and that file's SHA-256. When the number is
- * higher than its own, the user is offered it ([offer]). Taking it fetches the file,
- * checks it against the sum, and hands it to Android, which asks the user and accepts it
- * only if it is signed with the key this app was. A build without an address, such as a
- * developer's or a test's, does none of this.
+ * higher than its own, the user is offered it ([offer]).
+ *
+ * The file is fetched ahead, unasked, while the device's network costs nothing (Wi-Fi,
+ * Ethernet), checked against the sum and kept, so that "Install" hands it to Android at
+ * once; Android asks the user and accepts it only if it is signed with the key this app
+ * was. Where it still has to be fetched when the user asks for it, the banner shows how far
+ * it is, and Android is asked only when the user presses "Install now" after it: never by
+ * itself, when the fetching ends, since by then the user may be typing and their next touch
+ * would put Android's question away unseen. A question put away, or an installation that
+ * failed, leaves the file and "Install now". A kept file goes once a newer version is
+ * offered or this one is installed. A build without an address, such as a developer's or a
+ * test's, does none of this.
  */
 object Updater {
     /** A version the site has that is newer than this one. */
@@ -54,41 +69,85 @@ object Updater {
     sealed interface Progress {
         data object Idle : Progress
 
-        data class Fetching(val offer: Offer) : Progress
+        /**
+         * Being fetched: in sight once the user [asked] for it, else quietly, ahead of being
+         * asked. [done] of [size] bytes so far ([size] -1 while the site has not said).
+         */
+        data class Fetching(val offer: Offer, val asked: Boolean = true, val done: Long = 0, val size: Long = -1) : Progress
+
+        /**
+         * Fetched, checked and kept, to be handed to Android when the user presses
+         * "Install": "Install now" when they [asked] for it before (while it was still being
+         * fetched, or Android's question was put away).
+         */
+        data class Fetched(val offer: Offer, val asked: Boolean) : Progress
 
         /** Handed to Android, which is asking the user. */
         data class Asking(val offer: Offer, val sessionId: Int) : Progress
 
-        data class Failed(val code: Int, val why: String) : Progress
+        /** Went wrong: with the fetched file still [kept] where it was Android that failed. */
+        data class Failed(val code: Int, val why: String, val kept: Boolean = false) : Progress
     }
 
     val offer = MutableStateFlow<Offer?>(null)
     val progress = MutableStateFlow<Progress>(Progress.Idle)
 
-    private val base = BuildConfig.UPDATES.trimEnd('/')
+    @Volatile private var base = BuildConfig.UPDATES.trimEnd('/')
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private const val LOOK_EVERY = 5 * 60 * 1000L
     private const val ASKING_AT_MOST = 60 * 1000L
     private const val LOOK_EVERY_ON_SCREEN = 20 * 1000L
 
+    /** After fetching ahead failed, the same version is not fetched ahead again for this long. */
+    private const val QUIET_AGAIN_AFTER = 30 * 60 * 1000L
+
+    /** While the file is being written to Android's installer: no session yet. */
+    private const val NO_SESSION = -1
+
     @Volatile private var onScreen = false
+    @Volatile private var inFront = false
     private val nudges = MutableStateFlow(0)
     private const val TAG = "smaltino"
     private const val OFFER_CODE = "net.oele.smaltino.UPDATE_CODE"
 
+    @Volatile private var app: Context? = null
+
+    /** Guards the changes of [progress] and [fetching] that depend on what they were. */
+    private val lock = Any()
+    private var fetching: Job? = null
+    private var quietFailed: Pair<Int, Long>? = null
+
+    /** The session whose question was on screen when the app went out of front. */
+    private var awayFrom = NO_SESSION
+
+    /** For the tests: whether the network costs nothing, instead of asking Android. */
+    @VisibleForTesting @Volatile var unmeteredForTests: Boolean? = null
+
+    /** For the tests: stands in for Android's installer, given the checked file. */
+    @VisibleForTesting @Volatile var installForTests: ((File) -> Unit)? = null
+    private var testSessions = 900_000
+
     /** Whether this build looks for newer versions at all. */
     val enabled: Boolean get() = base.isNotEmpty()
 
+    /** For the tests: the site to look at, in place of the build's (none). */
+    @VisibleForTesting
+    fun site(address: String) {
+        base = address.trimEnd('/')
+    }
+
     /** Looks now and from time to time, for as long as the app runs. */
-    fun start() {
+    fun start(context: Context) {
+        app = context.applicationContext
         if (!enabled) return
         scope.launch {
+            withContext(Dispatchers.IO) { tidyInstalled() }
             while (true) {
                 val asked = nudges.value
                 look()
                 // Often while the app is looked at, where a new version should show at
                 // once and asking costs next to nothing; seldom while it is not, where
-                // every request wakes the phone's radio. Coming back to the app asks at once.
+                // every request wakes the device's radio. Coming back to the app asks at once.
                 withTimeoutOrNull(if (onScreen) LOOK_EVERY_ON_SCREEN else LOOK_EVERY) { nudges.first { it != asked } }
             }
         }
@@ -100,6 +159,23 @@ object Updater {
         if (now) nudges.update { it + 1 }
     }
 
+    /**
+     * The app's window is in front, or something stands before it (said as it resumes and
+     * pauses). Android's question is a window of its own over the app's: back in front, the
+     * question is gone, answered or put away, and "Install now" stands again.
+     */
+    fun front(now: Boolean) {
+        inFront = now
+        synchronized(lock) {
+            val asking = progress.value as? Progress.Asking ?: return
+            if (!now) {
+                awayFrom = asking.sessionId
+            } else if (asking.sessionId != NO_SESSION && asking.sessionId == awayFrom) {
+                progress.value = back(asking.offer)
+            }
+        }
+    }
+
     /** Asks the site what its newest version is. Returns whether it could be asked. */
     suspend fun look(): Boolean = withContext(Dispatchers.IO) {
         if (!enabled) return@withContext false
@@ -108,7 +184,7 @@ object Updater {
             val newest = Offer(said.getInt("code"), said.getString("name"), said.getString("file"), said.getString("sha256"))
             // A file's name and nothing else: the site does not get to send the app elsewhere.
             if (!Regex("[A-Za-z0-9._-]+\\.apk").matches(newest.file)) throw IOException("an odd file name")
-            offer.value = newest.takeIf { it.code > BuildConfig.VERSION_CODE }
+            offered(newest.takeIf { it.code > BuildConfig.VERSION_CODE })
             true
         } catch (e: IOException) {
             Log.w(TAG, "could not look for a newer version: $e")
@@ -119,47 +195,190 @@ object Updater {
         }
     }
 
-    /** Fetches the offered version and hands it to Android to install. */
-    fun take(context: Context, wanted: Offer) {
-        val before = progress.value
-        if (offer.value != wanted || before is Progress.Fetching || before is Progress.Asking) return
-        if (!progress.compareAndSet(before, Progress.Fetching(wanted))) return
-        val app = context.applicationContext
-        scope.launch(Dispatchers.IO) {
-            val file = File(app.cacheDir, "update-${UUID.randomUUID()}.apk")
-            val asking = try {
-                try {
-                    fetchUpdate("$base/${wanted.file}", file, wanted.sha256)
-                } catch (e: IOException) {
-                    Log.w(TAG, "Update ${wanted.code} download failed: ${e.javaClass.simpleName}")
-                    val why = if (e is UnverifiedUpdate) {
-                        t("The update could not be verified.")
-                    } else {
-                        t("The new version could not be fetched.")
-                    }
-                    progress.value = Progress.Failed(wanted.code, why)
-                    // The site may have replaced this version while the download was in flight.
-                    nudges.update { it + 1 }
-                    return@launch
+    /**
+     * What the site offers now. What belongs to an older offer goes; a file kept from before
+     * stands ready; else the offered one is fetched ahead, if the network costs nothing.
+     */
+    private fun offered(newest: Offer?) {
+        synchronized(lock) {
+            offer.value = newest
+            when (val now = progress.value) {
+                is Progress.Fetching -> if (now.offer != newest) {
+                    fetching?.cancel()
+                    fetching = null
+                    progress.value = Progress.Idle
                 }
-                install(app, file, wanted)
-            } catch (e: IOException) {
-                Log.w(TAG, "Could not hand update ${wanted.code} to Android", e)
-                progress.value = Progress.Failed(wanted.code, t("Android could not install the update."))
-                return@launch
-            } catch (e: SecurityException) {
-                progress.value = Progress.Failed(wanted.code, t("Android does not let smaltino install it."))
-                return@launch
-            } finally {
-                file.delete()
+                is Progress.Fetched -> if (now.offer != newest) progress.value = Progress.Idle
+                is Progress.Failed -> if (now.code != newest?.code) progress.value = Progress.Idle
+                // Android may still ask about the older one; the banner offers the newer.
+                is Progress.Asking -> if (now.offer != newest) progress.value = Progress.Idle
+                Progress.Idle -> Unit
             }
-            // An answer to an older installation must not change a newer attempt.
-            delay(ASKING_AT_MOST)
-            progress.compareAndSet(asking, Progress.Idle)
+            tidy(newest)
+            if (newest == null || progress.value != Progress.Idle) return
+            if (kept(newest)?.isFile == true) {
+                progress.value = Progress.Fetched(newest, asked = false)
+                return
+            }
+            val failed = quietFailed
+            if (failed != null && failed.first == newest.code && System.currentTimeMillis() - failed.second < QUIET_AGAIN_AFTER) return
+            val context = app ?: return
+            val forTests = unmeteredForTests
+            val network = if (forTests == null) costFree(context) else null
+            if (forTests ?: (network != null)) fetchLocked(newest, asked = false, via = network)
         }
     }
 
-    private fun install(context: Context, file: File, wanted: Offer): Progress.Asking {
+    /** The device's network, while using it costs nothing (Wi-Fi, Ethernet); else none. */
+    private fun costFree(context: Context): Network? {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        val network = connectivity.activeNetwork ?: return null
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return null
+        return network.takeIf {
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+    }
+
+    /** Where fetched versions are kept until they are installed. */
+    private fun folder(): File? = app?.let { File(it.noBackupFilesDir, "updates") }
+
+    /** Where [offer]'s file is kept, once fetched and checked. */
+    private fun kept(offer: Offer): File? = folder()?.let { File(it, "${offer.code}-${offer.sha256.lowercase()}.apk") }
+
+    /** Removes every kept file but [newest]'s, and its part while it is being fetched. */
+    @VisibleForTesting
+    internal fun tidy(newest: Offer?) {
+        val keep = newest?.let { kept(it) }?.name
+        folder()?.listFiles()?.forEach { if (it.name != keep && it.name != "$keep.part") it.delete() }
+    }
+
+    /** Removes the kept files of this version and older ones, which are installed. */
+    private fun tidyInstalled() {
+        folder()?.listFiles()?.forEach { file ->
+            val code = file.name.substringBefore('-').toIntOrNull()
+            if (code == null || code <= BuildConfig.VERSION_CODE) file.delete()
+        }
+    }
+
+    /** Fetches the offered version, or hands it to Android to install if it is fetched. */
+    fun take(context: Context, wanted: Offer) {
+        app = app ?: context.applicationContext
+        synchronized(lock) {
+            if (offer.value != wanted) return
+            when (val now = progress.value) {
+                is Progress.Asking -> return
+                // Fetched ahead and not done yet: goes on, now in sight.
+                is Progress.Fetching -> if (now.offer == wanted && !now.asked) progress.value = now.copy(asked = true)
+                else -> if (kept(wanted)?.isFile == true) hand(wanted) else fetchLocked(wanted, asked = true, via = null)
+            }
+        }
+    }
+
+    /** Starts fetching [wanted], over [via] if given (and nothing else, should it go). */
+    private fun fetchLocked(wanted: Offer, asked: Boolean, via: Network?) {
+        val target = kept(wanted) ?: return
+        progress.value = Progress.Fetching(wanted, asked)
+        fetching = scope.launch(Dispatchers.IO) {
+            val mine = currentCoroutineContext().job
+            val part = File(target.path + ".part")
+            try {
+                target.parentFile?.mkdirs()
+                fetchUpdate("$base/${wanted.file}", part, wanted.sha256, via) { done, size -> moved(wanted, done, size) }
+                if (!part.renameTo(target)) throw IOException("could not keep the update")
+            } catch (e: IOException) {
+                part.delete()
+                Log.w(TAG, "Update ${wanted.code} download failed: ${e.javaClass.simpleName}")
+                synchronized(lock) {
+                    val now = progress.value
+                    if (fetching !== mine || now !is Progress.Fetching) return@launch
+                    fetching = null
+                    if (now.asked) {
+                        val why = if (e is UnverifiedUpdate) {
+                            t("The update could not be verified.")
+                        } else {
+                            t("The new version could not be fetched.")
+                        }
+                        progress.value = Progress.Failed(wanted.code, why)
+                    } else {
+                        // Unasked, it is tried again later, not at once.
+                        quietFailed = wanted.code to System.currentTimeMillis()
+                        progress.value = Progress.Idle
+                    }
+                }
+                // The site may have replaced this version while the download was in flight.
+                nudges.update { it + 1 }
+                return@launch
+            } finally {
+                if (!mine.isActive) part.delete()
+            }
+            synchronized(lock) {
+                val now = progress.value
+                if (fetching !== mine || now !is Progress.Fetching) return@launch
+                fetching = null
+                // Never Android's question by itself: the user is asked to press "Install now".
+                progress.value = Progress.Fetched(wanted, now.asked)
+            }
+        }
+    }
+
+    /** How far the fetching is, said in whole percents. */
+    private fun moved(wanted: Offer, done: Long, size: Long) {
+        val now = progress.value
+        if (now !is Progress.Fetching || now.offer != wanted) return
+        if (size > 0 && now.size == size && done * 100 / size == now.done * 100 / size) return
+        progress.compareAndSet(now, now.copy(done = done, size = size))
+    }
+
+    /** What stands once Android's question for [offer] is gone unanswered. */
+    private fun back(offer: Offer): Progress =
+        if (kept(offer)?.isFile == true) Progress.Fetched(offer, asked = true) else Progress.Idle
+
+    /** Hands the kept file of [wanted] to Android, which asks the user. */
+    private fun hand(wanted: Offer) {
+        val context = app ?: return
+        val file = kept(wanted) ?: return
+        val preparing = Progress.Asking(wanted, NO_SESSION)
+        progress.value = preparing
+        scope.launch(Dispatchers.IO) {
+            val asking = try {
+                install(context, file, wanted, preparing)
+            } catch (e: UnverifiedUpdate) {
+                file.delete()
+                progress.compareAndSet(preparing, Progress.Failed(wanted.code, t("The update could not be verified.")))
+                return@launch
+            } catch (e: IOException) {
+                Log.w(TAG, "Could not hand update ${wanted.code} to Android", e)
+                progress.compareAndSet(preparing, Progress.Failed(wanted.code, t("Android could not install the update."), kept = true))
+                return@launch
+            } catch (e: SecurityException) {
+                progress.compareAndSet(preparing, Progress.Failed(wanted.code, t("Android does not let smaltino install it."), kept = true))
+                return@launch
+            } ?: return@launch
+            // Android said nothing in time: its question went without an answer. An answer to
+            // an older installation must not change a newer attempt.
+            delay(ASKING_AT_MOST)
+            synchronized(lock) { if (progress.value == asking) progress.value = back(wanted) }
+        }
+    }
+
+    /**
+     * Writes [file] into an installation of Android's, checking it against the sum on the
+     * way, and commits it: Android then asks the user. Null where the app has meanwhile left
+     * the front, or the attempt was replaced: nothing is then asked.
+     */
+    private fun install(context: Context, file: File, wanted: Offer, preparing: Progress.Asking): Progress.Asking? {
+        val forTests = installForTests
+        if (forTests != null) {
+            verified(file, wanted) { from ->
+                val buffer = ByteArray(64 * 1024)
+                while (from.read(buffer) >= 0) Unit
+            }
+            val asking = Progress.Asking(wanted, synchronized(lock) { testSessions++ })
+            if (!progress.compareAndSet(preparing, asking)) return null
+            forTests(file)
+            return asking
+        }
         val installer = context.packageManager.packageInstaller
         val settings = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
@@ -170,7 +389,7 @@ object Updater {
         try {
             installer.openSession(id).use { session ->
                 session.openWrite("smaltino", 0, file.length()).use { to ->
-                    file.inputStream().use { it.copyTo(to) }
+                    verified(file, wanted) { it.copyTo(to) }
                     session.fsync(to)
                 }
                 // Android asks the user and reports the result through this receiver.
@@ -181,7 +400,10 @@ object Updater {
                     Intent(context, Answer::class.java).setPackage(context.packageName).putExtra(OFFER_CODE, wanted.code),
                     PendingIntent.FLAG_UPDATE_CURRENT or mutable,
                 )
-                progress.value = asking
+                if (!progress.compareAndSet(preparing, asking)) {
+                    installer.abandonSession(id)
+                    return null
+                }
                 session.commit(answer.intentSender)
             }
         } catch (e: Exception) {
@@ -192,39 +414,81 @@ object Updater {
         return asking
     }
 
+    /** Reads [file] through [read], and fails if it is not what the site said it is. */
+    private fun verified(file: File, wanted: Offer, read: (java.io.InputStream) -> Unit) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        DigestInputStream(file.inputStream(), digest).use(read)
+        if (!hex(digest).equals(wanted.sha256, ignoreCase = true)) throw UnverifiedUpdate()
+    }
+
+    private fun hex(digest: MessageDigest) = digest.digest().joinToString("") { "%02x".format(it) }
+
     /** What Android says about an installation that was handed to it. */
     class Answer : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+            val session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                 @Suppress("DEPRECATION")
                 val ask = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
-                context.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                synchronized(lock) {
+                    val now = progress.value
+                    // Only the question the user just asked for, and only while the app is in
+                    // front: never one out of nowhere, over another app.
+                    if (now is Progress.Asking && now.sessionId == session && inFront) {
+                        context.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        return
+                    }
+                    runCatching { context.packageManager.packageInstaller.abandonSession(session) }
+                    if (now is Progress.Asking && now.sessionId == session) progress.value = back(now.offer)
+                }
                 return
             }
-            val before = progress.value
-            val code = when (before) {
-                is Progress.Asking -> {
-                    if (intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != before.sessionId) return
-                    before.offer.code
+            synchronized(lock) {
+                val before = progress.value
+                val offer = when (before) {
+                    is Progress.Asking -> {
+                        if (session != before.sessionId) return
+                        before.offer
+                    }
+                    // Android can return a result after the app's process was recreated, or
+                    // after the app took its question for gone.
+                    is Progress.Fetched -> before.offer.takeIf { it.code == intent.getIntExtra(OFFER_CODE, -1) } ?: return
+                    Progress.Idle -> null
+                    else -> return
                 }
-                // Android can return a result after the app's process was recreated.
-                Progress.Idle -> intent.getIntExtra(OFFER_CODE, -1).takeIf { it > 0 } ?: return
-                else -> return
-            }
-            val next = when (status) {
-                PackageInstaller.STATUS_SUCCESS, PackageInstaller.STATUS_FAILURE_ABORTED -> Progress.Idle
-                else -> {
-                    val said = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                    Progress.Failed(code, t("Android did not install it ({why}).", "why" to (said ?: status)))
+                val code = offer?.code ?: intent.getIntExtra(OFFER_CODE, -1).takeIf { it > 0 } ?: return
+                progress.value = when (status) {
+                    PackageInstaller.STATUS_SUCCESS -> Progress.Idle
+                    // Put away: "Install now" stands again, the file kept.
+                    PackageInstaller.STATUS_FAILURE_ABORTED -> offer?.let { back(it) } ?: Progress.Idle
+                    else -> {
+                        val said = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                        val kept = offer?.let { kept(it)?.isFile } == true
+                        Progress.Failed(code, t("Android did not install it ({why}).", "why" to (said ?: status)), kept)
+                    }
                 }
             }
-            progress.compareAndSet(before, next)
         }
     }
 
-    private fun open(address: String): HttpURLConnection =
-        (URL(address).openConnection() as HttpURLConnection).apply {
+    /** For the tests: nothing offered, fetched or kept, and Android's installer itself again. */
+    @VisibleForTesting
+    internal fun forget() {
+        synchronized(lock) {
+            fetching?.cancel()
+            fetching = null
+            quietFailed = null
+            offer.value = null
+            progress.value = Progress.Idle
+            folder()?.listFiles()?.forEach { it.delete() }
+        }
+        unmeteredForTests = null
+        installForTests = null
+    }
+
+    private fun open(address: String, via: Network? = null): HttpURLConnection =
+        ((via?.openConnection(URL(address)) ?: URL(address).openConnection()) as HttpURLConnection).apply {
             setRequestProperty("User-Agent", Platform.userAgent)
             connectTimeout = 20_000
             readTimeout = 60_000
@@ -243,10 +507,24 @@ object Updater {
 
     private class UnverifiedUpdate : IOException()
 
-    /** A broken transfer starts over once, using the same offer and checksum. */
-    internal suspend fun fetchUpdate(address: String, to: File, sha256: String) {
+    /**
+     * A broken transfer starts over once, using the same offer and checksum, and the same
+     * network [via]. [moved] hears how many bytes of how many have come.
+     */
+    internal suspend fun fetchUpdate(
+        address: String,
+        to: File,
+        sha256: String,
+        via: Network? = null,
+        moved: (Long, Long) -> Unit = { _, _ -> },
+    ) {
+        val job = currentCoroutineContext().job
+        val going: (Long, Long) -> Unit = { done, size ->
+            job.ensureActive()
+            moved(done, size)
+        }
         try {
-            download(address, to, sha256)
+            download(address, to, sha256, via, going)
         } catch (e: IOException) {
             if (e is SSLHandshakeException || e is SSLPeerUnverifiedException) throw e
             val interrupted = generateSequence<Throwable>(e) { it.cause }.any {
@@ -254,22 +532,32 @@ object Updater {
             }
             if (!interrupted) throw e
             delay(1000)
-            download(address, to, sha256)
+            download(address, to, sha256, via, going)
         }
     }
 
-    private fun download(address: String, to: File, sha256: String) {
-        val connection = open(address)
+    private fun download(address: String, to: File, sha256: String, via: Network?, moved: (Long, Long) -> Unit) {
+        val connection = open(address, via)
         try {
             if (connection.responseCode != 200) throw IOException("the site answered ${connection.responseCode}")
             val digest = MessageDigest.getInstance("SHA-256")
             val length = connection.contentLengthLong
-            val copied = DigestInputStream(connection.inputStream, digest).use { from ->
-                to.outputStream().use { out -> from.copyTo(out) }
+            var copied = 0L
+            DigestInputStream(connection.inputStream, digest).use { from ->
+                to.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    moved(0, length)
+                    while (true) {
+                        val read = from.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                        copied += read
+                        moved(copied, length)
+                    }
+                }
             }
             if (length >= 0 && copied != length) throw EOFException("incomplete update")
-            val sum = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!sum.equals(sha256, ignoreCase = true)) throw UnverifiedUpdate()
+            if (!hex(digest).equals(sha256, ignoreCase = true)) throw UnverifiedUpdate()
         } finally {
             connection.disconnect()
         }

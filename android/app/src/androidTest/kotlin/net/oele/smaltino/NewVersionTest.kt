@@ -2,15 +2,21 @@ package net.oele.smaltino
 
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.SocketException
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
@@ -23,15 +29,198 @@ import org.junit.runner.RunWith
 
 /**
  * The card that offers a newer version: "Install" while it is offered; once the new version
- * is fetched and handed to Android, nothing to press until Android has asked. The
- * states are set here; fetching and installing are Android's and the site's.
+ * is fetched and handed to Android, nothing to press until Android has asked. A version
+ * fetched ahead is handed over at the first press; one fetched after it waits for "Install
+ * now", which stays when Android's question is put away. The site is a small one here, on the
+ * device; Android's installer is stood in for ([Updater.installForTests]).
  */
 @RunWith(AndroidJUnit4::class)
 class NewVersionTest : AppTest() {
     @After
     fun noOffer() {
-        Updater.offer.value = null
-        Updater.progress.value = Updater.Progress.Idle
+        Updater.forget()
+        Updater.site(BuildConfig.UPDATES)
+    }
+
+    private val handed = AtomicInteger()
+
+    /** The files kept for installing. */
+    private fun kept() = File(instrumentation.targetContext.noBackupFilesDir, "updates").listFiles().orEmpty().map { it.name }.sorted()
+
+    private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    /**
+     * A site as `scripts/publish-android.sh` leaves one: `version.json`, and the file it names,
+     * whose fetches are counted. [slow]: the file comes in pieces, over a second or two.
+     */
+    private inner class Site(@Volatile var code: Int, @Volatile var apk: ByteArray, private val slow: Boolean = false) : AutoCloseable {
+        private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val address = "http://127.0.0.1:${server.localPort}"
+        val fetched = AtomicInteger()
+        val offer get() = Updater.Offer(code, "9.9.$code", "smaltino-$code.apk", sha(apk))
+
+        init {
+            thread(isDaemon = true) {
+                while (true) {
+                    val client = try {
+                        server.accept()
+                    } catch (e: SocketException) {
+                        break
+                    }
+                    thread(isDaemon = true) { client.use { runCatching { answer(it) } } }
+                }
+            }
+        }
+
+        private fun answer(socket: Socket) {
+            val request = socket.getInputStream().bufferedReader()
+            val path = request.readLine()?.split(" ")?.getOrNull(1) ?: return
+            while (!request.readLine().isNullOrEmpty()) { /* the request's headers */ }
+            val said = offer
+            val body = when (path) {
+                "/version.json" -> {
+                    val json = "{\"code\": ${said.code}, \"name\": \"${said.name}\", \"file\": \"${said.file}\", \"sha256\": \"${said.sha256}\"}"
+                    json.toByteArray()
+                }
+                "/${said.file}" -> apk.also { fetched.incrementAndGet() }
+                else -> null
+            }
+            val out = socket.getOutputStream()
+            if (body == null) {
+                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                return
+            }
+            out.write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            if (!slow || path == "/version.json") {
+                out.write(body)
+                return
+            }
+            for (at in body.indices step PIECE) {
+                out.write(body, at, minOf(PIECE, body.size - at))
+                out.flush()
+                Thread.sleep(50)
+            }
+        }
+
+        override fun close() = server.close()
+    }
+
+    private fun on(site: Site, unmetered: Boolean) {
+        Updater.site(site.address)
+        Updater.unmeteredForTests = unmetered
+        Updater.installForTests = { handed.incrementAndGet() }
+    }
+
+    private fun press(label: String) {
+        waitFor("\"$label\"", hasText(label) and hasClickAction())
+        app.onNode(hasText(label) and hasClickAction()).performClick()
+    }
+
+    /** Android's answer about an installation, as its installer gives it. */
+    private fun androidSays(status: Int, message: String? = null) {
+        val asking = Updater.progress.value as Updater.Progress.Asking
+        val answer = Intent()
+            .putExtra(PackageInstaller.EXTRA_STATUS, status)
+            .putExtra(PackageInstaller.EXTRA_SESSION_ID, asking.sessionId)
+            .putExtra(PackageInstaller.EXTRA_STATUS_MESSAGE, message)
+        instrumentation.runOnMainSync { Updater.Answer().onReceive(instrumentation.targetContext, answer) }
+    }
+
+    @Test
+    fun aVersionFetchedAheadIsHandedToAndroidAtTheFirstPress() = runBlocking {
+        Site(99_999, Random(1).nextBytes(1 shl 20)).use { site ->
+            on(site, unmetered = true)
+            assertTrue("the site was asked", Updater.look())
+            // Nothing pressed, over a network that costs nothing: fetched all the same.
+            waitUntil("the new version fetched ahead") { Updater.progress.value == Updater.Progress.Fetched(site.offer, asked = false) }
+            assertEquals("fetched once, before any press", 1, site.fetched.get())
+            assertEquals(listOf("99999-${site.offer.sha256}.apk"), kept())
+            // Said as any offer is: nothing about the fetching.
+            waitFor("the offer", hasTestTag("new-version") and hasText("A new version of smaltino is ready (9.9.99999)."))
+            assertTrue("no Install now", app.onAllNodes(hasText("Install now")).fetchSemanticsNodes().isEmpty())
+
+            press("Install")
+            // Android asks at once: nothing more to fetch.
+            app.waitUntil(2_000) { handed.get() == 1 }
+            waitFor("word that Android asks", hasTestTag("new-version-asking"))
+            assertEquals("nothing fetched after the press", 1, site.fetched.get())
+
+            // A newer version: the one fetched goes, and the newer one is fetched ahead.
+            site.apk = Random(2).nextBytes(1 shl 18)
+            site.code = 100_000
+            assertTrue("the site was asked again", Updater.look())
+            waitUntil("the newer version fetched ahead") { Updater.progress.value == Updater.Progress.Fetched(site.offer, asked = false) }
+            assertEquals("only the newer one is kept", listOf("100000-${site.offer.sha256}.apk"), kept())
+            waitFor("the newer offer", hasText("A new version of smaltino is ready (9.9.100000)."))
+
+            // Installed: the site has nothing newer than this version, and nothing is kept.
+            site.code = BuildConfig.VERSION_CODE
+            assertTrue("the site was asked once more", Updater.look())
+            assertEquals("nothing kept once installed", emptyList<String>(), kept())
+            assertEquals(Updater.Progress.Idle, Updater.progress.value)
+            assertEquals("one press, one installation", 1, handed.get())
+        }
+    }
+
+    @Test
+    fun aVersionFetchedAfterThePressWaitsForInstallNow() = runBlocking {
+        Site(99_999, Random(3).nextBytes(1 shl 20), slow = true).use { site ->
+            on(site, unmetered = false)
+            assertTrue("the site was asked", Updater.look())
+            waitFor("the offer", hasTestTag("new-version") and hasText("A new version of smaltino is ready (9.9.99999)."))
+            assertEquals("not fetched ahead over a network that costs", 0, site.fetched.get())
+            assertEquals(Updater.Progress.Idle, Updater.progress.value)
+
+            press("Install")
+            waitFor("how far the fetching is", hasTestTag("new-version-fetching"))
+            shot("new-version-fetching")
+            assertTrue("nothing to press while it is fetched", app.onAllNodes(hasText("Install")).fetchSemanticsNodes().isEmpty())
+            waitFor("word that it is fetched", hasTestTag("new-version-fetched") and hasText("The new version of smaltino has been fetched (9.9.99999)."))
+            waitFor("the way to install it", hasText("Install now") and hasClickAction())
+            // Android is not asked by itself, not even a while later: the user may be typing.
+            Thread.sleep(2_000)
+            assertEquals("no installation by itself", 0, handed.get())
+            assertEquals(Updater.Progress.Fetched(site.offer, asked = true), Updater.progress.value)
+            shotInEach("banner-new-version-fetched")
+
+            press("Install now")
+            app.waitUntil(2_000) { handed.get() == 1 }
+            waitFor("word that Android asks", hasTestTag("new-version-asking"))
+            assertEquals("fetched once", 1, site.fetched.get())
+        }
+    }
+
+    @Test
+    fun androidsQuestionPutAwayLeavesInstallNow() = runBlocking {
+        Site(99_999, Random(4).nextBytes(1 shl 18)).use { site ->
+            on(site, unmetered = true)
+            assertTrue("the site was asked", Updater.look())
+            waitUntil("the new version fetched ahead") { Updater.progress.value is Updater.Progress.Fetched }
+            press("Install")
+            app.waitUntil(2_000) { handed.get() == 1 }
+
+            // Put away with a touch beside it: Android says the installation was aborted.
+            androidSays(PackageInstaller.STATUS_FAILURE_ABORTED)
+            waitFor("word that it is fetched", hasTestTag("new-version-fetched"))
+            press("Install now")
+            app.waitUntil(2_000) { handed.get() == 2 }
+
+            // Gone without a word from Android: the app came back in front.
+            instrumentation.runOnMainSync {
+                Updater.front(false)
+                Updater.front(true)
+            }
+            press("Install now")
+            app.waitUntil(2_000) { handed.get() == 3 }
+
+            // Android could not install it: said, and the file is still there to try again with.
+            androidSays(PackageInstaller.STATUS_FAILURE, "INSTALL_FAILED_TEST")
+            waitFor("word that it failed", hasText("Android did not install it (INSTALL_FAILED_TEST)."))
+            press("Install now")
+            app.waitUntil(2_000) { handed.get() == 4 }
+            assertEquals("fetched once for all of it", 1, site.fetched.get())
+            assertEquals(listOf("99999-${site.offer.sha256}.apk"), kept())
+        }
     }
 
     @Test
@@ -127,5 +316,9 @@ class NewVersionTest : AppTest() {
         } finally {
             file.delete()
         }
+    }
+
+    private companion object {
+        const val PIECE = 32 * 1024
     }
 }

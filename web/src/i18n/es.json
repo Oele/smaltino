@@ -599,6 +599,8 @@
   "A new version of smaltino is ready ({name}).": "Hay una nueva versión de smaltino lista ({name}).",
   "Later": "Más tarde",
   "Install": "Instalar",
+  "Install now": "Instalar ahora",
+  "The new version of smaltino has been fetched ({name}).": "Se ha descargado la nueva versión de smaltino ({name}).",
   "Vote": "Votar",
   "Choose up to {n}.": "Elige hasta {n}.",
   "Back to the conversation": "Volver a la conversación",
