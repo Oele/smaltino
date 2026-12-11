@@ -61,20 +61,22 @@ At those sizes:
   beside them a word of the row would break, on iOS unless each of the row's lines fits
   beside it unwrapped. On the web a setting's switch and a theme's swatch do too, as they
   grow with the text there (beside “Effects” the switch left “E”, “ff”); Android's and iOS's
-  keep their size. So, on the web and Android, does whatever else stands at a row's end, a
-  room's time and badge or someone's role, where beside it a word of the row would break
-  (beside its time “Mosaic workshop” was “Mosa”, “ic”, “works”, “hop” on the web, “Glazing
-  masterclass” “masterclas”, “s” on Android; not yet on iOS, where at AX5 it is “Glazin”,
-  “g”, its time “11:28A”, “M”); and so, in all three, do the two answers of a call that
-  rings, together, where they begin (a caller's “Bartholome”, “w” on the web, “Bartholo”,
-  “mew” on iOS); on the web the × of the card of what is answered too, and on iOS that ×
-  goes over the card's words, at its top right, where they then take its whole width
-  (“Bartholome”, “w”). (iOS measures a ring's words and the card's heading one by one,
-  where for a row's button it measures its lines.) A preview of
-  what was said, which breaks where it must (a link), has no say in it. A drawing or a small
-  control stays beside them. iOS's drawings at a row's start and end (a box to tick, a
-  choice, a drawing) grow with the text, and their frame grows with them, so that the 16
-  points between them and the words stay (the tick of “Select all” touched its words).
+  keep their size. So does whatever else stands at a row's end in words, a room's time and
+  badge or someone's role: on the web and Android where beside it a word of the row would
+  break, on iOS at every accessibility size, the smallest of which, AX1, is already 1.65
+  times the usual text (beside its time “Mosaic workshop” was “Mosa”, “ic”, “works”, “hop”
+  on the web, “Glazing masterclass” “masterclas”, “s” on Android, and on iOS at AX5
+  “Glazin”, “g”, its time “11:28A”, “M”); and so, in all three, do the two answers of a call
+  that rings, together, where they begin (a caller's “Bartholome”, “w” on the web,
+  “Bartholo”, “mew” on iOS); on the web the × of the card of what is answered too, and on
+  iOS that × goes over the card's words, at its top right, where they then take its whole
+  width (“Bartholome”, “w”). (iOS measures a ring's words and the card's heading one by
+  one, and for a row's button its lines; what is known at a row's end it does not measure.)
+  A preview of what was said, which breaks where it must (a link), has no say in it. A
+  drawing or a small control stays beside them. iOS's drawings at a row's start and end (a
+  box to tick, a choice, a drawing) grow with the text, and their frame grows with them, so
+  that the 16 points between them and the words stay (the tick of “Select all” touched its
+  words).
   Buttons side by side that do not fit go one under the other (the profile's “Change name”
   and “Change picture” on Android; how many devices are chosen and the way to sign them out,
   in iOS's bar under the list; an invitation's answers, the tools over a picture looked at,

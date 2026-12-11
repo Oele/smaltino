@@ -447,8 +447,9 @@ final class SettingsLookTests: RoomTest {
 
     /// At the largest size of text (AX5), what stands beside words it would break goes under
     /// them, where they begin, as on Android and the web (docs/STYLE.md, "Large text"): a
-    /// ring's two answers, together (where the lab server has an SFU to call through). (A
-    /// room's time and badge at its row's end do not yet on iOS.) The attach panel puts as
+    /// room's time and badge at its row's end, under its name and what was said last (beside
+    /// them at the usual size); a ring's two answers, together (where the lab server has an
+    /// SFU to call through). The attach panel puts as
     /// many of its round buttons to a line as fit whole, each at most half of it, and the card
     /// of what is answered keeps three lines of the message, its × over its words where the
     /// longest word of the name would break beside it, and is no higher than leaves the box
@@ -505,8 +506,7 @@ final class SettingsLookTests: RoomTest {
     /// (`size`: "large" is AX5, where they are measured; "usual" is pictured only).
     private func ends(_ size: String, room: String, roomId: String, kiln: String, long: String, bob: Peer?) async throws {
         let large = size == "large"
-        // The room's row, unread, in sight. (What is known at its end does not go under its
-        // words yet on iOS: docs/STYLE.md. At AX5 it stands at the list's foot, under the
+        // The room's row, unread, in sight. (At AX5 it stands at the list's foot, under the
         // banner of recovery: the list drawn up until it is whole in sight, or at the top. In
         // the margin, as `bringInto` drags.)
         let row = app.buttons["room \(room)"]
@@ -519,6 +519,8 @@ final class SettingsLookTests: RoomTest {
                        withVelocity: .default, thenHoldForDuration: 0.3)
         }
         settle()
+        shot("ends-\(size)-rooms")
+        rowEnd(row, large: large, size)
 
         // Bo rings: the two answers under who is calling, together, where the words begin.
         if let bob {
@@ -685,6 +687,38 @@ final class SettingsLookTests: RoomTest {
         element("draft-cancel").tap()
         XCTAssertTrue(drafting.waitForNonExistence(timeout: 10), "\(size): the answer given up again")
         back()
+    }
+
+    /// What is known at the end of a room's row, its time and its badge (the theme's colour,
+    /// the room unread): at AX5 (`large`) under its words, where they begin (after its
+    /// picture, 16 from the row's edge, 40 wide, and 16 more), the time over the badge, and
+    /// nothing beside the badge; at the usual size at the row's end, 16 from its edge, beside
+    /// the words. Found by the badge's colour and by ink: to XCTest the row is one button.
+    private func rowEnd(_ row: XCUIElement, large: Bool, _ size: String) {
+        let frame = row.frame
+        let words = frame.minX + 16 + 40 + 16
+        guard let badge = box(of: primary, in: frame) else {
+            check(false, "\(size): the room's badge, in its row \(frame)")
+            return
+        }
+        note("\(size): the room's row \(frame), its badge \(badge)")
+        if large {
+            // (A band through the badge, short of its round ends: its own ink is one run.)
+            let beside = inkRuns(in: CGRect(x: words - 8, y: badge.minY + 3, width: frame.maxX - words + 8, height: max(1, badge.height - 6)))
+            // (A band through the time's figures, over the badge: 4 between them, and the
+            // foot of the figures some 10 over the foot of their line.)
+            let time = inkRuns(in: CGRect(x: frame.minX + 60, y: badge.minY - 32, width: frame.width - 60, height: 12))
+            note("\(size): ink beside the badge \(beside), the time's \(time)")
+            check(badge.minY > frame.midY, "the badge under the room's words: \(badge), \(frame)")
+            check(beside.count == 1, "nothing beside the badge, on a line of its own: \(beside)")
+            check(badge.maxX < frame.midX + 60, "the badge towards the words' start, not at the row's end: \(badge), \(frame)")
+            check(time.count >= 1 && (time.first?.lowerBound ?? 0) > words - 2 && (time.first?.lowerBound ?? 0) < words + 14,
+                  "the time over the badge, where the words begin (\(words)): \(time)")
+            check(abs((time.last?.upperBound ?? 0) - badge.maxX) < 4, "the time and the badge ending in line: \(time), \(badge)")
+        } else {
+            check(abs(badge.maxX - (frame.maxX - 16)) < 2, "the badge at the row's end, 16 from its edge: \(badge), \(frame)")
+            check(badge.minY > frame.minY && badge.maxY < frame.maxY, "the badge beside the words, within the row: \(badge), \(frame)")
+        }
     }
 
     /// Presses the part of `target` that is in sight, between the bars over the conversation

@@ -20,7 +20,13 @@ import XCTest
 // - The page to sign in under the tests' labs of fields and chips, which are laid over it.
 // - A finding that names no element (still there): nothing to weigh it by. Where it is text
 //   the audit read in the picture, it has always been the page under a sheet or an alert,
-//   which VoiceOver rightly leaves out.
+//   which VoiceOver rightly leaves out. Text cut off whose element is gone can be words for
+//   which a larger size of text puts other views in their place (an `if` on the size, a
+//   `ViewThatFits` that picks another of its views): the audit read them at the usual size,
+//   finds them gone at the larger ones it tries, and says they were cut off. Where XCTest
+//   finds the same words again, in the new view, that is a finding (a room's name at the end
+//   of LookAlikeTests, with its time and badge going under it so); where it does not, it is
+//   passed over here. Keep the same views, in another layout (`AnyLayout`, ListRow.swift).
 // - The letter of a picture (Avatar: its size and how it is cut off; its contrast counts), the
 //   stand-in words of rows still coming (LoadingRows), emoji and drawings: hidden from
 //   VoiceOver, or drawn at a picture's size; the "GIF" mark of the picker's tabs, drawn as the

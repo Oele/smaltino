@@ -174,6 +174,24 @@ extension AppTest {
         return false
     }
 
+    /// Where `colour` is drawn in `rect` (in points from the screen's top left): the box around
+    /// all of it, or nil where it is not. From one picture of the screen, a line to a point.
+    /// (A room's badge, inside a row, which is one thing to XCTest.)
+    func box(of colour: Colour, in rect: CGRect) -> CGRect? {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+        let scale = CGFloat(image.width) / app.windows.firstMatch.frame.width
+        let range = max(0, Int(rect.minX * scale))..<min(image.width, Int(rect.maxX * scale))
+        var found: CGRect?
+        for y in stride(from: rect.minY, through: rect.maxY, by: 1) {
+            guard let pixels = line(of: image, at: y, scale: scale),
+                  let first = range.first(where: { colour.near(pixels[$0]) }),
+                  let last = range.last(where: { colour.near(pixels[$0]) }) else { continue }
+            let here = CGRect(x: CGFloat(first) / scale, y: y, width: CGFloat(last + 1 - first) / scale, height: 1)
+            found = found.map { $0.union(here) } ?? here
+        }
+        return found
+    }
+
     /// That the rows of a card from `first` to `last` touch: no line of the page's ground shows
     /// between two of them. (On a person's page and a room's info a row stood a pixel below
     /// the one above it, until design step 10.) Looked for down a line 8 points into the card,

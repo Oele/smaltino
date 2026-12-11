@@ -34,8 +34,9 @@ import SwiftUI
 // At the accessibility sizes of text (LargeText.swift) its words wrap, as many lines as they
 // need, rather than being cut short; the lines under the headline of a row whose words are a
 // preview of what was said (`preview`: a room's last message, a thread) keep three lines each
-// there; a control at its end stands under its words unless they keep their lines beside it;
-// and what is drawn at its start or end (a drawing, a box to tick, a choice), which grows with
+// there; a control at its end stands under its words unless they keep their lines beside it,
+// and what is known of it there in words (a time, a role) under them, where they begin; and
+// what is drawn at its start or end (a drawing, a box to tick, a choice), which grows with
 // the text, keeps a frame as large as it is, so that it stands clear of the words. Below those
 // sizes its lines are as said above.
 
@@ -357,54 +358,89 @@ struct ListRow: View {
     private var sides: CGFloat { highlight == .card ? 0 : Space.l }
 
     /// Its start, its words, and (with `end`) its end, laid out in a row; faded where it is out
-    /// of reach.
+    /// of reach. What is known of it at its end (`.meta`, with words: a time, a role) stands
+    /// under its words at an accessibility size of text, where they begin (`wordsThenMeta`).
     private func parts(end: Bool) -> some View {
         HStack(alignment: tall ? .top : .center, spacing: Space.l) {
             lead
-            VStack(alignment: .leading, spacing: 0) {
-                Text(headline)
-                    .font(.bodyLarge.weight(emphasized ? .semibold : .regular))
-                    .foregroundStyle(danger ? Theme.error : selected ? Theme.onSecondaryContainer : Theme.onSurface)
-                    .lineLimit(wrap || large ? nil : 1)
-                    .fixedSize(horizontal: false, vertical: wrap || large)
-                if let mark {
-                    HStack(spacing: Space.xs) {
-                        // (A drawing, not words: kept outside the type roles, in its frame of 16.)
-                        Image(systemName: mark.symbol)
-                            .font(.footnote.weight(.semibold))
-                            .frame(width: markDrawing, height: markDrawing)
-                            .accessibilityHidden(true)
-                        Text(mark.words).font(.bodyMedium).lines(1)
-                    }
-                    .foregroundStyle(mark.colour)
+            if end && metaInWords {
+                wordsThenMeta {
+                    words
+                    self.end
                 }
-                if let supporting {
-                    selectableIf(Text(supporting)
-                        .font(.bodyMedium)
-                        .foregroundStyle(Theme.onSurfaceVariant)
-                        .lineLimit(wrap ? nil : large ? largeLines : thirdLine == nil ? min(max(supportingLines, 1), 2) : 1)
-                        .fixedSize(horizontal: false, vertical: wrap || large)
-                        .identified(preview ? previewId : nil))
-                    if let thirdLine {
-                        selectableIf(Text(thirdLine)
-                            .font(.bodyMedium)
-                            .foregroundStyle(Theme.onSurfaceVariant)
-                            .lineLimit(large ? largeLines : 1)
-                            .fixedSize(horizontal: false, vertical: large)
-                            .truncationMode(thirdLineCut)
-                            .identified(preview ? previewId : nil))
-                    }
-                }
+            } else {
+                words
+                if end { self.end }
             }
-            .padding(.top, tall ? Space.xs : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // (In a card, the line between it and the next begins under its words.)
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-            if end { self.end }
         }
         .padding(.leading, sides)
         .padding(.vertical, wrap ? Space.m : rows == .compact ? Space.xs : Space.s)
         .opacity(enabled ? 1 : Self.outOfReach)
+    }
+
+    /// Whether what stands at its end is what is known of it in words (a time, a role, "You"):
+    /// text that grows with the text, as the row's own words do. (A badge alone, or a theme's
+    /// swatch, keeps its size, and its place beside the words.)
+    private var metaInWords: Bool {
+        if case .meta(.some, _) = trailing { return true }
+        return false
+    }
+
+    /// The row's words and what is known of it at its end: beside each other at the usual
+    /// sizes of text, as the row's parts are; at an accessibility size, that under the words,
+    /// `Space.s` under them, where they begin, as Android's `BesideOrUnder` and the web's rows
+    /// have it: beside them it grew with the text and left a room's name a letter or two to
+    /// a line ("Glazin", "g", its time "11:28A", "M"). Decided by the size of text alone,
+    /// rather than measured, and one layout or the other of the same two views (`AnyLayout`),
+    /// so that the words stay the same views as the size changes: as two views, one for each
+    /// size (`if`, or `ViewThatFits`), the words the accessibility audit had read at the usual
+    /// size were gone at the larger sizes it tries, and it said a room's name was cut off.
+    private var wordsThenMeta: AnyLayout {
+        large ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s))
+            : AnyLayout(HStackLayout(alignment: tall ? .top : .center, spacing: Space.l))
+    }
+
+    /// Its words: its headline, its mark, and the lines under them.
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(headline)
+                .font(.bodyLarge.weight(emphasized ? .semibold : .regular))
+                .foregroundStyle(danger ? Theme.error : selected ? Theme.onSecondaryContainer : Theme.onSurface)
+                .lineLimit(wrap || large ? nil : 1)
+                .fixedSize(horizontal: false, vertical: wrap || large)
+            if let mark {
+                HStack(spacing: Space.xs) {
+                    // (A drawing, not words: kept outside the type roles, in its frame of 16.)
+                    Image(systemName: mark.symbol)
+                        .font(.footnote.weight(.semibold))
+                        .frame(width: markDrawing, height: markDrawing)
+                        .accessibilityHidden(true)
+                    Text(mark.words).font(.bodyMedium).lines(1)
+                }
+                .foregroundStyle(mark.colour)
+            }
+            if let supporting {
+                selectableIf(Text(supporting)
+                    .font(.bodyMedium)
+                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .lineLimit(wrap ? nil : large ? largeLines : thirdLine == nil ? min(max(supportingLines, 1), 2) : 1)
+                    .fixedSize(horizontal: false, vertical: wrap || large)
+                    .identified(preview ? previewId : nil))
+                if let thirdLine {
+                    selectableIf(Text(thirdLine)
+                        .font(.bodyMedium)
+                        .foregroundStyle(Theme.onSurfaceVariant)
+                        .lineLimit(large ? largeLines : 1)
+                        .fixedSize(horizontal: false, vertical: large)
+                        .truncationMode(thirdLineCut)
+                        .identified(preview ? previewId : nil))
+                }
+            }
+        }
+        .padding(.top, tall ? Space.xs : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // (In a card, the line between it and the next begins under its words.)
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
     }
 
     /// How much of a row out of reach shows: Material's 38%.
