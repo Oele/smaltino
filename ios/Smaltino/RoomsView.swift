@@ -21,17 +21,19 @@ struct RoomsView: View {
     let session: Session
 
     /// Whether the one search is open: conversations by name, and messages (SearchView.swift).
+    /// (Where the screen is narrow, it is a page of the one stack, `Opened.search`, and this
+    /// follows that: so that it stays open where the screen turns wide.)
     @State private var searching = false
     /// The conversation that is open, if one is.
     @State private var open: String?
     /// The same, as the one stack's own path where the screen is narrow: none, or that one room
-    /// with the pages over its conversation (`RoomPage`). Set with `open` (`path`), and `open`
-    /// follows it back (the way back). A path of its own, not one made from `open`: SwiftUI
-    /// cannot tell such a binding from a new one at each update, and a room opened while the
-    /// list moved (an invitation accepted, its row going to the rooms) was now and then not
-    /// shown at all, the list left as it was ("Update NavigationAuthority bound path tried to
-    /// update multiple times per frame", one accepted invitation in about twenty-five in the
-    /// UI tests, 2 December 2026).
+    /// with the pages over its conversation (`RoomPage`); or instead the search, with what it
+    /// led to over it. Set with `open` (`path`), and `open` follows it back (the way back). A
+    /// path of its own, not one made from `open`: SwiftUI cannot tell such a binding from a new
+    /// one at each update, and a room opened while the list moved (an invitation accepted, its
+    /// row going to the rooms) was now and then not shown at all, the list left as it was
+    /// ("Update NavigationAuthority bound path tried to update multiple times per frame", one
+    /// accepted invitation in about twenty-five in the UI tests, 2 December 2026).
     @State private var stack: [Opened] = []
     @State private var securing = false
     /// Whether the account's screen is open (AccountView.swift).
@@ -76,7 +78,7 @@ struct RoomsView: View {
                         .frame(width: 320)
                     // (The line between the two, as the web's list has at its edge.)
                     Rectangle().fill(Theme.outlineVariant).frame(width: 1).ignoresSafeArea()
-                    BesideStack(session: session, close: { path.wrappedValue = [] }) { beside(pages: $0) }
+                    BesideStack(session: session) { beside(pages: $0) }
                         .environment(\.listBeside, true)
                         .id(searching ? "search" : open ?? "")
                 }
@@ -89,19 +91,26 @@ struct RoomsView: View {
                             switch opened {
                             case let .room(roomId):
                                 conversation(roomId) { stack.append(.page($0)) }
+                            case .search:
+                                SearchView(session: session, pages: { stack.append(.page($0)) })
                             case let .page(page):
-                                RoomPageView(session: session, page: page, close: { path.wrappedValue = [] }) {
-                                    if let at = stack.firstIndex(of: .page(page)) { stack.removeSubrange(at...) }
+                                RoomPageView(session: session, page: page, push: { stack.append(.page($0)) }) {
+                                    if let at = stack.lastIndex(of: .page(page)) { stack.removeSubrange(at...) }
                                 }
                             }
                         }
-                        .navigationDestination(isPresented: $searching) { SearchView(session: session) }
                 }
             }
         }
-        // Back from the conversation in the one stack: none is open any more.
+        // Back from the conversation in the one stack: none is open any more. (And the search,
+        // there, open or not: `searching`.)
         .onChange(of: stack) { _, now in
             if open != now.first?.roomId { open = now.first?.roomId }
+            if !wide && searching != now.contains(.search) { searching = now.contains(.search) }
+        }
+        // The search that was open beside the list, still open where the screen turns narrow.
+        .onChange(of: width) {
+            if !wide && searching && !stack.contains(.search) { stack.append(.search) }
         }
         // What lies over either: it stays where a large iPhone is turned, from one to the other.
         // The call with the whole screen, over whatever else is open (CallScreen.swift).
@@ -163,10 +172,10 @@ struct RoomsView: View {
 
     /// What stands beside the list: the open conversation, the search (closed by a button of
     /// its own, as on the web), or while neither is, what to do (in the web's words). `pages`
-    /// pushes a page over the conversation (`RoomPage`).
+    /// pushes a page over either (`RoomPage`).
     @ViewBuilder private func beside(pages: @escaping (RoomPage) -> Void) -> some View {
         if searching {
-            SearchView(session: session)
+            SearchView(session: session, pages: pages)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { searching = false } label: { Image(systemName: "xmark") }
@@ -210,10 +219,12 @@ struct RoomsView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 // (In the words' colour, as Android's: RoomBarButtons.swift.)
-                Button { searching = true } label: { Image(systemName: "magnifyingglass") }
-                    .tint(Theme.onSurface)
-                    .accessibilityLabel(t("Search"))
-                    .accessibilityIdentifier("search-open")
+                Button { if wide { searching = true } else { stack.append(.search) } } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .tint(Theme.onSurface)
+                .accessibilityLabel(t("Search"))
+                .accessibilityIdentifier("search-open")
             }
             // (Not while parental control holds, and then no bar for it either: Parental.swift;
             // nor while the account is suspended: nothing new can be started then.)
@@ -475,10 +486,11 @@ struct InvitationRow: View {
     }
 }
 
-/// A page of the one stack where the screen is narrow: the open conversation, or a page over
-/// it (`RoomPage`).
+/// A page of the one stack where the screen is narrow: the open conversation, or the search of
+/// all conversations; or a page over either (`RoomPage`).
 private enum Opened: Hashable {
     case room(String)
+    case search
     case page(RoomPage)
 
     /// The room of the conversation, for its page.
@@ -489,12 +501,10 @@ private enum Opened: Hashable {
 }
 
 /// The stack beside the list where the screen is wide: what stands there, and the pages over
-/// its conversation (`RoomPage`), as values of a path of its own; made anew with the room
-/// chosen (`id`), and its path with it.
+/// it (`RoomPage`), as values of a path of its own; made anew with the room chosen or the
+/// search opened (`id`), and its path with it.
 private struct BesideStack<Content: View>: View {
     let session: Session
-    /// Closes the conversation: its room was left.
-    let close: () -> Void
     /// What stands there, given the way to push a page over it.
     @ViewBuilder let content: (@escaping (RoomPage) -> Void) -> Content
     @State private var pages: [RoomPage] = []
@@ -503,31 +513,35 @@ private struct BesideStack<Content: View>: View {
         NavigationStack(path: $pages) {
             content { pages.append($0) }
                 .navigationDestination(for: RoomPage.self) { page in
-                    RoomPageView(session: session, page: page, close: close) {
-                        if let at = pages.firstIndex(of: page) { pages.removeSubrange(at...) }
+                    RoomPageView(session: session, page: page, push: { pages.append($0) }) {
+                        if let at = pages.lastIndex(of: page) { pages.removeSubrange(at...) }
                     }
                 }
         }
     }
 }
 
-/// A page over the conversation the list opened, which its stack takes as a value of its path
-/// (`RoomsView`): the room's info, from its name in the bar or the lock's popover; and the
-/// search of its messages. Not a view the conversation's page presents
-/// (`navigationDestination(isPresented:)`, as a room opened from the search still does): a
-/// page presented so, pushed while the app was busy (just started, messages coming in), now
-/// and then set SwiftUI's navigation laying the stack out again and again within one pass,
-/// the app frozen from a fraction of a second to minutes, until UIKit's layout loop debugger
-/// (`AppTest`) stopped it ("Layout feedback loop detected"). The info did so as it opened: in
-/// RoomInfoTests at every run, and in a loop of infos opened with messages coming in about
-/// once in thirty, most often the first in a run; as well with a page of one line of text,
-/// or with the conversation a page presented by the list too. As a value of the path, as the
-/// conversation itself always was, it did not, in 105 (2026-12-11).
+/// A page over the conversation the list opened, or over the search, which its stack takes as
+/// a value of its path (`RoomsView`): the room's info, from its name in the bar or the lock's
+/// popover; the search of its messages; and a conversation a search led to. Not a view the
+/// page under it presents (`navigationDestination(isPresented:)` or `(item:)`, as a thread
+/// still is): a page presented so, pushed while the app was busy (just started, messages
+/// coming in), now and then set SwiftUI's navigation laying the stack out again and again
+/// within one pass, the app frozen from a fraction of a second to minutes, until UIKit's
+/// layout loop debugger (`AppTest`) stopped it ("Layout feedback loop detected"). The info did
+/// so as it opened: in RoomInfoTests at every run, and in a loop of infos opened with messages
+/// coming in about once in thirty, most often the first in a run; as well with a page of one
+/// line of text, or with the conversation a page presented by the list too. As a value of the
+/// path, as the conversation itself always was, it did not, in 105 (2026-12-11). The search
+/// the list presents so did it too, in SearchTests, once the info no longer did.
 enum RoomPage: Hashable {
     /// The room's info; or, from the lock's popover, a page behind it at once (RoomLock.swift).
     case info(roomId: String, start: InfoStart?, over: FromConversation)
     /// The search of the room's messages (SearchView.swift).
     case search(roomId: String)
+    /// A conversation a search led to: one found by its name, or the one a message found was
+    /// said in, at that message (`sought`).
+    case found(roomId: String, sought: String?)
 }
 
 /// The conversation a page over it was pushed from, for what the page does there: the same
@@ -536,23 +550,26 @@ struct FromConversation: Hashable {
     let work: MessageWork
     /// What holds for the whole of the stay in the room (Found.swift).
     let stay: RoomStay?
+    /// Closes the conversation: its room was left. (Back to the list, or to the search that
+    /// led to it.)
+    let close: () -> Void
 
     static func == (one: FromConversation, other: FromConversation) -> Bool { one.work === other.work }
     func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(work)) }
 }
 
-/// A page over a conversation (`RoomPage`), as its stack shows it; `back` takes it away, back
-/// to the conversation, and `close` closes the conversation too (its room was left).
+/// A page over a conversation or the search (`RoomPage`), as its stack shows it: `push` puts
+/// another over it, `back` takes it away, back to what it was over.
 struct RoomPageView: View {
     let session: Session
     let page: RoomPage
-    let close: () -> Void
+    let push: (RoomPage) -> Void
     let back: () -> Void
 
     var body: some View {
         switch page {
         case let .info(roomId, start, over):
-            RoomInfoView(session: session, roomId: roomId, left: close, start: start, pinned: over.work.pins?.messages.count ?? 0,
+            RoomInfoView(session: session, roomId: roomId, left: over.close, start: start, pinned: over.work.pins?.messages.count ?? 0,
                          showPinned: {
                              // What is pinned, from its row in the info: over the conversation, once it is back.
                              back()
@@ -565,7 +582,10 @@ struct RoomPageView: View {
                 }
                 .environment(\.roomStay, over.stay)
         case let .search(roomId):
-            SearchView(session: session, roomId: roomId)
+            SearchView(session: session, roomId: roomId, pages: push)
+        case let .found(roomId, sought):
+            // (Closed, back to the search: its room was left.)
+            FoundRoom(session: session, roomId: roomId, sought: sought, close: back, pages: push)
         }
     }
 }

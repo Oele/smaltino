@@ -583,7 +583,7 @@ struct RoomView: View {
         } else {
             RoomTitle(session: session, roomId: roomId) { page in
                 if let pages {
-                    pages(.info(roomId: roomId, start: page, over: FromConversation(work: work, stay: stay)))
+                    pages(.info(roomId: roomId, start: page, over: FromConversation(work: work, stay: stay, close: close)))
                 } else {
                     infoAt = page
                     showingInfo = true

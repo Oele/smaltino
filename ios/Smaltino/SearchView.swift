@@ -235,6 +235,9 @@ struct SearchView: View {
     let session: Session
     @Environment(Account.self) private var account
 
+    /// Pushes what a find opens over the search, as a page of the stack's path (`RoomPage`);
+    /// without it, the search presents it itself (`looked`).
+    private let pages: ((RoomPage) -> Void)?
     @State private var search: Search
     @State private var looked: LookedAt?
     @State private var lastOpened: LookedAt?
@@ -244,8 +247,9 @@ struct SearchView: View {
 
     /// `roomId` is the conversation the search is opened from, whose messages it searches;
     /// without one it searches all conversations.
-    init(session: Session, roomId: String? = nil) {
+    init(session: Session, roomId: String? = nil, pages: ((RoomPage) -> Void)? = nil) {
         self.session = session
+        self.pages = pages
         _search = State(initialValue: Search(roomId: roomId))
     }
 
@@ -449,7 +453,7 @@ struct SearchView: View {
         typing = false
         let place = LookedAt(roomId: roomId, eventId: eventId)
         if eventId != nil { lastOpened = place }
-        looked = place
+        if let pages { pages(.found(roomId: roomId, sought: eventId)) } else { looked = place }
     }
 
     /// Whose messages: someone found by name or address, or anyone's again.
