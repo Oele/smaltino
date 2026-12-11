@@ -172,9 +172,17 @@ final class ChatTests: AppTest {
         composer.typeText("a full shelf then")
         XCTAssertFalse(inSight(last), "still further up while she writes")
 
-        // Sent, it brings her to the latest message: there it is, hers.
+        // Sent, it brings her to the latest message: there it is, hers. (Where it is not, a
+        // picture of where the conversation stands instead.)
         app.buttons["send"].tap()
-        try await eventually("what she sent in sight") { inSight(message("a full shelf then")) }
+        let sent = message("a full shelf then")
+        let until = Date().addingTimeInterval(30)
+        while !inSight(sent) && Date() < until {
+            notNowToSavingThePassword(seconds: 0)
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        if !inSight(sent) { shot("not-in-sight") }
+        XCTAssertTrue(inSight(sent), "what she sent in sight, within 30 s")
         shot("latest-after-sending")
     }
 
