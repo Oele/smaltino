@@ -71,6 +71,8 @@ extension Notifying {
 /// The pages behind a room's info, each a row that leads to it.
 private enum InfoPage: Hashable, Identifiable {
     case people, files, threads, settings, developer
+    /// Someone looked at closely: the other person of a conversation of two.
+    case person(String)
     var id: Self { self }
 }
 
@@ -89,6 +91,10 @@ struct RoomInfoView: View {
     let left: () -> Void
     /// A page behind the info to go on to at once: where the lock's popover led (RoomLock.swift).
     var start: InfoStart?
+    /// How many messages the room keeps pinned, as the conversation's bar counts them.
+    var pinned = 0
+    /// Shows them over the conversation, as its bar does (PinnedPage.swift).
+    var showPinned: (() -> Void)?
     /// Whether that was gone to: once, not again when the info is back on screen.
     @State private var started = false
     /// The way from a file to its message in the conversation (RoomFilesPage.swift).
@@ -125,6 +131,9 @@ struct RoomInfoView: View {
     @State private var tellings = 0
     /// The page behind the info that is open.
     @State private var page: InfoPage?
+    /// Whether the room is among the favourites, as chosen here until the list says the same.
+    @State private var favouriteNow: Bool?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var client: Client { session.client }
     private var room: RoomSummary? { session.rooms.first { $0.id == roomId } }
@@ -132,6 +141,10 @@ struct RoomInfoView: View {
         let given = info.details?.name ?? room?.name ?? ""
         return given.isEmpty ? t("Unnamed room") : given
     }
+    /// A conversation of two is about the other person, as Element X has it: their Matrix ID
+    /// under the name, where a room has its address, and a row to them.
+    private var other: String? { room?.isDirect == true ? room?.directWith : nil }
+    private var favourite: Bool { favouriteNow ?? room?.isFavourite ?? false }
 
     /// All that is on the page.
     private var list: some View {
@@ -150,15 +163,27 @@ struct RoomInfoView: View {
                         }
                         Text(name).font(.titleLarge).multilineTextAlignment(.center)
                             .accessibilityIdentifier("room-name")
+                        // The address the room goes by, under its name, as Element X has it (in a
+                        // conversation of two, the other person's): to be selected and copied, as
+                        // someone's Matrix ID under theirs (PersonPage.swift). A room without one
+                        // has no line.
+                        if let address = other ?? info.details?.address {
+                            Text(address).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
+                                .textSelection(.enabled)
+                                .accessibilityIdentifier("info-address")
+                        }
                         if let topic = info.details?.topic, !topic.isEmpty {
                             Text(topic).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
                                 .accessibilityIdentifier("room-topic")
                         }
-                        if room?.isEncrypted == true {
-                            Label(t("End-to-end encrypted"), systemImage: "lock.fill")
-                                .font(.bodySmall)
-                                .foregroundStyle(Theme.onSurfaceVariant)
-                        }
+                        // What kind of room it is, as Element X's marks say it: encrypted or not,
+                        // and whether anyone may join. Side by side; one under the other at the
+                        // accessibility sizes of text (LargeText.swift). (Not by ViewThatFits:
+                        // in this list's head, under WholePoints, it kept the page's layout
+                        // going round, the app stuck as the info opened.)
+                        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: Space.xs))
+                            : AnyLayout(HStackLayout(spacing: Space.m))
+                        layout { marks }
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -199,6 +224,14 @@ struct RoomInfoView: View {
                     .accessibilityIdentifier("notifications-head")
             }
             .raised()
+            // Kept among the favourites, as in Element X: a switch, as in the room's menu in the
+            // list an entry.
+            Section {
+                ListRow(t("Favourite"), leading: .icon("star"), trailing: .toggle(favourite, change: chooseFavourite),
+                        density: .oneLine, highlight: .card)
+                    .accessibilityIdentifier("favourite-room")
+            }
+            .raised()
             Section {
                 row(t("Export conversation"), "square.and.arrow.down") { exporting = true }
                     .accessibilityIdentifier("export-room")
@@ -224,6 +257,31 @@ struct RoomInfoView: View {
 
     /// The name of the line that says what went wrong, to go to it.
     private static let saidRow = "problem"
+
+    /// Whether what is said here is end-to-end encrypted, and whether anyone may join.
+    @ViewBuilder private var marks: some View {
+        if room?.isEncrypted == true {
+            mark(t("End-to-end encrypted"), "lock.fill", id: "mark-encrypted")
+        } else if room != nil {
+            mark(t("Not encrypted"), "lock.open", id: "mark-not-encrypted")
+        }
+        if room?.isPublic == true {
+            mark(t("Public room"), "globe", id: "mark-public")
+        }
+    }
+
+    /// One of them: its drawing close before its words (not a list's label, whose drawing has a
+    /// column of its own), read as its words alone.
+    private func mark(_ words: String, _ symbol: String, id: String) -> some View {
+        HStack(spacing: Space.xs) {
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(words)
+        }
+        .font(.bodySmall)
+        .foregroundStyle(Theme.onSurfaceVariant)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(id)
+    }
 
     /// A row of what can be done here, or (with a chevron at its end) the way to a page.
     private func row(_ words: String, _ symbol: String, trailing: Trailing = .none, danger: Bool = false,
@@ -255,6 +313,8 @@ struct RoomInfoView: View {
         .task { await followHearing(client) { if choosing == 0 { rules += 1 } } }
         .task(id: rules) { if rules > 0 { await askAgain() } }
         .onChange(of: chosen) { takePicture() }
+        // (What the list says once the server has it: the choice made here is that now.)
+        .onChange(of: room?.isFavourite) { favouriteNow = nil }
         .sheet(isPresented: $inviting) { invitation }
         .sheet(isPresented: $editing) {
             if let details = info.details {
@@ -275,6 +335,7 @@ struct RoomInfoView: View {
             case .threads: RoomThreadsPage(session: session, roomId: roomId)
             case .settings: RoomSettingsPage(session: session, roomId: roomId)
             case .developer: RoomDeveloperTools(session: session, roomId: roomId)
+            case .person(let userId): PersonPage(session: session, roomId: roomId, userId: userId, info: info) { self.page = nil }
             }
         }
         .alert(t("Report this room?"), isPresented: $reporting) {
@@ -301,8 +362,23 @@ struct RoomInfoView: View {
     private var pages: some View {
         let banned = info.details?.banned.count ?? 0
         return Section {
+            // In a conversation of two, the other person first, as Element X's profile: who they
+            // are, whether they are verified, and what can be done about them.
+            if let other {
+                let them = info.details?.members.first { $0.userId == other }
+                row(t("About {name}", ["name": them?.displayName ?? localpart(other)]), "person",
+                    trailing: .chevron(aside: them?.verified == true ? t("Verified") : nil)) { page = .person(other) }
+                    .accessibilityIdentifier("direct-person")
+            }
             row(peopleWords, "person.2", trailing: .chevron(aside: banned > 0 ? t("{n} banned", ["n": banned]) : nil)) { page = .people }
                 .accessibilityIdentifier("people-row")
+            // What the room keeps pinned, how many at the row's end, as in Element X: the list
+            // the conversation's bar opens. Only where something is.
+            if pinned > 0, let showPinned {
+                row(t("Pinned messages"), "pin", trailing: .chevron(aside: "\(pinned)"), showPinned)
+                    .accessibilityHint(t("Show the pinned messages"))
+                    .accessibilityIdentifier("pinned-row")
+            }
             row(t("Files"), "folder", trailing: .chevron()) { page = .files }
                 .accessibilityIdentifier("files-row")
             row(t("Threads"), "bubble.left.and.bubble.right", trailing: .chevron()) { page = .threads }
@@ -400,6 +476,21 @@ struct RoomInfoView: View {
                 return
             }
             attempt(nil) { try await client.setRoomPicture(roomId: roomId, mime: "image/jpeg", bytes: picture) }
+        }
+    }
+
+    /// Puts the room among the favourites or takes it out, shown at once; what could not be
+    /// done is said, and the switch is as the list has it again.
+    private func chooseFavourite(_ on: Bool) {
+        favouriteNow = on
+        problem = nil
+        Task {
+            do {
+                try await client.setFavourite(roomId: roomId, favourite: on)
+            } catch {
+                favouriteNow = nil
+                problem = said(error)
+            }
         }
     }
 

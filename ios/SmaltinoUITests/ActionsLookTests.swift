@@ -117,7 +117,7 @@ final class ActionsLookTests: RoomTest {
         settle()
         shot("actions-room-info-end")
         if checking {
-            let rows = ["hear-all", "hear-mentions", "hear-mute", "export-room", "report-room", "leave-room"]
+            let rows = ["hear-all", "hear-mentions", "hear-mute", "favourite-room", "export-room", "report-room", "leave-room"]
             for id in rows { actionRow(id) }
             inLine(rows, "the end of the info's rows")
             chosen(element("hear-all"), "all messages heard, marked")
@@ -167,7 +167,9 @@ final class ActionsLookTests: RoomTest {
         }
         back()
 
-        // Ada's page, from the people: what can be done about her, as in her menu.
+        // Ada's page, from the people: what can be done about her, as in her menu. (The info
+        // was scrolled to its end before: its people are back up.)
+        for _ in 0..<4 where !(people.exists && people.isHittable) { app.swipeDown() }
         reach(people, "the way to the people")
         touch(people, until: element("member Ada Vermeer"), "the room's people")
         touch(element("member Ada Vermeer"), until: element("person-ban"), "Ada's page")

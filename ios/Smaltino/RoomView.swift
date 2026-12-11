@@ -784,7 +784,12 @@ struct RoomView: View {
             }
         }
         .navigationDestination(isPresented: $showingInfo) {
-            RoomInfoView(session: session, roomId: roomId, left: close, start: infoAt)
+            RoomInfoView(session: session, roomId: roomId, left: close, start: infoAt, pinned: work.pins?.messages.count ?? 0,
+                         showPinned: {
+                             // What is pinned, from its row in the info: over the conversation, once it is back.
+                             showingInfo = false
+                             work.showPinnedWhenBack()
+                         })
                 // (A file's message, gone to from the room's files: RoomFilesPage.swift.)
                 .environment(\.showInConversation) { eventId in
                     showingInfo = false

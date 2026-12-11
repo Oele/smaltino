@@ -138,6 +138,18 @@ final class RoomLockTests: RoomTest {
         reach(element("encrypt-room"), "the way to switch encryption on, there")
         back()
         XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the room's info")
+        // Its info: not encrypted, in a mark under the name, and no more; under the name Jon's
+        // Matrix ID, and a row to him first, as Element X's profile, which shows him.
+        XCTAssertTrue(element("mark-not-encrypted").waitForExistence(timeout: 30), "the mark that it is not encrypted")
+        XCTAssertEqual(element("mark-not-encrypted").label, "Not encrypted")
+        XCTAssertFalse(element("mark-public").exists, "no mark of a public room")
+        XCTAssertEqual(element("info-address").label, jon.userId, "Jon's Matrix ID under the name")
+        let him = element("direct-person")
+        XCTAssertTrue(him.label.contains("About jon\(run)"), him.label)
+        touch(him, until: element("person-id"), "Jon, looked at closely")
+        XCTAssertEqual(element("person-id").label, jon.userId)
+        back()
+        XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the room's info again")
         back()
         XCTAssertTrue(title.waitForExistence(timeout: 30), "the conversation again")
         back()
@@ -155,6 +167,19 @@ final class RoomLockTests: RoomTest {
             touch(lock, until: element("lock-words"), "what the lock means")
             settle()
         }
+        // Its info says so in marks under its name, as Element X's: not encrypted, and open to
+        // anyone; and under its name the address it goes by.
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        XCTAssertTrue(element("lock-words").waitForNonExistence(timeout: 10), "the lock's popover, closed")
+        settle()
+        touch(title, until: element("people-row"), "the room's info")
+        XCTAssertTrue(element("info-address").waitForExistence(timeout: 30), "the address under the name")
+        XCTAssertEqual(element("info-address").label, "#studio\(run):\(ida.server)")
+        XCTAssertTrue(element("mark-not-encrypted").exists, "the mark that it is not encrypted")
+        XCTAssertEqual(element("mark-public").label, "Public room")
+        shot("room-info-public")
+        back()
+        XCTAssertTrue(title.waitForExistence(timeout: 30), "the conversation again")
 
         // At an accessibility size of text, the name and the line under it stand in a band
         // under the bar (RoomView.swift), the lock before the name: its touches by the same

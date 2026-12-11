@@ -99,6 +99,16 @@ final class MessageWork {
         }
     }
 
+    /// Shows what the room keeps pinned once the conversation is back on screen, from the
+    /// room's info that is being left: a sheet asked for while the info slides away is not
+    /// shown, as a message gone to then is not reached (`goWhenBack`).
+    func showPinnedWhenBack() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            showingPinned = true
+        }
+    }
+
     /// That message was gone to, or a part of the room opened at it: it is not gone to
     /// once more when the conversation comes back on screen.
     func arrived(_ at: Going) {

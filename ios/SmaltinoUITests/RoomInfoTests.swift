@@ -15,7 +15,10 @@ final class RoomInfoTests: RoomTest {
         let room = "Glaze club \(run)"
         let roomId = try await quin.createRoom(named: room, invite: [myId], topic: "What came out of the kiln",
                                                anyoneInvites: true)
-        try await quin.send("welcome", to: roomId)
+        // An address it goes by, and a message pinned.
+        let address = try await quin.setAddress("glaze\(run)", of: roomId)
+        let welcome = try await quin.send("welcome", to: roomId)
+        try await quin.setState("m.room.pinned_events", ["pinned": [welcome]], in: roomId)
 
         signIn(lab, me, "pia-secret-1")
         accept(room, saying: "welcome")
@@ -49,6 +52,20 @@ final class RoomInfoTests: RoomTest {
         XCTAssertTrue(element("people-row").waitForExistence(timeout: 60), "the room's info, from its picture")
         XCTAssertTrue(showing("What came out of the kiln").waitForExistence(timeout: 30), "its topic")
         XCTAssertTrue(showing("People (2)").waitForExistence(timeout: 30), "two people")
+        // Under its name the address it goes by, as Element X has it, and under that its topic;
+        // what kind of room it is, in marks; and the way to what is pinned, how many at the
+        // row's end.
+        let shownAddress = element("info-address")
+        XCTAssertTrue(shownAddress.waitForExistence(timeout: 30), "the room's address")
+        XCTAssertEqual(shownAddress.label, address)
+        // (By their middles: text that can be selected is given a larger frame than its words.)
+        XCTAssertLessThan(element("room-name").frame.midY, shownAddress.frame.midY, "the address under the name")
+        XCTAssertLessThan(shownAddress.frame.midY, element("room-topic").frame.midY, "the topic under the address")
+        XCTAssertTrue(element("mark-not-encrypted").exists, "the mark that it is not encrypted")
+        XCTAssertFalse(element("mark-public").exists, "no mark of a public room: only who is invited joins")
+        let pinnedRow = element("pinned-row")
+        XCTAssertTrue(pinnedRow.waitForExistence(timeout: 30), "the way to what is pinned")
+        XCTAssertTrue(pinnedRow.label.contains("1"), "how many, before the chevron: \(pinnedRow.label)")
         // (Nothing to change for someone who does not run the room.)
         XCTAssertFalse(element("edit-room").exists, "no editing for a member")
         XCTAssertFalse(element("change-picture").exists, "no new picture from a member")
@@ -91,6 +108,16 @@ final class RoomInfoTests: RoomTest {
         XCTAssertTrue(showing("People (3)").waitForExistence(timeout: 30), "three people now")
         touch(element("people-row"), until: showing("Invited (1)"), "Rex among the people, invited")
         back()
+
+        // What is pinned, from its row: the conversation again, the list of them over it, as
+        // from the bar over the conversation.
+        XCTAssertTrue(pinnedRow.waitForExistence(timeout: 30), "the info again, with the way to what is pinned")
+        touch(pinnedRow, until: element("pinned-message"), "the pinned messages, from the info")
+        XCTAssertTrue(element("pinned-message").label.contains("welcome"), element("pinned-message").label)
+        XCTAssertFalse(element("people-row").exists, "the info gone")
+        touch(element("pinned-close"), until: element("composer"), "the conversation, the list put away")
+        XCTAssertTrue(element("pinned-message").waitForNonExistence(timeout: 30), "the list gone")
+        touch(title, until: element("people-row"), "the room's info again")
 
         // Leaving: asked first; then the room is gone from the list, and Quin is alone in it.
         XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the info again")
@@ -172,6 +199,15 @@ final class RoomInfoTests: RoomTest {
         chosen(element("hear-mute"), "nothing heard, chosen")
         try await eventually("the room muted, at the server") { await mine.pushRule("override", roomId) != nil }
         shot("hearing")
+
+        // Kept among the favourites from here too, as in Element X: a switch, which the server
+        // keeps as the room's tag; and off again.
+        XCTAssertFalse(isOn(toggle("favourite-room")), "not a favourite, as the room was made")
+        flip("favourite-room")
+        try await eventually("a favourite, as the server has it") { try await mine.tags(of: roomId) == ["m.favourite"] }
+        flip("favourite-room")
+        try await eventually("not a favourite any more, as the server has it") { try await mine.tags(of: roomId).isEmpty }
+        XCTAssertFalse(isOn(toggle("favourite-room")), "off, as the server has it")
 
         // The whole room reported to those who run the server, with why.
         element("report-room").tap()

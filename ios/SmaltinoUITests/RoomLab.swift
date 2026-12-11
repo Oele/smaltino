@@ -34,6 +34,15 @@ extension Someone {
         _ = try await lab.call("PUT", "/_matrix/client/v3/rooms/\(part(roomId))/state/\(part(type))/\(part(key))", content, token: token)
     }
 
+    /// Gives the room the address `#alias:server` and makes that the one it goes by; gives it.
+    @discardableResult
+    func setAddress(_ alias: String, of roomId: String) async throws -> String {
+        let address = "#\(alias):\(server)"
+        _ = try await lab.call("PUT", "/_matrix/client/v3/directory/room/\(part(address))", ["room_id": roomId], token: token)
+        try await setState("m.room.canonical_alias", ["alias": address], in: roomId)
+        return address
+    }
+
     /// Has `userId` run the room beside this account: an admin of it.
     func promote(_ userId: String, in roomId: String) async throws {
         var levels = try await state("m.room.power_levels", in: roomId) ?? [:]
