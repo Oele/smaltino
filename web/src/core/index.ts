@@ -17,6 +17,7 @@ import {
   newestSession,
   notRestored,
   noteSignInAgain,
+  rebuildUnreadable,
   renew,
   sessionsUnreadable,
   signInAgain,
@@ -703,6 +704,9 @@ export class Client {
     // service worker may have renewed it until then.)
     await loadCore();
     await deleteStaleStores();
+    // (A list of sessions that cannot be read is made anew where it can be, before anything
+    // else reads it: the accounts come back as they were.)
+    await rebuildUnreadable();
     await forgetKeptWithoutAccounts();
     // (Nor that of an account that is to sign in again: the server refuses it.)
     const session = adding() || signInAgain() ? undefined : await newestSession();

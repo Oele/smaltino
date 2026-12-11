@@ -46,9 +46,10 @@ function readable(key: string): Record<string, string> | undefined {
 
 /**
  * Whether the list of sessions cannot be read: what is kept there is not what this app
- * writes (written over by something else, say). That is not "no account": what it holds is
- * kept as it is, and so is the copy of each session kept for the service worker, until the
- * user signs in, which writes a list anew, or lets them go (`forgetUnreadable`).
+ * writes (written over by something else, say). That is not "no account": it is made anew
+ * from the copy of each session kept for the service worker where those make the whole list
+ * (`rebuildUnreadable`); otherwise what it holds is kept as it is, and so are those copies,
+ * until the user signs in, which writes a list anew, or lets them go (`forgetUnreadable`).
  */
 export function sessionsUnreadable(): boolean {
   return localStorage.getItem(SESSIONS_KEY) !== null && readable(SESSIONS_KEY) === undefined;
@@ -100,6 +101,40 @@ export async function newestSession(): Promise<string | undefined> {
 }
 
 /**
+ * Where the list of sessions cannot be read (`sessionsUnreadable`), makes it anew from the
+ * copies kept for the service worker (kept.ts): they are the very sessions the list held,
+ * written, renewed and let go of with each, so the accounts come back as the devices they
+ * were, with nothing asked of the user. Only where the copies make the whole list: each a
+ * session of the account it is kept for, which the core can resume, and every account this
+ * browser notes besides (the one on screen, those whose name it noted, those to sign in
+ * again, which have no copy) among them. Otherwise what is there is not written over: it is
+ * said as before (`unreadList`). Only once the page's core holds the stores, as the copies
+ * are written only then. Gives whether the list was made anew.
+ */
+export async function rebuildUnreadable(): Promise<boolean> {
+  if (!sessionsUnreadable()) return false;
+  const copies = await mirroredAll();
+  if (!copies?.length) return false;
+  const rebuilt: Record<string, string> = {};
+  for (const { userId, session } of copies) {
+    const { user_id, device_id, store } = said(session);
+    if (user_id !== userId || typeof device_id !== "string" || typeof store !== "string") return false;
+    rebuilt[userId] = session;
+  }
+  const names = readable(NAMES_KEY);
+  if (!names) return false;
+  const again = Object.keys(localStorage).filter((key) => key.startsWith(AGAIN_KEY)).map((key) => key.slice(AGAIN_KEY.length));
+  const noted = [localStorage.getItem(ACTIVE_KEY), ...Object.keys(names), ...again];
+  if (noted.some((userId) => userId !== null && !(userId in rebuilt))) return false;
+  // (Not over a list written anew meanwhile. Nothing of what was there is kept, nor said: it
+  // may hold tokens.)
+  if (!sessionsUnreadable()) return false;
+  localStorage.setItem(SESSIONS_KEY, JSON.stringify(rebuilt));
+  console.warn(`the list of kept sessions could not be read: made anew from the service worker's copies (${copies.length})`);
+  return true;
+}
+
+/**
  * With no account kept here any more, what was kept for the service worker goes too. Not
  * where the list of them cannot be read (`sessionsUnreadable`): that is not "none".
  */
@@ -145,7 +180,8 @@ export interface SignInAgain {
 /**
  * An account of this browser that could not be brought back from what was kept of it: the
  * core failed to restore its session (its databases could not be opened just then, say), or
- * the list of sessions cannot be read at all (`sessionsUnreadable`). What was kept is not let
+ * the list of sessions cannot be read at all (`sessionsUnreadable`), nor made anew from the
+ * copies kept for the service worker (`rebuildUnreadable`). What was kept is not let
  * go of for that: it is read again at the next load of the page, or when the user asks ("Try
  * again"); until the user signs in, which takes its place, or lets it go ("Sign out
  * instead"). As on Android and iOS (`Unread` there).
@@ -192,7 +228,7 @@ export function keptStoreOf(userId: string): string | undefined {
  * go too.
  */
 export async function forgetUnreadable(): Promise<{ userId: string; store?: string }[]> {
-  const copies = await mirroredAll();
+  const copies = (await mirroredAll()) ?? [];
   for (const key of Object.keys(localStorage)) {
     if (key === SESSIONS_KEY || key === ACTIVE_KEY || key === NAMES_KEY || key.startsWith(AGAIN_KEY)) localStorage.removeItem(key);
   }

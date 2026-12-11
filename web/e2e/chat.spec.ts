@@ -9414,6 +9414,34 @@ function mirroredSession(page: Page, userId: string): Promise<string | undefined
 /** What the sign-in form says of a kept session that could not be read. */
 const UNREAD_NOTICE = "A sign-in kept on this device could not be read. Sign in again.";
 
+/**
+ * Writes the copy of `userId`'s session kept for the service worker (core/kept.ts), or
+ * (undefined) deletes it, as something else in the browser might.
+ */
+function setMirroredSession(page: Page, userId: string, session: string | undefined): Promise<void> {
+  return page.evaluate(
+    async ({ userId, session }) => {
+      const db = await new Promise<IDBDatabase>((done, failed) => {
+        const request = indexedDB.open("smaltino-kept");
+        request.onsuccess = () => done(request.result);
+        request.onerror = () => failed(request.error);
+      });
+      try {
+        await new Promise<void>((done, failed) => {
+          const transaction = db.transaction("kept", "readwrite");
+          if (session === undefined) transaction.objectStore("kept").delete(`session ${userId}`);
+          else transaction.objectStore("kept").put(session, `session ${userId}`);
+          transaction.oncomplete = () => done();
+          transaction.onerror = transaction.onabort = () => failed(transaction.error);
+        });
+      } finally {
+        db.close();
+      }
+    },
+    { userId, session },
+  );
+}
+
 test("a kept session that cannot be brought back is kept: tried again it comes back as the same device, or is let go of as chosen", async ({ browser }) => {
   const user = await register(`unread${runId()}`);
   await createPlainRoom(await apiToken(user), "Slip bucket");
@@ -9465,7 +9493,91 @@ test("a kept session that cannot be brought back is kept: tried again it comes b
   expect(await mirroredSession(page, user.userId)).toBeUndefined();
 });
 
-test("a list of kept sessions that cannot be read is not taken for none: kept, said, and let go of as chosen", async ({ browser }) => {
+test("a list of kept sessions that cannot be read is made anew from the service worker's copies where they are whole: each account back as the same device", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`relista${run}`);
+  const ben = await register(`relistb${run}`);
+  await createPlainRoom(await apiToken(ann), "Wedging table");
+  await createPlainRoom(await apiToken(ben), "Pug mill");
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  await expect(row(page, "Wedging table")).toBeVisible();
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  await page.getByRole("button", { name: "Add account" }).click();
+  await expect(page.getByRole("button", { name: `Back to ${ann.name}` })).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel("Server").fill(LAB);
+  await page.getByLabel("Username").fill(ben.name);
+  await page.getByLabel("Password").fill(ben.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(row(page, "Pug mill")).toBeVisible({ timeout: 30_000 });
+  // Each kept session's device, by account.
+  const devices = () =>
+    page.evaluate(() => {
+      const kept = JSON.parse(localStorage.getItem("smaltino.sessions") ?? "{}") as Record<string, string>;
+      return Object.fromEntries(
+        Object.entries(kept).map(([userId, session]) => {
+          const { device_id, store } = JSON.parse(session) as { device_id: string; store: string };
+          return [userId, { device_id, store }];
+        }),
+      );
+    });
+  const before = await devices();
+  expect(Object.keys(before).sort()).toEqual([ann.userId, ben.userId].sort());
+  const own = () => localDatabases(page).then((names) => names.filter((name) => Object.values(before).some(({ store }) => name.includes(store))).sort());
+  const databases = await own();
+  // Both kept for the service worker, and noted by name for the list of accounts.
+  for (const user of [ann, ben]) await expect.poll(() => mirroredSession(page, user.userId)).toBeTruthy();
+  await expect
+    .poll(() => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("smaltino.account-names") ?? "{}") as object).sort()))
+    .toEqual([ann.userId, ben.userId].sort());
+  const garbled = '{"@cut off';
+
+  // A copy missing (Ann's): the copies are not the whole list. Nothing is written over: said
+  // as before, for the account that was on screen, with nothing to try again.
+  const annCopy = (await mirroredSession(page, ann.userId))!;
+  await setMirroredSession(page, ann.userId, undefined);
+  await page.evaluate((garbled) => localStorage.setItem("smaltino.sessions", garbled), garbled);
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
+  await expect(page.getByLabel("Username")).toHaveValue(ben.userId);
+  await expect(page.getByRole("button", { name: "Sign out instead" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions"))).toBe(garbled);
+  expect(await mirroredSession(page, ben.userId)).toBeTruthy();
+  expect(await own()).toEqual(databases);
+
+  // With it there, the list is made anew from them at the next load: Ben on screen, as the
+  // same device, and Ann one step away, as hers; nothing of either let go of.
+  await setMirroredSession(page, ann.userId, annCopy);
+  await page.reload();
+  await expect(row(page, "Pug mill")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await devices()).toEqual(before);
+  expect(await own()).toEqual(databases);
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  await page.getByRole("button", { name: `Switch to ${ann.name}` }).click();
+  await expect(row(page, "Wedging table")).toBeVisible({ timeout: 30_000 });
+  expect((await keptSession(page)).device_id).toBe(before[ann.userId]!.device_id);
+  expect(await devices()).toEqual(before);
+
+  // Not whole again (Ben's copy missing), "Sign out instead" lets go of the list, the copies
+  // there are and the databases they name, as before.
+  await setMirroredSession(page, ben.userId, undefined);
+  await page.evaluate((garbled) => localStorage.setItem("smaltino.sessions", garbled), garbled);
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
+  await expect(page.getByLabel("Username")).toHaveValue(ann.userId);
+  await page.getByRole("button", { name: "Sign out instead" }).click();
+  await expect(page.getByRole("button", { name: "Sign out instead" })).toHaveCount(0);
+  await expect(page.getByLabel("Password")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions"))).toBeNull();
+  await expect.poll(() => mirroredSession(page, ann.userId)).toBeUndefined();
+  await expect.poll(() => own().then((names) => names.filter((name) => name.includes(before[ann.userId]!.store)))).toEqual([]);
+});
+
+test("a list of kept sessions that cannot be read, with no copies to make it anew from, is not taken for none: kept, said, and let go of as chosen", async ({ browser }) => {
   const user = await register(`garbled${runId()}`);
   const page = await openPage(browser);
   await signIn(page, user);
@@ -9473,6 +9585,9 @@ test("a list of kept sessions that cannot be read is not taken for none: kept, s
   const own = () => localDatabases(page).then((names) => names.filter((name) => name.includes(saved.store)).sort());
   const databases = await own();
   expect(databases.length).toBeGreaterThan(0);
+  // (No copy for the service worker to make the list anew from.)
+  await expect.poll(() => mirroredSession(page, user.userId)).toBeTruthy();
+  await setMirroredSession(page, user.userId, undefined);
 
   // Written over with what is no list of sessions: said, for the account that was on screen,
   // with nothing to try again; and nothing of it let go of, also at another load.
@@ -9485,19 +9600,17 @@ test("a list of kept sessions that cannot be read is not taken for none: kept, s
     await expect(page.getByRole("button", { name: "Sign out instead" }), load).toBeVisible();
     await expect(page.getByRole("button", { name: "Try again" }), load).toHaveCount(0);
     expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions")), load).toBe(garbled);
-    expect(await mirroredSession(page, user.userId), load).toBeTruthy();
+    expect(await mirroredSession(page, user.userId), load).toBeUndefined();
     expect(await own(), load).toEqual(databases);
   }
 
-  // Let go of as the user chooses: the list, the copy for the service worker, the databases.
+  // Let go of as the user chooses.
   await page.getByRole("button", { name: "Sign out instead" }).click();
   await expect(page.getByRole("button", { name: "Sign out instead" })).toHaveCount(0);
   await expect(page.getByLabel("Password")).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByLabel("Username")).toHaveValue("");
   expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions"))).toBeNull();
-  await expect.poll(() => mirroredSession(page, user.userId)).toBeUndefined();
-  await expect.poll(() => own()).toEqual([]);
   // A sign-in is then a new device.
   await signIn(page, user);
   expect((await keptSession(page)).device_id).not.toBe(saved.device_id);

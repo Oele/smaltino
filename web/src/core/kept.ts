@@ -73,8 +73,8 @@ export function mirrored(userId: string): Promise<string | undefined> {
   return read(sessionKey(userId)).catch(() => undefined);
 }
 
-/** Every session kept for the service worker, by account; none where the database cannot be read. */
-export async function mirroredAll(): Promise<{ userId: string; session: string }[]> {
+/** Every session kept for the service worker, by account; undefined where the database cannot be read. */
+export async function mirroredAll(): Promise<{ userId: string; session: string }[] | undefined> {
   try {
     const db = await database();
     return await new Promise((done, failed) => {
@@ -92,7 +92,7 @@ export async function mirroredAll(): Promise<{ userId: string; session: string }
       request.onerror = () => failed(request.error ?? new Error("not read"));
     });
   } catch {
-    return [];
+    return undefined;
   }
 }
 
