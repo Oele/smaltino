@@ -706,6 +706,18 @@ final class LookAlikeTests: FurnitureTest {
         return message.frame.minY > top && message.frame.maxY < foot
     }
 
+    /// Pictures the screen as `name`, and so has it audited (Audit.swift), where `shown`, what
+    /// the step is about, is on it; otherwise a failure, `what`, and no picture: a step gone
+    /// wrong is not pictured and audited as a screen it is not.
+    private func shot(_ name: String, showing shown: XCUIElement, _ what: String,
+                      file: StaticString = #filePath, line: UInt = #line) {
+        guard shown.exists else {
+            XCTFail("\(what): not on the screen to picture as \(name)", file: file, line: line)
+            return
+        }
+        shot(name)
+    }
+
     /// Whether some point in `frame` is `colour` (0xRRGGBB), near as a picture of the screen
     /// shows it.
     private func shows(_ colour: UInt32, in frame: CGRect) -> Bool {
@@ -782,42 +794,70 @@ final class LookAlikeTests: FurnitureTest {
             shot("step9b-conversation-top-\(look)")
 
             // Every emoji for a reaction, from what can be done with Bo's second message; away
-            // again without one, drawn down.
-            press(second, until: element("react-more"), "\(look): what can be done with Bo's message")
+            // again without one, drawn down by its top edge, over its search, where no emoji
+            // is: a touch on one, or a drag of a few points (which iOS takes for a touch),
+            // chooses it, and closes the picker and what can be done with the message under it.
+            // Pictured only while it is open; put away, what can be done with the message is
+            // still there, and later the same reactions are in sight as before, or the look's
+            // steps end there: a drag in it chose one, and the steps after it went on from
+            // another screen than the one they were about.
+            let window = app.windows.firstMatch
+            let reactions = app.descendants(matching: .any).matching(identifier: "reaction")
+            /// The reactions in sight, by what they say.
+            func given() -> [String] {
+                reactions.allElementsBoundByIndex.filter { $0.frame.intersects(window.frame) }.map(\.label).sorted()
+            }
+            let before = given()
+            // (Pressed on its words, at its top: the thread under it is a button in its frame,
+            // which a long press there opened as well when it was let go, and the steps after
+            // it were pictured over the thread instead of the conversation.)
+            let words = second.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0)).withOffset(CGVector(dx: 0, dy: 16))
+            for _ in 0..<3 where !element("react-more").exists {
+                notNowToSavingThePassword(seconds: 0)
+                words.press(forDuration: 1)
+                _ = element("react-more").waitForExistence(timeout: 8)
+            }
+            XCTAssertTrue(element("react-more").waitForExistence(timeout: 10), "\(look): what can be done with Bo's message")
             tap(element("react-more"), until: element("emoji-search"), "\(look): every emoji, for a reaction")
             settle()
-            shot("step9b-reaction-picker-\(look)")
             let picker = element("emoji-picker")
-            if picker.exists {
+            shot("step9b-reaction-picker-\(look)", showing: picker, "\(look): every emoji, for a reaction")
+            let corner = window.coordinate(withNormalizedOffset: .zero)
+            for _ in 0..<2 where picker.exists {
                 let sheet = picker.frame
-                let window = app.windows.firstMatch
-                window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: sheet.midX, dy: sheet.minY + 6))
-                    .press(forDuration: 0.1, thenDragTo: window.coordinate(withNormalizedOffset: .zero)
-                        .withOffset(CGVector(dx: sheet.midX, dy: window.frame.maxY - 8)))
+                corner.withOffset(CGVector(dx: sheet.midX, dy: sheet.minY + 6))
+                    .press(forDuration: 0.1, thenDragTo: corner.withOffset(CGVector(dx: sheet.midX, dy: window.frame.maxY - 8)))
+                _ = picker.waitForNonExistence(timeout: 5)
             }
-            if element("emoji-search").exists && !element("emoji-search").waitForNonExistence(timeout: 5) {
-                app.buttons["grinning face"].firstMatch.tap()
+            guard picker.waitForNonExistence(timeout: 5) else {
+                XCTFail("\(look): the picker of emoji, not put away")
+                continue
+            }
+            guard element("action-permalink").waitForExistence(timeout: 5) else {
+                try await Task.sleep(for: .seconds(1))
+                XCTFail("\(look): what can be done with Bo's message, closed with the picker, as by an emoji chosen: "
+                        + "reactions in sight \(given()), where there were \(before)")
+                continue
             }
             // A word over the conversation's foot: a link to the message, copied.
-            if !element("action-permalink").waitForExistence(timeout: 3) {
-                press(second, until: element("action-permalink"), "\(look): what can be done with Bo's message, again")
-            }
-            guard element("action-permalink").exists else { continue }
             element("action-permalink").tap()
-            XCTAssertTrue(showing("Link copied.").waitForExistence(timeout: 30), "\(look): word that the link was copied")
+            let copied = showing("Link copied.")
+            XCTAssertTrue(copied.waitForExistence(timeout: 30), "\(look): word that the link was copied")
             try await Task.sleep(for: .milliseconds(600))
-            shot("step9b-toast-\(look)")
+            XCTAssertFalse(element("thread-title").exists, "\(look): the word over the conversation, not over its thread")
+            shot("step9b-toast-\(look)", showing: copied, "\(look): word that the link was copied")
+            XCTAssertEqual(given(), before, "\(look): the reactions in sight, as before the picker: none given")
 
             // The thread under Bo's second message, and the room's threads.
             tap(element("thread-under"), until: element("thread-title"), "\(look): the thread")
             XCTAssertTrue(message("in the thread").waitForExistence(timeout: 30), "\(look): what was said in it")
             settle()
-            shot("step9b-thread-\(look)")
+            shot("step9b-thread-\(look)", showing: element("thread-title"), "\(look): the thread")
             back()
             touch(app.buttons["room-title"], until: element("threads-row"), "\(look): the room's info")
             touch(element("threads-row"), until: element("room-thread"), "\(look): the room's threads")
             settle()
-            shot("step9b-threads-\(look)")
+            shot("step9b-threads-\(look)", showing: element("room-thread"), "\(look): the room's threads")
         }
         if let proxy, let id = rule?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
     }
