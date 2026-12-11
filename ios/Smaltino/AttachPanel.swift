@@ -78,6 +78,12 @@ struct AttachPanel: View {
     @State private var picked: [String] = []
     /// The correction panel fits its one button.
     @State private var high: CGFloat = 160
+    /// Drawn up: how high the buttons are, and the room left them under the grid (`DrawnUp`).
+    @State private var buttonsHigh: CGFloat = 0
+    @State private var buttonsRoom: CGFloat = 0
+
+    /// Whether the buttons, drawn up, are higher than their room, and scroll in it.
+    private var buttonsScroll: Bool { buttonsHigh > buttonsRoom + 0.5 }
 
     private var choices: [AttachChoice] {
         guard !editing else { return [.formatting] }
@@ -112,21 +118,33 @@ struct AttachPanel: View {
 
     private var panel: some View {
         VStack(spacing: 0) {
-            // Drawn up, a grid of them that scrolls, the buttons under it; else a row of them
-            // that scrolls sideways, over the buttons.
+            // Drawn up, a grid of them that scrolls, the buttons under it (scrolling on their
+            // own where there is not room enough for both: `DrawnUp`); else a row of them that
+            // scrolls sideways, over the buttons.
             if detent == .large && photos.shows {
-                heading
-                    .padding(.top, Space.xl)
-                    .padding(.bottom, Space.s)
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.xxs), count: 4), spacing: Space.xxs) {
-                        tiles(side: nil)
+                DrawnUp(least: typeSize.isAccessibilitySize ? stripSide / 2 : 0) {
+                    heading
+                        .padding(.top, Space.xl)
+                        .padding(.bottom, Space.s)
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.xxs), count: 4), spacing: Space.xxs) {
+                            tiles(side: nil)
+                        }
+                        .padding(.horizontal, Space.l)
                     }
-                    .padding(.horizontal, Space.l)
+                    .accessibilityIdentifier("recent-grid")
+                    ScrollView {
+                        buttons
+                            .padding(.vertical, Space.l)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsHigh = $0 }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { buttonsRoom = $0 }
+                    // (Where they fit, as below the accessibility sizes, it neither scrolls nor
+                    // holds a drag that the sheet had; where they do not, that it scrolls is
+                    // shown as it begins to.)
+                    .scrollDisabled(!buttonsScroll)
+                    .scrollIndicatorsFlash(trigger: buttonsScroll)
                 }
-                .accessibilityIdentifier("recent-grid")
-                buttons
-                    .padding(.vertical, Space.l)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.l) {
@@ -478,6 +496,34 @@ private struct Rounds: Layout {
                     proposal: ProposedViewSize(width: fit.width, height: height))
             }
             y += height + lineSpacing
+        }
+    }
+}
+
+/// The panel drawn up: its heading, the grid of photos and the buttons, one under the other as
+/// a stack has them, the grid taking what the other two leave. Where that is less than `least`
+/// (at an accessibility size of text, half a tile of the row: the tops of the photos, with the
+/// circles that say which are chosen), the grid keeps `least`, and the buttons, in a view of
+/// their own that scrolls, what is left. On an iPhone SE at AX4 and AX5 with a photo chosen,
+/// the grid had no room at all, and the panel reached past the screen at both ends, its
+/// heading under the sheet's handle and its Add cut off at the foot (2026-12-11). Where all
+/// of it fits, as on the larger iPhones and below the accessibility sizes, as before.
+private struct DrawnUp: Layout {
+    let least: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        // (A view that scrolls, asked how high it would be, says how high what it holds is.)
+        let width = ProposedViewSize(width: bounds.width, height: nil)
+        let heading = subviews[0].sizeThatFits(width).height
+        let buttons = min(subviews[2].sizeThatFits(width).height, max(0, bounds.height - heading - least))
+        var y = bounds.minY
+        for (subview, height) in zip(subviews, [heading, max(0, bounds.height - heading - buttons), buttons]) {
+            subview.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: height))
+            y += height
         }
     }
 }

@@ -493,6 +493,149 @@ final class AttachPanelTests: RoomTest {
         }
     }
 
+    /// At the accessibility sizes of text (AX4, AX5) every button is within reach: the panel
+    /// within the screen, its Add whole there, and the last of the round buttons, Formatting,
+    /// brought into sight (the panel drawn up, and the buttons dragged), over that Add, and
+    /// touched; from the panel's usual height and drawn up, with the photos not allowed, and
+    /// allowed (drawn up, half a row of the grid in sight at least, with one of them chosen
+    /// and with none).
+    /// Telling on a small iPhone above all, where drawn up at those sizes the grid, the buttons
+    /// and Add need more than the panel's height (AttachPanel.swift, `DrawnUp`):
+    /// `SMALTINO_IOS_DEVICE="iPhone SE (3rd generation)" scripts/ios.sh test` with this test.
+    /// Pictures: reach-SIZE-…, and reach-SIZE-…-last with Formatting in sight.
+    func testAtTheAccessibilitySizesEveryButtonIsInReach() async throws {
+        // (Every case pictured, even where one before it was not as it should be.)
+        continueAfterFailure = true
+        let (_, room, _) = try await conversation("eli", with: "fay", "anything to add")
+        let sizes = [("ax4", "UICTContentSizeCategoryAccessibilityXXL"), ("ax5", "UICTContentSizeCategoryAccessibilityXXXL")]
+        // The photos not allowed: the tile in their place.
+        openPanel(answering: "deny", picture: "reach-denied-asked")
+        XCTAssertTrue(element("photos-allow").waitForExistence(timeout: 10), "the tile in the photos' place")
+        swipeDown(element("attach-panel"))
+        XCTAssertTrue(element("attach-panel").waitForNonExistence(timeout: 10), "the panel gone")
+        for (size, category) in sizes {
+            try await startAgain(at: category, in: room)
+            reachTheLast("\(size)-denied")
+            reachTheLast("\(size)-denied-drawn-up", drawnUp: true)
+        }
+        // All of them allowed again, iOS asking at the panel; the panel kept open until ours
+        // are in the library. (Started again while the app put them there, it put them there
+        // again: three times, and the tests after this one, which count them, failed.)
+        app.resetAuthorizationStatus(for: .photos)
+        app.launch()
+        try await backIn(room)
+        openPanel(answering: "allow", picture: "reach-allowed")
+        try await eventually("our photos and our video, in the library", seconds: 60) { ourPhotos.count >= 2 && ourVideo.exists }
+        swipeDown(element("attach-panel"))
+        XCTAssertTrue(element("attach-panel").waitForNonExistence(timeout: 10), "the panel gone")
+        for (size, category) in sizes {
+            try await startAgain(at: category, in: room)
+            reachTheLast(size)
+            reachTheLast("\(size)-drawn-up", drawnUp: true)
+            reachTheLast("\(size)-drawn-up-chosen", drawnUp: true, choosing: true)
+        }
+    }
+
+    /// The app started again with its text at `category` (as Settings, Larger Text, names
+    /// it), in the conversation of `room`.
+    private func startAgain(at category: String, in room: String) async throws {
+        app.terminate()
+        let size = "-UIPreferredContentSizeCategoryName"
+        app.launchArguments = app.launchArguments.filter {
+            $0 != "--forget-everything" && $0 != size && !$0.hasPrefix("UICTContentSizeCategory")
+        } + [size, category]
+        app.launch()
+        try await backIn(room)
+    }
+
+    /// Opens the panel (drawn up, `drawnUp`; a photo chosen first, `choosing`), brings its last
+    /// button into sight by dragging over the buttons as a thumb does, and touches it: the
+    /// panel goes. Pictures: reach-NAME, reach-NAME-last.
+    private func reachTheLast(_ name: String, drawnUp: Bool = false, choosing: Bool = false) {
+        let panel = element("attach-panel")
+        let last = element("attach-formatting")
+        let add = element("attach-add")
+        let grid = element("recent-grid")
+        let window = app.windows.firstMatch.frame
+        openPanel("\(name): the panel")
+        XCTAssertTrue(last.waitForExistence(timeout: 10), "\(name): Formatting")
+        if choosing {
+            let photo = app.buttons.matching(identifier: "recent-photo").firstMatch
+            XCTAssertTrue(photo.waitForExistence(timeout: 20), "\(name): a photo")
+            photo.tap()
+            XCTAssertTrue(add.waitForExistence(timeout: 10), "\(name): one chosen")
+        }
+        if drawnUp {
+            drawUp(panel)
+            if element("recent-photo").exists { XCTAssertTrue(grid.waitForExistence(timeout: 10), "\(name): the grid") }
+        }
+        // (At rest: a drag on a sheet still coming up was taken for a touch of File, once.)
+        settle()
+        if panel.exists { still(panel) }
+        shot("reach-\(name)")
+        let ids = ["attach-pictures", "attach-photo", "attach-video", "attach-file", "attach-poll", "attach-location", "attach-formatting"]
+        let frames = ids.map { element($0).frame }
+        note("\(name): window \(window), panel \(panel.frame), grid \(grid.exists ? "\(grid.frame)" : "none"), "
+            + "add \(add.exists ? "\(add.frame)" : "none"), buttons \(frames)")
+        if drawnUp {
+            XCTAssertTrue(panel.frame.minY >= window.minY - 1 && panel.frame.maxY <= window.maxY + 1,
+                          "\(name): the panel within the screen: \(panel.frame), \(window)")
+        }
+        if choosing {
+            XCTAssertTrue(add.frame.maxY <= window.maxY + 1 && add.isHittable, "\(name): Add whole on the screen: \(add.frame), \(window)")
+        }
+        // In sight: within the window, under the grid and over Add where they are, and touchable.
+        func inSight() -> Bool {
+            guard last.waitForExistence(timeout: 5) else { return false }
+            let at = last.frame
+            let foot = add.exists ? add.frame.minY : window.maxY
+            let top = grid.exists ? grid.frame.maxY : window.minY
+            return last.isHittable && at.minY >= top - 1 && at.maxY <= foot + 1
+        }
+        for _ in 0..<6 where last.exists && !inSight() {
+            if panel.frame.minY > window.height / 4 {
+                // At its usual height, drawn up from its top edge. (A drag over the buttons drew
+                // the sheet up under the finger, and the button there, which moved with it,
+                // took it for a touch now and then: File, whose picker came instead.)
+                drawUp(panel)
+            } else {
+                // Drawn up, from over the lowest buttons in sight, between two of them, clear of
+                // the edge iOS keeps for itself.
+                let foot = (add.exists ? add.frame.minY : window.maxY) - 60
+                let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.midX, dy: foot))
+                from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.midX, dy: foot - 200)),
+                           withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+            settle()
+            if panel.exists { still(panel) }
+        }
+        shot("reach-\(name)-last")
+        guard last.exists else {
+            keepTree("reach-\(name)-gone", of: app)
+            return XCTFail("\(name): Formatting gone after a drag (taken for a touch?)")
+        }
+        let reached = inSight()
+        note("\(name): Formatting \(last.frame), in sight \(reached); panel \(panel.frame), grid \(grid.exists ? "\(grid.frame)" : "none"), "
+            + "add \(add.exists ? "\(add.frame)" : "none")")
+        XCTAssertTrue(reached, "\(name): Formatting in sight, within the panel: \(last.frame), \(window)")
+        if drawnUp && grid.exists {
+            XCTAssertGreaterThanOrEqual(grid.frame.height, 47, "\(name): half a row of the grid in sight at least: \(grid.frame)")
+        }
+        if reached {
+            last.tap()
+            XCTAssertTrue(panel.waitForNonExistence(timeout: 10), "\(name): the panel gone at Formatting")
+        }
+        // (Else put away from its top edge, or the window's where it reaches over that.)
+        for _ in 0..<3 where panel.exists {
+            let top = max(panel.frame.minY, window.minY + 40) + 8
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.midX, dy: top))
+                .press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)),
+                       withVelocity: .fast, thenHoldForDuration: 0)
+            _ = panel.waitForNonExistence(timeout: 5)
+        }
+        XCTAssertFalse(panel.exists, "\(name): the panel put away")
+    }
+
     /// Something that comes up over the app put away: its Cancel or Close where it has one,
     /// else swiped down; `until` gone then.
     private func cancel(_ what: String, until gone: XCUIElement) {
