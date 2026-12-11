@@ -135,6 +135,8 @@ export class Call {
   private reason?: string;
   /** Whether the camera was last asked to be on (a try again must not undo a later "off"). */
   private wantsCamera = false;
+  /** Whether the microphone was last asked to be heard (a try again must not undo a later mute). */
+  private wantsMicrophone = true;
 
   constructor(
     private readonly client: Client,
@@ -163,9 +165,10 @@ export class Call {
       const own = await this.connect(sfu, true);
       if (this.left || this.ended) return void own.room.dispose();
       try {
-        await own.room.localParticipant.setMicrophoneEnabled(true);
+        await this.beHeard(own);
       } catch (e) {
         // In the call all the same, to listen: said, and to be tried again by unmuting.
+        this.wantsMicrophone = false;
         this.change({ muted: true, problem: t("The microphone could not be used: {problem}", { problem: e instanceof Error ? e.message : String(e) }) });
       }
     } catch (e) {
@@ -330,7 +333,12 @@ export class Call {
           // Left while it was being reached: let go of it again.
           if (this.ended) return this.hangUp();
           // What went out before goes out again.
-          if (!this.state.muted) await own.room.localParticipant.setMicrophoneEnabled(true).catch(() => this.change({ muted: true }));
+          if (this.wantsMicrophone) {
+            await this.beHeard(own).catch(() => {
+              this.wantsMicrophone = false;
+              this.change({ muted: true });
+            });
+          }
           if (this.state.camera) await this.publish("camera", true);
           this.change({ problem: undefined });
         } else {
@@ -517,6 +525,7 @@ export class Call {
 
   /** Keeps the microphone silent, or lets it be heard again. */
   async mute(muted: boolean): Promise<void> {
+    this.wantsMicrophone = !muted;
     const own = await this.settledOwn();
     // Being got back: the microphone goes out as it is wanted once it is (see getBack).
     if (!own) {
@@ -524,11 +533,41 @@ export class Call {
       return;
     }
     try {
-      await own.room.localParticipant.setMicrophoneEnabled(!muted);
-      this.change({ muted, problem: undefined });
+      if (muted) await own.room.localParticipant.setMicrophoneEnabled(false);
+      else await this.beHeard(own);
+      // (What was asked for since says so itself.)
+      if (this.wantsMicrophone === !muted) this.change({ muted, problem: undefined });
     } catch (e) {
+      this.wantsMicrophone = false;
       this.change({ muted: true, problem: t("The microphone could not be used: {problem}", { problem: e instanceof Error ? e.message : String(e) }) });
     }
+  }
+
+  /**
+   * Lets our microphone be heard through our own SFU, for as long as that is wanted. A
+   * publication on its way to the SFU when the connection goes is dropped by LiveKit's
+   * library ("Cancelled publication by calling unpublish"), as the camera's is, and the
+   * library publishes again only what was published already: such a microphone is asked
+   * for again once the connection is back. (On 2026-12-11 a homeserver restarted for a
+   * deploy right as a call was joined: the microphone stayed off for the rest of the call
+   * while the camera went out, and the page took it for muted.) Where the connection is
+   * given up instead, it goes out on the new one (see getBack). Throws when the microphone
+   * could not be used.
+   */
+  private async beHeard(own: Connection, tries = 0): Promise<void> {
+    const shaken = own.shaken;
+    // Whether the connection went, or began to, while it was on its way.
+    const cut = () => own.shaken !== shaken || !this.connections.includes(own);
+    try {
+      const published = await own.room.localParticipant.setMicrophoneEnabled(true);
+      if (published?.track || !cut()) return;
+    } catch (e) {
+      if (!cut() || tries >= 3) throw e;
+    }
+    if (tries >= 3 || !this.wantsMicrophone || this.ended) return;
+    if ((await this.settledOwn()) !== own || !this.wantsMicrophone || this.ended) return;
+    console.info("smaltino-call: the microphone was cut off on its way to the SFU: asked for again");
+    return this.beHeard(own, tries + 1);
   }
 
   /** Leaves the call. */

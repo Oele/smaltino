@@ -16032,13 +16032,56 @@ async function restartLab(...what: string[]) {
   });
 }
 
+/**
+ * Whether a request of LiveKit's library to its SFU (a SignalRequest, in protobuf) asks to
+ * publish a microphone: an add_track (field 4) whose source (field 8) is MICROPHONE (2).
+ */
+function publishesMicrophone(message: string | Buffer): boolean {
+  if (typeof message === "string") return false;
+  // The fields of a message: each number with its value, or its bytes.
+  const fields = (bytes: Uint8Array) => {
+    const found: { field: number; value?: number; bytes?: Uint8Array }[] = [];
+    let at = 0;
+    const varint = () => {
+      let value = 0;
+      for (let shift = 0; at < bytes.length; shift += 7) {
+        const byte = bytes[at++] ?? 0;
+        value += (byte & 0x7f) * 2 ** shift;
+        if (byte < 0x80) break;
+      }
+      return value;
+    };
+    while (at < bytes.length) {
+      const tag = varint();
+      const field = Math.floor(tag / 8);
+      const wire = tag % 8;
+      if (wire === 0) found.push({ field, value: varint() });
+      else if (wire === 2) {
+        const length = varint();
+        found.push({ field, bytes: bytes.subarray(at, at + length) });
+        at += length;
+      } else if (wire === 1) at += 8;
+      else if (wire === 5) at += 4;
+      else break;
+    }
+    return found;
+  };
+  return fields(message).some(({ field, bytes }) => field === 4 && bytes !== undefined && fields(bytes).some((inner) => inner.field === 8 && inner.value === 2));
+}
+
 // What a call does when the homeserver it goes through, with the SFU inside it (as in
 // production since 2026-11-15), goes away for a while:
+// - it restarts while the call is being joined, with the microphone on its way to the SFU:
+//   LiveKit's library drops that publication, and publishes again only what was published
+//   (on 2026-12-11 a homeserver restarted for a deploy right as a call was joined, and the
+//   microphone stayed off for the rest of the call, the camera on);
 // - it restarts, as for an upgrade: everyone in a call is sent a leave with action
 //   RECONNECT on its way out, and joins the new process again by itself;
 // - it dies and comes straight back: LiveKit's library tries to resume, the new process
 //   does not know it and sends it back to join again;
 // - it restarts and is gone for five seconds in between: LiveKit's library keeps trying.
+// After each, what went out before goes out again: a microphone that was on, a camera that
+// was on; and a microphone that was muted stays muted.
 // (An SFU that sends everyone away for good, a leave with action DISCONNECT, as a
 // LiveKit that shuts down does, is answered by the app joining again itself, with a new
 // token; the lab has no such SFU since its LiveKit went.)
@@ -16046,12 +16089,48 @@ async function restartLab(...what: string[]) {
 // itself, and says so with SMALTINO_LAB_RESTARTS.
 test("a call comes back by itself after the homeserver or the SFU restarts @lab-restart", async ({ browser, browserName }) => {
   test.skip(!process.env.SMALTINO_LAB_RESTARTS, "it restarts the lab's SFU: scripts/check.sh runs it by itself");
-  test.setTimeout(240_000);
+  test.setTimeout(300_000);
   const run = runId();
   const ann = await register(`rcann${run}`);
   const ben = await register(`rcben${run}`);
   const a = await openPage(browser);
   const b = await openPage(browser);
+  // Every peer connection each page makes, to read what it sends through each.
+  for (const page of [a, b]) {
+    await page.addInitScript(() => {
+      const made: RTCPeerConnection[] = [];
+      (window as unknown as { peerConnections: RTCPeerConnection[] }).peerConnections = made;
+      const Original = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends Original {
+        constructor(...args: ConstructorParameters<typeof RTCPeerConnection>) {
+          super(...args);
+          made.push(this);
+        }
+      } as typeof RTCPeerConnection;
+    });
+  }
+  // Ann's first connection to the SFU (LiveKit's signalling, a WebSocket through the
+  // homeserver) goes through the test: her request to publish her microphone is kept from
+  // the SFU, as if the homeserver went down while it was on its way. Her later connections
+  // go straight there.
+  let keepBack = true;
+  let askedForMicrophone = () => {};
+  const microphoneAsked = new Promise<void>((done) => (askedForMicrophone = done));
+  await a.routeWebSocket(
+    (url) => keepBack && /\/rtc(\/v1)?$/.test(url.pathname),
+    (ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((message) => {
+        if (keepBack && publishesMicrophone(message)) {
+          keepBack = false;
+          askedForMicrophone();
+          return;
+        }
+        server.send(message);
+      });
+      server.onMessage((message) => ws.send(message));
+    },
+  );
   await signIn(a, ann);
   test.skip(browserName === "webkit" && (await keysStayInPage(a)), KEYS_STAY_IN_PAGE);
   await signIn(b, ben);
@@ -16062,29 +16141,74 @@ test("a call comes back by itself after the homeserver or the SFU restarts @lab-
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept" }).click();
   await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
-  await a.getByRole("button", { name: "Start a call" }).click();
   const hers = a.locator(".in-call-bar");
   const his = b.locator(".in-call-bar");
-  const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
-  await ringing.getByRole("button", { name: "Answer" }).click({ timeout: 30_000 });
-  await expect(his).toContainText(`In the call with ${ann.name}.`, { timeout: 30_000 });
-  await expect(hers).toContainText(`In the call with ${ben.name}.`);
-  await expect(hers).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
-  await expect(his).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
   // A camera that was turned on is seen on the other side, in pictures that could be
   // decrypted: one that could not has no size.
   const width = (page: Page, name: string) =>
     page.locator(".call-stage video").and(page.getByLabel(name)).evaluate((video: HTMLVideoElement) => video.videoWidth).catch(() => 0);
   const seen = (page: Page, name: string) => expect.poll(() => width(page, name), { timeout: 60_000 }).toBeGreaterThan(0);
-  // Each is in the call with the other still, hears them, and is told of nothing wrong.
-  const together = async () => {
+  // What a page sends through its peer connections over a second and a half: whether the
+  // bytes of a sound it sends went up, and the frames of a picture.
+  const sent = (page: Page) =>
+    page.evaluate(async () => {
+      const open = (window as unknown as { peerConnections: RTCPeerConnection[] }).peerConnections.filter((pc) => pc.connectionState !== "closed");
+      const read = async () => {
+        const found = new Map<string, { kind: string; bytes: number; frames: number }>();
+        for (const [n, pc] of open.entries()) {
+          (await pc.getStats()).forEach((s: Record<string, unknown>) => {
+            if (s.type !== "outbound-rtp") return;
+            found.set(`${n} ${String(s.id)}`, { kind: String(s.kind), bytes: Number(s.bytesSent ?? 0), frames: Number(s.framesEncoded ?? 0) });
+          });
+        }
+        return found;
+      };
+      const before = await read();
+      await new Promise((done) => setTimeout(done, 1500));
+      let sound = false;
+      let pictures = false;
+      for (const [id, now] of await read()) {
+        const then = before.get(id);
+        if (!then) continue;
+        if (now.kind === "audio" && now.bytes > then.bytes) sound = true;
+        if (now.kind === "video" && now.frames > then.frames) pictures = true;
+      }
+      return { sound, pictures };
+    });
+  const sends = (page: Page, what: "sound" | "pictures", name: string) =>
+    expect.poll(async () => (await sent(page))[what], { message: `${what} sent by ${name}`, timeout: 60_000 }).toBe(true);
+  // Each is in the call with the other still, is told of nothing wrong, and sends their
+  // sound: the other hears it. One who is muted stays muted, and is not heard.
+  const together = async (muted?: "ben") => {
     await expect(hers).toContainText(`In the call with ${ben.name}.`, { timeout: 60_000 });
     await expect(his).toContainText(`In the call with ${ann.name}.`, { timeout: 60_000 });
-    await expect(hers).not.toContainText(/Reconnecting|lost/, { timeout: 60_000 });
-    await expect(his).not.toContainText(/Reconnecting|lost/, { timeout: 60_000 });
-    await expect(hers).toHaveAttribute("data-heard", "true", { timeout: 60_000 });
+    await expect(hers).not.toContainText(/Reconnecting|lost|could not/, { timeout: 60_000 });
+    await expect(his).not.toContainText(/Reconnecting|lost|could not/, { timeout: 60_000 });
+    await expect(hers.getByRole("button", { name: "Mute the microphone", exact: true })).toBeVisible();
+    await expect(his.getByRole("button", { name: muted ? "Unmute the microphone" : "Mute the microphone", exact: true })).toBeVisible();
+    await sends(a, "sound", ann.name);
     await expect(his).toHaveAttribute("data-heard", "true", { timeout: 60_000 });
+    if (muted) {
+      // (Ann hears what comes through the SFU since: Ben's microphone is there, silent.)
+      await a.waitForTimeout(3000);
+      await expect(hers).not.toHaveAttribute("data-heard", "true");
+    } else {
+      await sends(b, "sound", ben.name);
+      await expect(hers).toHaveAttribute("data-heard", "true", { timeout: 60_000 });
+    }
   };
+
+  // Ann calls. The homeserver restarts while her microphone is on its way to the SFU. Ben
+  // answers: she is heard all the same, and is not muted.
+  await a.getByRole("button", { name: "Start a call" }).click();
+  await Promise.race([
+    microphoneAsked,
+    new Promise((_, failed) => setTimeout(() => failed(new Error("Ann's microphone was not asked for within 30 s")), 30_000)),
+  ]);
+  await restartLab("restart-server");
+  const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
+  await ringing.getByRole("button", { name: "Answer" }).click({ timeout: 30_000 });
+  await together();
 
   // The homeserver restarts. Right after, Ann turns her camera on (when LiveKit's library
   // may not have noticed yet that its connection went), and Ben sees it.
@@ -16092,11 +16216,17 @@ test("a call comes back by itself after the homeserver or the SFU restarts @lab-
   await hers.getByRole("button", { name: "Turn the camera on" }).click();
   await seen(b, `Camera of ${ann.name}`);
   await together();
+  await sends(a, "pictures", ann.name);
 
-  // It dies and comes straight back. Both are told, and both are back by themselves; then,
-  // through the new SFU, Ben's camera reaches Ann.
+  // Ben mutes. It dies and comes straight back. Both are told, and both are back by
+  // themselves; Ben muted still. He unmutes, and is heard. Then, through the new SFU, Ben's
+  // camera reaches Ann.
+  await his.getByRole("button", { name: "Mute the microphone", exact: true }).click();
+  await expect(his.getByRole("button", { name: "Unmute the microphone", exact: true })).toBeVisible();
   await restartLab("restart-server", "kill");
   await expect(hers).toContainText("Reconnecting to the call…", { timeout: 20_000 });
+  await together("ben");
+  await his.getByRole("button", { name: "Unmute the microphone", exact: true }).click();
   await together();
   await his.getByRole("button", { name: "Turn the camera on" }).click();
   await seen(a, `Camera of ${ben.name}`);
@@ -16111,6 +16241,8 @@ test("a call comes back by itself after the homeserver or the SFU restarts @lab-
   await together();
   await seen(b, `Camera of ${ann.name}`);
   await seen(a, `Camera of ${ben.name}`);
+  await sends(a, "pictures", ann.name);
+  await sends(b, "pictures", ben.name);
 
   // He hangs up: in a conversation of two, her call ends with his.
   await his.getByRole("button", { name: "Leave the call" }).click();
