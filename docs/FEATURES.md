@@ -34,7 +34,7 @@ counts the status cells and includes these notes in the Matrix report.
 | Conversations appear in order of latest activity, with unread counts. The button above the list shows the active filter. Open it to choose All conversations, Unread, DMs, Favourites, Rooms or Mentions. The same filters work inside a Space. | yes | yes | yes |
 | Find a room by name; show more rooms | yes | yes: in the one search, its Chats tab | yes: in the one search, its Chats tab |
 | Accept or decline an invitation | yes | yes | yes |
-| Start a conversation with someone; create a room, inviting people as it is made | yes | yes | yes |
+| Start a conversation with someone; create a room, inviting people as it is made; a public one (anyone may join, listed in the server's directory) with an address proposed from its name, which can be changed, as Element X proposes one; an address another room has is said at the field | yes | yes | yes |
 | Find people on the server | yes | yes | yes |
 | Join a room the server lists as public, or any room by its address | yes | yes | yes |
 | A room seen before it is joined, from a link to it or its address: picture, name, address, topic, how many are in it, who may join (MSC3266, else what the server's list or the room's open state tell) | yes | yes | yes: from its address in "Join a room", and from a link to it in a message (matrix.to or the app's own): its name, topic, how many are in it and who may join, then joined from there; a link to a room one is in opens it |
