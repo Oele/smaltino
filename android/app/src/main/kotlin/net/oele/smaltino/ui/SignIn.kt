@@ -45,17 +45,20 @@ import kotlinx.coroutines.launch
 import net.oele.smaltino.Account
 import net.oele.smaltino.Again
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.Unread
 
 /**
  * The sign-in form: a server, a name and a password. `notice` is said above the button. With
  * `again`, it signs in again as the device of an account whose server ended its sign-in but
  * kept the device: its server and name are given, and cannot be changed; or the account is
- * signed out of here instead.
+ * signed out of here instead. With `unread`, it is for an account whose kept session could
+ * not be read ([Unread]): read again when the user says, where it may be read later; signed
+ * in to again, as a new device in its place; or signed out of here instead.
  */
 @Composable
-fun SignInScreen(account: Account, notice: String?, back: String? = null, again: Again? = null) {
+fun SignInScreen(account: Account, notice: String?, back: String? = null, again: Again? = null, unread: Unread? = null) {
     var server by rememberSaveable { mutableStateOf(again?.server ?: account.lastServer) }
-    var username by rememberSaveable { mutableStateOf(again?.userId ?: "") }
+    var username by rememberSaveable { mutableStateOf(again?.userId ?: unread?.userId ?: "") }
     var password by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var problem by remember(notice) { mutableStateOf(notice) }
@@ -175,6 +178,25 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
                     },
                 )
             }
+            // Read again, where it may be read now: the keystore failed for a while, say.
+            if (unread != null && !unread.lost) {
+                TextButton(
+                    onClick = {
+                        busy = true
+                        problem = null
+                        scope.launch {
+                            account.readAgain(unread.userId)
+                            // (Still here: it could not be read this time either, and stays kept.)
+                            problem = notice
+                            busy = false
+                        }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("read-again"),
+                ) {
+                    Text(t("Try again"))
+                }
+            }
             if (throughBrowser && known?.password == true && again?.oauth != true) {
                 TextButton(onClick = ::signInInBrowser, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     Text(t("Sign in at the server's own page instead"))
@@ -190,11 +212,12 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
             }
             if (byQr) QrSignInDialog(server.trim().takeIf { known?.browser == true }) { byQr = false }
             // Or not again: the account let go of here, with what its device kept.
-            if (again != null) {
+            val forgotten = again?.userId ?: unread?.userId
+            if (forgotten != null) {
                 TextButton(
                     onClick = {
                         busy = true
-                        scope.launch { account.forgetWaiting(again.userId) }
+                        scope.launch { account.forgetWaiting(forgotten) }
                     },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth().testTag("sign-out-instead"),

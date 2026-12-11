@@ -53,7 +53,7 @@ object Vault {
 
     /** What [seal] sealed. Throws a [java.security.GeneralSecurityException] for anything else. */
     fun open(sealed: ByteArray): ByteArray {
-        if (sealed.size < 2 || sealed[0] != FORM) throw java.security.GeneralSecurityException("not sealed here")
+        if (sealed.size < 2 || sealed[0] != FORM) throw NotSealedHere()
         val ivSize = sealed[1].toInt()
         val cipher = Cipher.getInstance(CIPHER)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, sealed, 2, ivSize))
@@ -70,6 +70,18 @@ object Vault {
         ByteArray(32).also(SecureRandom()::nextBytes)
     }.onFailure { android.util.Log.w("smaltino", "no store key: the keystore fails", it) }.getOrNull()
 }
+
+/** What [Vault.open] throws for what is not in the form it seals in: nothing it sealed. */
+class NotSealedHere : java.security.GeneralSecurityException("not sealed here")
+
+/**
+ * A kept session that could not be read ([Kept.read]). `lost`: it never can be. The key in
+ * the keystore that sealed it is gone (Android has made a new one in its place, which opens
+ * nothing the old one sealed: AEADBadTagException, at a second try too) or invalidated for
+ * good, or what the file holds is not what was sealed. Otherwise it may be read later: some
+ * keystores fail for a while, and a file may not be readable just then.
+ */
+class Unreadable(val lost: Boolean, cause: Exception) : Exception(cause)
 
 /**
  * A session as the app keeps it: the string the core brings it back from, and the key of
@@ -95,16 +107,51 @@ data class Kept(val session: String, val storeKey: ByteArray?) {
 
     companion object {
         /**
+         * For the tests, in a build for testing: called before each file is read ([from]); what
+         * it throws, the read throws, as the keystore or the file would.
+         */
+        @Volatile var readForTests: ((File) -> Unit)? = null
+
+        /**
          * What `file` keeps. Throws an [java.io.IOException], a [java.security.GeneralSecurityException]
          * or an [org.json.JSONException] where it cannot be read.
          */
         fun from(file: File): Kept {
+            if (BuildConfig.DEBUG) readForTests?.invoke(file)
             if (!file.name.endsWith(".sealed")) return Kept(file.readText(), null)
             val json = JSONObject(String(Vault.open(file.readBytes())))
             val storeKey = json.optString("storeKey").takeIf(String::isNotEmpty)?.let {
                 Base64.decode(it, Base64.NO_WRAP)
             }
             return Kept(json.getString("session"), storeKey)
+        }
+
+        /**
+         * What `file` keeps, as [from] reads it. Where it cannot be read, throws [Unreadable],
+         * which says whether it ever can be. A key that opens nothing is tried once more before
+         * it counts as lost: only a key that fails the same way twice is taken to be gone.
+         */
+        fun read(file: File): Kept = try {
+            from(file)
+        } catch (e: javax.crypto.AEADBadTagException) {
+            try {
+                from(file)
+            } catch (again: Exception) {
+                throw unreadable(again)
+            }
+        } catch (e: Exception) {
+            throw unreadable(e)
+        }
+
+        /** What a failed read throws: [Unreadable] where it says something of the file, else `e` itself. */
+        private fun unreadable(e: Exception): Exception = when (e) {
+            is android.security.keystore.KeyPermanentlyInvalidatedException, is javax.crypto.AEADBadTagException,
+            is NotSealedHere, is org.json.JSONException, is IllegalArgumentException,
+            -> Unreadable(lost = true, e)
+            // (The keystore's own failures come as a ProviderException too, which is not checked.)
+            is java.io.IOException, is java.security.GeneralSecurityException, is java.security.ProviderException,
+            -> Unreadable(lost = false, e)
+            else -> e
         }
     }
 }

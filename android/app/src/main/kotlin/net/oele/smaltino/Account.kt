@@ -25,9 +25,15 @@ sealed interface Stage {
     /**
      * The sign-in form. `notice` is something to tell the user on it; `back` is an account to
      * go back to: the one that was on screen, when this is for adding one to it. With
-     * `again`, the form is for signing in again as that account's device ([Again]).
+     * `again`, the form is for signing in again as that account's device ([Again]); with
+     * `unread`, it is for an account whose kept session could not be read ([Unread]).
      */
-    data class SignedOut(val notice: String? = null, val back: String? = null, val again: Again? = null) : Stage
+    data class SignedOut(
+        val notice: String? = null,
+        val back: String? = null,
+        val again: Again? = null,
+        val unread: Unread? = null,
+    ) : Stage
 
     data class SignedIn(val client: Client) : Stage
 }
@@ -48,6 +54,14 @@ data class Again(val userId: String, val server: String, val oauth: Boolean = fa
         }
     }
 }
+
+/**
+ * An account whose kept session could not be read: the keystore failing for a while, say. It
+ * is kept as it was, never let go of for that, and read again at the next start of the app,
+ * or when the user asks ([Account.readAgain]). `lost`: it never can be read ([Unreadable]):
+ * the user signs in again, which takes its place, or lets it go ([Account.forgetWaiting]).
+ */
+data class Unread(val userId: String, val lost: Boolean = false)
 
 /**
  * The accounts this app is signed in to, kept across restarts. All of them are signed in
@@ -79,6 +93,9 @@ class Account(context: Context, private val notifier: Notifier) {
      * after a start of the app, which brings them back as this (kept in [settings]).
      */
     private val waiting = LinkedHashMap<String, Again>()
+
+    /** The accounts whose kept sessions could not be read ([Unread]), by Matrix ID. */
+    private val unread = LinkedHashMap<String, Unread>()
     private val watching = HashMap<String, Subscription>()
     private val renewing = HashMap<String, Subscription>()
     private val states = HashMap<String, SyncState>()
@@ -91,11 +108,14 @@ class Account(context: Context, private val notifier: Notifier) {
 
     private val signedIn = MutableStateFlow<List<String>>(emptyList())
 
-    /** The accounts that are signed in here, by Matrix ID, those that are to sign in again among them. */
+    /**
+     * The accounts that are signed in here, by Matrix ID: those that are to sign in again
+     * among them, and those whose kept sessions could not be read.
+     */
     val accounts: StateFlow<List<String>> = signedIn
 
-    /** What [accounts] says: the signed-in ones, then those that are to sign in again. */
-    private fun listed() = clients.keys.toList() + waiting.keys.filter { it !in clients }
+    /** What [accounts] says: the signed-in ones, then those that are to sign in again, then those not read. */
+    private fun listed() = clients.keys.toList() + (waiting.keys + unread.keys).filter { it !in clients }
 
     /** Notes the accounts that are to sign in again, for the next start of the app. */
     private fun noteWaiting() = settings.edit().putStringSet(SIGN_IN_AGAIN, waiting.keys.toSet()).apply()
@@ -106,6 +126,28 @@ class Account(context: Context, private val notifier: Notifier) {
         back,
         waiting[userId] ?: Again(userId, ""),
     )
+
+    /** The form for an account whose kept session could not be read ([Unread]), with `back` as the way to another account. */
+    private fun unreadForm(userId: String, back: String?) = Stage.SignedOut(
+        t("A sign-in kept on this device could not be read. Sign in again."),
+        back,
+        unread = unread[userId] ?: Unread(userId),
+    )
+
+    /**
+     * What comes on screen when the account on it is gone: another that is signed in, the form
+     * to sign in again as one that is to, the form for one that could not be read, or the
+     * sign-in form for anyone.
+     */
+    private fun showNext() {
+        val next = clients.keys.firstOrNull()
+        current.value = when {
+            next != null -> return show(next)
+            waiting.isNotEmpty() -> againForm(waiting.keys.first(), null)
+            unread.isNotEmpty() -> unreadForm(unread.keys.first(), null)
+            else -> Stage.SignedOut()
+        }
+    }
 
     private val connection = MutableStateFlow<SyncState>(SyncState.Idle)
 
@@ -203,62 +245,28 @@ class Account(context: Context, private val notifier: Notifier) {
         var notice: String? = null
         val toSignInAgain = settings.getStringSet(SIGN_IN_AGAIN, null).orEmpty()
         for (file in found) {
-            val held = try {
-                withContext(Dispatchers.IO) { Kept.from(file) }
-            } catch (e: Exception) {
-                if (e !is java.io.IOException && e !is java.security.GeneralSecurityException &&
-                    e !is org.json.JSONException && e !is IllegalArgumentException
-                ) {
-                    throw e
-                }
-                // A session that cannot be read is no use to keep: the keystore lost its key, say.
-                android.util.Log.w("smaltino", "a kept session could not be read", e)
-                withContext(Dispatchers.IO) { file.delete() }
+            val notBack = bringBack(file, toSignInAgain) ?: continue
+            val user = notBack.userId
+            if (user != null) {
+                onScreen { unread[user] = Unread(user, notBack.lost) }
+            } else {
+                // (The one session from before there could be several says whose it is only once it is read.)
                 notice = t("A sign-in kept on this device could not be read. Sign in again.")
-                continue
             }
-            // To sign in again: not brought back, for the server refuses its tokens.
-            val again = Again.of(held.session)
-            if (again != null && again.userId in toSignInAgain) {
-                onScreen { waiting[again.userId] = again }
-                continue
-            }
-            val client = try {
-                Client.restore(held.session, held.storeKey)
-            } catch (e: ClientException) {
-                // Nor is one that cannot be brought back.
-                withContext(Dispatchers.IO) { file.delete() }
-                notice = e.message
-                continue
-            }
-            if (file != kept(client.userId())) {
-                // From before sessions were sealed: sealed now. The store stays as it was
-                // made, without a key, until the account signs in here again.
-                try {
-                    withContext(Dispatchers.IO) {
-                        keep(client.userId(), held.session, held.storeKey)
-                        if (file != keptPlain(client.userId())) file.delete()
-                    }
-                } catch (e: java.io.IOException) {
-                    android.util.Log.w("smaltino", "a session from before is left as it was", e)
-                }
-                if (file.parentFile != sessions) {
-                    settings.getString(OPEN_ROOM, null)?.let {
-                        settings.edit().putString("$OPEN_ROOM:${client.userId()}", it).remove(OPEN_ROOM).apply()
-                    }
-                }
-            }
-            enter(client, held.storeKey)
         }
         onScreen {
             signedIn.value = listed()
             val wasShown = settings.getString(SHOWN, null)
             val first = wasShown?.let(clients::get) ?: clients.values.firstOrNull()
+            val shownUnread = wasShown != null && wasShown in unread
             // The account that was on screen is to sign in again, or the only ones left are.
-            val again = wasShown?.takeIf { it in waiting } ?: waiting.keys.firstOrNull().takeIf { first == null }
+            val again = wasShown?.takeIf { it in waiting } ?: waiting.keys.firstOrNull().takeIf { first == null && !shownUnread }
+            // Or could not be read, and no other account can be shown.
+            val notRead = (if (shownUnread) wasShown else unread.keys.firstOrNull()).takeIf { first == null && again == null }
             current.value = when {
                 again != null -> againForm(again, clients.keys.firstOrNull())
                 first != null -> Stage.SignedIn(first)
+                notRead != null -> unreadForm(notRead, null)
                 else -> Stage.SignedOut(notice)
             }
             // What its core said before it was on screen.
@@ -266,6 +274,105 @@ class Account(context: Context, private val notifier: Notifier) {
                 connection.value = states[first.userId()] ?: SyncState.Idle
                 catchingUpShown.value = catching[first.userId()] == true
                 restriction.value = restrictions[first.userId()] ?: AccountState.Usable
+            }
+            follow()
+        }
+    }
+
+    /** A kept session that was not brought back ([bringBack]): whose it is, where that is known, and whether it never can be. */
+    private class NotBack(val userId: String?, val lost: Boolean)
+
+    /**
+     * Brings back the account whose session `file` keeps: among those signed in, or among
+     * those that are to sign in again (`toSignInAgain`, which are not signed in, as their
+     * servers refuse their tokens). Where it cannot be read or brought back, the file is
+     * left as it is, never deleted for that: read again at the next start, or when the user
+     * asks ([readAgain]). A keystore that fails for a while would otherwise lose the account
+     * for good, and a sign-in in its place make a new device, without the keys of the one
+     * before. Gives what is known of one that is not back.
+     */
+    private suspend fun bringBack(file: File, toSignInAgain: Set<String>): NotBack? {
+        val held = try {
+            withContext(Dispatchers.IO) { Kept.read(file) }
+        } catch (e: Unreadable) {
+            android.util.Log.w("smaltino", "a kept session could not be read" + if (e.lost) ", and never will be" else "", e.cause)
+            return NotBack(userOf(file), e.lost)
+        }
+        // To sign in again: not brought back, for the server refuses its tokens.
+        val again = Again.of(held.session)
+        if (again != null && again.userId in toSignInAgain) {
+            onScreen { waiting[again.userId] = again }
+            return null
+        }
+        val client = try {
+            Client.restore(held.session, held.storeKey)
+        } catch (e: ClientException) {
+            // Nor is one that cannot be brought back: it never can be where its store is gone.
+            android.util.Log.w("smaltino", "a kept session could not be brought back: ${e.message}")
+            return NotBack(again?.userId ?: userOf(file), storeGone(held.session))
+        }
+        if (file != kept(client.userId())) {
+            // From before sessions were sealed: sealed now. The store stays as it was
+            // made, without a key, until the account signs in here again.
+            try {
+                withContext(Dispatchers.IO) {
+                    keep(client.userId(), held.session, held.storeKey)
+                    if (file != keptPlain(client.userId())) file.delete()
+                }
+            } catch (e: java.io.IOException) {
+                android.util.Log.w("smaltino", "a session from before is left as it was", e)
+            }
+            if (file.parentFile != sessions) {
+                settings.getString(OPEN_ROOM, null)?.let {
+                    settings.edit().putString("$OPEN_ROOM:${client.userId()}", it).remove(OPEN_ROOM).apply()
+                }
+            }
+        }
+        enter(client, held.storeKey)
+        return null
+    }
+
+    /** Whose session `file` keeps, by its name ([named]); nothing for the one from before there could be several. */
+    private fun userOf(file: File): String? {
+        val name = file.nameWithoutExtension
+        if (name.isEmpty() || name.length % 2 != 0 || name.any { it !in "0123456789abcdef" }) return null
+        return String(name.chunked(2).map { it.toInt(16).toByte() }.toByteArray()).takeIf { it.startsWith("@") }
+    }
+
+    /**
+     * Whether the store a session was made with is gone, which the core does not make anew
+     * (`Client.restore`): then it can never be brought back. Also for what is no session.
+     */
+    private fun storeGone(session: String): Boolean {
+        val store = runCatching { org.json.JSONObject(session).optString("store") }.getOrNull()
+        return store.isNullOrEmpty() || !File(store).isDirectory
+    }
+
+    /**
+     * Reads the kept session of an account that could not be read ([Unread]) again, as the
+     * user asks on its form. Brought back, it comes on screen (or the form to sign in again,
+     * where it is to); otherwise it stays as it was, kept, and its form says so again.
+     */
+    suspend fun readAgain(userId: String) = leaving.withLock {
+        if (onScreen { userId !in unread }) return@withLock
+        val file = withContext(Dispatchers.IO) { kept(userId).takeIf(File::isFile) ?: keptPlain(userId).takeIf(File::isFile) }
+        val notBack = file?.let { bringBack(it, settings.getStringSet(SIGN_IN_AGAIN, null).orEmpty()) }
+        onScreen {
+            val form = (current.value as? Stage.SignedOut)?.takeIf { it.unread?.userId == userId }
+            if (file != null && notBack != null) {
+                unread[userId] = Unread(userId, notBack.lost)
+                if (form != null) current.value = unreadForm(userId, form.back)
+                return@onScreen
+            }
+            // Back, or gone meanwhile.
+            unread.remove(userId)
+            signedIn.value = listed()
+            if (form != null) {
+                when (userId) {
+                    in clients -> show(userId)
+                    in waiting -> current.value = againForm(userId, form.back)
+                    else -> showNext()
+                }
             }
             follow()
         }
@@ -295,10 +402,18 @@ class Account(context: Context, private val notifier: Notifier) {
         take(client, storeKey)
     }
 
-    /** What is kept of an account that is to sign in again: its session and its store's key. */
+    /**
+     * What is kept of an account that is to sign in again: its session and its store's key.
+     * Throws [ClientException] where it cannot be read.
+     */
     private suspend fun keptOf(again: Again): Kept = withContext(Dispatchers.IO) {
         val file = kept(again.userId).takeIf(File::isFile) ?: keptPlain(again.userId)
-        Kept.from(file)
+        try {
+            Kept.read(file)
+        } catch (e: Unreadable) {
+            android.util.Log.w("smaltino", "a kept session could not be read", e.cause)
+            throw ClientException.Failed(t("A sign-in kept on this device could not be read. Sign in again."))
+        }
     }
 
     /**
@@ -314,7 +429,10 @@ class Account(context: Context, private val notifier: Notifier) {
     /**
      * Lets go of an account that is to sign in again, here only (its device stays at the
      * server, which refuses its tokens): what was kept of it, its store with it. Another
-     * account comes on screen, if one is signed in.
+     * account comes on screen, if one is signed in. The same for one whose kept session
+     * could not be read ([Unread]), as the user chooses: only then is that let go of (its
+     * device stays at the server, which this cannot tell; its store, if what was kept says
+     * where, goes).
      */
     suspend fun forgetWaiting(userId: String) = leaving.withLock {
         val store = runCatching {
@@ -322,11 +440,12 @@ class Account(context: Context, private val notifier: Notifier) {
         }.getOrNull()
         onScreen {
             waiting.remove(userId)
+            unread.remove(userId)
             noteWaiting()
             signedIn.value = listed()
             settings.edit().remove("$OPEN_ROOM:$userId").apply()
             net.oele.smaltino.ui.Emojis.forget(context, userId)
-            if (clients.isEmpty() && waiting.isEmpty()) {
+            if (clients.isEmpty() && waiting.isEmpty() && unread.isEmpty()) {
                 net.oele.smaltino.ui.Drafts.forget(context)
                 net.oele.smaltino.ui.Reading.forget(context)
             }
@@ -337,8 +456,7 @@ class Account(context: Context, private val notifier: Notifier) {
             store?.takeIf(String::isNotEmpty)?.let { File(it).deleteRecursively() }
         }
         onScreen {
-            val next = clients.keys.firstOrNull()
-            if (next != null) show(next) else current.value = waiting.keys.firstOrNull()?.let { againForm(it, null) } ?: Stage.SignedOut()
+            showNext()
             follow()
         }
     }
@@ -379,6 +497,8 @@ class Account(context: Context, private val notifier: Notifier) {
             withContext(Dispatchers.IO) { File(client.storeDir()).deleteRecursively() }
             throw ClientException.Failed(t("This device could not keep the sign-in. Try again."))
         }
+        // One whose kept session could not be read: what was kept of it has just been written over.
+        onScreen { unread.remove(client.userId()) }
         enter(client, storeKey)
         onScreen { show(client.userId()) }
     }
@@ -429,7 +549,7 @@ class Account(context: Context, private val notifier: Notifier) {
             try {
                 take(begun.finish(with), storeKey)
             } catch (e: ClientException) {
-                onScreen { current.value = Stage.SignedOut(e.message, form?.back, form?.again) }
+                onScreen { current.value = Stage.SignedOut(e.message, form?.back, form?.again, form?.unread) }
             }
         }
     }
@@ -538,6 +658,11 @@ class Account(context: Context, private val notifier: Notifier) {
             current.value = againForm(userId, shown ?: (current.value as? Stage.SignedOut)?.back)
             return
         }
+        // One that could not be read: its form, with the way back.
+        if (userId !in clients && userId in unread) {
+            current.value = unreadForm(userId, shown ?: (current.value as? Stage.SignedOut)?.back)
+            return
+        }
         val client = clients[userId] ?: return
         settings.edit().putString(SHOWN, userId).apply()
         connection.value = states[userId] ?: SyncState.Idle
@@ -590,17 +715,13 @@ class Account(context: Context, private val notifier: Notifier) {
         val was = shown == client.userId()
         forget(client)
         onScreen {
-            if (clients.isEmpty() && waiting.isEmpty()) {
+            if (clients.isEmpty() && waiting.isEmpty() && unread.isEmpty()) {
                 net.oele.smaltino.ui.Drafts.forget(context)
                 net.oele.smaltino.ui.Reading.forget(context)
             }
             if (was || current.value !is Stage.SignedIn) {
                 val next = clients.keys.firstOrNull()
-                when {
-                    next != null && notice == null -> show(next)
-                    next == null && notice == null && waiting.isNotEmpty() -> current.value = againForm(waiting.keys.first(), null)
-                    else -> current.value = Stage.SignedOut(notice, back = next)
-                }
+                if (notice == null) showNext() else current.value = Stage.SignedOut(notice, back = next)
                 if (next == null || notice != null) quiet()
             }
             follow()
