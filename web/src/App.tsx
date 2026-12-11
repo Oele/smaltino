@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 import { useEffect, useState } from "react";
 import { Chat } from "./Chat";
-import { accounts, adding, Client, setAdding, signInAgain, type SignInAgain, switchTo } from "./core";
+import { accounts, adding, Client, NotRestored, setAdding, signInAgain, type SignInAgain, switchTo, type Unread, unreadList } from "./core";
 import { Login } from "./Login";
 import { LoadingView } from "./Loading";
 import { claimTab, takeOverTab } from "./tab";
@@ -10,8 +10,9 @@ import { stopWebPush } from "./webPush";
 type Stage =
   | { name: "starting" }
   | { name: "elsewhere" }
-  // `again`: the account on screen is to sign in again as its device (`SignInAgain`).
-  | { name: "signed-out"; error?: string; again?: SignInAgain }
+  // `again`: the account on screen is to sign in again as its device (`SignInAgain`);
+  // `unread`: it could not be brought back from what was kept of it (`Unread`).
+  | { name: "signed-out"; error?: string; again?: SignInAgain; unread?: Unread }
   | { name: "signed-in"; client: Client };
 
 /** The session, once this tab is the one that may use it; "elsewhere" while another tab is. */
@@ -44,11 +45,22 @@ export function App() {
         else if (client) setStage({ name: "signed-in", client });
         else {
           const again = signInAgain();
-          const notice = takeNotice() ?? (again && t("Sign in again to go on. This device keeps its messages and keys."));
-          setStage({ name: "signed-out", error: notice, again });
+          // Or what was kept of the accounts cannot be read at all: kept as it is, all the same.
+          const unread = again ? undefined : unreadList();
+          const notice =
+            takeNotice() ??
+            (again ? t("Sign in again to go on. This device keeps its messages and keys.") : unread && t("A sign-in kept on this device could not be read. Sign in again."));
+          setStage({ name: "signed-out", error: notice, again, unread });
         }
       },
-      (error) => current() && setStage({ name: "signed-out", error: String(error) }),
+      (error) => {
+        if (!current()) return;
+        if (!(error instanceof NotRestored)) return setStage({ name: "signed-out", error: String(error) });
+        // What was kept of the account could not be brought back: it stays as it is, to be
+        // tried again, or let go of as the user chooses.
+        console.warn("a kept session could not be brought back:", error.cause);
+        setStage({ name: "signed-out", error: t("A sign-in kept on this device could not be read. Sign in again."), unread: error.unread });
+      },
     );
   }
 
@@ -87,14 +99,17 @@ export function App() {
         </main>
       );
     case "signed-out": {
-      const again = stage.again;
+      const { again, unread } = stage;
       // Come here to add an account, there is a way back to the one that was on screen; or
-      // to sign in again as one, to another account of this browser.
-      const back = again ? accounts().find((account) => account.userId !== again.userId) : adding() ? accounts()[0] : undefined;
+      // to sign in again as one, or for one that could not be brought back, to another
+      // account of this browser.
+      const other = again?.userId ?? unread?.userId;
+      const back = other ? accounts().find((account) => account.userId !== other) : adding() ? accounts()[0] : undefined;
       return (
         <Login
           error={stage.error}
           again={again}
+          unread={unread}
           onSignedIn={(client) => setStage({ name: "signed-in", client })}
           back={back}
           onBack={() => {
@@ -103,14 +118,22 @@ export function App() {
             location.reload();
           }}
           onForget={
-            again &&
-            (async () => {
-              // (Where Chat keeps the room that was open: `openKey` there.)
-              localStorage.removeItem(`smaltino.open-room.${again.userId}`);
-              await Client.forgetSignInAgain(again);
-              location.reload();
-            })
+            (again &&
+              (async () => {
+                // (Where Chat keeps the room that was open: `openKey` there.)
+                localStorage.removeItem(`smaltino.open-room.${again.userId}`);
+                await Client.forgetSignInAgain(again);
+                location.reload();
+              })) ||
+            (unread &&
+              (async () => {
+                if (unread.userId) localStorage.removeItem(`smaltino.open-room.${unread.userId}`);
+                await Client.forgetUnread(unread);
+                location.reload();
+              }))
           }
+          // Read again, as a new start of the page does: where it may be read now.
+          onReadAgain={unread && !unread.lost ? () => location.reload() : undefined}
         />
       );
     }

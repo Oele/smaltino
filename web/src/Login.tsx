@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Client, type KeptAccount, type SignInAgain, type SignInWays, signInWays } from "./core";
+import { Client, type KeptAccount, type SignInAgain, type SignInWays, signInWays, type Unread } from "./core";
 import { QrSignInDialog } from "./QrSignIn";
 import { ErrorText } from "./ErrorText";
 import { TextInput } from "./TextInput";
@@ -11,10 +11,12 @@ const LAST_SERVER_KEY = "smaltino.last-server";
 export function Login({
   error,
   again,
+  unread,
   onSignedIn,
   back,
   onBack,
   onForget,
+  onReadAgain,
 }: {
   error?: string;
   /**
@@ -22,18 +24,25 @@ export function Login({
    * as that device, its server and name given (`Client.loginAgain`).
    */
   again?: SignInAgain;
+  /**
+   * The account that could not be brought back from what was kept of it (`Unread`): its
+   * server and name are given, to sign in again with, as a new device in its place.
+   */
+  unread?: Unread;
   onSignedIn: (client: Client) => void;
   /** The account to go back to, when this is for adding one, or for signing in again. */
   back?: KeptAccount;
   onBack?: () => void;
-  /** Lets go of the account that was to sign in again, instead. */
+  /** Lets go of the account that was to sign in again, or that could not be brought back, instead. */
   onForget?: () => void;
+  /** Reads what was kept of the account that could not be brought back again ("Try again"). */
+  onReadAgain?: () => void;
 }) {
   // The server used here before, or the one this copy of the app was published for.
   const [homeserver, setHomeserver] = useState(
-    () => again?.homeserver ?? localStorage.getItem(LAST_SERVER_KEY) ?? import.meta.env.VITE_SMALTINO_SERVER ?? "",
+    () => again?.homeserver ?? unread?.homeserver ?? localStorage.getItem(LAST_SERVER_KEY) ?? import.meta.env.VITE_SMALTINO_SERVER ?? "",
   );
-  const [username, setUsername] = useState(again?.userId ?? "");
+  const [username, setUsername] = useState(again?.userId ?? unread?.userId ?? "");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(error);
@@ -154,6 +163,12 @@ export function Login({
         <button className="filled" type="submit" disabled={busy}>
           {busy ? (inBrowser ? t("Waiting for you to sign in at the server's page…") : t("Signing in…")) : inBrowser ? t("Sign in at {server}", { server: homeserver.trim() }) : t("Sign in")}
         </button>
+        {/* Read again, where it may be read now: its databases could not be opened for a while, say. */}
+        {onReadAgain && (
+          <button type="button" className="link" disabled={busy} onClick={onReadAgain}>
+            {t("Try again")}
+          </button>
+        )}
         {/* With a QR code: where the server signs in through OAuth 2.0, which that needs (as a
             new device: not to sign in again). */}
         {known?.browser && !again && (

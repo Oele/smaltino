@@ -11,13 +11,18 @@ import {
   adding,
   drop,
   forgetKeptWithoutAccounts,
+  forgetUnreadable,
   keep,
+  keptStoreOf,
   newestSession,
+  notRestored,
   noteSignInAgain,
   renew,
+  sessionsUnreadable,
   signInAgain,
   signInAgainOf,
   type SignInAgain,
+  type Unread,
 } from "./accounts";
 import { forgetDrafts, forgetLaidReady } from "../drafts";
 import { forgetOwnList } from "../emojiKept";
@@ -278,6 +283,31 @@ let loading: Promise<void> | undefined;
 /** Downloads and starts the WebAssembly module; safe to call more than once. */
 export function loadCore(): Promise<void> {
   return (loading ??= ask({ op: "init", log: localStorage.getItem(LOG_KEY) }));
+}
+
+/**
+ * What `Client.restore` throws where the session of the account to be shown could not be
+ * resumed: which account it is, and whether it ever can be (`Unread`).
+ */
+export class NotRestored extends Error {
+  constructor(
+    readonly unread: Unread,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+/**
+ * For the tests, in a build for testing: a restore fails as many more times as
+ * `smaltino.test-restore-fails` says, as where the session's databases cannot be opened.
+ */
+function restoreFailsForTests() {
+  if (!import.meta.env.DEV && import.meta.env.VITE_SMALTINO_VERSION !== "test-built") return;
+  const left = Number(localStorage.getItem("smaltino.test-restore-fails") ?? "0");
+  if (!(left > 0)) return;
+  localStorage.setItem("smaltino.test-restore-fails", String(left - 1));
+  throw new Error("(for the tests) the session's databases could not be opened");
 }
 
 /** Has the local databases named `storeName` deleted on the next page load, when nothing holds them. */
@@ -639,9 +669,34 @@ export class Client {
     deleteOnNextLoad(again.storeName);
     await forgetAccount(again.userId);
   }
+
+  /**
+   * Lets go of what was kept of an account that could not be brought back (`Unread`), as the
+   * user chooses, and of what its device holds here, as `forget` does; where the list of
+   * sessions cannot be read, of that list and of every account the service worker has a copy
+   * of. Its device stays at the server, which this cannot tell. Its databases were not opened
+   * in this page load: they go on the next one.
+   */
+  static async forgetUnread(unread: Unread): Promise<void> {
+    if (!sessionsUnreadable()) {
+      if (!unread.userId) return;
+      const store = keptStoreOf(unread.userId);
+      if (store) deleteOnNextLoad(store);
+      await forgetAccount(unread.userId);
+      return;
+    }
+    for (const { userId, store } of await forgetUnreadable()) {
+      if (store) deleteOnNextLoad(store);
+      forgetOwnList(userId);
+      localStorage.removeItem(`smaltino.open-room.${userId}`);
+    }
+    forgetDrafts();
+  }
+
   /**
    * Resumes the session of the account that is to be shown, if there is one. Not when
-   * the page was loaded to sign in to a further account: then there is the form.
+   * the page was loaded to sign in to a further account: then there is the form. Where it
+   * cannot be resumed, what was kept of it stays as it is, and this throws `NotRestored`.
    */
   static async restore(): Promise<Client | undefined> {
     // (The core holds the stores once it is loaded: the session is read after that, for the
@@ -652,7 +707,12 @@ export class Client {
     // (Nor that of an account that is to sign in again: the server refuses it.)
     const session = adding() || signInAgain() ? undefined : await newestSession();
     if (!session) return undefined;
-    return new Client(await ask<SignedIn>({ op: "restore", session }));
+    try {
+      restoreFailsForTests();
+      return new Client(await ask<SignedIn>({ op: "restore", session }));
+    } catch (e) {
+      throw new NotRestored(notRestored(session), e);
+    }
   }
 
   get userId(): string {
@@ -1661,4 +1721,15 @@ async function forgetAccount(userId: string): Promise<void> {
   forgetOwnList(userId);
 }
 
-export { accounts, adding, type KeptAccount, rememberName, setAdding, signInAgain, type SignInAgain, switchTo } from "./accounts";
+export {
+  accounts,
+  adding,
+  type KeptAccount,
+  rememberName,
+  setAdding,
+  signInAgain,
+  type SignInAgain,
+  switchTo,
+  type Unread,
+  unreadList,
+} from "./accounts";

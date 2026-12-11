@@ -9386,6 +9386,123 @@ test("after a soft logout the account signs in again as the same device, with it
   await noMoreRequests(page, refused);
 });
 
+/**
+ * The copy of `userId`'s session that the page keeps for the service worker (core/kept.ts),
+ * if there is one. (The database is not made where it is not: the app makes it as it needs it.)
+ */
+function mirroredSession(page: Page, userId: string): Promise<string | undefined> {
+  return page.evaluate(async (userId) => {
+    if (!(await indexedDB.databases()).some((d) => d.name === "smaltino-kept")) return undefined;
+    const db = await new Promise<IDBDatabase>((done, failed) => {
+      const request = indexedDB.open("smaltino-kept");
+      request.onsuccess = () => done(request.result);
+      request.onerror = () => failed(request.error);
+    });
+    try {
+      if (!db.objectStoreNames.contains("kept")) return undefined;
+      return await new Promise<string | undefined>((done, failed) => {
+        const request = db.transaction("kept").objectStore("kept").get(`session ${userId}`);
+        request.onsuccess = () => done(typeof request.result === "string" ? request.result : undefined);
+        request.onerror = () => failed(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, userId);
+}
+
+/** What the sign-in form says of a kept session that could not be read. */
+const UNREAD_NOTICE = "A sign-in kept on this device could not be read. Sign in again.";
+
+test("a kept session that cannot be brought back is kept: tried again it comes back as the same device, or is let go of as chosen", async ({ browser }) => {
+  const user = await register(`unread${runId()}`);
+  await createPlainRoom(await apiToken(user), "Slip bucket");
+  const page = await openPage(browser);
+  await signIn(page, user);
+  await expect(row(page, "Slip bucket")).toBeVisible();
+  const saved = await keptSession(page);
+  const own = () => localDatabases(page).then((names) => names.filter((name) => name.includes(saved.store)).sort());
+  const databases = await own();
+  expect(databases.length).toBeGreaterThan(0);
+
+  // It cannot be at the next load, nor at the first "Try again" (a hook of the build for testing).
+  await page.evaluate(() => localStorage.setItem("smaltino.test-restore-fails", "2"));
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
+  await expect(page.getByLabel("Username")).toHaveValue(user.userId);
+  await expect(page.getByLabel("Username")).toBeEditable();
+  await expect(page.getByRole("button", { name: "Sign out instead" })).toBeVisible();
+  await expect(row(page, "Slip bucket")).toHaveCount(0);
+  // Kept as it was: the session, its copy for the service worker, its databases.
+  const kept = await keptSession(page);
+  expect([kept.device_id, kept.access_token === saved.access_token]).toEqual([saved.device_id, true]);
+  expect(await mirroredSession(page, user.userId)).toBeTruthy();
+  expect(await own()).toEqual(databases);
+
+  // Not yet: the form again, saying so.
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("smaltino.test-restore-fails"))).toBe("0");
+  await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
+  // Now it can be: back, as the same device.
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(row(page, "Slip bucket")).toBeVisible();
+  const back = await keptSession(page);
+  expect([back.device_id, back.access_token === saved.access_token]).toEqual([saved.device_id, true]);
+  expect(await own()).toEqual(databases);
+
+  // Or let go of, as the user chooses: what was kept of it, and its databases.
+  await page.evaluate(() => localStorage.setItem("smaltino.test-restore-fails", "1"));
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
+  await page.getByRole("button", { name: "Sign out instead" }).click();
+  await expect(page.getByRole("button", { name: "Sign out instead" })).toHaveCount(0);
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await expect(page.getByLabel("Username")).toHaveValue("");
+  expect(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("smaltino.sessions") ?? "{}")))).toEqual([]);
+  await expect.poll(() => own()).toEqual([]);
+  expect(await mirroredSession(page, user.userId)).toBeUndefined();
+});
+
+test("a list of kept sessions that cannot be read is not taken for none: kept, said, and let go of as chosen", async ({ browser }) => {
+  const user = await register(`garbled${runId()}`);
+  const page = await openPage(browser);
+  await signIn(page, user);
+  const saved = await keptSession(page);
+  const own = () => localDatabases(page).then((names) => names.filter((name) => name.includes(saved.store)).sort());
+  const databases = await own();
+  expect(databases.length).toBeGreaterThan(0);
+
+  // Written over with what is no list of sessions: said, for the account that was on screen,
+  // with nothing to try again; and nothing of it let go of, also at another load.
+  const garbled = '{"@cut off';
+  await page.evaluate((garbled) => localStorage.setItem("smaltino.sessions", garbled), garbled);
+  for (const load of ["a load", "another load"]) {
+    await page.reload();
+    await expect(page.getByRole("alert"), load).toContainText(UNREAD_NOTICE);
+    await expect(page.getByLabel("Username"), load).toHaveValue(user.userId);
+    await expect(page.getByRole("button", { name: "Sign out instead" }), load).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try again" }), load).toHaveCount(0);
+    expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions")), load).toBe(garbled);
+    expect(await mirroredSession(page, user.userId), load).toBeTruthy();
+    expect(await own(), load).toEqual(databases);
+  }
+
+  // Let go of as the user chooses: the list, the copy for the service worker, the databases.
+  await page.getByRole("button", { name: "Sign out instead" }).click();
+  await expect(page.getByRole("button", { name: "Sign out instead" })).toHaveCount(0);
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByLabel("Username")).toHaveValue("");
+  expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions"))).toBeNull();
+  await expect.poll(() => mirroredSession(page, user.userId)).toBeUndefined();
+  await expect.poll(() => own()).toEqual([]);
+  // A sign-in is then a new device.
+  await signIn(page, user);
+  expect((await keptSession(page)).device_id).not.toBe(saved.device_id);
+});
+
 test("a server out of reach, or answering 5xx and 429, signs nobody out", async ({ browser }) => {
   const user = await register(`outage${runId()}`);
   const page = await openPage(browser);

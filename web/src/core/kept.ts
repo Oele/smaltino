@@ -73,6 +73,29 @@ export function mirrored(userId: string): Promise<string | undefined> {
   return read(sessionKey(userId)).catch(() => undefined);
 }
 
+/** Every session kept for the service worker, by account; none where the database cannot be read. */
+export async function mirroredAll(): Promise<{ userId: string; session: string }[]> {
+  try {
+    const db = await database();
+    return await new Promise((done, failed) => {
+      const found: { userId: string; session: string }[] = [];
+      const request = db.transaction(STORE).objectStore(STORE).openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return done(found);
+        const key = String(cursor.key);
+        if (key.startsWith(sessionKey("")) && typeof cursor.value === "string") {
+          found.push({ userId: key.slice(sessionKey("").length), session: cursor.value });
+        }
+        cursor.continue();
+      };
+      request.onerror = () => failed(request.error ?? new Error("not read"));
+    });
+  } catch {
+    return [];
+  }
+}
+
 /** Notes that the browser is woken for `userId`'s account, or (undefined) for none. */
 export function setPushedFor(userId: string | undefined): Promise<void> {
   return write(PUSHED_FOR, userId).catch((e: unknown) => console.warn("could not note whom pushes are for:", e));

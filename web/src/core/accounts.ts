@@ -7,7 +7,7 @@
 // of its own: it is taken over as the first.) Each is kept for the service worker too
 // (kept.ts), which may renew one: the page takes that up when it loads (`newestSession`).
 
-import { forgetAll, mirror, mirrored, pushedFor, setPushedFor } from "./kept";
+import { forgetAll, mirror, mirrored, mirroredAll, pushedFor, setPushedFor } from "./kept";
 
 const OLD_SESSION_KEY = "smaltino.session";
 const SESSIONS_KEY = "smaltino.sessions";
@@ -30,17 +30,35 @@ export interface KeptAccount {
 }
 
 function read(key: string): Record<string, string> {
+  return readable(key) ?? {};
+}
+
+/** What is kept under `key`, an object of strings; undefined where it is something else. */
+function readable(key: string): Record<string, string> | undefined {
   try {
     const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "{}");
-    return kept && typeof kept === "object" ? (kept as Record<string, string>) : {};
+    if (!kept || typeof kept !== "object" || Array.isArray(kept)) return undefined;
+    return Object.values(kept).every((value) => typeof value === "string") ? (kept as Record<string, string>) : undefined;
   } catch {
-    return {};
+    return undefined;
   }
+}
+
+/**
+ * Whether the list of sessions cannot be read: what is kept there is not what this app
+ * writes (written over by something else, say). That is not "no account": what it holds is
+ * kept as it is, and so is the copy of each session kept for the service worker, until the
+ * user signs in, which writes a list anew, or lets them go (`forgetUnreadable`).
+ */
+export function sessionsUnreadable(): boolean {
+  return localStorage.getItem(SESSIONS_KEY) !== null && readable(SESSIONS_KEY) === undefined;
 }
 
 /** The sessions by account, taking over the one from before there could be several. */
 function sessions(): Record<string, string> {
   const kept = read(SESSIONS_KEY);
+  // (Nothing is written over a list that cannot be read.)
+  if (sessionsUnreadable()) return kept;
   const old = localStorage.getItem(OLD_SESSION_KEY);
   if (old) {
     const user = /"user_id"\s*:\s*"(@[^"]+)"/.exec(old)?.[1];
@@ -81,13 +99,23 @@ export async function newestSession(): Promise<string | undefined> {
   return here;
 }
 
-/** With no account kept here any more, what was kept for the service worker goes too. */
+/**
+ * With no account kept here any more, what was kept for the service worker goes too. Not
+ * where the list of them cannot be read (`sessionsUnreadable`): that is not "none".
+ */
 export async function forgetKeptWithoutAccounts(): Promise<void> {
-  if (Object.keys(sessions()).length === 0) await forgetAll();
+  if (!sessionsUnreadable() && Object.keys(sessions()).length === 0) await forgetAll();
 }
 
 /** What a session says of itself, read as the core writes it (`Session` in session.rs). */
-function said(session: string): { device_id?: unknown; store?: unknown; renewals?: unknown; homeserver?: unknown; oauth_client?: unknown } {
+function said(session: string): {
+  user_id?: unknown;
+  device_id?: unknown;
+  store?: unknown;
+  renewals?: unknown;
+  homeserver?: unknown;
+  oauth_client?: unknown;
+} {
   try {
     const parsed: unknown = JSON.parse(session);
     return parsed && typeof parsed === "object" ? parsed : {};
@@ -112,6 +140,67 @@ export interface SignInAgain {
   storeName: string;
   /** Whether it signed in at the server's own page (OAuth 2.0): it signs in again there. */
   oauth: boolean;
+}
+
+/**
+ * An account of this browser that could not be brought back from what was kept of it: the
+ * core failed to restore its session (its databases could not be opened just then, say), or
+ * the list of sessions cannot be read at all (`sessionsUnreadable`). What was kept is not let
+ * go of for that: it is read again at the next load of the page, or when the user asks ("Try
+ * again"); until the user signs in, which takes its place, or lets it go ("Sign out
+ * instead"). As on Android and iOS (`Unread` there).
+ */
+export interface Unread {
+  /** Whose it is, where that is known. */
+  userId?: string;
+  /** Where its server is, as the session has it, where that is known. */
+  homeserver?: string;
+  /**
+   * It never can be brought back: what is kept is not a session, or not a list of them.
+   * There is nothing to try again then.
+   */
+  lost: boolean;
+}
+
+/** The account on screen, where the list of sessions cannot be read (`sessionsUnreadable`). */
+export function unreadList(): Unread | undefined {
+  if (adding() || !sessionsUnreadable()) return undefined;
+  return { userId: localStorage.getItem(ACTIVE_KEY) ?? undefined, lost: true };
+}
+
+/** The account whose kept `session` could not be restored, as an `Unread`. */
+export function notRestored(session: string): Unread {
+  const { user_id, device_id, store, homeserver } = said(session);
+  return {
+    userId: typeof user_id === "string" ? user_id : activeUser(sessions()),
+    homeserver: typeof homeserver === "string" ? homeserver : undefined,
+    lost: typeof user_id !== "string" || typeof device_id !== "string" || typeof store !== "string",
+  };
+}
+
+/** The name of the databases of the session kept for `userId`, if it says. */
+export function keptStoreOf(userId: string): string | undefined {
+  const session = sessions()[userId];
+  const store = session === undefined ? undefined : said(session).store;
+  return typeof store === "string" ? store : undefined;
+}
+
+/**
+ * Lets go of a list of sessions that cannot be read (`sessionsUnreadable`), as the user
+ * chooses: it, what was noted of its accounts, and the copies kept for the service worker.
+ * Gives the accounts those copies were of, with the names of their databases, for those to
+ * go too.
+ */
+export async function forgetUnreadable(): Promise<{ userId: string; store?: string }[]> {
+  const copies = await mirroredAll();
+  for (const key of Object.keys(localStorage)) {
+    if (key === SESSIONS_KEY || key === ACTIVE_KEY || key === NAMES_KEY || key.startsWith(AGAIN_KEY)) localStorage.removeItem(key);
+  }
+  await forgetAll();
+  return copies.map(({ userId, session }) => {
+    const store = said(session).store;
+    return { userId, store: typeof store === "string" ? store : undefined };
+  });
 }
 
 /** The account on screen, where it is to sign in again. */
