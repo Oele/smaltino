@@ -73,12 +73,13 @@ class RoomsTest : AppTest() {
         waitFor("an empty room list", hasText("No conversations yet."))
 
         // A conversation with someone found by their address: it opens, and they are invited.
-        // (Started from the "+" in the corner, from its sheet of what it starts.)
+        // (Started from the "+" in the corner, from its sheet of what it starts.) Each way
+        // from the "+" has its field ready to type in, untouched.
         app.onNodeWithContentDescription("New chat, room or space").performClick()
         waitFor("what the + starts", hasTestTag("start-space"))
         app.onNodeWithTag("start-person").performClick()
         waitFor("the field for finding someone", hasTestTag("people"))
-        app.onNodeWithTag("people").performTextReplacement(fay)
+        typeAtOnce("people", fay)
         waitFor("fay, found", hasText("fay$run"))
         app.onNodeWithText("fay$run").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -105,14 +106,14 @@ class RoomsTest : AppTest() {
         waitFor("what the + starts", hasTestTag("start-join"))
         app.onNodeWithTag("start-join").performClick()
         waitFor("the field for a room to join", hasTestTag("join-sought"))
-        app.onNodeWithTag("join-sought").performTextReplacement("#pottery:example.org")
+        typeAtOnce("join-sought", "#pottery:example.org")
         waitFor("the offer to join it by its address", hasText("Join #pottery:example.org"))
         app.onNodeWithContentDescription("Back to rooms").performClick()
         app.onNodeWithContentDescription("New chat, room or space").performClick()
         waitFor("what the + starts", hasTestTag("start-room"))
         app.onNodeWithTag("start-room").performClick()
         waitFor("the field for the room's name", hasTestTag("room-name"))
-        app.onNodeWithTag("room-name").performTextReplacement("Kiln rota")
+        typeAtOnce("room-name", "Kiln rota")
         // Someone is invited as the room is made.
         app.onNodeWithTag("people").performTextReplacement(gus)
         waitFor("gus, found", hasText("gus$run"))
@@ -240,10 +241,11 @@ class RoomsTest : AppTest() {
         waitUntil("the room's picture by itself gone") {
             app.onAllNodes(hasContentDescription("Kiln rota, full size")).fetchSemanticsNodes().isEmpty()
         }
+        // (Its field ready to type in, untouched, as the dialog opens.)
         app.onNodeWithText("Invite").performClick()
         waitFor("the invitation's title", hasText("Invite to Kiln rota"))
         waitFor("the field for finding someone", hasTestTag("people"))
-        app.onNodeWithTag("people").performTextReplacement(fay)
+        typeAtOnce("people", fay)
         waitFor("fay, found", hasText("fay$run"))
         app.onNodeWithText("fay$run").performClick()
         // (Said in a toast at the foot of the room's info, over what is there.)

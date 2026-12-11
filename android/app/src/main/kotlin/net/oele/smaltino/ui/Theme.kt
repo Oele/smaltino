@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
@@ -236,18 +237,21 @@ fun InChatType(content: @Composable () -> Unit) {
 }
 
 /**
- * For a field on a screen that is opened to write in it: the cursor is put there as soon
- * as it shows, and the keyboard comes up, without a touch on the field first. Only when
- * `wanted`: a field that already holds what was sought before stays as it is.
+ * For a field on a screen, or in a dialog, that is opened to write in it: the cursor is put
+ * there as soon as it shows, and the keyboard comes up, without a touch on the field first.
+ * Only when `wanted`: a field that already holds what was sought before stays as it is.
  */
 @Composable
 fun Modifier.focusedAtOnce(wanted: Boolean = true): Modifier {
     val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) {
         if (wanted) {
             // Not before the field is laid out, and the window (of a dialog) is there.
             delay(150)
-            runCatching { focus.requestFocus() }
+            // (And the keyboard asked for as well: focus given without a touch, in a dialog's
+            // window that has only just come, need not bring it up by itself.)
+            if (runCatching { focus.requestFocus() }.isSuccess) keyboard?.show()
         }
     }
     return focusRequester(focus)

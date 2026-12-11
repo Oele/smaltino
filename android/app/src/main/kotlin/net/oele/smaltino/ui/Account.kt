@@ -583,7 +583,7 @@ private fun AddEmail(client: Client, onDone: (String?) -> Unit) {
                     TextInput(
                         address,
                         { address = it },
-                        Modifier.fillMaxWidth().testTag("email-address"),
+                        Modifier.fillMaxWidth().testTag("email-address").focusedAtOnce(),
                         label = t("Email address"),
                         supporting = t("Your server mails a code to it, to be sure it is yours."),
                         keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Email),
@@ -594,7 +594,7 @@ private fun AddEmail(client: Client, onDone: (String?) -> Unit) {
                     TextInput(
                         code,
                         { code = it },
-                        Modifier.fillMaxWidth().testTag("email-code"),
+                        Modifier.fillMaxWidth().testTag("email-code").focusedAtOnce(),
                         label = t("Code from the mail"),
                         kind = FieldKind.Code(digits = 12, hidden = false),
                     )
@@ -639,14 +639,14 @@ private fun ChangePassword(client: Client, onDone: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     // A field's error under it, where its supporting words go, the field marked in error.
     @Composable
-    fun field(value: String, label: String, tag: String, error: String? = null, onChange: (String) -> Unit) =
-        TextInput(value, onChange, Modifier.fillMaxWidth().testTag(tag), label = label, error = error, kind = FieldKind.Password)
+    fun field(value: String, label: String, tag: String, error: String? = null, first: Boolean = false, onChange: (String) -> Unit) =
+        TextInput(value, onChange, Modifier.fillMaxWidth().testTag(tag).focusedAtOnce(first), label = label, error = error, kind = FieldKind.Password)
     AlertDialog(
         onDismissRequest = { onDone(false) },
         title = { Text(t("Change password")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                field(old, t("Current password"), "password-old") { old = it }
+                field(old, t("Current password"), "password-old", first = true) { old = it }
                 field(password, t("New password"), "password-new") { password = it }
                 field(
                     again,
@@ -895,7 +895,9 @@ private fun Profile(client: Client, attempt: Attempt) {
             onDismissRequest = { naming = false },
             title = { Text(t("Your name")) },
             text = {
-                TextInput(draft, { draft = it }, Modifier.fillMaxWidth().testTag("own-name"), label = t("Name"))
+                // (Ready to type in where there is no name yet: in one that is there, the cursor would
+                // stand at its start.)
+                TextInput(draft, { draft = it }, Modifier.fillMaxWidth().testTag("own-name").focusedAtOnce(draft.isEmpty()), label = t("Name"))
             },
             confirmButton = {
                 TextButton(
@@ -999,7 +1001,8 @@ private fun OwnStatus(client: Client) {
                         TextInput(
                             text,
                             { text = it },
-                            Modifier.weight(1f).testTag("status-text"),
+                            // (Ready to type in where there is no status yet, as the name.)
+                            Modifier.weight(1f).testTag("status-text").focusedAtOnce(text.isEmpty()),
                             label = t("Status"),
                             placeholder = t("What are you up to?"),
                             limit = 80,
@@ -1944,7 +1947,7 @@ private fun ResetIdentity(client: Client, onDone: () -> Unit) {
                     OutlinedButton(onClick = { runCatching { opener.openUri(asked.url) } }) { Text(t("Open the server's page")) }
                 } else {
                     Text(t("Your server asks for your password to allow this."))
-                    TextInput(password, { password = it }, Modifier.fillMaxWidth().testTag("reset-password"), label = t("Password"), kind = FieldKind.Password)
+                    TextInput(password, { password = it }, Modifier.fillMaxWidth().testTag("reset-password").focusedAtOnce(), label = t("Password"), kind = FieldKind.Password)
                 }
                 problem?.let { ErrorText(it) }
             }

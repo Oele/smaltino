@@ -4401,7 +4401,7 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
                 TextInput(
                     question,
                     { question = it },
-                    Modifier.fillMaxWidth().testTag("poll-question"),
+                    Modifier.fillMaxWidth().testTag("poll-question").focusedAtOnce(),
                     label = t("Question"),
                     kind = FieldKind.Lines(4),
                 )

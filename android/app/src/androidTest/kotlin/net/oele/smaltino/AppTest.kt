@@ -18,6 +18,10 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -418,6 +422,22 @@ abstract class AppTest {
             // With what is on screen instead.
             val shown = app.onAllNodes(isRoot()).printToString(Int.MAX_VALUE)
             throw AssertionError("timed out waiting for $what; ${more()}\nshowing:\n$shown", e)
+        }
+    }
+
+    /**
+     * Types [text] in the field [tag] without a touch on it first: the field must have taken
+     * the focus by itself as it came, as one does in a dialog or on a screen that is opened to
+     * write in (`focusedAtOnce`). The words go in as the keyboard gives them, at the cursor.
+     */
+    protected fun typeAtOnce(tag: String, text: String) {
+        waitFor("the field $tag with the focus, untouched", hasTestTag(tag) and isFocused())
+        app.onNode(hasTestTag(tag) and isFocused()).performTextInput(text)
+        // (A password's are shown as dots: there, as many as were typed.)
+        waitUntil("\"$text\" in the field $tag") {
+            val field = app.onNode(hasTestTag(tag)).fetchSemanticsNode().config
+            val shown = field.getOrNull(SemanticsProperties.EditableText)?.text
+            if (SemanticsProperties.Password in field) shown?.length == text.length else shown == text
         }
     }
 

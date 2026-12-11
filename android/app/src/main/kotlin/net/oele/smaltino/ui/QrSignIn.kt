@@ -169,7 +169,7 @@ private fun StepShown(step: QrStep, login: QrLogin, newDevice: Boolean) {
                 TextInput(
                     digits,
                     { digits = it },
-                    Modifier.fillMaxWidth().testTag("check-code"),
+                    Modifier.fillMaxWidth().testTag("check-code").focusedAtOnce(),
                     label = t("The two digits the other device shows"),
                     kind = FieldKind.Code(digits = 2, hidden = false),
                 )

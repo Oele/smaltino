@@ -616,7 +616,8 @@ private fun EditRoom(details: RoomDetails, onDismiss: () -> Unit, onSave: (Strin
         title = { Text(t("Name and topic")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Space.l)) {
-                TextInput(name, { name = it }, Modifier.fillMaxWidth().testTag("room-name"), label = t("Room name"), enabled = details.canRename)
+                // (Ready to type in where there is no name yet: in one, the cursor would stand at its start.)
+                TextInput(name, { name = it }, Modifier.fillMaxWidth().testTag("room-name").focusedAtOnce(details.canRename && name.isEmpty()), label = t("Room name"), enabled = details.canRename)
                 TextInput(
                     topic,
                     { topic = it },
