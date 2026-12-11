@@ -110,6 +110,8 @@ export function TextInput({
     "aria-invalid": error ? true : undefined,
     "aria-describedby": describedBy,
     maxLength: limit ?? digits,
+    // (So that a Dialog finds it, to give it the focus once it is open: Dialog.tsx.)
+    "data-autofocus": field.autoFocus ? "" : undefined,
   };
   // Supporting words or the error in their place, and the count at the line's end.
   const under = (
@@ -217,6 +219,8 @@ export function SearchField({
       <input
         aria-label={placeholder}
         {...field}
+        // (As TextInput's: a Dialog gives it the focus once it is open.)
+        data-autofocus={field.autoFocus ? "" : undefined}
         ref={input}
         type="search"
         placeholder={placeholder}

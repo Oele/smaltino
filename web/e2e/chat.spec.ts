@@ -644,6 +644,98 @@ test("an emoji the device's own font lacks is drawn all the same", async ({ brow
   }
 });
 
+// A dialog that is there to be typed in has its field ready as it opens: what is typed goes
+// there at once, without a click on it first. The dialog is still one (its name, the focus
+// kept in it), and Escape still closes it.
+test("a dialog to type in takes the keys at once", async ({ browser }) => {
+  const run = runId();
+  const tia = await register(`tia${run}`);
+  const ugo = await register(`ugo${run}`);
+  const roomName = `Studio ${run}`;
+  const token = await apiToken(tia);
+  await createPlainRoom(token, roomName);
+  // (Somewhere else to forward to: without it, there is no Forward.)
+  await createPlainRoom(token, `Glazes ${run}`);
+  const p = await openPage(browser);
+  await signIn(p, tia);
+
+  /** The dialog `name`, typed in as soon as it is there; the words are found in its `field`. */
+  const typedAtOnce = async (name: string, field: string, words: string) => {
+    const dialog = p.getByRole("dialog", { name });
+    await expect(dialog).toBeVisible();
+    await p.keyboard.type(words);
+    await expect(dialog.getByLabel(field, { exact: true })).toHaveValue(words);
+    await expect(dialog.getByLabel(field, { exact: true })).toBeFocused();
+    return dialog;
+  };
+  const closedByEscape = async (dialog: Locator) => {
+    await p.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  };
+
+  // From the list's "+": someone to talk to, a room's name, a room to join.
+  await startNew(p, "Chat with someone");
+  const talking = await typedAtOnce("Chat with someone", "Who do you want to talk to?", ugo.userId);
+  await expect(talking.getByRole("button", { name: ugo.userId })).toBeVisible();
+  await closedByEscape(talking);
+  await startNew(p, "New room");
+  await closedByEscape(await typedAtOnce("New room", "Room name", `Kiln ${run}`));
+  await startNew(p, "Join a room");
+  await closedByEscape(await typedAtOnce("Join a room", "Room name or address", `pottery ${run}`));
+
+  // In a room: inviting someone, from its info, and the room's name; the focus stays in the
+  // dialog, going back from the field to its Close.
+  await openRow(p, roomName);
+  const info = await roomInfo(p);
+  await info.getByRole("button", { name: "Invite", exact: true }).click();
+  const inviting = await typedAtOnce(`Invite to ${roomName}`, "Who do you want to invite?", ugo.userId);
+  await expect(inviting.getByRole("button", { name: ugo.userId })).toBeVisible();
+  await p.keyboard.press("Shift+Tab");
+  await expect(inviting.getByRole("button", { name: "Close" })).toBeFocused();
+  await closedByEscape(inviting);
+  await info.getByRole("button", { name: "Edit" }).click();
+  const editing = p.getByRole("dialog", { name: "Name and topic" });
+  await expect(editing.getByLabel("Room name")).toBeFocused();
+  await p.keyboard.press("End");
+  await p.keyboard.type(" and wheel");
+  await expect(editing.getByLabel("Room name")).toHaveValue(`${roomName} and wheel`);
+  await closedByEscape(editing);
+
+  // A poll's question, from the attach panel.
+  await p.getByRole("button", { name: "Attach" }).click();
+  await p.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Poll" }).click();
+  await closedByEscape(await typedAtOnce("Poll", "Question", "Which glaze?"));
+
+  // A forward's search for where it goes.
+  await say(p, "the clay is wedged");
+  const said = messages(p).getByRole("listitem").filter({ has: p.locator(".text", { hasText: "the clay is wedged" }) });
+  await said.locator(".text").first().hover();
+  await said.getByRole("button", { name: "More", exact: true }).click();
+  await p.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward", exact: true }).click();
+  const forwarding = p.getByRole("dialog", { name: "Forward to" });
+  await expect(forwarding).toBeVisible();
+  await p.keyboard.type("Glazes");
+  const seeking = forwarding.getByRole("searchbox", { name: "Search conversations" });
+  await expect(seeking).toHaveValue("Glazes");
+  // (Escape in a search empties it first, as a browser's search field does; then it closes.)
+  await p.keyboard.press("Escape");
+  await expect(seeking).toHaveValue("");
+  await closedByEscape(forwarding);
+
+  // One's own name, from the account.
+  await p.getByTitle("Account", { exact: true }).click();
+  await p.getByRole("tab", { name: "Profile" }).click();
+  await p.getByRole("button", { name: "Change name" }).click();
+  const naming = p.getByRole("dialog", { name: "Your name" });
+  await expect(naming.getByLabel("Name", { exact: true })).toBeFocused();
+  await p.keyboard.press("ControlOrMeta+A");
+  await p.keyboard.type("Tia Studio");
+  await expect(naming.getByLabel("Name", { exact: true })).toHaveValue("Tia Studio");
+  await closedByEscape(naming);
+  // (Only that dialog: the account's stays.)
+  await expect(p.getByRole("dialog", { name: "Account" })).toBeVisible();
+});
+
 // Someone and a whole room reported to those who run the server, with why; and an
 // invitation declined with its sender ignored from then on, asked once more.
 test("reporting someone and a room, and declining an invitation with ignoring", async ({ browser }) => {

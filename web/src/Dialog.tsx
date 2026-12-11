@@ -4,7 +4,12 @@ import { Button } from "./Button";
 import { IconButton } from "./Icon";
 import { ErrorText } from "./ErrorText";
 
-/** A modal dialog on the browser's own <dialog>, so focus and Escape behave as expected. */
+/**
+ * A modal dialog on the browser's own <dialog>, so focus and Escape behave as expected. A
+ * field in it that has `autoFocus` (TextInput and SearchField mark theirs `data-autofocus`)
+ * has the focus once it is open, so that what is typed goes there without a click on it
+ * first; without one, the browser gives the focus to the first button, the header's Close.
+ */
 export function Dialog({
   title,
   onClose,
@@ -20,7 +25,13 @@ export function Dialog({
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
-    if (dialog && !dialog.open) dialog.showModal();
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    // (A field's own autoFocus comes too early: React gives it while the dialog is still shut,
+    // where nothing can have the focus, and opening it then gives the focus to Close. Effects
+    // run inside out: what is in the dialog is there by now. A field that comes later, in a
+    // dialog that is open, has it from React itself.)
+    dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }, []);
   return (
     <dialog
