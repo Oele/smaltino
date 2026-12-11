@@ -81,7 +81,10 @@ At those sizes:
   attach panel puts as many of its round buttons to a line as fit whole, two at least,
   rather than four that share the width (“Formatt”, “ing” on the web, “Forma”, “tting” on
   Android, “Format…”, made smaller, on iOS). On iOS a word of a name that is wider than half
-  the line even so is made smaller, on one line, as before, rather than broken.
+  the line even so is made smaller, on one line, as before, rather than broken. The
+  reactions one touch away over a message's actions, six emoji and the way to more in equal
+  shares of the sheet's width, grow on iOS only as far as its largest usual size, as a
+  drawing does: at AX5 each emoji filled its share and touched the next.
 - The message box keeps room for its words. On the web, whose buttons grow with the text,
   the words take a line of their own in the box, with the plus and the emoji under them at
   its foot, at its start and its end. Android's and iOS's buttons keep their size, and the

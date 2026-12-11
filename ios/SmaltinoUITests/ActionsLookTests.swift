@@ -192,6 +192,77 @@ final class ActionsLookTests: RoomTest {
         }
     }
 
+    /// At the largest size of text (AX5), the reactions one touch away over what can be done
+    /// with a message, six emoji and the way to more, each in an equal share of the sheet's
+    /// width: each wholly on the screen, its emoji drawn whole inside its share (not cut short
+    /// to "…"), with room to spare on either side, as at the usual size. The emoji grow with
+    /// the text only so far, as a drawing does (MessageActions.swift): at AX5 each filled its
+    /// share of the row, some 47 points of 52 on an iPhone of 402, and touched the next (on a
+    /// narrower one there is less). Pictured as `actions-reactions-largest`.
+    func testAtTheLargestTextTheReactionsOneTouchAwayFitWhole() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let pia = try await lab.register("pia\(run)", "pia-secret-1", signedIn: true)
+        let ada = try await lab.register("ada\(run)", "ada-secret-1", signedIn: true)
+        let kiln = try await pia.createRoom(named: "Kiln club", invite: [ada.userId])
+        try await ada.join(kiln)
+        try await ada.send("The kiln is at 1200 degrees", to: kiln)
+
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        signIn(lab, "pia\(run)", "pia-secret-1")
+        let room = app.buttons["room Kiln club"]
+        XCTAssertTrue(room.waitForExistence(timeout: 60), "the room in the list")
+        let said = message("The kiln is at 1200 degrees")
+        tap(room, until: said, "the conversation")
+        let more = element("react-more")
+        press(said, until: more, "what can be done with Ada's message")
+        settle()
+        shot("actions-reactions-largest")
+
+        // (Pia has picked none yet: the usual ones, in their order.)
+        let screen = app.windows.firstMatch.frame
+        let cells = ["👍", "❤️", "😂", "🎉", "😮", "😢"].map { ($0, element("react \($0)")) } + [("more", more)]
+        var middles: [CGFloat] = []
+        for (key, cell) in cells {
+            guard there(cell, "the reaction \(key)") else { continue }
+            let frame = cell.frame
+            middles.append(frame.midY)
+            // (Within half a point: frames are not always whole points.)
+            XCTAssertTrue(screen.insetBy(dx: -0.5, dy: -0.5).contains(frame), "the reaction \(key) wholly on the screen: \(frame) in \(screen)")
+            // What is drawn in it, across its middle: an emoji's colours (an emoji cut short is
+            // "…" in the words' colour), and the way to more's dots in ink; inside it, 2 points
+            // or more from both its edges, so that two never touch (at AX5 they did).
+            let band = CGRect(x: frame.minX, y: frame.midY - 8, width: frame.width, height: 16)
+            let drawn = key == "more" ? inkRuns(in: band).reduce(ClosedRange<CGFloat>?.none) { span($0, $1) } : coloured(in: band)
+            note("the reaction \(key): \(frame), drawn \(drawn.map { "\($0)" } ?? "nothing")")
+            guard let drawn else {
+                XCTFail("the reaction \(key): nothing of it drawn in \(frame) (cut short?)")
+                continue
+            }
+            XCTAssertTrue(drawn.lowerBound >= frame.minX + 2 && drawn.upperBound <= frame.maxX - 2,
+                          "the reaction \(key) drawn inside its share, with room on either side: \(drawn) in \(frame.minX)...\(frame.maxX)")
+            if key != "more" {
+                // (A whole emoji, not a sliver of one.)
+                XCTAssertGreaterThan(drawn.upperBound - drawn.lowerBound, 16, "the reaction \(key), whole: \(drawn)")
+            }
+        }
+        XCTAssertTrue(middles.allSatisfy { abs($0 - (middles.first ?? 0)) < 1 }, "the reactions in one row: \(middles)")
+        // (At AX5 the sheet stands all the way up, where a touch above it does not put it
+        // away: drawn down by its top.)
+        let window = app.windows.firstMatch
+        for _ in 0..<3 where more.exists {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.11))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)),
+                       withVelocity: .fast, thenHoldForDuration: 0)
+            _ = more.waitForNonExistence(timeout: 5)
+        }
+        XCTAssertFalse(more.exists, "put away")
+        // Back to the rooms: this test is about the sheet, and the conversation at AX5 is looked at
+        // on its own (a long name in a line of who came is cut short there, which is not this).
+        back()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the room list again")
+    }
+
     /// Whether the looks are checked as well as shown (false only to take pictures of the
     /// look before it).
     /// What can be done with a message and a room's own pages, in the theme's roles (design
@@ -312,6 +383,46 @@ final class ActionsLookTests: RoomTest {
     /// Red, as words and drawings in the error colour are, or in iOS's red of a menu's item
     /// that cannot be undone: much more red than anything else.
     private func red(_ colour: Colour) -> Bool { colour.red - max(colour.green, colour.blue) > 90 }
+
+    /// From the first of two runs to the end of the other.
+    private func span(_ one: ClosedRange<CGFloat>?, _ other: ClosedRange<CGFloat>) -> ClosedRange<CGFloat> {
+        guard let one else { return other }
+        return min(one.lowerBound, other.lowerBound)...max(one.upperBound, other.upperBound)
+    }
+
+    /// Where something of many colours (an emoji: far from any grey, as the words and the
+    /// sheet are) stands across `rect` (in points from the screen's top left): from the first
+    /// such point to the last, in points from the screen's edge. From one picture of the screen.
+    private func coloured(in rect: CGRect) -> ClosedRange<CGFloat>? {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+        let scale = CGFloat(image.width) / app.windows.firstMatch.frame.width
+        let area = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale)
+            .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !area.isEmpty, let part = image.cropping(to: area) else { return nil }
+        let (width, height) = (part.width, part.height)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn: Bool = bytes.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.draw(part, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        var first: Int?
+        var last: Int?
+        for y in 0..<height {
+            for x in 0..<width {
+                let at = (y * width + x) * 4
+                let (r, g, b) = (Int(bytes[at]), Int(bytes[at + 1]), Int(bytes[at + 2]))
+                guard max(r, g, b) - min(r, g, b) > 80 else { continue }
+                first = min(first ?? x, x)
+                last = max(last ?? x, x)
+            }
+        }
+        guard let first, let last else { return nil }
+        return (area.minX + CGFloat(first)) / scale...(area.minX + CGFloat(last + 1)) / scale
+    }
 
     /// Where the rows of what can be done have the middle of their drawing and the start of
     /// their words, by the names the tests know them by, as `actionRow` measured them.

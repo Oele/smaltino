@@ -42,7 +42,10 @@ struct MoreReactions: View {
     var body: some View {
         // (The way to more reactions: a drawing, not words, kept outside the type roles.)
         Button { picking = true } label: {
-            Image(systemName: "ellipsis").font(.title3).frame(maxWidth: .infinity, minHeight: 44)
+            Image(systemName: "ellipsis").font(.title3)
+                // (Larger text makes the drawing larger only so far, as the emoji beside it.)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.borderless)
         // (In the sheet of what can be done with a message: the theme's words, as its rows.)

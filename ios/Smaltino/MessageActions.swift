@@ -198,7 +198,8 @@ struct MessageActions: View {
                     HStack(spacing: 0) {
                         // The emoji picked most often, then the usual ones (as on the web and
                         // Android), in title large as Android's (MessageActions.kt): they grow
-                        // with the text.
+                        // with the text, as far as six and the way to more fit across a
+                        // device.
                         ForEach(Emojis.quickReactions(often ?? Emojis.ownList(of: home?.session)), id: \.self) { key in
                             Button {
                                 // Picked, as one from all of them is: counted once more.
@@ -206,7 +207,12 @@ struct MessageActions: View {
                                 react(key)
                                 dismiss()
                             } label: {
-                                Text(key).font(.titleLarge).frame(maxWidth: .infinity, minHeight: Touch.least)
+                                Text(key).font(.titleLarge)
+                                    // (Larger text makes them larger only so far, as a drawing:
+                                    // at AX5 each filled its share of the row on the widest
+                                    // iPhone, some 47 points of 52, touching the next.)
+                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                    .frame(maxWidth: .infinity, minHeight: Touch.least)
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel(t("React with {key}", ["key": key]))
