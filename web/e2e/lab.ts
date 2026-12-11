@@ -266,22 +266,6 @@ export function knownIssue(issue: string): boolean {
   return known;
 }
 
-/**
- * Whether the room list counts what came before a fresh sign-in, in a room in which the
- * device saw no read receipt of the user's: as the core's tests ask it
- * (`counts_what_came_before_a_sign_in` in crates/smaltino-core/tests/common/mod.rs). The
- * list's first sync brings each room's newest message alone, and the device counts that
- * one; then it takes the server's count on the unstable form of sliding sync, and on
- * `/v4/sync` (a server that advertises `org.matrix.simplified_msc3575.stable`, or neither
- * flag), which has none, it pages the room back to the user's own latest event and counts
- * all of it (`unread_gaps.rs`). The lab Synapse's unstable form gives no counts
- * (`sliding-sync-gives-no-unread-counts`): there the device counts only what it holds.
- */
-export async function countsWhatCameBeforeASignIn(): Promise<boolean> {
-  const v4 = (await advertises("org.matrix.simplified_msc3575.stable")) || !(await advertises("org.matrix.simplified_msc3575"));
-  return v4 || !knownIssue("sliding-sync-gives-no-unread-counts");
-}
-
 /** Puts an event into a room as it is, the way another client would: not encrypted. */
 export async function sendRaw(token: string, roomId: string, content: Record<string, unknown>): Promise<string> {
   const path = `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/raw-${runId()}`;

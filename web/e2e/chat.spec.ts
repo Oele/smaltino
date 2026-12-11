@@ -13,7 +13,6 @@ import {
   backedUpSessions,
   banFromRoom,
   codeFrom,
-  countsWhatCameBeforeASignIn,
   createAskingRoom,
   createEncryptedRoom,
   createOldRoom,
@@ -8651,6 +8650,34 @@ test("the way to what is new leads to where an open conversation was left", asyn
   await expect(line.locator("xpath=following-sibling::li[1]")).toContainText("night 1 of forty");
 });
 
+test("signed in anew, the line over what is new stands under what one wrote last", async ({ browser }) => {
+  // Bo asks, Ada answers from elsewhere, and Bo says five more before she signs in here. The
+  // room keeps no place where she left it (m.fully_read): what she wrote is where she had
+  // read up to. The room counts the five once the device has paged it back to her answer
+  // (unread_gaps.rs), and the line stands under it. Against the lab Synapse the room counted
+  // one and there was no line, until 11 December 2026.
+  const run = runId();
+  const bo = await register(`bnw${run}`);
+  const ada = await register(`anw${run}`);
+  const [boToken, adaToken] = await Promise.all([apiToken(bo), apiToken(ada)]);
+  const roomId = await createPlainRoom(boToken, `Answered ${run}`, [ada]);
+  await joinRoom(adaToken, roomId);
+  await sendRaw(boToken, roomId, { msgtype: "m.text", body: "is the kiln free" });
+  await sendRaw(adaToken, roomId, { msgtype: "m.text", body: "after noon" });
+  for (let n = 1; n <= 5; n++) await sendRaw(boToken, roomId, { msgtype: "m.text", body: `since ${n} of five` });
+
+  const a = await openPage(browser);
+  await signIn(a, ada);
+  const answered = row(a, `Answered ${run}`);
+  await expect(answered).toContainText("since 5 of five");
+  await expect(answered.locator(".badge")).toHaveText("5");
+  await openRow(a, `Answered ${run}`);
+  const line = messages(a).locator("li.divider.unread");
+  await expect(line).toHaveCount(1);
+  await expect(line.locator("xpath=preceding-sibling::li[1]")).toContainText("after noon");
+  await expect(line.locator("xpath=following-sibling::li[1]")).toContainText("since 1 of five");
+});
+
 // A found message from long ago: the room is opened at it, not paged through to get there.
 test("a message found far back is gone to at once, and the latest is one click away", async ({ browser }) => {
   test.setTimeout(120_000);
@@ -11990,11 +12017,9 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
   // newest message alone and counts one, until it has paged the room back to Ada's joining
   // and counts both (unread_gaps.rs): the badge is read once it says so, not at its first
   // number. (Read at once, it said 1 where the folded header said 2 a moment later: on a
-  // busy machine, 3 December 2026, and 13 times in 20 beside a whole run of the tests.) The
-  // lab Synapse gives no counts and pages nothing back without a read receipt: one, there.
+  // busy machine, 3 December 2026, and 13 times in 20 beside a whole run of the tests.)
   const badge = kilnRow.locator(".badge");
-  const waiting = (await countsWhatCameBeforeASignIn()) ? "2" : "1";
-  await expect(badge).toHaveText(waiting);
+  await expect(badge).toHaveText("2");
   const edge = (await box(nav)).x + 16;
   let seen = await measured(kilnRow);
   near(seen.height, 72, "a room");
@@ -12032,7 +12057,7 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
   await expect(kilnRow).toHaveCount(0);
   await expect(header).toHaveAttribute("aria-expanded", "false");
   await expect(header.locator(".section-header-title")).toHaveText("Low priority (1)");
-  await expect(header.locator(".badge")).toHaveText(waiting);
+  await expect(header.locator(".badge")).toHaveText("2");
   near(right(await box(header.locator(".badge"))), rowBadgeEnd, "a folded section's badge");
   await header.click();
   await expect(kilnRow).toBeVisible();
