@@ -556,21 +556,14 @@ impl App {
     /// is paged back here, a page at a time, as the filling does: until the receipt's event
     /// is held, or `at_most` messages are (the newest, which come after a receipt not among
     /// them), or the room's start, or as many pages as the filling asks for at most; all that
-    /// is held then counts. Where the device knows no receipt in the room, it pages so only
-    /// where the filling does too (to the user's own latest event, which counts as one:
-    /// sliding sync as MSC4186 was accepted); on the unstable form, until as much is found
-    /// as the room's row counts (the server's count where it says more). A message this
+    /// is held then counts. Where the device knows no receipt in the room, it pages so to the
+    /// user's own latest event, which counts as one, as the filling does. A message this
     /// device cannot read (yet) says "New message". Under parental control, only for a room
     /// it allows.
     pub async fn unread_messages(&self, room_id: &str, at_most: u32) -> Result<Vec<Announcement>> {
         let room = self.room(room_id)?;
         self.parental.check_room(&room)?;
         let own_user = self.client.user_id().ok_or(Error::NotSignedIn)?.to_owned();
-        let without_receipt = unread_gaps::pages_without_receipt(&self.client);
-        let counted = room
-            .read_receipts()
-            .num_unread
-            .max(room.unread_notification_counts().notification_count);
         let mut pages = 0;
         let (waiting, mut corrections) = loop {
             let events = self
@@ -583,16 +576,13 @@ impl App {
                 })
                 .await?;
             let receipt = room.read_receipts().latest_active.map(|r| r.event_id);
-            let toward_receipt = receipt.is_some() || without_receipt;
             let held = receipt.and_then(|receipt| {
                 events
                     .iter()
                     .rposition(|event| event.event_id() == Some(&*receipt))
             });
             let found = waiting_among(&events[held.map_or(0, |at| at + 1)..], &own_user);
-            let enough = held.is_some()
-                || found.0.len() >= at_most as usize
-                || (!toward_receipt && found.0.len() as u64 >= counted);
+            let enough = held.is_some() || found.0.len() >= at_most as usize;
             if enough || pages == unread_gaps::PAGES {
                 break found;
             }

@@ -72,9 +72,8 @@ final class CarTests: AppTest {
         signIn(lab, me, "ada-secret-1")
         XCTAssertTrue(app.buttons["room \(group)"].waitForExistence(timeout: 60), "the group, in the list")
         // Tom writes while the app is open, a message at a time: the device holds them all.
-        // (Signed in after them, it would hold each room's newest alone, and count what the
-        // server counts; the lab Synapse counts nothing: lab-server issue
-        // sliding-sync-gives-no-unread-counts.)
+        // (Signed in after them, it would hold each room's newest alone, and count the rest
+        // only once it has paged the room back to Ada's joining: unread_gaps.rs.)
         try await tom.send("The kiln is at 900 degrees.", to: groupId)
         XCTAssertTrue(showing("The kiln is at 900 degrees.").waitForExistence(timeout: 60), "Tom's first message, in the list")
         let glaze = try await tom.send("Bring the glaze.", to: groupId)

@@ -15690,12 +15690,11 @@ async fn woken_while_the_app_is_paused() {
 
 /// A fresh sign-in counts what came before it: the room list says how many messages wait and
 /// that one names the user, though the sign-in brings only the last message of each room. It
-/// said "1", and no mention, on 24 November. The device has not seen the user's read position
-/// then. On the unstable form of sliding sync the server's counts stand in for its own
-/// (`unread` in rooms.rs); on `/v4/sync`, which has none, the device pages the room back to
-/// the user's own latest event, their joining (`unread_gaps.rs`). A room read in part counts
-/// from the read receipt, which `/v4/sync` gives with the room, not from the user's joining.
-/// (The lab Synapse's unstable form gives no counts: there the device counts what it holds.)
+/// said "1", and no mention, on 24 November (and against Synapse until 11 December). The
+/// device has not seen the user's read position then: it pages the room back to the user's
+/// own latest event, their joining (`unread_gaps.rs`), on either form of sliding sync. A room
+/// read in part counts from the read receipt, which the sync gives with the room (`/v4/sync`
+/// and Synapse's unstable form alike), not from the user's joining.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn a_fresh_sign_in_counts_what_came_before_it() {
@@ -15809,16 +15808,6 @@ async fn a_fresh_sign_in_counts_what_came_before_it() {
     }
 
     let (_jet, _jet_sub, mut jet_rooms) = syncing(&store, &lab, &jet_name, "jet-secret-1").await;
-    if !common::counts_what_came_before_a_sign_in(&lab).await {
-        // No counts from the server: the device's own count of what it saw is all there is.
-        wait_for(&mut jet_rooms, "the room, something unread", |rooms| {
-            find(rooms, &room)
-                .filter(|r| r.unread_messages > 0)
-                .map(|_| ())
-        })
-        .await;
-        return;
-    }
     let (counted, counted_in_part) =
         wait_for(&mut jet_rooms, "all six counted, and two", |rooms| {
             let counted = find(rooms, &room)
@@ -15845,6 +15834,158 @@ async fn a_fresh_sign_in_counts_what_came_before_it() {
         (2, 0),
         "{counted_in_part:?}"
     );
+}
+
+/// A fresh sign-in draws the line above what is new under the user's own last message, in a
+/// room in which they never read and have no `m.fully_read`: what they wrote is where they
+/// had read up to. The SDK draws the line under the event of the user's latest receipt when
+/// the timeline opens, which their own message is taken for once the device holds it; the
+/// room is paged back to it for the count (`unread_gaps.rs`). Against Synapse it was not,
+/// until 11 December 2026: there was no line, and the room counted 1. Where the message lies
+/// further back than the conversation first shows, the line comes with it, as more is
+/// loaded.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_fresh_sign_in_draws_the_new_line_under_ones_own_last_message() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (kai_name, lou_name) = (format!("linekai{run}"), format!("linelou{run}"));
+    let kai = register(&lab, &kai_name, "kai-secret-1").await;
+    register(&lab, &lou_name, "lou-secret-1").await;
+    let kai_token = common::api_login(&lab, &kai_name, "kai-secret-1").await;
+    let lou_token = common::api_login(&lab, &lou_name, "lou-secret-1").await;
+    let http = reqwest::Client::new();
+    // A room Lou makes and Kai joins, over the plain API.
+    let shared = |name: &'static str| {
+        let (http, lab, kai_token, lou_token, kai) = (
+            http.clone(),
+            lab.clone(),
+            kai_token.clone(),
+            lou_token.clone(),
+            kai.to_string(),
+        );
+        async move {
+            let created: serde_json::Value = http
+                .post(format!("{lab}/_matrix/client/v3/createRoom"))
+                .bearer_auth(&lou_token)
+                .json(&serde_json::json!({"name": name, "preset": "private_chat", "invite": [kai]}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let room = created["room_id"].as_str().unwrap().to_owned();
+            http.post(format!("{lab}/_matrix/client/v3/join/{room}"))
+                .bearer_auth(&kai_token)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            room
+        }
+    };
+    // Someone says something in a room, with no app of Kai's that syncs.
+    let says = |token: String, room: String, text: String| {
+        let (http, lab) = (http.clone(), lab.clone());
+        async move {
+            http.put(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/send/m.room.message/{}",
+                uuid_like(&text)
+            ))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({"msgtype": "m.text", "body": text}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        }
+    };
+
+    // Lou asks, Kai answers, and five more come from Lou.
+    let room = shared("Line").await;
+    says(
+        lou_token.clone(),
+        room.clone(),
+        "is the kiln free".to_owned(),
+    )
+    .await;
+    says(kai_token.clone(), room.clone(), "after noon".to_owned()).await;
+    for n in 1..=5 {
+        says(lou_token.clone(), room.clone(), format!("since {n}")).await;
+    }
+    // And in another room, forty after Kai's answer: more than the conversation first shows.
+    let far = shared("Far line").await;
+    says(
+        lou_token.clone(),
+        far.clone(),
+        "who has the glaze".to_owned(),
+    )
+    .await;
+    says(kai_token.clone(), far.clone(), "I do".to_owned()).await;
+    for n in 1..=40 {
+        says(lou_token.clone(), far.clone(), format!("far {n}")).await;
+    }
+
+    let (kai_app, _kai_sub, mut kai_rooms) = syncing(&store, &lab, &kai_name, "kai-secret-1").await;
+    // The rooms count what came after Kai's answers: the device holds the answers then.
+    wait_for(&mut kai_rooms, "five unread, and forty", |rooms| {
+        let five = find(rooms, &room)?.unread_messages == 5;
+        let forty = find(rooms, &far)?.unread_messages == 40;
+        (five && forty).then_some(())
+    })
+    .await;
+
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = kai_app.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut items, "the line under Kai's answer", |items| {
+        (texts_and_new_line(items)
+            == [
+                "is the kiln free",
+                "after noon",
+                "(new)",
+                "since 1",
+                "since 2",
+                "since 3",
+                "since 4",
+                "since 5",
+            ])
+        .then_some(())
+    })
+    .await;
+
+    let (on_far, mut far_items) = channel::<Vec<TimelineItem>>();
+    let far_timeline = kai_app.open_timeline(&far, on_far).await.unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        let shown = texts_and_new_line(&far_items.borrow_and_update());
+        let at = shown.iter().position(|text| text == "(new)");
+        if let Some(at) = at
+            && at > 0
+            && shown[at - 1] == "I do"
+            && shown.get(at + 1).map(String::as_str) == Some("far 1")
+        {
+            assert_eq!(shown.iter().filter(|text| *text == "(new)").count(), 1);
+            assert_eq!(shown.last().map(String::as_str), Some("far 40"));
+            break;
+        }
+        assert!(started.elapsed() < TIMEOUT, "the line far back: {shown:?}");
+        // (Loaded a page at a time as far as Kai's answer, as a reader scrolls up.)
+        if !shown.iter().any(|text| text == "I do") {
+            far_timeline.paginate_backwards(30).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 /// How many messages came in while the app was away, counted when it comes back. On iOS
@@ -16118,8 +16259,7 @@ async fn reads_out_what_waits_in_an_encrypted_room() {
 
 /// On a device signed in after the messages came, which was given each room's newest event
 /// alone and saw no read receipt where they begin, what waits is read out as far back as the
-/// room's row counts: more is paged back for it, to the reader's joining on `/v4/sync`. (The
-/// lab Synapse's unstable form gives no counts: there the row counts what the device holds.)
+/// room's row counts: more is paged back for it, to the reader's joining.
 #[tokio::test(flavor = "multi_thread")]
 async fn reads_out_what_waits_on_a_device_signed_in_after() {
     let Some(lab) = lab_url() else { return };
@@ -16156,12 +16296,11 @@ async fn reads_out_what_waits_on_a_device_signed_in_after() {
         (find(rooms, &room)?.latest.as_ref()?.text == "three").then_some(())
     })
     .await;
-    let only_held = !common::counts_what_came_before_a_sign_in(&lab).await;
     let started = std::time::Instant::now();
     loop {
         let unread = fresh.unread_messages(&room, 25).await.unwrap();
         let texts: Vec<_> = unread.iter().map(|a| a.text.as_str()).collect();
-        if texts == ["one", "two", "three"] || (only_held && texts.ends_with(&["three"])) {
+        if texts == ["one", "two", "three"] {
             break;
         }
         assert!(
@@ -16170,15 +16309,13 @@ async fn reads_out_what_waits_on_a_device_signed_in_after() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    if !only_held {
-        // And the row says as much.
-        wait_for(&mut fresh_rooms, "the room, three unread", |rooms| {
-            find(rooms, &room)
-                .filter(|r| r.unread_messages == 3)
-                .map(|_| ())
-        })
-        .await;
-    }
+    // And the row says as much.
+    wait_for(&mut fresh_rooms, "the room, three unread", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.unread_messages == 3)
+            .map(|_| ())
+    })
+    .await;
 }
 
 /// A read receipt further back than the filling of gaps pages is given up on until it

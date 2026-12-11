@@ -287,15 +287,6 @@ pub async fn server_counts_unread(lab: &str) -> bool {
     !speaks_v4(lab).await && !known_issue("sliding-sync-gives-no-unread-counts")
 }
 
-/// Whether the room list counts what came before a fresh sign-in in a room in which the
-/// device saw no read receipt of the user's: from the server's counts on the unstable form,
-/// and on `/v4/sync`, which has none, by paging the room back to the user's own latest event
-/// (`unread_gaps.rs`). The lab Synapse's unstable form gives no counts, and there the device
-/// counts only what it holds.
-pub async fn counts_what_came_before_a_sign_in(lab: &str) -> bool {
-    speaks_v4(lab).await || !known_issue("sliding-sync-gives-no-unread-counts")
-}
-
 /// The newest mail the lab server sent to `address`, as text (quoted-printable undone),
 /// once it is there: the lab asaroton writes each mail to a file (`scripts/lab.sh mail`).
 pub async fn mail_to(address: &str) -> String {

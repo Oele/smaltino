@@ -563,9 +563,9 @@ impl StickyCalls {
 /// an encrypted room, counts. Until then, and where the receipt lies further back than the
 /// filling goes, the server's counts, made from all of it, are the better ones where they
 /// are larger: those of the unstable form of sliding sync. (Synapse's says 0 for both, and
-/// sliding sync as MSC4186 was accepted, `/v4/sync`, has neither: there the filling also
-/// pages a room without a receipt back to the user's own latest event, so that the device
-/// counts a fresh sign-in's rooms itself.) Where the filling gave up on the receipt, what
+/// sliding sync as MSC4186 was accepted, `/v4/sync`, has neither. The filling also pages a
+/// room without a receipt back to the user's own latest event, so that the device counts a
+/// fresh sign-in's rooms itself.) Where the filling gave up on the receipt, what
 /// the device counted then is added once a later gap has made the SDK let go of it, so that
 /// a room long unread keeps its count without the server's. Looking at the room's events in
 /// memory is done only where the server says more than the device, or the filling gave up.

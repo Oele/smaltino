@@ -345,8 +345,9 @@ into the accepted form on its way out, and the answer back, for a server that sp
   on as a count of 0.
 
 Which form was answered: `Client::sliding_sync_is_v4()` (in `src/client/mod.rs`) says so
-(`None` until the server answered one), for the core's counting of what is unread, which
-differs between the two (below).
+(`None` until the server answered one). The core's counting of what is unread asked it until
+2026-12-11, when it stopped differing between the two (below); nothing asks it now, and it
+can go when this patch is next made anew.
 
 Unread counts: smaltino's room list shows the SDK's own counts (`Room::read_receipts()`),
 which the SDK works out from the events and receipts it holds and from the push rules. Where
@@ -358,18 +359,20 @@ back, the server's `notification_count` and `highlight_count`
 (`Room::unread_notification_counts()`) stand in where they are larger (`unread` in
 `crates/smaltino-core/src/rooms.rs`, since 2026-11-24). The accepted form has neither:
 MSC4186 dropped them (item 15 of its changelog), and they stay at zero there, as with
-Synapse's sliding sync. So on the accepted form (since 2026-11-28) the filling also pages a
-room in which the device knows no receipt of the user's back to the user's own latest event
-(their joining, at least), which the SDK counts from as from a receipt: there the receipts
-extension gives a room that comes for the first time all the user's own receipts (MSC4551),
-so a room without one has none. On the unstable form it does not: a server need not send a
-room's receipts on its first answer but those on the events it brings (the lab asaroton does
-not), and the user's own latest event could lie before a receipt the device was not told
-of. A receipt given up on keeps what the device counted then, which the list adds once the
-next gap has made the SDK let go of it. Reading out what waits pages back the same way. The
-lab tests know which servers give counts, and where the device counts what came before a
-fresh sign-in (`server_counts_unread` and `counts_what_came_before_a_sign_in` in
-`crates/smaltino-core/tests/common/mod.rs`).
+Synapse's sliding sync. So the filling also pages a room in which the device knows no
+receipt of the user's back to the user's own latest event (their joining, at least), which
+the SDK counts from as from a receipt, and under which the timeline draws the line above
+what is new where the room has no `m.fully_read`: on the accepted form since 2026-11-28, on
+both since 2026-12-11 (before, a fresh sign-in against Synapse counted one and drew no
+line). The receipts extension gives a room that comes for the first time all the user's own
+receipts, as MSC4551 has it for the accepted form and as Synapse does in the unstable one, so
+a room without one has none. (A server need not do so in the unstable form, whose rooms may
+come with only the receipts on the events they bring, as the lab asaroton's once did: there
+the user's own latest event could lie before a receipt the device was not told of, and
+what was read would count as unread until the receipt came.) A receipt given up on keeps
+what the device counted then, which the list adds once the next gap has made the SDK let go
+of it. Reading out what waits pages back the same way. The lab tests know which servers
+give counts (`server_counts_unread` in `crates/smaltino-core/tests/common/mod.rs`).
 
 Lenient reading (added 2026-11-23): an answer in the accepted form is read as the MSCs have
 it first. Only if that fails is it mended, where what the server meant leaves no doubt, and

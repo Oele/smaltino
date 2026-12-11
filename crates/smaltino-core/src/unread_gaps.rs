@@ -21,19 +21,21 @@
 //! and the device's own once it is.
 //!
 //! Where the device knows no read receipt of the user's in a room (a fresh sign-in, in a
-//! room the user never read), what it pages back to depends on the form of sliding sync the
-//! server answered ([`pages_without_receipt`]):
-//!
-//! - As MSC4186 was accepted: back to the user's own latest event, which the SDK takes for a
-//!   receipt (the implicit one: their joining, at least), or to the room's start. The server
-//!   gives no counts there, and its receipts extension gives a room that comes for the first
-//!   time all the user's own receipts (MSC4551): a room that came without one has none. A
-//!   fresh sign-in said "1" for a room with six messages waiting, and no mention unless the
-//!   newest named the user.
-//! - The unstable form: not at all; the server's counts stand. Its receipts extension need
-//!   not give a room's receipts on its first answer but those on the events it brings (the
-//!   lab asaroton's does not), so the user's own latest event can lie before a receipt the
-//!   device was not told of, and would count what was read.
+//! room the user never read), the room is paged back to the user's own latest event, which
+//! the SDK takes for a receipt (the implicit one: their joining, at least), or to the room's
+//! start. Without a receipt that is where the user has read up to, and where the line above
+//! what is new goes in a room without `m.fully_read`: the SDK draws it under the user's
+//! latest receipt among the events it holds when a timeline opens, so the line is there only
+//! once the room is paged back so far. Neither form of sliding sync leaves a receipt out:
+//! its receipts extension gives a room that comes for the first time all the user's own
+//! receipts, as MSC4551 has it for `/v4/sync` and as Synapse does in the unstable form, so a
+//! room that came without one has none. A fresh sign-in said "1" for a room with six messages
+//! waiting, and no mention unless the newest named the user (`/v4/sync`, until 28 November
+//! 2026); against Synapse, until 11 December, it said "1" and drew no line, where the room
+//! was not paged back without a receipt. (A server whose unstable form gave only the receipts
+//! on the events it brings, as the lab asaroton's once did, would have the device count from
+//! the user's own latest event where a later receipt was not told: what was read would count
+//! as unread until the receipt came.)
 //!
 //! The limits, so that a fresh sign-in into many rooms does not flood the server: one room
 //! at a time, in the order of the sync's answers (the list's first answer brings its first
@@ -167,12 +169,6 @@ impl Filling {
     }
 }
 
-/// Whether a room is paged back where the device knows no read receipt of the user's in it:
-/// where the server answered sliding sync as MSC4186 was accepted. See the top of this file.
-pub(crate) fn pages_without_receipt(client: &Client) -> bool {
-    client.sliding_sync_is_v4() == Some(true)
-}
-
 /// Loads `count` more of a room's events, from the store or the server, into its event
 /// cache, which counts what is unread anew. `None` where that took longer than
 /// [`PAGE_WITHIN`].
@@ -235,8 +231,9 @@ pub(crate) fn fill(client: &Client, pausing: &Arc<Pausing>) -> (Subscription, Ar
     (task, filling)
 }
 
-/// Pages back the events of `room_id` until the event its read receipt is on is among them,
-/// after a limited answer of the sync whose last event was `last`.
+/// Pages back the events of `room_id` until the event its read receipt is on is among them
+/// (where the device knows none, the user's own latest event, which the SDK then takes for
+/// one), after a limited answer of the sync whose last event was `last`.
 async fn fill_gap(
     client: &Client,
     filling: &Filling,
@@ -246,13 +243,6 @@ async fn fill_gap(
     let Some(room) = client.get_room(room_id) else {
         return Ok(());
     };
-    let without_receipt = pages_without_receipt(client);
-    // Where a device that knows no read receipt of the room's has nothing to page back to
-    // (the unstable form), it need not wait for the cache to find that out: every room
-    // comes so after a fresh sign-in.
-    if !without_receipt && room.read_receipts().latest_active.is_none() {
-        return Ok(());
-    }
     let (cache, _handles) = crate::rooms::event_cache(&room)
         .await
         .map_err(matrix_sdk::Error::from)?;
@@ -283,22 +273,18 @@ async fn fill_gap(
         // (Asked again each time: the SDK takes the user's own message for a receipt too,
         // and one may be among what a page brought.)
         receipt = room.read_receipts().latest_active.map(|r| r.event_id);
-        match &receipt {
-            None if !without_receipt => return Ok(()),
-            None => {}
-            Some(receipt) => {
-                // (Failing where the stores were closed for a pause: then it is done after
-                // the resume.)
-                let held = cache
-                    .rfind_map_event_in_memory_by(|event| {
-                        (event.event_id() == Some(receipt)).then_some(())
-                    })
-                    .await
-                    .map_err(matrix_sdk::Error::from)?;
-                if held.is_some() {
-                    filling.given_up().remove(room_id);
-                    return Ok(());
-                }
+        if let Some(receipt) = &receipt {
+            // (Failing where the stores were closed for a pause: then it is done after the
+            // resume.)
+            let held = cache
+                .rfind_map_event_in_memory_by(|event| {
+                    (event.event_id() == Some(receipt)).then_some(())
+                })
+                .await
+                .map_err(matrix_sdk::Error::from)?;
+            if held.is_some() {
+                filling.given_up().remove(room_id);
+                return Ok(());
             }
         }
         if page == PAGES {
