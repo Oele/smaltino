@@ -736,6 +736,143 @@ pub fn token(app: &App) -> String {
     app.session().matrix.tokens.access_token.clone()
 }
 
+/// A sync connection of a user's own, beside their app's (which may be stopped or paused),
+/// that tells when the homeserver hands out events and receipts of one room: from then on
+/// every answer to the app has them too.
+///
+/// A server answers with what came before the writes that are still under way: of two
+/// events sent one after the other the first can be in an answer and the second not yet,
+/// while a slower write of something else (another test's, with the machine busy) holds the
+/// second back (asaroton's `settled_positions`; receipts are a stream of their own, where the
+/// same holds). So what is sent while an app is away can reach it in two answers when it is
+/// back; once this has seen it, in one. Only an answer that goes on from a position shows
+/// that: one that starts a connection gives a room its newest events even where a write
+/// before them is still under way (asaroton, "a room sent for the first time"), and seeing
+/// them there said nothing of the app's next answer (2026-12-12). So it is opened before
+/// what it is to see is sent, and sees only what comes after.
+pub struct Handout {
+    http: reqwest::Client,
+    url: String,
+    token: String,
+    room: String,
+    pos: Option<String>,
+    /// The events of the room handed out since it was opened.
+    events: std::collections::HashSet<String>,
+    /// The read receipts of the room handed out since it was opened, as (user, event).
+    receipts: std::collections::HashSet<(String, String)>,
+}
+
+impl Handout {
+    /// Opened with `token` for `room`, before what it is to see is sent.
+    pub async fn open(lab: &str, token: &str, room: &str) -> Self {
+        let mut handout = Self {
+            http: reqwest::Client::new(),
+            url: format!("{lab}/_matrix/client/unstable/org.matrix.simplified_msc3575/sync"),
+            token: token.to_owned(),
+            room: room.to_owned(),
+            pos: None,
+            events: std::collections::HashSet::new(),
+            receipts: std::collections::HashSet::new(),
+        };
+        handout.next().await;
+        // What the start brought was there before.
+        handout.events.clear();
+        handout.receipts.clear();
+        handout
+    }
+
+    /// Waits until `events` of the room have been handed out.
+    pub async fn events(&mut self, events: &[&str]) {
+        let started = std::time::Instant::now();
+        while !events.iter().all(|e| self.events.contains(*e)) {
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "the server did not hand out {events:?}"
+            );
+            self.next().await;
+        }
+        eprintln!(
+            "{:>6} ms  {} handed out",
+            started.elapsed().as_millis(),
+            events.join(" and ")
+        );
+    }
+
+    /// Waits until the read receipt of `user` on `event` has been handed out.
+    pub async fn receipt(&mut self, user: &str, event: &str) {
+        let started = std::time::Instant::now();
+        let wanted = (user.to_owned(), event.to_owned());
+        while !self.receipts.contains(&wanted) {
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "the server did not hand out the read receipt on {event}"
+            );
+            self.next().await;
+        }
+        eprintln!(
+            "{:>6} ms  the read receipt on {event} handed out",
+            started.elapsed().as_millis()
+        );
+    }
+
+    /// The next answer, which the server gives when it has something new, or after a
+    /// second; what it brought is added to what was handed out.
+    async fn next(&mut self) {
+        use std::fmt::Write;
+        let room = &self.room;
+        let mut url = format!("{}?timeout=1000", self.url);
+        if let Some(pos) = &self.pos {
+            // (Percent-encoded: a position is the server's own string.)
+            url.push_str("&pos=");
+            for byte in pos.bytes() {
+                if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                    url.push(char::from(byte));
+                } else {
+                    let _ = write!(url, "%{byte:02X}");
+                }
+            }
+        }
+        let answer: serde_json::Value = self
+            .http
+            .post(url)
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({
+                "conn_id": "handout",
+                "room_subscriptions": { room: { "timeline_limit": 20, "required_state": [] } },
+                "extensions": { "receipts": { "enabled": true, "lists": ["*"], "rooms": ["*"] } },
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .expect("a sync answer")
+            .json()
+            .await
+            .unwrap();
+        self.pos = Some(answer["pos"].as_str().expect("a position").to_owned());
+        for event in answer["rooms"][room]["timeline"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = event["event_id"].as_str() {
+                self.events.insert(id.to_owned());
+            }
+        }
+        let content = &answer["extensions"]["receipts"]["rooms"][room]["content"];
+        for (event, kinds) in content.as_object().into_iter().flatten() {
+            for user in kinds["m.read"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(u, _)| u)
+            {
+                self.receipts.insert((user.clone(), event.clone()));
+            }
+        }
+    }
+}
+
 /// One request as the proxy saw it; `scripts/lab-proxy.py` says what the fields mean.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct Passed {

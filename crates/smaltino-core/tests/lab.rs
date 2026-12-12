@@ -5328,6 +5328,7 @@ async fn a_search_on_the_device_reaches_further_back() {
 
     // While Maud's device is away, Saar says something to find and then a good deal more.
     maud.stop_sync().await;
+    let mut handout = common::Handout::open(&lab, &token(&maud), &room).await;
     let (on_items, mut saar_items) = channel::<Vec<TimelineItem>>();
     let saar_timeline = saar.open_timeline(&room, on_items).await.unwrap();
     saar_timeline
@@ -5370,6 +5371,12 @@ async fn a_search_on_the_device_reaches_further_back() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    // Both handed out before her device is back, so that its first answer has the receipt
+    // beside the latest message. Without it, the receipt could come an answer later (another
+    // test's receipt still being written held it back) and her device paged back meanwhile,
+    // as far as the first message (on Synapse with the machine busy, 2026-12-12).
+    handout.events(&[&last_id]).await;
+    handout.receipt(maud_id.as_str(), &last_id).await;
 
     // Back, Maud's device gets the latest of it and not the rest: a search there does not
     // find what it does not hold.
@@ -16568,20 +16575,26 @@ async fn a_read_receipt_far_back_is_given_up_on() {
     .await;
     let token = common::token(&writer.app);
     let http = reqwest::Client::new();
+    // Sends a message as the writer; the ID the server gave it.
     let says = |text: String| {
         let (http, token, lab, room) = (http.clone(), token.clone(), lab.clone(), room.clone());
         async move {
-            http.put(format!(
-                "{lab}/_matrix/client/v3/rooms/{room}/send/m.room.message/{}",
-                uuid_like(&text)
-            ))
-            .bearer_auth(&token)
-            .json(&serde_json::json!({"msgtype": "m.text", "body": text}))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
+            let sent: serde_json::Value = http
+                .put(format!(
+                    "{lab}/_matrix/client/v3/rooms/{room}/send/m.room.message/{}",
+                    uuid_like(&text)
+                ))
+                .bearer_auth(&token)
+                .json(&serde_json::json!({"msgtype": "m.text", "body": text}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            sent["event_id"].as_str().expect("an event ID").to_owned()
         }
     };
     // Waits until the filler has handled more limited answers than `before`, and gives its counts.
@@ -16600,11 +16613,15 @@ async fn a_read_receipt_far_back_is_given_up_on() {
         }
     };
 
-    // A hundred and fifty while the app is away: more than four pages of thirty.
+    // A hundred and fifty while the app is away: more than four pages of thirty. Handed out
+    // before it is back, so that they come in one answer (`common::Handout`).
     pause(&reader, &reader_store).await;
+    let mut handout = common::Handout::open(&lab, &common::token(&reader), &room).await;
+    let mut newest = String::new();
     for n in 1..=150 {
-        says(format!("far {n}")).await;
+        newest = says(format!("far {n}")).await;
     }
+    handout.events(&[&newest]).await;
     let (handled, _) = reader.gaps_filled();
     resume(&reader).await;
     wait_for(&mut reader_rooms, "the newest in the list", |rooms| {
@@ -16623,9 +16640,12 @@ async fn a_read_receipt_far_back_is_given_up_on() {
     .await;
 
     // Two more while it is away again: a limited answer once more, and no page asked for.
+    // In one answer: of two that the server hands out apart, neither answer is limited
+    // (with the machine busy, 2026-12-12).
     pause(&reader, &reader_store).await;
-    says("one more".to_owned()).await;
-    says("and another".to_owned()).await;
+    let one_more = says("one more".to_owned()).await;
+    let and_another = says("and another".to_owned()).await;
+    handout.events(&[&one_more, &and_another]).await;
     resume(&reader).await;
     wait_for(&mut reader_rooms, "the newest in the list again", |rooms| {
         (find(rooms, &room)?.latest.as_ref()?.text == "and another").then_some(())
