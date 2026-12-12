@@ -1887,11 +1887,12 @@ fn effect_command(command: &str) -> Option<Effect> {
 }
 
 /// The content of a message that was written: a command at its start is done (see
-/// [`said`]), Markdown becomes formatting, and each mention becomes a link to the person,
-/// which clients show as a pill, and an entry in the message's `m.mentions`, which is what
-/// makes their client ring. A name of one of `people` written with an "@" is such a
-/// mention too, though it was not chosen as one (see [`named_html`]). Each `:name:` of one
-/// of `emoticons` is shown as its picture. The plain text stays as written.
+/// [`said`]), Markdown becomes formatting, and each mention becomes an entry in the
+/// message's `m.mentions`, which is what makes their client ring, and its words a link to
+/// the person, which clients show as a pill: where they stand as a word of their own,
+/// outside code and links (see [`chosen_html`]). A name of one of `people` written with an
+/// "@" is such a mention too, though it was not chosen as one (see [`named_html`]). Each
+/// `:name:` of one of `emoticons` is shown as its picture. The plain text stays as written.
 pub(crate) fn compose(
     text: &str,
     mentions: &[Mention],
@@ -1901,21 +1902,13 @@ pub(crate) fn compose(
     let Said {
         kind,
         body,
-        mut markdown,
+        markdown,
     } = said(text)?;
     // "@room" as a word of its own is meant for everyone; whether they hear of it is for
     // the room's rules to say, which ask that the sender may notify the room.
     let everyone = body
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ':' | ';' | '!' | '?'))
         .any(|word| word == "@room");
-    // The longer texts first, so that "@Ann Lee" is not cut up by "@Ann".
-    let mut by_length: Vec<&Mention> = mentions.iter().filter(|m| !m.text.is_empty()).collect();
-    by_length.sort_by_key(|m| std::cmp::Reverse(m.text.len()));
-    for mention in &by_length {
-        let name = mention.text.strip_prefix('@').unwrap_or(&mention.text);
-        let link = format!("[{name}](https://matrix.to/#/{})", mention.user_id);
-        markdown = markdown.replace(&mention.text, &link);
-    }
     let formatted = match kind {
         Kind::Plain => None,
         Kind::Text | Kind::Emote => FormattedBody::markdown(&markdown),
@@ -1931,11 +1924,12 @@ pub(crate) fn compose(
         }
         (_, None) => MessageType::Text(TextMessageEventContent::plain(body)),
     };
-    // (What is sent as written is left as written.)
+    // (What is sent as written is left as written.) The mentions that were chosen go
+    // before the names that were typed: a name in one of their links is not looked at.
     let (msgtype, named) = if as_written {
         (msgtype, Vec::new())
     } else {
-        let (msgtype, named) = with_names(msgtype, people);
+        let (msgtype, named) = with_names(with_chosen(msgtype, mentions), people);
         (with_emoticons(msgtype, emoticons), named)
     };
     let mut content = RoomMessageEventContentWithoutRelation::new(msgtype);
@@ -2135,6 +2129,16 @@ pub(crate) async fn nameable_for(text: &str, room: &Room) -> Vec<Nameable> {
     }
 }
 
+/// A message with the words of each of `mentions`, which were chosen from the names
+/// offered while writing, made into a link to its person in its formatting (see
+/// [`chosen_html`]). Unchanged where none stands as a word of its own.
+fn with_chosen(msgtype: MessageType, mentions: &[Mention]) -> MessageType {
+    if mentions.is_empty() {
+        return msgtype;
+    }
+    with_mentions_in_html(msgtype, |html| chosen_html(html, mentions)).0
+}
+
 /// A message with each name of one of `people` that is written with an "@" made into a
 /// mention of them, in its formatting (see [`named_html`]), and who they are. Unchanged,
 /// and no one, where none is named.
@@ -2142,12 +2146,22 @@ fn with_names(msgtype: MessageType, people: &[Nameable]) -> (MessageType, Vec<Ow
     if people.is_empty() {
         return (msgtype, Vec::new());
     }
+    with_mentions_in_html(msgtype, |html| named_html(html, people))
+}
+
+/// A message with its formatting as `mentioned` makes it of the formatting it has (or of its
+/// plain text as HTML, where it has none), and who that points at. Unchanged, and no one,
+/// where `mentioned` finds no one.
+fn with_mentions_in_html(
+    msgtype: MessageType,
+    mentioned: impl Fn(&str) -> Option<(String, Vec<OwnedUserId>)>,
+) -> (MessageType, Vec<OwnedUserId>) {
     let named = |body: &str, formatted: Option<&FormattedBody>| {
         let html = match formatted.filter(|f| f.format == MessageFormat::Html) {
             Some(formatted) => formatted.body.clone(),
             None => plain_html(body),
         };
-        named_html(&html, people)
+        mentioned(&html)
     };
     match msgtype {
         MessageType::Text(mut text) => match named(&text.body, text.formatted.as_ref()) {
@@ -2236,24 +2250,7 @@ pub(crate) fn named_html(html: &str, people: &[Nameable]) -> Option<(String, Vec
             if one.own || way == "@room" {
                 continue;
             }
-            let body = way
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            let quoted = body.replace('"', "&quot;");
-            let user = &*one.user_id;
-            if quoted != body {
-                ways.push(Way {
-                    html: quoted,
-                    any_case,
-                    user,
-                });
-            }
-            ways.push(Way {
-                html: body,
-                any_case,
-                user,
-            });
+            push_way(&mut ways, way, any_case, &one.user_id);
         }
     }
     // (Only those written somewhere in it: a room can have thousands of people.)
@@ -2269,6 +2266,61 @@ pub(crate) fn named_html(html: &str, people: &[Nameable]) -> Option<(String, Vec
         return None;
     }
     ways.sort_by_key(|way| (std::cmp::Reverse(way.html.len()), way.any_case));
+    linked_html(html, &ways)
+}
+
+/// `html` with the words of each of `mentions`, chosen from the names offered while
+/// writing, made into a link to its person, the longer words first ("@Ann Lee" before
+/// "@Ann"): wherever they stand as a word of their own, which is where a name that was
+/// typed is found too (see [`named_html`]). So not in "hello@smaltino.org" for "@smaltino",
+/// nor in code, in a link or in a web address. Nothing if there was none; else the HTML and
+/// who is linked, each once.
+fn chosen_html(html: &str, mentions: &[Mention]) -> Option<(String, Vec<OwnedUserId>)> {
+    let chosen: Vec<(&str, OwnedUserId)> = mentions
+        .iter()
+        .filter(|m| !m.text.is_empty())
+        .filter_map(|m| Some((m.text.as_str(), UserId::parse(&m.user_id).ok()?)))
+        .collect();
+    let mut ways: Vec<Way> = Vec::new();
+    for (text, user) in &chosen {
+        push_way(&mut ways, text, false, user);
+    }
+    ways.retain(|way| html.contains(&way.html));
+    if ways.is_empty() {
+        return None;
+    }
+    ways.sort_by_key(|way| std::cmp::Reverse(way.html.len()));
+    linked_html(html, &ways)
+}
+
+/// Adds `written`, a way `user` can be written in a message, to `ways` as it stands in
+/// HTML: with and without the quotes made into entities, as Markdown leaves them and plain
+/// text has them.
+fn push_way<'a>(ways: &mut Vec<Way<'a>>, written: &str, any_case: bool, user: &'a UserId) {
+    let body = written
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let quoted = body.replace('"', "&quot;");
+    if quoted != body {
+        ways.push(Way {
+            html: quoted,
+            any_case,
+            user,
+        });
+    }
+    ways.push(Way {
+        html: body,
+        any_case,
+        user,
+    });
+}
+
+/// `html` with each of `ways` (in the order given: the first that is found at a place has
+/// it) in its words made into a link to its person, where it stands as a word of its own,
+/// but not in code or in a link. Nothing if there was none; else the HTML and who is meant,
+/// each once.
+fn linked_html(html: &str, ways: &[Way]) -> Option<(String, Vec<OwnedUserId>)> {
     let mut out = String::with_capacity(html.len() + 64);
     let mut meant: Vec<OwnedUserId> = Vec::new();
     let (mut in_code, mut in_link) = (0usize, 0usize);
@@ -2293,7 +2345,7 @@ pub(crate) fn named_html(html: &str, people: &[Nameable]) -> Option<(String, Vec
         let end = rest.find('<').unwrap_or(rest.len());
         let (text, after) = rest.split_at(end);
         if in_code == 0 && in_link == 0 {
-            named_text(text, &ways, &mut out, &mut meant);
+            named_text(text, ways, &mut out, &mut meant);
         } else {
             out.push_str(text);
         }
@@ -2361,12 +2413,12 @@ fn named_text(text: &str, ways: &[Way], out: &mut String, meant: &mut Vec<OwnedU
     for (at, end, user) in found {
         out.push_str(&text[done..at]);
         let address = user.as_str().replace('&', "&amp;").replace('"', "&quot;");
-        // The words of the link: the name as written without its "@", as for a mention
-        // that was chosen.
+        // The words of the link: the name as written without its "@".
+        let words = &text[at..end];
         let _ = write!(
             out,
             r#"<a href="https://matrix.to/#/{address}">{}</a>"#,
-            &text[at + 1..end]
+            words.strip_prefix('@').unwrap_or(words)
         );
         if !meant.iter().any(|m| m.as_str() == user.as_str()) {
             meant.push(user.to_owned());
@@ -2378,8 +2430,9 @@ fn named_text(text: &str, ways: &[Way], out: &mut String, meant: &mut Vec<OwnedU
 
 /// Whether what stands from `at` to `end` in the HTML words `text` is a word of its own:
 /// at the start or after a space or an opening bracket or quote, and at the end or before a
-/// space, after as many stops, commas, closing brackets and quotes as there are. Not so in
-/// "ann@example.org", "<https://example.org/@ann>", "@ann.example.org" or "@ann's".
+/// space, after as many stops, commas, closing brackets and quotes as there are; and not in
+/// a web address. Not so in "ann@example.org", "<https://example.org/@ann>",
+/// `https://example.org/(@ann)`, "@ann.example.org" or "@ann's".
 fn stands_alone(text: &str, at: usize, end: usize) -> bool {
     const OPENING: [char; 9] = ['(', '[', '{', '"', '\'', '“', '‘', '«', '¿'];
     const CLOSING: [char; 15] = [
@@ -2391,6 +2444,10 @@ fn stands_alone(text: &str, at: usize, end: usize) -> bool {
     let opens = before.is_empty()
         || before.ends_with(|c: char| c.is_whitespace() || OPENING.contains(&c))
         || QUOTES_BEFORE.iter().any(|quote| before.ends_with(quote));
+    let in_address = before
+        .rsplit(char::is_whitespace)
+        .next()
+        .is_some_and(|word| word.contains("://"));
     let mut after = &text[end..];
     loop {
         if let Some(quote) = QUOTES_AFTER.iter().find(|quote| after.starts_with(**quote)) {
@@ -2401,7 +2458,7 @@ fn stands_alone(text: &str, at: usize, end: usize) -> bool {
             break;
         }
     }
-    opens && after.chars().next().is_none_or(char::is_whitespace)
+    opens && !in_address && after.chars().next().is_none_or(char::is_whitespace)
 }
 
 /// A small version of a picture or a video frame, sent along with the file so that it
@@ -3468,8 +3525,10 @@ impl TimelineHandle {
     }
 
     /// As `send_text`, pointing at people: each mention's text in the message becomes a
-    /// link to that person, and their client is told that they are meant. So does a name
-    /// of someone in the room written with an "@" that was not chosen (see `named_html`).
+    /// link to that person where it stands as a word of its own, outside code and links (so
+    /// not in "hello@smaltino.org" for "@smaltino"; see `chosen_html`), and their client is
+    /// told that they are meant. So does a name of someone in the room written with an "@"
+    /// that was not chosen (see `named_html`).
     pub async fn send_message(&self, text: &str, mentions: &[Mention]) -> Result<()> {
         self.send_naming(text, mentions, true).await
     }
@@ -4067,8 +4126,9 @@ mod tests {
 
     use super::{
         Effect, Error, EventBody, Kind, Mention, MessageType, Nameable, PackImage, REASON_SHOWN,
-        TimelineItem, TimelineItemContent, caption_with_names, compose, describe, effect_of,
-        reason_shown, safe_html, said, with_new_line,
+        RoomMessageEventContentWithoutRelation, TimelineItem, TimelineItemContent,
+        caption_with_names, compose, describe, effect_of, reason_shown, safe_html, said,
+        with_new_line,
     };
 
     /// A message as an interface gets it: `$name` by its event ID, or a local echo where
@@ -4397,7 +4457,26 @@ mod tests {
 
     /// The formatting and the mentions of a message written as `text` in [`room`].
     fn sent(text: &str) -> (String, Option<String>, Vec<String>) {
-        let content = compose(text, &[], &[], &room()).unwrap();
+        parts(compose(text, &[], &[], &room()).unwrap())
+    }
+
+    /// The formatting and the mentions of a message written as `text`, with `chosen` (the
+    /// words, the ID) chosen from the names offered; no other names are looked for.
+    fn sent_choosing(text: &str, chosen: &[(&str, &str)]) -> (String, Option<String>, Vec<String>) {
+        let mentions: Vec<Mention> = chosen
+            .iter()
+            .map(|&(text, id)| Mention {
+                user_id: id.to_owned(),
+                text: text.to_owned(),
+            })
+            .collect();
+        parts(compose(text, &mentions, &[], &[]).unwrap())
+    }
+
+    /// The plain text, the formatting and who is meant of a message.
+    fn parts(
+        content: RoomMessageEventContentWithoutRelation,
+    ) -> (String, Option<String>, Vec<String>) {
         let mentioned = content
             .mentions
             .map_or_default(|m| m.user_ids.iter().map(ToString::to_string).collect());
@@ -4552,6 +4631,7 @@ mod tests {
             "`@smaltino` and\n```\n@smaltino\n```",
             "[@smaltino](https://example.org) <https://example.org/@smaltino>",
             "https://matrix.to/#/@smaltino and mail@smaltino and @smaltino.org and @smaltino's",
+            "see https://example.org/(@smaltino)",
             // Nobody of that name; not the name.
             "@nobody @smaltinos",
             // In another case: two go by it ("ann", "Ann"), or the user does.
@@ -4602,6 +4682,153 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         assert_eq!(who, ["@bob1:example.org", "@claude:example.org"]);
+    }
+
+    /// A mention that was chosen is a link where its words stand as a word of their own:
+    /// at the start or the end, before a comma or a stop, in formatting. Not in an e-mail
+    /// address or a longer name ("hello@smaltino.org", "@smaltino.org"); the words stay as
+    /// they were written.
+    #[test]
+    fn a_chosen_mention_only_as_a_word_of_its_own() {
+        let smaltino = [("@smaltino", "@claude:example.org")];
+        let to = |words: &str| link("@claude:example.org", words);
+        for (text, html) in [
+            ("@smaltino, hi", format!("{}, hi", to("smaltino"))),
+            ("hi @smaltino.", format!("hi {}.", to("smaltino"))),
+            ("hi @smaltino", format!("hi {}", to("smaltino"))),
+            ("(@smaltino): look", format!("({}): look", to("smaltino"))),
+            (
+                "write to hello@smaltino.org, @smaltino",
+                format!("write to hello@smaltino.org, {}", to("smaltino")),
+            ),
+            (
+                "@smaltino.org and @smaltino_bot are not @smaltino!",
+                format!(
+                    "@smaltino.org and @smaltino_bot are not {}!",
+                    to("smaltino")
+                ),
+            ),
+            (
+                "**hi** @smaltino",
+                format!("<strong>hi</strong> {}", to("smaltino")),
+            ),
+        ] {
+            let (body, formatted, who) = sent_choosing(text, &smaltino);
+            assert_eq!(body, text);
+            assert_eq!(formatted.as_deref(), Some(html.as_str()), "{text}");
+            assert_eq!(who, ["@claude:example.org"], "{text}");
+        }
+        // Nowhere as a word of its own: no link, though the person is still meant, as they
+        // were chosen.
+        let text = "mail hello@smaltino.org or see @smaltino.org";
+        let (body, formatted, who) = sent_choosing(text, &smaltino);
+        assert_eq!((body.as_str(), formatted), (text, None));
+        assert_eq!(who, ["@claude:example.org"]);
+        // Something one does.
+        let (_, formatted, _) =
+            sent_choosing("/me mails hello@smaltino.org for @smaltino", &smaltino);
+        assert_eq!(
+            formatted.as_deref(),
+            Some(format!("mails hello@smaltino.org for {}", to("smaltino")).as_str())
+        );
+        // Words without an "@", as a program may choose them: all of them are the link's.
+        let (_, formatted, _) = sent_choosing(
+            "smaltino, the kiln is hot; ask smaltino.org",
+            &[("smaltino", "@claude:example.org")],
+        );
+        assert_eq!(
+            formatted.as_deref(),
+            Some(format!("{}, the kiln is hot; ask smaltino.org", to("smaltino")).as_str())
+        );
+        // Words with a quote and an ampersand in them, in plain words and in formatting.
+        let quote = [(r#"@Q"uote & co"#, "@quote:example.org")];
+        let (_, formatted, _) = sent_choosing(r#"to @Q"uote & co now"#, &quote);
+        let formatted = formatted.unwrap();
+        assert!(
+            formatted.contains(r">Q&quot;uote &amp; co</a> now"),
+            "{formatted}"
+        );
+        let (_, formatted, _) = sent_choosing(r#"**to** @Q"uote & co now"#, &quote);
+        let formatted = formatted.unwrap();
+        assert!(
+            formatted.contains(r#">Q"uote &amp; co</a> now"#),
+            "{formatted}"
+        );
+    }
+
+    /// A chosen mention's words in code, in a link or in a web address stay as written.
+    #[test]
+    fn a_chosen_mention_not_in_code_or_links() {
+        let smaltino = [("@smaltino", "@claude:example.org")];
+        let to = link("@claude:example.org", "smaltino");
+        let text = "`@smaltino` and\n```\n@smaltino\n```\nand\n\n    @smaltino\n\nbye @smaltino";
+        let (body, formatted, _) = sent_choosing(text, &smaltino);
+        assert_eq!(body, text);
+        let formatted = formatted.unwrap();
+        assert!(
+            formatted.contains("<code>@smaltino</code> and"),
+            "{formatted}"
+        );
+        assert!(
+            formatted.contains("<pre><code>@smaltino\n</code></pre>"),
+            "{formatted}"
+        );
+        assert!(formatted.contains(&format!("bye {to}")), "{formatted}");
+        assert_eq!(formatted.matches("matrix.to").count(), 1, "{formatted}");
+        for text in [
+            "[x](https://example.org/@smaltino) and [@smaltino](https://example.org/)",
+            "<https://example.org/@smaltino>",
+            "see https://example.org/@smaltino",
+            "see https://example.org/(@smaltino) and https://matrix.to/#/@smaltino:example.org",
+        ] {
+            let (body, formatted, _) = sent_choosing(text, &smaltino);
+            assert_eq!(body, text);
+            let formatted = formatted.unwrap_or_default();
+            assert!(
+                !formatted.contains("matrix.to/#/@claude"),
+                "{text}: {formatted}"
+            );
+        }
+        // The link that was there stays as it was.
+        let (_, formatted, _) =
+            sent_choosing("[x](https://example.org/@smaltino) @smaltino", &smaltino);
+        assert_eq!(
+            formatted.as_deref(),
+            Some(format!(r#"<a href="https://example.org/@smaltino">x</a> {to}"#).as_str())
+        );
+    }
+
+    /// Of two chosen mentions where the words of one begin those of the other, the longer
+    /// words go first: "@Ann Lee" is not cut up by "@Ann", and a link that was made is not
+    /// looked into again.
+    #[test]
+    fn chosen_mentions_the_longer_first() {
+        let chosen = [
+            ("@Ann", "@annie:example.org"),
+            ("@ann", "@ann:example.org"),
+            ("@Ann Lee", "@ann:example.org"),
+        ];
+        let (body, formatted, who) = sent_choosing("@Ann Lee and @Ann, ask @ann", &chosen);
+        assert_eq!(body, "@Ann Lee and @Ann, ask @ann");
+        assert_eq!(
+            formatted.as_deref(),
+            Some(
+                format!(
+                    "{} and {}, ask {}",
+                    link("@ann:example.org", "Ann Lee"),
+                    link("@annie:example.org", "Ann"),
+                    link("@ann:example.org", "ann")
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(who, ["@ann:example.org", "@annie:example.org"]);
+        // Words that are longer than the name are not it.
+        let (_, formatted, _) = sent_choosing("@Ann Leeroy", &chosen);
+        assert_eq!(
+            formatted.as_deref(),
+            Some(format!("{} Leeroy", link("@annie:example.org", "Ann")).as_str())
+        );
     }
 
     /// Under a file, plain words stay plain, a name made a mention.
