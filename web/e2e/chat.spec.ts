@@ -15935,6 +15935,11 @@ test("reloading a short timeline shows when earlier messages are on their way", 
   await sendRaw(token, room, { msgtype: "m.text", body: recent });
 
   const page = await openPage(browser);
+  // The reload can cross midnight. Keep today on the day the server stamped the latest note.
+  const note = (await rawEvents(token, room)).find(({ content }) => content.body === recent);
+  if (!note || !("origin_server_ts" in note) || typeof note.origin_server_ts !== "number") throw new Error("Missing timestamp for the latest note");
+  await page.clock.setFixedTime(note.origin_server_ts);
+  const yesterday = note.origin_server_ts - 24 * 60 * 60 * 1000;
   const roomPath = `/rooms/${room}/messages`;
   let reloading = false;
   let checkingReadMarker = false;
@@ -15959,7 +15964,7 @@ test("reloading a short timeline shows when earlier messages are on their way", 
     const response = await route.fetch();
     const json = await response.json();
     for (const event of json.chunk) {
-      if (event.content.body !== recent) event.origin_server_ts -= 24 * 60 * 60 * 1000;
+      if (event.content.body !== recent) event.origin_server_ts = yesterday;
     }
     await route.fulfill({ response, json });
   });
