@@ -5659,9 +5659,10 @@ async fn an_invitation_tells_what_the_room_is() {
     .await;
     host.invite(&room, guest_id.as_str()).await.unwrap();
 
+    // (Who invited comes with the invitation's own state, which can follow the room itself.)
     let invitation = wait_for(&mut guest_rooms, "the guest's invitation", |rooms| {
         find(rooms, &room)
-            .filter(|r| r.membership == Membership::Invited)
+            .filter(|r| r.membership == Membership::Invited && r.inviter.is_some())
             .cloned()
     })
     .await;

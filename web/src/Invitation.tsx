@@ -65,8 +65,10 @@ function IgnoreDialog({ who, onConfirm, onCancel }: { who: string; onConfirm: ()
  * The answers under an invitation's row in the list, where its words begin: declining with
  * who sent it ignored at the start, in line with the words; declining and accepting at the
  * end, as a dialog's answers are, as on iOS. Each names the room to a screen reader ("Accept:
- * Kiln rota"), a row among others. Accepted, the room is opened (`onAccepted`). Buttons that
- * do not fit go one under the other.
+ * Kiln rota"), a row among others. Accepted, the room is opened (`onAccepted`). Where the three
+ * do not fit on one line (the list's own width, 21rem, does not hold them), declining and
+ * accepting stand on the first, at its end, and declining with ignoring under them, as in the
+ * invitation opened; buttons that still do not fit go one under the other.
  */
 export function InvitationAnswers({ client, room, onAccepted }: { client: Client; room: RoomSummary; onAccepted: () => void }) {
   const suspended = useSuspended();
@@ -82,12 +84,14 @@ export function InvitationAnswers({ client, room, onAccepted }: { client: Client
             {t("Decline and ignore")}
           </Button>
         )}
-        <Button kind="text" disabled={answer.busy !== undefined} aria-label={t("Decline: {name}", { name })} onClick={answer.decline}>
-          {answer.busy === "decline" ? t("Declining…") : t("Decline")}
-        </Button>
-        <Button kind="filled" disabled={answer.busy !== undefined || suspended} aria-label={t("Accept: {name}", { name })} onClick={answer.accept}>
-          {answer.busy === "join" ? t("Joining…") : t("Accept")}
-        </Button>
+        <span className="answers">
+          <Button kind="text" disabled={answer.busy !== undefined} aria-label={t("Decline: {name}", { name })} onClick={answer.decline}>
+            {answer.busy === "decline" ? t("Declining…") : t("Decline")}
+          </Button>
+          <Button kind="filled" disabled={answer.busy !== undefined || suspended} aria-label={t("Accept: {name}", { name })} onClick={answer.accept}>
+            {answer.busy === "join" ? t("Joining…") : t("Accept")}
+          </Button>
+        </span>
       </span>
       {/* (Suspended: that, in place of the refusal itself, which says the same.) */}
       {suspended ? <ErrorText text={suspendedWords()} /> : answer.problem && <ErrorText text={answer.problem} assertive />}
@@ -110,21 +114,25 @@ export function Invitation({ client, room, onDeclined }: { client: Client; room:
   const answer = useAnswer(client, room, () => undefined, onDeclined);
   const heading = useId();
   // What the server's summary tells of the room: asked once, and nothing said where it cannot.
-  const [seen, setSeen] = useState<RoomPreview>();
+  const [seen, setSeen] = useState<RoomPreview | "unknown">();
   useEffect(() => {
     let current = true;
     setSeen(undefined);
     client.roomPreview(room.id).then(
       (preview) => current && setSeen(preview),
-      () => undefined,
+      () => current && setSeen("unknown"),
     );
     return () => {
       current = false;
     };
   }, [client, room.id]);
   const name = room.name || t("Unnamed room");
-  const members = seen?.members || room.member_count;
-  const topic = seen?.topic ?? room.topic;
+  const told = seen === "unknown" ? undefined : seen;
+  const members = told?.members || room.member_count;
+  const topic = told?.topic ?? room.topic;
+  // (The line of how many are in it is kept while the summary is asked, so that the answers
+  // under it do not move as it comes.)
+  const counting = !room.is_direct && (members > 0 || seen === undefined);
   const who = inviterName(room);
   // (Pictures on an invitation only as the user wants them: pictures.ts.)
   const pictures = pictureRules.invite_pictures;
@@ -133,7 +141,7 @@ export function Invitation({ client, room, onDeclined }: { client: Client; room:
       <div className="room-seen" role="group" aria-label={name}>
         <Avatar client={client} id={room.id} url={pictures ? room.avatar_url : null} name={name} />
         <h2>{name}</h2>
-        {!room.is_direct && members > 0 && <p className="muted small">{members === 1 ? t("1 person") : t("{n} people", { n: members })}</p>}
+        {counting && <p className="muted small">{members === 0 ? "\u00a0" : members === 1 ? t("1 person") : t("{n} people", { n: members })}</p>}
         {topic && <p className="room-seen-topic">{topic}</p>}
       </div>
       {room.inviter && who ? (

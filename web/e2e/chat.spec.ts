@@ -274,7 +274,7 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
   // Bob sees who is inviting him, and accepts.
   await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
-  await expect(b.getByText(`${alice.name} invited you to talk.`)).toBeVisible();
+  await expect(b.locator(".invitation").getByRole("region", { name: "Invited by" })).toContainText(`${alice.name}${alice.userId}`);
   await b.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(composer(b)).toBeEnabled();
   await expect(b.locator(".room > header").getByRole("button", { name: "Encrypted", exact: true })).toBeVisible();
@@ -356,7 +356,8 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
 
   await expandSection(b, "Invites");
   await row(b, roomName).click();
-  await expect(b.getByText(`${alice.name} invited you to ${roomName}.`)).toBeVisible();
+  await expect(b.locator(".invitation").getByRole("heading", { name: roomName, level: 2 })).toBeVisible();
+  await expect(b.locator(".invitation").getByRole("region", { name: "Invited by" })).toContainText(alice.userId);
   await b.getByRole("button", { name: "Decline", exact: true }).click();
   await expect(row(b, roomName)).toHaveCount(0);
 

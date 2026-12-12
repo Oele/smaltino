@@ -1816,9 +1816,13 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .left-rooms .list-row-under { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); }
 /* An invitation's answers under its row in the list, as on iOS: declining with who sent it
    ignored at the start, in line with the words; declining and accepting at the end, the main
-   one last. Those that do not fit beside each other go one under the other. */
-.invitation-answers > .actions { display: flex; justify-content: flex-end; }
-.invitation-answers > .actions > .ignore { margin-inline-end: auto; }
+   one last. */
+/* (Lines laid from the bottom up: where the three do not fit, declining with ignoring keeps the
+   first, which stands under the answers.) */
+.invitation-answers > .actions { display: flex; flex-wrap: wrap-reverse; }
+.invitation-answers .answers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); margin-inline-start: auto; }
+/* (Its words, not its padding, in line with the row's, as the way to a file's message is.) */
+.invitation-answers .ignore { margin-inline-start: calc(-1 * var(--space-m)); }
 /* A list or a header in something with padding of its own (a dialog, a panel, a card) reaches
    out over that padding by 16px on either side: its pictures and words then line up with the
    title and the fields there, and its highlight lies around them as in a list (Android's
