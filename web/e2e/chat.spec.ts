@@ -331,7 +331,7 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
   await b.locator(".room > header").getByRole("button", { name: alice.name }).click();
   const bobsInfo = b.getByRole("complementary", { name: "Room info" });
   await expect(bobsInfo.getByRole("button", { name: /^People \(2\)/ })).toBeVisible();
-  await expect(bobsInfo.getByRole("button", { name: /^Settings/ })).toHaveCount(0);
+  await expect(bobsInfo.getByRole("button", { name: /^(Security & privacy|Roles & permissions)/ })).toHaveCount(0);
   await bobsInfo.getByRole("button", { name: "Close" }).click();
   await expect(bobsInfo).toHaveCount(0);
 
@@ -7287,6 +7287,98 @@ test("asking to join a room, and being let in", async ({ browser }) => {
   await expect(composer(b)).toBeEnabled();
 });
 
+// The room info's own rows, as Element X has them: who asks to join (where anyone may ask, for
+// those who may let them in), with how many at the row's end; the room's address and its ID,
+// copied with a click; a long topic folded to its first lines; and marking the room as unread,
+// which leaves it for the list, where it stays so.
+test("room info: requests to join, the address and ID copied, a folded topic, marked unread", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`ada${run}`);
+  const bo = await register(`bo${run}`);
+  const server = ada.userId.split(":")[1];
+  const token = await apiToken(ada);
+  const name = `Slip course ${run}`;
+  const address = `#slip${run}:${server}`;
+  const roomId = await createAskingRoom(token, name, `slip${run}`);
+  const topic = Array.from({ length: 8 }, (_, n) => `Week ${n + 1}: throwing, trimming and glazing.`).join("\n");
+  await sendState(token, roomId, "m.room.topic", "", { topic });
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await signIn(a, ada);
+  await signIn(b, bo);
+  await allowClipboard(a);
+  await row(a, name).click();
+  await expect(composer(a)).toBeEnabled();
+  const info = await roomInfo(a);
+
+  // The topic: its first three lines, and the way to the rest and back.
+  const shownTopic = info.locator(".room-info-topic");
+  const box = async (target: Locator) => (await target.boundingBox())!;
+  await expect(shownTopic).toContainText("Week 8");
+  const more = info.getByRole("button", { name: "Show more" });
+  await expect(more).toBeVisible();
+  const folded = (await box(shownTopic)).height;
+  await more.click();
+  await expect(info.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+  expect((await box(shownTopic)).height, "unfolded: all eight lines").toBeGreaterThan(folded * 2);
+  await info.getByRole("button", { name: "Show less" }).click();
+  await expect(more).toBeVisible();
+  expect((await box(shownTopic)).height, "folded again").toBeCloseTo(folded, 0);
+
+  // The address under the name, copied with a click; the ID under "Advanced" the same way.
+  await info.getByRole("button", { name: address, exact: true }).click();
+  await expect(toast(a).filter({ hasText: "Address copied." })).toBeVisible();
+  expect(await a.evaluate(() => navigator.clipboard.readText())).toBe(address);
+  await expect(info.getByRole("heading", { name: "Advanced" })).toBeVisible();
+  await info.getByRole("button", { name: /^Room ID/ }).click();
+  await expect(toast(a).filter({ hasText: "Room ID copied." })).toBeVisible();
+  expect(await a.evaluate(() => navigator.clipboard.readText())).toBe(roomId);
+
+  // Nobody asks yet: the row is there all the same, and its list says so.
+  const requests = info.getByRole("button", { name: /^Requests to join/ });
+  await requests.click();
+  const asking = a.getByRole("dialog", { name: "Asking to join" });
+  await expect(asking).toContainText("Nobody is asking to join right now.");
+  await a.keyboard.press("Escape");
+  await expect(asking).toHaveCount(0);
+  // Only moderators may invite here from now on, and so let anyone in (anyone could, as made).
+  await info.getByRole("button", { name: /^Roles & permissions/ }).click();
+  const roles = a.getByRole("complementary", { name: "Roles & permissions" });
+  await roles.getByLabel("Invite people").selectOption("moderator");
+  await expect(roles.getByLabel("Invite people")).toBeEnabled();
+  await expect(roles.getByLabel("Invite people")).toHaveValue("moderator");
+  await roles.getByRole("button", { name: "Back to the room info" }).click();
+  // Bo asks: one, at the row's end; let in from its list, which stays, saying nobody asks now.
+  await startNew(b, "Join a room");
+  await b.getByLabel("Room name or address").fill(address);
+  await b.getByRole("button", { name: "Ask to join" }).click();
+  await expect(b.getByText(/You asked to join/)).toBeVisible();
+  await expect(requests.locator(".list-row-aside")).toHaveText("1");
+  await requests.click();
+  await expect(asking).toContainText(bo.userId);
+  await asking.getByRole("button", { name: `Let ${bo.name} in` }).click();
+  await expect(asking).toContainText("Nobody is asking to join right now.");
+  await expect(requests.locator(".list-row-aside")).toHaveCount(0);
+  await a.keyboard.press("Escape");
+  // To Bo, who may not let anyone in, there is no such row (once his info knows the room).
+  await expect(b.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
+  await b.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(composer(b)).toBeEnabled();
+  const hisInfo = await roomInfo(b);
+  await expect(hisInfo.getByRole("button", { name: /^Polls/ })).toBeVisible();
+  await expect(hisInfo.getByRole("button", { name: /^People \(2\)/ })).toBeVisible();
+  await expect(hisInfo.getByRole("button", { name: /^Requests to join/ })).toHaveCount(0);
+
+  // Marked as unread from the info: the room is left for the list, where it has its dot.
+  await info.getByRole("button", { name: "Mark as unread" }).click();
+  await expect(info).toHaveCount(0);
+  await expect(row(a, name).getByRole("img", { name: "Marked as unread" })).toBeVisible();
+  // Opened again, it is read, and the info offers to mark it unread again.
+  await row(a, name).click();
+  await expect(row(a, name).getByRole("img", { name: "Marked as unread" })).toHaveCount(0);
+  await expect((await roomInfo(a)).getByRole("button", { name: "Mark as unread" })).toBeVisible();
+});
+
 // A room upgraded from its settings by one who may: a new room in its place, which says it
 // continues the old one; another member, in the old room, is led to the new one and is in
 // it; the list shows the new room only.
@@ -12755,32 +12847,41 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   await expect(people.locator(".list-row-aside")).toHaveText("1 banned");
   // (Once everyone in it is known.)
   await expect(people.locator(".list-row-headline")).toHaveText("People (2)");
-  const info = panel.locator(".room-info-rows .list-row");
+  // (The room's ID, of two lines, under "Advanced", is measured on its own, below.)
+  const info = panel.locator(".room-info-rows .list-row").filter({ hasNotText: "Room ID" });
   expect(await lined(info, edge, 56, ["Report room", "Leave room"], "the room's info")).toEqual([
     "People (2)",
+    "Polls",
     "Files",
     "Threads",
-    "Settings",
+    "Security & privacy",
+    "Roles & permissions",
     "All messages",
     "Mentions only",
     "Mute",
     "Favourite",
+    "Mark as unread",
     "Export conversation",
     "Report room",
     "Leave room",
   ]);
+  const idRow = await measured(panel.getByRole("button", { name: /^Room ID/ }));
+  near(idRow.at, edge, "the room's ID's drawing");
+  near(idRow.words, edge + 24 + 16, "the room's ID's words");
   // How much is heard: under a header in line with the drawings, as in the room's menu, the
-  // one that holds in the primary.
-  const hearingHeader = panel.locator(".room-info-rows > .section-header");
+  // one that holds in the primary; and so is the header over the room's ID.
+  const hearingHeader = panel.locator(".room-info-rows > .section-header").filter({ hasText: "Notifications" });
   await expect(hearingHeader).toHaveText("Notifications");
   await expect(hearingHeader).toHaveCSS("font-size", "14px");
   near((await box(hearingHeader.locator(".section-header-title"))).x, edge, "the header over how much is heard");
+  const advancedHeader = panel.locator(".room-info-rows > .section-header").filter({ hasText: "Advanced" });
+  near((await box(advancedHeader.locator(".section-header-title"))).x, edge, "the header over the room's ID");
   expect(await colour(panel.getByRole("radio", { checked: true }).locator(".list-row-radio"))).toBe(primary);
   expect(await colour(panel.getByRole("radio", { checked: false }).first().locator(".list-row-radio"))).not.toBe(primary);
   const [peopleBox, asideBox, chevronBox] = await Promise.all([box(people), box(people.locator(".list-row-aside")), box(people.locator(".list-row-chevron .icon"))]);
   near(right(asideBox), chevronBox.x - 8, "the end of what is known of the people");
   near(right(chevronBox), right(peopleBox) - 12, "the chevron's end");
-  for (const page of ["Files", "Threads", "Settings"]) await expect(panel.getByRole("button", { name: new RegExp(`^${page}`) }).locator(".list-row-chevron .icon")).toBeVisible();
+  for (const page of ["Polls", "Files", "Threads", "Security & privacy", "Roles & permissions"]) await expect(panel.getByRole("button", { name: new RegExp(`^${page}`) }).locator(".list-row-chevron .icon")).toBeVisible();
   await expect(panel.getByRole("button", { name: "Export conversation" }).locator(".list-row-chevron")).toHaveCount(0);
   // Kept among the favourites or not: a switch at the row's end, as Element X has it, which
   // the room's menu in the list follows.
