@@ -2,7 +2,9 @@
 # Builds what the web app needs from the Rust side:
 #   web/src/core/generated/  TypeScript definitions of the core's view models
 #   web/src/wasm/            the core compiled to WebAssembly, with its JavaScript glue
-#   web/public/core/         the same for the service worker (public/sw.js), as a plain script
+#   web/public/core/         the same for the service worker (public/sw.js), as a plain script;
+#                            and licences.json, what the client holds that others made, with
+#                            their licences (scripts/licences.py), for its "Open-source licences"
 # Pass --dev for a faster, larger, unoptimised build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -49,5 +51,9 @@ sync target/sw-core/core.js target/sw-core/smaltino_web_bg.wasm
 rsync -c target/sw-core/core.js web/public/core/core.js
 rsync -c target/sw-core/smaltino_web_bg.wasm "web/public/core/$wasm"
 find web/public/core -name 'smaltino_web_bg-*.wasm' ! -name "$wasm" -delete
+
+# What the client holds that others made, from the lists the build itself goes by (the core's
+# crates for WebAssembly, the packages of package.json), for the client's "Open-source licences".
+python3 scripts/licences.py web web/public/core/licences.json
 
 ls -l web/src/wasm/smaltino_web_bg.wasm | awk '{printf "wasm: %.1f MB\n", $5/1048576}'
