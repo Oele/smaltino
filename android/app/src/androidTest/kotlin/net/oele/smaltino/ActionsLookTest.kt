@@ -363,7 +363,7 @@ class ActionsLookTest : AppTest() {
         waitFor("its people", hasText("People (2)"))
         still("room-info")
         if (checking) {
-            for (page in listOf("people-row", "files-row", "threads-row", "room-settings", "room-roles")) row("the way to $page", hasTestTag(page), 56)
+            for (page in listOf("people-row", "polls-row", "files-row", "threads-row", "room-settings", "room-roles")) row("the way to $page", hasTestTag(page), 56)
             words("the way to its people", "People (2)", 56f)
             words("the way to its files", "Files", 56f)
         }

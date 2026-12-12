@@ -348,7 +348,7 @@ export async function signOut(page: Page): Promise<void> {
  * rest are; and one of the pages behind it if `part` names one. Resolves to the panel as it
  * is then called. (It must not be open yet: the room's name, the way to it, opens and closes it.)
  */
-export async function roomInfo(page: Page, part?: "People" | "Files" | "Settings" | "Roles" | "Threads"): Promise<Locator> {
+export async function roomInfo(page: Page, part?: "People" | "Files" | "Polls" | "Settings" | "Roles" | "Threads"): Promise<Locator> {
   await page.locator(".room > header .title-button").click();
   const info = page.getByRole("complementary", { name: "Room info" });
   if (!part) return info;

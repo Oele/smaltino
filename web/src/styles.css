@@ -1006,6 +1006,8 @@ audio.player { width: min(100%, 320px); }
 .room-info-choices { display: grid; }
 /* The room's threads: each a row of three lines (ListRow.tsx). */
 .room-threads { list-style: none; padding: 0; display: grid; }
+/* The room's polls: rows of two lines, under a header for those still open and one for those ended. */
+.room-polls { list-style: none; padding: 0; display: grid; }
 /* The versions of a corrected message, oldest first. */
 .versions { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-m); }
 .versions li { display: grid; gap: var(--space-xxs); }

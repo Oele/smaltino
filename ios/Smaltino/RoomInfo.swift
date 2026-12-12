@@ -70,7 +70,7 @@ extension Notifying {
 
 /// The pages behind a room's info, each a row that leads to it.
 enum InfoPage: Hashable, Identifiable {
-    case people, files, threads, settings, roles, developer
+    case people, files, polls, threads, settings, roles, developer
     /// Someone looked at closely: the other person of a conversation of two.
     case person(String)
     var id: Self { self }
@@ -103,6 +103,7 @@ struct InfoPageView: View {
             switch page {
             case .people: RoomPeoplePage(session: session, roomId: from.roomId, info: from.info, show: push)
             case .files: RoomFilesPage(session: session, roomId: from.roomId)
+            case .polls: RoomPollsPage(session: session, roomId: from.roomId)
             case .threads: RoomThreadsPage(session: session, roomId: from.roomId)
             case .settings: RoomSettingsPage(session: session, roomId: from.roomId)
             case .roles: RoomSettingsPage(session: session, roomId: from.roomId, part: .roles)
@@ -426,6 +427,10 @@ struct RoomInfoView: View {
                     .accessibilityHint(t("Show the pinned messages"))
                     .accessibilityIdentifier("pinned-row")
             }
+            // The polls asked here, ongoing and ended, as Element X lists them.
+            row(t("Polls"), "chart.bar", trailing: .chevron()) { go(.polls) }
+                .accessibilityHint(t("Show the polls"))
+                .accessibilityIdentifier("polls-row")
             row(t("Files"), "folder", trailing: .chevron()) { go(.files) }
                 .accessibilityIdentifier("files-row")
             row(t("Threads"), "bubble.left.and.bubble.right", trailing: .chevron()) { go(.threads) }

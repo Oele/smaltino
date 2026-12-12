@@ -89,6 +89,7 @@ import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.Role
 import net.oele.smaltino.core.RoomDetails
+import net.oele.smaltino.core.RoomPoll
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.Standing
 import net.oele.smaltino.onMain
@@ -242,6 +243,7 @@ fun RoomDetailsScreen(
                             "people" -> t("People")
                             "files" -> t("Files")
                             "threads" -> t("Threads")
+                            "polls" -> t("Polls")
                             "developer" -> t("Developer tools")
                             "settings" -> t("Security & privacy")
                             "roles" -> t("Roles & permissions")
@@ -272,6 +274,10 @@ fun RoomDetailsScreen(
                 part = if (shown == "roles") SettingsPart.ROLES else SettingsPart.SECURITY,
                 onOpenRoom = onOpenRoom,
             )
+            return@AnimatedContent
+        }
+        if (shown == "polls") {
+            RoomPolls(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump)
             return@AnimatedContent
         }
         if (shown == "threads") {
@@ -433,6 +439,8 @@ fun RoomDetailsScreen(
                 if (onPinned != null && kept > 0) {
                     PageRow(Drawing.Pin, t("Pinned messages"), t("Show the pinned messages"), "pinned-row", aside = "$kept", onClick = onPinned)
                 }
+                // The polls asked here, ongoing and ended, as Element X lists them.
+                PageRow(Drawing.Poll, t("Polls"), t("Show the polls"), "polls-row") { page = "polls" }
                 PageRow(Drawing.File, t("Files"), t("Show the files"), "files-row") { page = "files" }
                 PageRow(Drawing.Chat, t("Threads"), t("Show the threads"), "threads-row") { page = "threads" }
                 // How the room is run, for a room of more than two: on two pages, as Element X
@@ -1304,6 +1312,89 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
             VideoViewer(client, viewed, backTo, onShare = { share(media) }, onSave = { save(media) }, onClose = { viewing = null })
         } else {
             PictureViewer(client, viewed, backTo, onShare = { share(media) }, onSave = { save(media) }, onClose = { viewing = null })
+        }
+    }
+}
+
+/**
+ * The polls asked in the room, as Element X lists them: those still open, then those that have
+ * ended, each the latest first, with who asked and when; a touch goes to the poll in the
+ * conversation. As the files are found: a page of history at a time, and further back when
+ * asked, with a way to that at the end while there is more.
+ */
+@Composable
+private fun RoomPolls(client: Client, room: RoomSummary, modifier: Modifier, onJump: (String) -> Unit) {
+    var polls by remember(client, room.id) { mutableStateOf<List<RoomPoll>?>(null) }
+    var more by remember(client, room.id) { mutableStateOf<String?>(null) }
+    var busy by remember(client, room.id) { mutableStateOf(false) }
+    var problem by remember(client, room.id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun load(from: String?) {
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                val found = client.roomPolls(room.id, from)
+                polls = if (from == null) found.polls else polls.orEmpty() + found.polls
+                more = found.more
+            } catch (e: ClientException) {
+                problem = e.message
+            }
+            busy = false
+        }
+    }
+    LaunchedEffect(client, room.id) { load(null) }
+    val context = LocalContext.current
+    val shown = polls
+    // Once the first polls are there, those from further back come in sight.
+    val settled = filled(!shown.isNullOrEmpty())
+    val (ended, ongoing) = shown.orEmpty().partition { it.ended }
+    LazyColumn(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentPadding = PaddingValues(top = Space.xs, bottom = Space.xl)) {
+        problem?.let {
+            item {
+                // (What could not be fetched at first is fetched again; further back, from where it was.)
+                ErrorText(
+                    it,
+                    Modifier.padding(start = Space.l, end = Space.s, top = Space.s, bottom = Space.s),
+                    urgent = true,
+                    onRetry = { load(if (shown == null) null else more) }.takeIf { !busy && (shown == null || more != null) },
+                )
+            }
+        }
+        if (shown == null && problem == null) {
+            item { LoadingRows(RowShape.TwoLine, LIST_WAITING, t("Looking for polls…")) }
+        }
+        if (shown != null && shown.isEmpty()) {
+            item {
+                EmptyState(
+                    if (more != null) t("No polls among the latest messages.") else t("No polls in this room yet."),
+                    size = EmptySize.Page,
+                    icon = Drawing.Poll,
+                    action = more?.let { from -> (if (busy) t("Looking…") else t("Look further back")) to { if (!busy) load(from) } },
+                )
+            }
+        }
+        for ((group, inIt) in listOf(t("Ongoing") to ongoing, t("Ended") to ended)) {
+            if (inIt.isEmpty()) continue
+            item(key = "group $group") { SectionHeader(group, moving(settled), count = inIt.size) }
+            items(inIt, key = { it.eventId }) { poll ->
+                val sender = poll.sender.displayName ?: localpart(poll.sender.userId)
+                ListRow(
+                    poll.question,
+                    moving(settled).testTag("room-poll"),
+                    supporting = "$sender · ${dayLabel(context, poll.timestamp.toLong())}",
+                    leading = Leading.Icon(Drawing.Poll),
+                    onClickLabel = t("Show in conversation"),
+                    onClick = { onJump(poll.eventId) },
+                )
+            }
+        }
+        if (!shown.isNullOrEmpty() && more != null) {
+            item {
+                TextButton(onClick = { load(more) }, enabled = !busy, modifier = Modifier.padding(horizontal = Space.m).testTag("polls-further")) {
+                    Text(if (busy) t("Looking…") else t("Look further back"))
+                }
+            }
         }
     }
 }

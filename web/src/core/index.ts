@@ -54,6 +54,7 @@ import type { Tending } from "./generated/Tending";
 import type { RoomListFilter } from "./generated/RoomListFilter";
 import type { RoomList } from "./generated/RoomList";
 import type { RoomFiles } from "./generated/RoomFiles";
+import type { RoomPolls } from "./generated/RoomPolls";
 import type { RoomSummary } from "./generated/RoomSummary";
 import type { LinkPreview } from "./generated/LinkPreview";
 import type { SearchResults } from "./generated/SearchResults";
@@ -100,6 +101,7 @@ export type { IdentityChange } from "./generated/IdentityChange";
 export type { Shield } from "./generated/Shield";
 export type { PackUse } from "./generated/PackUse";
 export type { RoomThread } from "./generated/RoomThread";
+export type { RoomPoll } from "./generated/RoomPoll";
 export type { Privacy } from "./generated/Privacy";
 export type { Status } from "./generated/Status";
 export type { JoinRequest } from "./generated/JoinRequest";
@@ -147,6 +149,7 @@ export type {
   RoomDetails,
   RoomFiles,
   RoomList,
+  RoomPolls,
   RoomSummary,
   LinkPreview,
   SearchAbilities,
@@ -1616,6 +1619,15 @@ export class Client {
    */
   roomFiles(roomId: string, more?: string): Promise<RoomFiles> {
     return this.call("roomFiles", [roomId, more]);
+  }
+
+  /**
+   * The polls asked in a room, latest first, each with whether it has ended: some of them,
+   * and `more` to hand back here for older ones. One answer may hold few or none and still
+   * have `more`.
+   */
+  roomPolls(roomId: string, more?: string): Promise<RoomPolls> {
+    return this.call("roomPolls", [roomId, more]);
   }
 
   /**

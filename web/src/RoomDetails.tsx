@@ -5,7 +5,7 @@ import { type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useSta
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { ExportDialog } from "./Export";
 import { OwnPicture } from "./OwnPicture";
-import type { Banned, Client, EventBody, Member, Notifying, RoomDetails, RoomFile, RoomSummary, RoomThread } from "./core";
+import type { Banned, Client, EventBody, Member, Notifying, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
 import { dayLabel, localpart } from "./format";
 import { copyWhenReady } from "./clipboard";
 import { Icon, IconButton } from "./Icon";
@@ -69,7 +69,7 @@ function groupsOf(members: Member[], banned: Banned[], sought: string): [string,
   return groups.filter(([, inIt]) => inIt.length > 0);
 }
 
-type Page = "info" | "people" | "files" | "settings" | "roles" | "threads" | "developer";
+type Page = "info" | "people" | "files" | "polls" | "settings" | "roles" | "threads" | "developer";
 /** A page the info can open on, rather than on the info itself: where the lock's panel leads (RoomLock.tsx). */
 export type InfoStart = "people" | "settings";
 
@@ -145,6 +145,7 @@ export function RoomInfoPanel({
     info: t("Room info"),
     people: t("People"),
     files: t("Files"),
+    polls: t("Polls"),
     settings: t("Security & privacy"),
     roles: t("Roles & permissions"),
     threads: t("Threads"),
@@ -265,6 +266,8 @@ export function RoomInfoPanel({
             {onPinned && pinned !== undefined && pinned > 0 && (
               <ListRow title={t("Show the pinned messages")} headline={t("Pinned messages")} leading={{ icon: "pin" }} trailing={{ chevron: String(pinned) }} onClick={onPinned} />
             )}
+            {/* The polls asked here, ongoing and ended, as Element X lists them. */}
+            <ListRow title={t("Show the polls")} headline={t("Polls")} leading={{ icon: "poll" }} trailing="chevron" onClick={() => setPage("polls")} />
             <ListRow title={t("Show the files")} headline={t("Files")} leading={{ icon: "file" }} trailing="chevron" onClick={() => setPage("files")} />
             {onThread && (
               <ListRow title={t("Show the threads")} headline={t("Threads")} leading={{ icon: "thread" }} trailing="chevron" onClick={() => setPage("threads")} />
@@ -338,6 +341,7 @@ export function RoomInfoPanel({
       )}
       {page === "people" && details && <PeoplePage client={client} details={details} onPerson={onPerson} />}
       {page === "files" && <FilesPage client={client} room={room} onJump={onJump} />}
+      {page === "polls" && <PollsPage client={client} room={room} onJump={onJump} />}
       {page === "threads" && onThread && <ThreadsPage client={client} roomId={room.id} onThread={onThread} />}
       {/* How the room is run: the name, topic and picture are changed on its info, as on Android. */}
       {page === "settings" && <RoomSettingsSection client={client} roomId={room.id} onOpenRoom={onOpenRoom} />}
@@ -516,6 +520,99 @@ function PeoplePage({ client, details, onPerson }: { client: Client; details: Ro
       {!details.members_complete && <LoadingInline className="outset" words={t("Fetching the full list…")} />}
       {sought.trim() && groups.length === 0 && <EmptyState className="outset" text={t("Nobody here by that name.")} />}
     </section>
+  );
+}
+
+/**
+ * The polls asked in the room, as Element X lists them: those still open, then those that have
+ * ended, each the latest first, with who asked and when; a click goes to the poll in the
+ * conversation. As the files are found: a page of history at a time, and further back when
+ * asked, with a way to that at the end while there is more.
+ */
+function PollsPage({ client, room, onJump }: { client: Client; room: RoomSummary; onJump: (eventId: string) => void }) {
+  const [polls, setPolls] = useState<RoomPoll[]>();
+  const [more, setMore] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  // An answer about a room that is no longer the one shown is dropped.
+  const asking = useRef(room.id);
+  asking.current = room.id;
+  const load = useCallback(
+    (from?: string) => {
+      const about = room.id;
+      setBusy(true);
+      setProblem(undefined);
+      client
+        .roomPolls(about, from)
+        .then(
+          (found) => {
+            if (asking.current !== about) return;
+            setPolls((now) => (from ? [...(now ?? []), ...found.polls] : found.polls));
+            setMore(found.more);
+          },
+          (e) => asking.current === about && setProblem(e instanceof Error ? e.message : String(e)),
+        )
+        .finally(() => asking.current === about && setBusy(false));
+    },
+    [client, room.id],
+  );
+  useEffect(() => {
+    setPolls(undefined);
+    setMore(null);
+    load();
+  }, [load]);
+  // What is found further back comes in under what was there (motion.ts).
+  const listed = useRef<HTMLUListElement>(null);
+  useListMotion(listed);
+  const groups: [string, RoomPoll[]][] = [
+    [t("Ongoing"), (polls ?? []).filter((poll) => !poll.ended)],
+    [t("Ended"), (polls ?? []).filter((poll) => poll.ended)],
+  ];
+  return (
+    <>
+      {/* (What could not be had at first is asked for again; further back, from where it was.) */}
+      {problem && <ErrorText text={problem} assertive onRetry={!busy && (!polls || more) ? () => load(polls ? (more ?? undefined) : undefined) : undefined} />}
+      {!polls && !problem && <LoadingRows className="outset" count={LIST_WAITING} words={t("Looking for polls…")} />}
+      {polls && polls.length === 0 && (
+        <EmptyState
+          size="page"
+          icon="poll"
+          text={more ? t("No polls among the latest messages.") : t("No polls in this room yet.")}
+          action={more ? { label: busy ? t("Looking…") : t("Look further back"), disabled: busy, onClick: () => load(more) } : undefined}
+        />
+      )}
+      {polls && polls.length > 0 && (
+        // (Reaching over the panel's padding, as the people's list does.)
+        <ul className="room-polls outset" aria-label={t("Polls")} ref={listed}>
+          {groups.map(
+            ([group, inIt]) =>
+              inIt.length > 0 && (
+                <Fragment key={group}>
+                  <li data-flip={`group ${group}`}>
+                    <SectionHeader title={group} count={inIt.length} level={4} />
+                  </li>
+                  {inIt.map((poll) => (
+                    <li key={poll.event_id} data-flip={poll.event_id}>
+                      <ListRow
+                        title={t("Show in conversation")}
+                        headline={poll.question}
+                        supporting={`${poll.sender.display_name ?? localpart(poll.sender.user_id)} · ${dayLabel(poll.timestamp)}`}
+                        leading={{ icon: "poll" }}
+                        onClick={() => onJump(poll.event_id)}
+                      />
+                    </li>
+                  ))}
+                </Fragment>
+              ),
+          )}
+        </ul>
+      )}
+      {polls && polls.length > 0 && more && (
+        <button type="button" className="link" disabled={busy} onClick={() => load(more)}>
+          {busy ? t("Looking…") : t("Look further back")}
+        </button>
+      )}
+    </>
   );
 }
 

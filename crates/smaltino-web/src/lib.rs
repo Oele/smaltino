@@ -1132,6 +1132,23 @@ impl Client {
         )
     }
 
+    /// Resolves to the polls asked in a room, latest first (`RoomPolls`): some of them, and
+    /// `more` to hand back for older ones.
+    #[wasm_bindgen(js_name = roomPolls)]
+    pub async fn room_polls(
+        &self,
+        room_id: String,
+        more: Option<String>,
+    ) -> Result<JsValue, JsError> {
+        to_js(
+            &self
+                .app
+                .room_polls(&room_id, more.as_deref())
+                .await
+                .map_err(js_error)?,
+        )
+    }
+
     /// Resolves to the bytes of an attachment; `source` comes from a media item.
     pub async fn media(&self, source: String, fresh: bool) -> Result<Vec<u8>, JsError> {
         self.app

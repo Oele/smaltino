@@ -9427,6 +9427,21 @@ test("a poll is asked, voted in and ended", async ({ browser }) => {
   const glazes = z.getByRole("group", { name: "Poll: Which glazes?" });
   await expect(glazes.getByRole("button", { name: /shino/ })).toBeVisible();
   await expect(glazes).toContainText("Who chose what is shown when the poll ends. Choose up to 3.");
+
+  // The room's polls, from its info, as Element X lists them: the open one under "Ongoing",
+  // the ended one under "Ended", each with who asked it; a click goes to it in the conversation.
+  const polls = await roomInfo(z, "Polls");
+  const listed = polls.getByRole("list", { name: "Polls" });
+  await expect(listed.getByRole("heading")).toHaveText(["Ongoing (1)", "Ended (1)"]);
+  const rows = listed.locator(".list-row");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("Which glazes?");
+  await expect(rows.nth(0)).toContainText(yke.name);
+  await expect(rows.nth(1)).toContainText("Which day?");
+  await expect(polls.getByRole("button", { name: "Look further back" })).toHaveCount(0);
+  await rows.nth(1).click();
+  await expect(messages(z).locator("li.message").filter({ has: seen })).toHaveClass(/found/);
+  await expect(seen).toBeInViewport();
 });
 
 // The commands of IRC and of other Matrix clients, written where a message is written.

@@ -6154,7 +6154,7 @@ async fn a_poll_is_asked_voted_in_and_ended() {
     };
     let run = common::run();
     let (wout_name, ymke_name) = (format!("wout{run}"), format!("ymke{run}"));
-    register(&lab, &wout_name, "wout-secret-1").await;
+    let wout_id = register(&lab, &wout_name, "wout-secret-1").await;
     let ymke_id = register(&lab, &ymke_name, "ymke-secret-1").await;
     let (wout, _wout_sub, _wout_rooms) = syncing(&store, &lab, &wout_name, "wout-secret-1").await;
     let (ymke, _ymke_sub, mut ymke_rooms) =
@@ -6257,6 +6257,57 @@ async fn a_poll_is_asked_voted_in_and_ended() {
         })
     })
     .await;
+
+    // The room's polls, as its info lists them: latest first, who asked each, and whether it
+    // has ended; what was said around them is not among them. Of this encrypted room this
+    // device picks them out of what it decrypts.
+    let listed = |polls: &smaltino_core::RoomPolls| {
+        polls
+            .polls
+            .iter()
+            .map(|p| (p.question.clone(), p.ended, p.sender.user_id.clone()))
+            .collect::<Vec<_>>()
+    };
+    let wout_id = wout_id.to_string();
+    let polls = polls_once_there(&ymke, &room, 2).await;
+    assert_eq!(
+        listed(&polls),
+        [
+            ("Which glazes?".to_owned(), false, wout_id.clone()),
+            ("Which day?".to_owned(), true, wout_id.clone()),
+        ]
+    );
+    assert!(polls.polls[0].timestamp >= polls.polls[1].timestamp);
+    assert!(polls.polls.iter().all(|p| p.event_id.starts_with('$')));
+    if let Some(more) = polls.more.as_deref() {
+        assert_eq!(ymke.room_polls(&room, Some(more)).await.unwrap().polls, []);
+    }
+    // Of an unencrypted room the server picks them out.
+    let plain = wout
+        .create_room(Some("Tea break"), &[], false, None)
+        .await
+        .unwrap();
+    wout.run_command(&plain, "/poll Tea or coffee? | Tea | Coffee")
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&polls_once_there(&wout, &plain, 1).await),
+        [("Tea or coffee?".to_owned(), false, wout_id.clone())]
+    );
+}
+
+/// The polls of a room once there are at least `count`: asked again for a few seconds, as
+/// Synapse may leave what was just sent out of `/messages` for a moment (as for the files).
+async fn polls_once_there(app: &App, room: &str, count: usize) -> smaltino_core::RoomPolls {
+    let mut found = app.room_polls(room, None).await.unwrap();
+    for _ in 0..50 {
+        if found.polls.len() >= count {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        found = app.room_polls(room, None).await.unwrap();
+    }
+    found
 }
 
 /// A place sent in a message (MSC3488): where the sender is, with how far off that may be,
