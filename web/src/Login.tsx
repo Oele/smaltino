@@ -69,6 +69,9 @@ export function Login({
   const throughBrowser = known !== undefined && (known.browser || known.sso);
   // (An account that signed in at the server's page signs in again there.)
   const inBrowser = (throughBrowser && !known.password) || again?.oauth === true;
+  // Whether there is enough to sign in with: a server, and a name and a password where they
+  // are typed here. Until then the button cannot be pressed, and looks it, as on Android and iOS.
+  const complete = homeserver.trim() !== "" && (inBrowser || (username.trim() !== "" && password !== ""));
 
   /** Signs in at the server's page, in a window opened for it by this click. */
   async function signInInBrowser() {
@@ -100,6 +103,7 @@ export function Login({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (busy || !complete) return;
     if (inBrowser) return signInInBrowser();
     setBusy(true);
     setProblem(undefined);
@@ -160,7 +164,7 @@ export function Login({
           />
         )}
         {problem && <ErrorText text={problem} assertive />}
-        <button className="filled" type="submit" disabled={busy}>
+        <button className="filled" type="submit" disabled={busy || !complete}>
           {busy ? (inBrowser ? t("Waiting for you to sign in at the server's page…") : t("Signing in…")) : inBrowser ? t("Sign in at {server}", { server: homeserver.trim() }) : t("Sign in")}
         </button>
         {/* Read again, where it may be read now: its databases could not be opened for a while, say. */}

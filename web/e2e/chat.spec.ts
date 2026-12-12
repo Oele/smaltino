@@ -386,6 +386,40 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
   await expect.poll(() => localDatabases(b)).toEqual([]);
 });
 
+/** Whether a colour as the browser computes it (`rgb(…)`, `color(srgb …)`) is a grey: its red, green and blue alike. */
+function isGrey(colour: string): boolean {
+  const [r = 0, g = 0, b = 0] = (colour.match(/[\d.]+/g) ?? []).map(Number);
+  const scale = colour.startsWith("rgb") ? 255 : 1;
+  return Math.max(r, g, b) - Math.min(r, g, b) <= 0.06 * scale;
+}
+
+// The button to sign in: grey, and not to be pressed, until there is something to sign in
+// with (a server, a name and a password), as on Android and iOS; then the gold of a filled
+// button. It looked ready on an empty form (12 December 2026).
+test("the sign-in button can be pressed once there is something to sign in with", async ({ browser }) => {
+  const page = await openPage(browser);
+  await openSignInForm(page);
+  const button = page.getByRole("button", { name: "Sign in", exact: true });
+  const background = () => button.evaluate((e) => getComputedStyle(e).backgroundColor);
+  await page.getByLabel("Server").fill("");
+  await expect(button).toBeDisabled();
+  expect(isGrey(await background()), await background()).toBe(true);
+  await expect(button).toHaveCSS("opacity", "1");
+  await page.getByLabel("Server").fill(LAB);
+  await expect(button).toBeDisabled();
+  await page.getByLabel("Username").fill("someone");
+  await expect(button).toBeDisabled();
+  // (Enter in the form does not send it either.)
+  await page.getByLabel("Username").press("Enter");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByLabel("Password").fill("a password");
+  await expect(button).toBeEnabled();
+  expect(isGrey(await background()), await background()).toBe(false);
+  // A name of spaces is no name.
+  await page.getByLabel("Username").fill("   ");
+  await expect(button).toBeDisabled();
+});
+
 // Opening a room in the instant of joining it used to show events twice: matrix-sdk-ui 0.19.1
 // applied an update a second time when it arrived while the timeline was being built (see
 // vendor/README.md). Invitations that are already waiting at sign-in set that up reliably.
