@@ -23,7 +23,9 @@ import net.oele.smaltino.Updater
  *
  * "Install" hands a version fetched ahead to Android at once. One that still has to be
  * fetched shows how far it is, and then "Install now": Android asks only after that is
- * pressed, never by itself (Updater.kt).
+ * pressed, never by itself (Updater.kt). Pressed, it gives way to "Installing…", with
+ * nothing to press or put away, until Android answers: installed, the app is replaced;
+ * the question put away, "Install now" stands again; failed, it says so shortly.
  */
 @Composable
 fun NewVersion(modifier: Modifier = Modifier) {
@@ -50,9 +52,9 @@ fun NewVersion(modifier: Modifier = Modifier) {
             if (failed != null) Tone.Error else Tone.Info,
             when {
                 inSight != null -> t("Fetching the new version of smaltino…")
-                // Fetched and handed to Android, which asks in a moment: nothing to press until
-                // it has.
-                asking -> t("Installing: Android asks you to confirm.")
+                // Handed to Android, which asks and then installs: nothing to press until it
+                // has answered, so that one press is one installation.
+                asking -> t("Installing…")
                 failed != null -> failed.why
                 installNow -> t("The new version of smaltino has been fetched ({name}).", "name" to shown.name)
                 else -> t("A new version of smaltino is ready ({name}).", "name" to shown.name)

@@ -59,10 +59,11 @@ import org.json.JSONObject
  * was. Where it still has to be fetched when the user asks for it, the banner shows how far
  * it is, and Android is asked only when the user presses "Install now" after it: never by
  * itself, when the fetching ends, since by then the user may be typing and their next touch
- * would put Android's question away unseen. A question put away, or an installation that
- * failed, leaves the file and "Install now". A kept file goes once a newer version is
- * offered or this one is installed. A build without an address, such as a developer's or a
- * test's, does none of this.
+ * would put Android's question away unseen. Once pressed, the banner waits, with nothing to
+ * press, until Android answers ([waitForAnswer]): one press, one installation. A question put
+ * away, or an installation that failed, leaves the file and "Install now". A kept file goes
+ * once a newer version is offered or this one is installed. A build without an address, such
+ * as a developer's or a test's, does none of this.
  */
 object Updater : Updates {
     /** A version the site has that is newer than this one. */
@@ -85,7 +86,10 @@ object Updater : Updates {
          */
         data class Fetched(val offer: Offer, val asked: Boolean) : Progress
 
-        /** Handed to Android, which is asking the user. */
+        /**
+         * Handed to Android, which asks the user and then installs it: "Installing…", with
+         * nothing to press, until Android answers.
+         */
         data class Asking(val offer: Offer, val sessionId: Int) : Progress
 
         /** Went wrong: with the fetched file still [kept] where it was Android that failed. */
@@ -98,8 +102,13 @@ object Updater : Updates {
     @Volatile private var base = BuildConfig.UPDATES.trimEnd('/')
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private const val LOOK_EVERY = 5 * 60 * 1000L
-    private const val ASKING_AT_MOST = 60 * 1000L
     private const val LOOK_EVERY_ON_SCREEN = 20 * 1000L
+
+    /** How often Android is asked whether it still has an installation, while the app is in front. */
+    private const val POLL = 2 * 1000L
+
+    /** How long the app waits in front for Android's answer about an installation it still has. */
+    private const val ASKING_AT_MOST = 60 * 1000L
 
     /** After fetching ahead failed, the same version is not fetched ahead again for this long. */
     private const val QUIET_AGAIN_AFTER = 30 * 60 * 1000L
@@ -120,8 +129,8 @@ object Updater : Updates {
     private var fetching: Job? = null
     private var quietFailed: Pair<Int, Long>? = null
 
-    /** The session whose question was on screen when the app went out of front. */
-    private var awayFrom = NO_SESSION
+    /** The last installation handed to Android: given up before another is begun. */
+    private var lastSession = NO_SESSION
 
     /** For the tests: whether the network costs nothing, instead of asking Android. */
     @VisibleForTesting @Volatile var unmeteredForTests: Boolean? = null
@@ -129,6 +138,18 @@ object Updater : Updates {
     /** For the tests: stands in for Android's installer, given the checked file. */
     @VisibleForTesting @Volatile var installForTests: ((File) -> Unit)? = null
     private var testSessions = 900_000
+
+    /**
+     * For the tests, with [installForTests]: whether Android still has the installation of
+     * this number (its question, or its work); without it, it has.
+     */
+    @VisibleForTesting @Volatile var thereForTests: ((Int) -> Boolean)? = null
+
+    /** For the tests: the installations given up, as Android would have been told. */
+    @VisibleForTesting val abandonedForTests: MutableList<Int> = java.util.Collections.synchronizedList(mutableListOf())
+
+    /** For the tests: how long the app waits in front for Android's answer ([ASKING_AT_MOST]). */
+    @VisibleForTesting @Volatile var askingAtMost = ASKING_AT_MOST
 
     /** Whether this build looks for newer versions at all. */
     val enabled: Boolean get() = base.isNotEmpty()
@@ -164,19 +185,11 @@ object Updater : Updates {
 
     /**
      * The app's window is in front, or something stands before it (said as it resumes and
-     * pauses). Android's question is a window of its own over the app's: back in front, the
-     * question is gone, answered or put away, and "Install now" stands again.
+     * pauses), such as Android's question about an installation, a window of its own. Coming
+     * back in front says nothing by itself about that question ([waitForAnswer]).
      */
     override fun front(now: Boolean) {
         inFront = now
-        synchronized(lock) {
-            val asking = progress.value as? Progress.Asking ?: return
-            if (!now) {
-                awayFrom = asking.sessionId
-            } else if (asking.sessionId != NO_SESSION && asking.sessionId == awayFrom) {
-                progress.value = back(asking.offer)
-            }
-        }
     }
 
     @Composable
@@ -340,7 +353,7 @@ object Updater : Updates {
     private fun back(offer: Offer): Progress =
         if (kept(offer)?.isFile == true) Progress.Fetched(offer, asked = true) else Progress.Idle
 
-    /** Hands the kept file of [wanted] to Android, which asks the user. */
+    /** Hands the kept file of [wanted] to Android, which asks the user; then waits for its answer. */
     private fun hand(wanted: Offer) {
         val context = app ?: return
         val file = kept(wanted) ?: return
@@ -361,11 +374,58 @@ object Updater : Updates {
                 progress.compareAndSet(preparing, Progress.Failed(wanted.code, t("Android does not let smaltino install it."), kept = true))
                 return@launch
             } ?: return@launch
-            // Android said nothing in time: its question went without an answer. An answer to
-            // an older installation must not change a newer attempt.
-            delay(ASKING_AT_MOST)
-            synchronized(lock) { if (progress.value == asking) progress.value = back(wanted) }
+            waitForAnswer(asking)
         }
+    }
+
+    /**
+     * Android's answer about [asking] comes to [Answer]; until it does, "Installing…" stands,
+     * with nothing to press. Android's question is a window over the app's, and so is its
+     * installing once the question is answered on some devices; on others the app comes back
+     * in front while Android installs it, and between two windows of the installer's it comes
+     * in front for a moment. So the app's coming back in front proves nothing by itself: while
+     * it is in front, Android is asked every [POLL] whether it still has the installation.
+     * Gone without a word (the question put away unanswered), "Install now" stands again.
+     * There all the same for [askingAtMost] in front (its question never shown, or left behind
+     * in another window, where it can no longer be answered), it is given up, and "Install
+     * now" stands again. An answer to an older installation changes nothing here.
+     */
+    private suspend fun waitForAnswer(asking: Progress.Asking) {
+        var inFrontFor = 0L
+        while (true) {
+            delay(POLL)
+            if (progress.value != asking) return
+            if (!inFront) continue
+            inFrontFor += POLL
+            val there = stillThere(asking.sessionId)
+            synchronized(lock) {
+                if (progress.value != asking) return
+                if (there && inFrontFor < askingAtMost) return@synchronized
+                if (there) abandon(asking.sessionId)
+                Log.w(TAG, "Update ${asking.offer.code}: no answer from Android (${if (there) "given up" else "gone"})")
+                progress.value = back(asking.offer)
+                return
+            }
+        }
+    }
+
+    /** Whether Android still has installation [id]: its question, or its work. */
+    private fun stillThere(id: Int): Boolean {
+        if (installForTests != null) return thereForTests?.invoke(id) ?: true
+        val context = app ?: return false
+        // (Where Android cannot be asked, the waiting goes on: its answer may still come.)
+        return runCatching { context.packageManager.packageInstaller.getSessionInfo(id) != null }.getOrDefault(true)
+    }
+
+    /** Gives installation [id] up: its question, if it still stands somewhere, can no longer install. */
+    private fun abandon(id: Int) {
+        if (id == NO_SESSION) return
+        if (installForTests != null) {
+            abandonedForTests += id
+            return
+        }
+        val context = app ?: return
+        runCatching { context.packageManager.packageInstaller.abandonSession(id) }
     }
 
     /**
@@ -390,7 +450,10 @@ object Updater : Updates {
             setAppPackageName(context.packageName)
             setSize(file.length())
         }
+        // One installation at a time: one begun before, should Android still have it, goes.
+        synchronized(lock) { lastSession }.takeIf { it != NO_SESSION }?.let { runCatching { installer.abandonSession(it) } }
         val id = installer.createSession(settings)
+        synchronized(lock) { lastSession = id }
         val asking = Progress.Asking(wanted, id)
         try {
             installer.openSession(id).use { session ->
@@ -469,9 +532,16 @@ object Updater : Updates {
                     // Put away: "Install now" stands again, the file kept.
                     PackageInstaller.STATUS_FAILURE_ABORTED -> offer?.let { back(it) } ?: Progress.Idle
                     else -> {
+                        // Said shortly; Android's own words, for whoever looks into it, in the log.
                         val said = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                        Log.w(TAG, "Update $code not installed: status $status, $said")
                         val kept = offer?.let { kept(it)?.isFile } == true
-                        Progress.Failed(code, t("Android did not install it ({why}).", "why" to (said ?: status)), kept)
+                        val why = if (status == PackageInstaller.STATUS_FAILURE_STORAGE) {
+                            t("There is not enough room on this device for the new version.")
+                        } else {
+                            t("Android could not install the update.")
+                        }
+                        Progress.Failed(code, why, kept)
                     }
                 }
             }
@@ -491,6 +561,9 @@ object Updater : Updates {
         }
         unmeteredForTests = null
         installForTests = null
+        thereForTests = null
+        abandonedForTests.clear()
+        askingAtMost = ASKING_AT_MOST
     }
 
     private fun open(address: String, via: Network? = null): HttpURLConnection =

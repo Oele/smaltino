@@ -14,6 +14,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.random.Random
@@ -29,10 +30,12 @@ import org.junit.runner.RunWith
 
 /**
  * The card that offers a newer version: "Install" while it is offered; once the new version
- * is fetched and handed to Android, nothing to press until Android has asked. A version
- * fetched ahead is handed over at the first press; one fetched after it waits for "Install
- * now", which stays when Android's question is put away. The site is a small one here, on the
- * device; Android's installer is stood in for ([Updater.installForTests]).
+ * is fetched and handed to Android, "Installing…" with nothing to press until Android has
+ * answered. A version fetched ahead is handed over at the first press; one fetched after it
+ * waits for "Install now", which stands again when Android's question is put away. The site
+ * is a small one here, on the device; Android's installer is stood in for
+ * ([Updater.installForTests]), and so is its word on whether it still has an installation
+ * ([Updater.thereForTests]).
  */
 @RunWith(AndroidJUnit4::class)
 class NewVersionTest : AppTest() {
@@ -205,21 +208,100 @@ class NewVersionTest : AppTest() {
             press("Install now")
             app.waitUntil(2_000) { handed.get() == 2 }
 
-            // Gone without a word from Android: the app came back in front.
+            // Gone without a word from Android: once the app is back in front, Android no
+            // longer has it.
+            Updater.thereForTests = { false }
             instrumentation.runOnMainSync {
                 Updater.front(false)
                 Updater.front(true)
             }
             press("Install now")
             app.waitUntil(2_000) { handed.get() == 3 }
+            Updater.thereForTests = null
 
-            // Android could not install it: said, and the file is still there to try again with.
+            // Android could not install it: said shortly, and the file is still there to try
+            // again with.
             androidSays(PackageInstaller.STATUS_FAILURE, "INSTALL_FAILED_TEST")
-            waitFor("word that it failed", hasText("Android did not install it (INSTALL_FAILED_TEST)."))
+            waitFor("word that it failed", hasText("Android could not install the update."))
             press("Install now")
             app.waitUntil(2_000) { handed.get() == 4 }
             assertEquals("fetched once for all of it", 1, site.fetched.get())
             assertEquals(listOf("99999-${site.offer.sha256}.apk"), kept())
+        }
+    }
+
+    /**
+     * Once pressed: "Installing…", with nothing to press or put away, until Android answers.
+     * Not when the app comes back in front, which it does between the installer's windows and
+     * while Android installs: a second press would begin a second installation. Put away, the
+     * question's answer brings "Install now" back; so does Android no longer having it (put
+     * away without a word), and so does a question never seen, given up after a while. A
+     * failure is said shortly.
+     */
+    @Test
+    fun onceInstallIsPressedNothingCanBePressedUntilAndroidAnswers() = runBlocking {
+        Site(99_999, Random(5).nextBytes(1 shl 18)).use { site ->
+            on(site, unmetered = true)
+            val there = AtomicBoolean(true)
+            Updater.thereForTests = { there.get() }
+            fun nothingToPress() = listOf("Install", "Install now", "Try again", "Later").all {
+                app.onAllNodes(hasText(it) and hasClickAction()).fetchSemanticsNodes().isEmpty()
+            }
+            fun asking() = Updater.progress.value as Updater.Progress.Asking
+            assertTrue("the site was asked", Updater.look())
+            waitUntil("the new version fetched ahead") { Updater.progress.value is Updater.Progress.Fetched }
+            press("Install")
+            app.waitUntil(2_000) { handed.get() == 1 }
+            waitFor("word that it is being installed", hasTestTag("new-version-asking") and hasText("Installing…"))
+            shotInEach("banner-new-version-installing")
+            assertTrue("nothing to press", nothingToPress())
+
+            // Android's question over the app; the app in front for a moment between two of
+            // the installer's windows, and then for longer, as while Android installs it.
+            instrumentation.runOnMainSync {
+                Updater.front(false)
+                Updater.front(true)
+                Updater.front(false)
+            }
+            Thread.sleep(500)
+            instrumentation.runOnMainSync { Updater.front(true) }
+            Thread.sleep(5_000)
+            assertEquals("still waiting for Android", asking().sessionId, (Updater.progress.value as? Updater.Progress.Asking)?.sessionId)
+            assertTrue("still nothing to press", nothingToPress())
+            // Taken once more all the same: no second installation.
+            Updater.take(instrumentation.targetContext, site.offer)
+            Thread.sleep(500)
+            assertEquals("one press, one installation", 1, handed.get())
+
+            // Put away: Android says so, and "Install now" stands again.
+            androidSays(PackageInstaller.STATUS_FAILURE_ABORTED)
+            waitFor("the way to install it", hasText("Install now") and hasClickAction())
+
+            // Put away without a word: Android no longer has it, which the app sees in front.
+            press("Install now")
+            app.waitUntil(2_000) { handed.get() == 2 }
+            waitFor("word that it is being installed", hasText("Installing…"))
+            there.set(false)
+            waitFor("the way to install it again", hasText("Install now") and hasClickAction())
+            assertTrue("nothing given up: Android had let it go", Updater.abandonedForTests.isEmpty())
+
+            // Never answered, the question left behind somewhere: given up after a while in
+            // front, so that Android cannot install it after another has begun.
+            there.set(true)
+            Updater.askingAtMost = 4_000
+            press("Install now")
+            app.waitUntil(2_000) { handed.get() == 3 }
+            val left = asking().sessionId
+            waitFor("the way to install it once more", hasText("Install now") and hasClickAction())
+            assertEquals("the one left behind given up", listOf(left), Updater.abandonedForTests.toList())
+
+            // No room for it: said shortly, with the way to try again.
+            press("Install now")
+            app.waitUntil(2_000) { handed.get() == 4 }
+            androidSays(PackageInstaller.STATUS_FAILURE_STORAGE, "INSTALL_FAILED_INSUFFICIENT_STORAGE")
+            waitFor("word why", hasText("There is not enough room on this device for the new version."))
+            waitFor("the way to try again", hasText("Install now") and hasClickAction())
+            assertEquals("fetched once for all of it", 1, site.fetched.get())
         }
     }
 
