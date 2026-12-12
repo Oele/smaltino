@@ -108,7 +108,7 @@ final class Conversation {
     private(set) var members: [Member] = []
     /// The people typing in the room now, the user aside.
     private(set) var typists: [Person] = []
-    @ObservationIgnored private(set) var timeline: Timeline?
+    private(set) var timeline: Timeline?
     /// All that the core told of the timeline, in its order, what is not shown too: `items`
     /// is made from it (`shown`). The core tells what changed (TimelineChanges.swift); what it
     /// does not name stays as it was, the very same values.
@@ -134,7 +134,7 @@ final class Conversation {
 
     #if DEBUG
     /// For the tests: started with `--timeline-late`, a room's timeline is at hand only a
-    /// while after its first items are shown, as on a busy server (`markAsRead`).
+    /// while after its first items are shown, as on a busy server (`ReadAlong`).
     private static let late = ProcessInfo.processInfo.arguments.contains("--timeline-late")
     #endif
 
@@ -234,11 +234,6 @@ final class Conversation {
             }
             // (Changes that did not fit before the timeline was at hand to ask for it whole.)
             if lost { timeline?.resend() }
-            // (Read before it was at hand: told now, without holding up the older messages.)
-            if readWanted {
-                readWanted = false
-                Task { await markAsRead() }
-            }
             opening = false
             await older()
         } catch {
@@ -444,23 +439,6 @@ final class Conversation {
             return nil
         }
     }
-
-    /// Tells the server how far the room is read: up to its latest event. Asked before the
-    /// timeline is at hand, it is done as soon as that is (`openTimeline`): the first items
-    /// come before it, and the conversation asks as they come. A conversation whose items
-    /// were all there at once asked only then, and never told the server anything: the room
-    /// stayed unread, and its read receipt never went (SettingsTests, on a busy lab server,
-    /// 12 December 2026). Android and the web ask again once the timeline is there.
-    func markAsRead() async {
-        guard let timeline else {
-            readWanted = true
-            return
-        }
-        try? await timeline.markAsRead()
-    }
-
-    /// Whether the room was to be read before its timeline was at hand (`markAsRead`).
-    @ObservationIgnored private var readWanted = false
 }
 
 /// A conversation: its messages, newest at the bottom, and a box to write in.
@@ -1600,15 +1578,20 @@ private struct ConversationRows: View {
     }
 }
 
-/// Has the conversation read up to its last item each time that changes. (A modifier of its
-/// own: the page it is on does not read the last item, and is not evaluated again for it.)
+/// Mark a live conversation read while it is on screen. The first items may arrive
+/// before the timeline can send receipts. If the app leaves the screen in between
+/// (or keeps syncing during a call), wait until it comes back. Observe the last ID
+/// here so the page around the conversation need not update on every message.
 private struct ReadAlong: ViewModifier {
     let conversation: Conversation
     let enabled: Bool
+    @Environment(\.scenePhase) private var phase
 
     func body(content: Content) -> some View {
-        content.onChange(of: conversation.lastId) {
-            if enabled { Task { await conversation.markAsRead() } }
+        let reading = enabled && phase == .active && conversation.timeline != nil
+        content.onChange(of: reading ? conversation.lastId : nil, initial: true) { _, last in
+            guard last != nil, let timeline = conversation.timeline else { return }
+            Task { try? await timeline.markAsRead() }
         }
     }
 }

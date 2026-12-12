@@ -36,6 +36,10 @@ final class Background {
     /// How many things the app was woken for out of sight are being done (`awake`): while
     /// one is, leaving the screen does not pause; the last one done does.
     private var working = 0
+    #if DEBUG
+    /// For the tests: whether the core goes on when the app leaves the screen (`left`).
+    private static let goesOn = ProcessInfo.processInfo.arguments.contains("--no-pause")
+    #endif
 
     /// The account signed in: from now on it pauses when the app leaves the screen.
     func begin(_ session: Session) {
@@ -65,6 +69,14 @@ final class Background {
             return
         }
         keptForCall = false
+        #if DEBUG
+        // (For the tests: started with `--no-pause`, the core goes on out of sight, as it does
+        // in a call, without one. A simulator does not suspend an app that a test started.)
+        if Self.goesOn {
+            NSLog("smaltino: not paused, for the test")
+            return
+        }
+        #endif
         // Something the app was woken for is under way: it pauses when that is done.
         guard working == 0 else { return }
         timeDone()

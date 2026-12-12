@@ -121,7 +121,7 @@ final class SettingsTests: AppTest {
         try await sol.send("the bisque is out", to: roomId)
 
         // Each conversation's timeline at hand only a while after its first items are shown,
-        // as on a busy server: it is read all the same (RoomView.swift, `markAsRead`). Once,
+        // as on a busy server: it is read all the same (RoomView.swift, `ReadAlong`). Once,
         // it was not, and no receipt went at all (2026-12-12).
         app.launchArguments.append("--timeline-late")
         signIn(lab, me, "rae-secret-1")

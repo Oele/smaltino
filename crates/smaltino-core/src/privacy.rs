@@ -6,6 +6,11 @@
 //! (`net.oele.smaltino.privacy`), so that every smaltino device of the account does the same;
 //! a change made on one is taken up by the others as it arrives.
 //!
+//! A change made here counts here from the moment it is made (`ChosenHere`): the device
+//! keeps the account's data only as sync brings it back, a moment after it was written, or
+//! much later where sync is held up. Before, a receipt sent in between went by the old
+//! choice: for everyone in the room to see, right after read receipts were switched off.
+//!
 //! Presence goes with every sync (`set_presence`): online while the app syncs, or, kept
 //! to oneself, offline, which a server does not count as activity (asaroton since its
 //! 3fd059e). Synapse (1.165) takes no presence from a sliding sync, so the user's choice
@@ -28,7 +33,7 @@ use matrix_sdk::{
     Client,
     config::RequestConfig,
     ruma::{
-        OwnedUserId, UserId,
+        OwnedUserId, TransactionId, UserId,
         api::client::{presence::get_presence, receipt::create_receipt::v3::ReceiptType},
         events::{GlobalAccountDataEvent, GlobalAccountDataEventType, macros::EventContent},
         presence::PresenceState,
@@ -43,10 +48,6 @@ use crate::{App, Error, Result, Subscription};
 
 /// How often the user's presence is said again (see the top of this file).
 const STILL_HERE: Duration = Duration::from_secs(45);
-
-/// How often, and how far apart, the change is looked for in what sync has brought.
-const KNOWN_CHECKS: u32 = 50;
-const KNOWN_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The type of the account data it is kept in.
 const PRIVACY_EVENT_TYPE: &str = "net.oele.smaltino.privacy";
@@ -77,7 +78,7 @@ impl Default for Privacy {
 }
 
 /// The account data as it is kept; what it does not say is as it comes.
-#[derive(Clone, Debug, Deserialize, Serialize, EventContent)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, EventContent)]
 #[ruma_event(type = "net.oele.smaltino.privacy", kind = GlobalAccountData)]
 struct PrivacyEventContent {
     #[serde(default = "yes")]
@@ -86,14 +87,31 @@ struct PrivacyEventContent {
     presence: bool,
     #[serde(default = "yes")]
     typing_notices: bool,
+    /// New with every change written here (from December 2026 on), so that the device that
+    /// wrote it knows it when sync brings it back, from an earlier change and from the same
+    /// choice made on another device (`ChosenHere`). Other apps pass it by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    change: Option<String>,
 }
 
 fn yes() -> bool {
     true
 }
 
-impl From<PrivacyEventContent> for Privacy {
-    fn from(kept: PrivacyEventContent) -> Self {
+impl PrivacyEventContent {
+    /// What is written for `privacy`, chosen here now.
+    fn changed_to(privacy: Privacy) -> Self {
+        Self {
+            read_receipts: privacy.read_receipts,
+            presence: privacy.presence,
+            typing_notices: privacy.typing_notices,
+            change: Some(TransactionId::new().to_string()),
+        }
+    }
+}
+
+impl From<&PrivacyEventContent> for Privacy {
+    fn from(kept: &PrivacyEventContent) -> Self {
         Self {
             read_receipts: kept.read_receipts,
             presence: kept.presence,
@@ -102,26 +120,114 @@ impl From<PrivacyEventContent> for Privacy {
     }
 }
 
-/// What the account's data says now, as this device has it.
-pub(crate) async fn kept(client: &Client) -> Privacy {
-    match client
+/// No saved setting means the defaults. An unreadable setting is different: never
+/// start publishing receipts or presence on a store or decoding error.
+async fn held(client: &Client) -> Result<Option<PrivacyEventContent>> {
+    Ok(client
         .account()
         .account_data_raw(GlobalAccountDataEventType::from(PRIVACY_EVENT_TYPE))
-        .await
-    {
-        Ok(Some(raw)) => raw
-            .deserialize_as_unchecked::<PrivacyEventContent>()
-            .map_or_else(|_| Privacy::default(), Privacy::from),
-        _ => Privacy::default(),
+        .await?
+        .map(|raw| raw.deserialize_as_unchecked::<PrivacyEventContent>())
+        .transpose()?)
+}
+
+const PRIVATE: Privacy = Privacy {
+    read_receipts: false,
+    presence: false,
+    typing_notices: false,
+};
+
+/// Shared by the app and all of its open timelines. The account-data store is updated
+/// by sync, which may be well behind a settings change on this device.
+#[derive(Debug, Default)]
+pub(crate) struct ChosenHere {
+    choices: tokio::sync::Mutex<Choices>,
+    /// Serialize writes and their acknowledgments. A read receipt never waits on the network.
+    writing: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, Default)]
+struct Choices {
+    /// The latest choice, even if an earlier write is still in progress.
+    pending: Option<PrivacyEventContent>,
+    /// The last successful write until sync catches up.
+    accepted: Option<PrivacyEventContent>,
+}
+
+impl Choices {
+    fn over(&self, held: Option<&PrivacyEventContent>) -> Privacy {
+        let mut current = self
+            .accepted
+            .as_ref()
+            .or(held)
+            .map_or_else(Privacy::default, Privacy::from);
+        if let Some(pending) = &self.pending {
+            // Stop sharing immediately. Do not start sharing again until the server
+            // accepts the change: a rejected opt-in must not disclose what was read.
+            current.read_receipts &= pending.read_receipts;
+            current.presence &= pending.presence;
+            current.typing_notices &= pending.typing_notices;
+        }
+        current
+    }
+
+    fn finish(&mut self, choice: PrivacyEventContent, accepted: bool) {
+        if self.pending.as_ref() == Some(&choice) {
+            self.pending = None;
+        }
+        if accepted {
+            self.accepted = Some(choice);
+        }
     }
 }
 
-/// The receipt that says how far the user has read: for everyone, or for the user alone.
-pub(crate) async fn read_receipt(client: &Client) -> ReceiptType {
-    if kept(client).await.read_receipts {
-        ReceiptType::Read
-    } else {
-        ReceiptType::ReadPrivate
+impl ChosenHere {
+    pub(crate) async fn now(&self, client: &Client) -> Privacy {
+        let choices = self.choices.lock().await;
+        if choices.accepted.is_some() {
+            return choices.over(None);
+        }
+        match held(client).await {
+            Ok(held) => choices.over(held.as_ref()),
+            Err(e) => {
+                tracing::warn!("privacy settings could not be read: {e}");
+                PRIVATE
+            }
+        }
+    }
+
+    pub(crate) async fn read_receipt(&self, client: &Client) -> ReceiptType {
+        if self.now(client).await.read_receipts {
+            ReceiptType::Read
+        } else {
+            ReceiptType::ReadPrivate
+        }
+    }
+
+    /// Sync may echo an earlier write after a later one, or skip our echo entirely if
+    /// another device changed the setting. Only in that conflict ask which value won.
+    /// A delayed event from before we switched receipts off must not switch them back on.
+    async fn synced(&self, client: &Client) -> Privacy {
+        let _turn = self.writing.lock().await;
+        let accepted = self.choices.lock().await.accepted.clone();
+        if let Some(accepted) = accepted
+            && let Ok(Some(local)) = held(client).await
+        {
+            let caught_up = local == accepted
+                || client
+                    .account()
+                    .fetch_account_data_static::<PrivacyEventContent>()
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| raw.deserialize().ok())
+                    .as_ref()
+                    == Some(&local);
+            if caught_up {
+                self.choices.lock().await.accepted = None;
+            }
+        }
+        self.now(client).await
     }
 }
 
@@ -142,13 +248,10 @@ async fn apply_presence(client: &Client, privacy: Privacy, at_once: bool) {
 /// data, or from the user here, which comes first), and the keeping up of it.
 pub(crate) struct Presenting {
     shown: Arc<AtomicBool>,
+    /// What the user chose here that the device's copy of the account's data may not say
+    /// yet; for the timelines too, which send the receipts.
+    pub(crate) chosen: Arc<ChosenHere>,
     _keeping: Subscription,
-}
-
-impl Presenting {
-    fn show(&self, shown: bool) {
-        self.shown.store(shown, Ordering::SeqCst);
-    }
 }
 
 /// Takes up what is kept when the app starts (presence kept to oneself is said to the
@@ -159,23 +262,26 @@ impl Presenting {
 /// sync cannot undo a later one. The saying again is done only while `sync` runs: a start
 /// without the server asks it nothing. Dropped, it stops.
 pub(crate) async fn watch(client: &Client, sync: &SyncService) -> Presenting {
-    let privacy = kept(client).await;
+    let chosen = Arc::new(ChosenHere::default());
+    let privacy = chosen.now(client).await;
     apply_presence(client, privacy, !privacy.presence).await;
     let shown = Arc::new(AtomicBool::new(privacy.presence));
     let told = shown.clone();
     // (The handler lasts as long as the client.)
-    client.add_event_handler(
+    client.add_event_handler({
+        let chosen = chosen.clone();
         move |_: GlobalAccountDataEvent<PrivacyEventContent>, client: Client| {
-            let told = told.clone();
+            let (told, chosen) = (told.clone(), chosen.clone());
             async move {
                 // What the store has now, not what this event said: two changes made in
-                // a row can be handled in either order, and the older must not win.
-                let privacy = kept(&client).await;
+                // a row can be handled in either order, and the older must not win; nor
+                // can one that sync brings back after a later choice made here.
+                let privacy = chosen.synced(&client).await;
                 told.store(privacy.presence, Ordering::SeqCst);
                 apply_presence(&client, privacy, false).await;
             }
-        },
-    );
+        }
+    });
     let client = client.clone();
     let mut states = sync.state();
     let keeping = {
@@ -200,6 +306,7 @@ pub(crate) async fn watch(client: &Client, sync: &SyncService) -> Presenting {
     };
     Presenting {
         shown,
+        chosen,
         _keeping: keeping,
     }
 }
@@ -226,37 +333,40 @@ pub enum Presence {
 }
 
 impl App {
-    /// What the user tells others, as this device knows it.
+    /// What the user tells others, as this device knows it: also a change made here that
+    /// sync has not brought back yet.
     pub async fn privacy(&self) -> Privacy {
-        kept(&self.client).await
+        self.presenting.chosen.now(&self.client).await
     }
 
-    /// Changes what the user tells others, on every smaltino device of the account; this one
-    /// takes it up at once.
+    /// Stop sharing here immediately. Keep the write alive even if the settings
+    /// view closes and its caller stops waiting for the result.
     pub async fn set_privacy(&self, privacy: Privacy) -> Result<()> {
-        let content = PrivacyEventContent {
-            read_receipts: privacy.read_receipts,
-            presence: privacy.presence,
-            typing_notices: privacy.typing_notices,
-        };
-        self.client
-            .account()
-            .set_account_data_raw(
-                GlobalAccountDataEventType::from(PRIVACY_EVENT_TYPE),
-                Raw::new(&content)?.cast_unchecked(),
-            )
-            .await?;
-        self.presenting.show(privacy.presence);
-        apply_presence(&self.client, privacy, true).await;
-        // The device keeps the account's data as sync brings it back, a moment later; a
-        // receipt sent before that would go by the old choice. Not for long, though.
-        for _ in 0..KNOWN_CHECKS {
-            if kept(&self.client).await == privacy {
-                break;
+        let written = PrivacyEventContent::changed_to(privacy);
+        let raw = Raw::new(&written)?.cast_unchecked();
+        let chosen = self.presenting.chosen.clone();
+        let shown = self.presenting.shown.clone();
+        let client = self.client.clone();
+        chosen.choices.lock().await.pending = Some(written.clone());
+        matrix_sdk::executor::spawn(async move {
+            let _turn = chosen.writing.lock().await;
+            if chosen.choices.lock().await.pending.as_ref() != Some(&written) {
+                // Superseded while waiting for the previous write.
+                return Ok(());
             }
-            sleep(KNOWN_CHECK_INTERVAL).await;
-        }
-        Ok(())
+            let result = client
+                .account()
+                .set_account_data_raw(GlobalAccountDataEventType::from(PRIVACY_EVENT_TYPE), raw)
+                .await;
+            chosen.choices.lock().await.finish(written, result.is_ok());
+            result?;
+            let current = chosen.now(&client).await;
+            shown.store(current.presence, Ordering::SeqCst);
+            apply_presence(&client, current, true).await;
+            Ok(())
+        })
+        .await
+        .map_err(|e| matrix_sdk::Error::UnknownError(e.to_string().into()))?
     }
 
     /// How present someone is; `None` where their server will not say (not in a room with
@@ -286,5 +396,118 @@ impl App {
                 last_active_ago: ago,
             },
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Choices, Privacy, PrivacyEventContent};
+
+    const ON: Privacy = Privacy {
+        read_receipts: true,
+        presence: true,
+        typing_notices: true,
+    };
+    const OFF: Privacy = Privacy {
+        read_receipts: false,
+        presence: true,
+        typing_notices: true,
+    };
+
+    /// The account's data saying `privacy`, as written by the change `change`.
+    fn kept(privacy: Privacy, change: &str) -> PrivacyEventContent {
+        PrivacyEventContent {
+            read_receipts: privacy.read_receipts,
+            presence: privacy.presence,
+            typing_notices: privacy.typing_notices,
+            change: Some(change.to_owned()),
+        }
+    }
+
+    #[test]
+    fn opting_out_applies_before_and_after_the_write() {
+        let mut choices = Choices::default();
+        assert_eq!(choices.over(None), ON);
+        let off = kept(OFF, "off");
+        choices.pending = Some(off.clone());
+        assert_eq!(choices.over(None), OFF);
+        choices.finish(off, true);
+        assert_eq!(choices.over(None), OFF);
+        assert_eq!(choices.over(Some(&kept(ON, "older"))), OFF);
+    }
+
+    #[test]
+    fn hiding_typing_takes_effect_without_waiting_for_sync_or_changing_receipts() {
+        let quiet = Privacy {
+            typing_notices: false,
+            ..ON
+        };
+        let write = PrivacyEventContent::changed_to(quiet);
+        let mut choices = Choices {
+            pending: Some(write.clone()),
+            ..Choices::default()
+        };
+        let older = kept(ON, "older");
+        assert_eq!(choices.over(Some(&older)), quiet);
+        choices.finish(write, true);
+        assert_eq!(choices.over(Some(&older)), quiet);
+        choices.pending = Some(kept(ON, "show"));
+        assert_eq!(choices.over(Some(&older)), quiet);
+    }
+
+    #[test]
+    fn a_rejected_opt_in_never_discloses_a_receipt() {
+        let mut choices = Choices::default();
+        choices.finish(kept(OFF, "off"), true);
+        let on = kept(ON, "on");
+        choices.pending = Some(on.clone());
+        assert_eq!(choices.over(None), OFF);
+        choices.finish(on, false);
+        assert_eq!(choices.over(None), OFF);
+    }
+
+    #[test]
+    fn a_refused_first_choice_goes_back_to_the_store() {
+        let mut choices = Choices::default();
+        let off = kept(OFF, "off");
+        choices.pending = Some(off.clone());
+        assert_eq!(choices.over(None), OFF);
+        choices.finish(off, false);
+        assert_eq!(choices.over(None), ON);
+    }
+
+    #[test]
+    fn earlier_writes_do_not_undo_a_later_choice() {
+        for accepted in [false, true] {
+            let mut choices = Choices::default();
+            let off = kept(OFF, "off");
+            choices.pending = Some(off.clone());
+            choices.finish(kept(ON, "first"), accepted);
+            assert_eq!(choices.over(None), OFF);
+            choices.finish(off, true);
+            assert_eq!(choices.over(None), OFF);
+        }
+    }
+
+    #[test]
+    fn opting_in_waits_for_the_server() {
+        let mut choices = Choices::default();
+        let off = kept(OFF, "off");
+        let on = kept(ON, "on");
+        choices.pending = Some(on.clone());
+        assert_eq!(choices.over(Some(&off)), OFF);
+        choices.finish(on, true);
+        assert_eq!(choices.over(Some(&off)), ON);
+    }
+
+    #[test]
+    fn what_older_apps_wrote_is_read_and_the_mark_of_a_change_is_written() {
+        let older: PrivacyEventContent =
+            serde_json::from_value(serde_json::json!({ "read_receipts": false })).unwrap();
+        assert_eq!(Privacy::from(&older), OFF);
+        assert_eq!(older.change, None);
+        let written = serde_json::to_value(PrivacyEventContent::changed_to(OFF)).unwrap();
+        assert_eq!(written["read_receipts"], false);
+        assert!(written["change"].as_str().is_some_and(|c| !c.is_empty()));
     }
 }

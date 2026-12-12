@@ -160,8 +160,9 @@ impl App {
         let room = self.room(room_id)?;
         room.set_unread_flag(unread).await?;
         if !unread {
-            let receipt = crate::privacy::read_receipt(&self.client).await;
-            room.timeline().await?.mark_as_read(receipt).await?;
+            let timeline = room.timeline().await?;
+            let receipt = self.presenting.chosen.read_receipt(&self.client).await;
+            timeline.mark_as_read(receipt).await?;
         }
         Ok(())
     }
@@ -203,7 +204,6 @@ impl App {
         event: OwnedEventId,
         before: &[OwnedEventId],
     ) -> Result<()> {
-        let receipt = crate::privacy::read_receipt(&self.client).await;
         let read = room.read_receipts();
         let known_before = |id: &OwnedEventId| id == &event || before.contains(id);
         // An unmatched receipt arriving during the action might already be further.
@@ -232,6 +232,7 @@ impl App {
             true
         };
         if can_advance {
+            let receipt = self.presenting.chosen.read_receipt(&self.client).await;
             room.send_single_receipt(receipt, ReceiptThread::Unthreaded, event)
                 .await?;
         } else {

@@ -7655,3 +7655,220 @@ async fn a_status_that_is_not_there_is_asked_for_once() {
     sem.set_status(None).await.unwrap();
     assert_eq!(sem.status_of(sem_id.as_str()).await.unwrap(), None);
 }
+
+/// Read receipts switched off are private from that moment on: while the change is on its
+/// way to the server, and after, for as long as sync has not brought it back (the device
+/// keeps the account's data as sync brings it; here that is held back). Before, a receipt
+/// sent in between went out by the old choice, for everyone in the room to see. A change
+/// the server refuses goes back to what it has from this device; once sync has brought the
+/// change, one made on another device is taken up.
+#[tokio::test(flavor = "multi_thread")]
+async fn read_receipts_switched_off_are_private_at_once() {
+    use smaltino_core::Privacy;
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (lotte_name, stijn_name) = (format!("lotte{run}"), format!("stijn{run}"));
+    let lotte_id = register(&lab, &lotte_name, "lotte-secret-1").await;
+    register(&lab, &stijn_name, "stijn-secret-1").await;
+    let (lotte, _lotte_sub, mut lotte_rooms) =
+        syncing(&store, proxy.url(), &lotte_name, "lotte-secret-1").await;
+    let (stijn, _stijn_sub, mut stijn_rooms) =
+        syncing(&store, &lab, &stijn_name, "stijn-secret-1").await;
+    let room = shared_room(&lab, (&stijn, &mut stijn_rooms), (&lotte, &mut lotte_rooms)).await;
+    let (on_items, mut lotte_items) = channel::<Vec<TimelineItem>>();
+    let timeline = lotte.open_timeline(&room, on_items).await.unwrap();
+    // Three messages at Lotte, none of them read: one is read at each step below. (Her sync
+    // brings nothing new while the change is held back.)
+    let one = say(&stijn, &room, "one").await;
+    let two = say(&stijn, &room, "two").await;
+    say(&stijn, &room, "three").await;
+    wait_for(&mut lotte_items, "the three messages at Lotte", |items| {
+        has_text(items, "three")
+    })
+    .await;
+
+    let receipts = json!({ "method": "POST", "path": "/receipt/", "token": token(&lotte) });
+    // What Lotte's sync brings of her privacy waits until the test lets it go.
+    let brought = json!({
+        "path": SYNC, "token": token(&lotte),
+        "response": r#""type":"net\.oele\.smaltino\.privacy""#,
+    });
+    let echo = proxy
+        .add(&with(&brought, json!({ "action": "hold" })))
+        .await;
+    let writes = json!({
+        "method": "PUT", "path": r"/account_data/net\.oele\.smaltino\.privacy",
+        "token": token(&lotte),
+    });
+    let off = Privacy {
+        read_receipts: false,
+        ..Privacy::default()
+    };
+
+    // Switched off, and read while the server's answer to the change is on its way.
+    let held = proxy
+        .add(&with(&writes, json!({ "action": "hold", "times": 1 })))
+        .await;
+    let (switched, ()) = tokio::join!(lotte.set_privacy(off), async {
+        proxy
+            .wait_for(
+                "the change at the server, its answer held",
+                &writes,
+                one_held,
+            )
+            .await;
+        lotte.mark_notification_read(&room, &one).await.unwrap();
+        all_private(&proxy.log(&receipts).await, 1, "read while switching off");
+        assert_eq!(lotte.privacy().await, off, "the choice, at once");
+        proxy.remove(held).await;
+    });
+    switched.unwrap();
+
+    // Switched off, and read before sync has brought that back.
+    proxy
+        .wait_for("sync bringing the change back, held", &brought, one_held)
+        .await;
+    lotte.mark_notification_read(&room, &two).await.unwrap();
+    all_private(
+        &proxy.log(&receipts).await,
+        2,
+        "read before sync brought it back",
+    );
+    assert_eq!(
+        lotte.privacy().await,
+        off,
+        "the choice, before sync brought it back"
+    );
+
+    // Switched on again, which the server refuses: still off, as the server has it from her.
+    reject_public_receipts(&proxy, &writes, &lotte, off).await;
+    timeline.mark_as_read().await.unwrap();
+    all_private(
+        &proxy.log(&receipts).await,
+        3,
+        "read after a change refused",
+    );
+
+    // Sync brings it back; then her other device switches read receipts on, and that is
+    // taken up here: what she reads next, everyone sees.
+    proxy.remove(echo).await;
+    wait_until_brought(&lotte, "net.oele.smaltino.privacy").await;
+    assert_eq!(lotte.privacy().await, off, "the change, brought back");
+    let other = api_login(&lab, &lotte_name, "lotte-secret-1").await;
+    set_privacy_elsewhere(&lab, lotte_id.as_str(), &other, &lotte, Privacy::default()).await;
+    say(&stijn, &room, "four").await;
+    wait_for(&mut lotte_items, "the fourth message at Lotte", |items| {
+        has_text(items, "four")
+    })
+    .await;
+    timeline.mark_as_read().await.unwrap();
+    let sent = proxy.log(&receipts).await;
+    assert_eq!(sent.len(), 4);
+    assert!(
+        sent[3].path.contains("/receipt/m.read/"),
+        "read receipts on again, from the other device"
+    );
+}
+
+fn all_private(sent: &[Passed], count: usize, what: &str) {
+    assert_eq!(sent.len(), count, "{what}");
+    assert!(
+        sent.iter()
+            .all(|p| p.path.contains("/receipt/m.read.private/")),
+        "{what}: a receipt for everyone to see"
+    );
+}
+
+async fn reject_public_receipts(
+    proxy: &Proxy,
+    writes: &serde_json::Value,
+    app: &App,
+    off: smaltino_core::Privacy,
+) {
+    let reject = proxy
+        .add(&with(
+            writes,
+            json!({ "action": "fail", "status": 400, "times": 1, "wait": true }),
+        ))
+        .await;
+    let (result, ()) = tokio::join!(app.set_privacy(smaltino_core::Privacy::default()), async {
+        proxy
+            .wait_for("a rejected opt-in, its answer held", writes, one_held)
+            .await;
+        assert_eq!(app.privacy().await, off, "still private while waiting");
+        proxy.remove(reject).await;
+    });
+    result.expect_err("the change refused");
+    assert_eq!(app.privacy().await, off, "back to what the server has");
+}
+
+/// Change privacy from another device using the older format (without a change ID).
+async fn set_privacy_elsewhere(
+    lab: &str,
+    user: &str,
+    other: &str,
+    app: &App,
+    setting: smaltino_core::Privacy,
+) {
+    let answer = reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/user/{user}/account_data/net.oele.smaltino.privacy"
+        ))
+        .bearer_auth(other)
+        .json(&setting)
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(answer.status().is_success(), "{answer:?}");
+    let started = std::time::Instant::now();
+    while app.privacy().await != setting {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the other device's change never taken up"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// If the server only sends the last change between syncs, another device can
+/// supersede the local choice without this device ever receiving its own echo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_privacy_change_elsewhere_can_replace_a_skipped_echo() {
+    use smaltino_core::Privacy;
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("pleun{}", common::run());
+    let id = register(&lab, &name, "pleun-secret-1").await;
+    let (app, _sub, _rooms) = syncing(&store, proxy.url(), &name, "pleun-secret-1").await;
+    let other = api_login(&lab, &name, "pleun-secret-1").await;
+    let brought = json!({
+        "path": SYNC, "token": token(&app),
+        "response": r#""type":"net\.oele\.smaltino\.privacy""#,
+    });
+    proxy
+        .add(&with(
+            &brought,
+            json!({ "action": "strip", "member": ACCOUNT_DATA, "times": 1 }),
+        ))
+        .await;
+    let off = Privacy {
+        read_receipts: false,
+        ..Privacy::default()
+    };
+    app.set_privacy(off).await.unwrap();
+    proxy
+        .wait_for("sync without the echo", &brought, |passed| {
+            passed
+                .iter()
+                .any(|p| p.fault.as_deref() == Some("strip") && p.status == Some(200))
+                .then_some(())
+        })
+        .await;
+    assert_eq!(app.privacy().await, off);
+    set_privacy_elsewhere(&lab, id.as_str(), &other, &app, Privacy::default()).await;
+}

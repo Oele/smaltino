@@ -2662,6 +2662,8 @@ pub struct TimelineHandle {
     left: Arc<Left>,
     /// Whether the app is paused: what is sent waits until it is not (`pause.rs`).
     pub(crate) pausing: Arc<Pausing>,
+    /// What the user tells others, for the receipts (`privacy.rs`).
+    privacy: Arc<crate::privacy::ChosenHere>,
     /// Whose turn it is to send in the room: what is sent goes out in the order in which
     /// it was sent (`turns.rs`).
     pub(crate) turn: Turn,
@@ -2963,6 +2965,7 @@ impl App {
             left,
             resend,
             pausing: self.pausing.clone(),
+            privacy: self.presenting.chosen.clone(),
             turn,
             _updates: updates,
         })
@@ -4259,7 +4262,7 @@ impl TimelineHandle {
             .through(|| async {
                 let room = self.timeline().room().clone();
                 let marked = room.is_marked_unread();
-                let receipt = crate::privacy::read_receipt(&room.client()).await;
+                let receipt = self.privacy.read_receipt(&room.client()).await;
                 self.timeline().mark_as_read(receipt).await?;
                 if marked && room.is_marked_unread() {
                     room.set_unread_flag(false).await?;
