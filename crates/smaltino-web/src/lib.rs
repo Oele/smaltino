@@ -1550,6 +1550,13 @@ impl Client {
             .map_err(js_error)
     }
 
+    /// Resolves to `Person[]`: the people the user ignores, by name; to be asked again after
+    /// `setIgnored`.
+    #[wasm_bindgen(js_name = ignoredPeople)]
+    pub async fn ignored_people(&self) -> Result<JsValue, JsError> {
+        to_js(&self.app.ignored_people().await.map_err(js_error)?)
+    }
+
     /// Resolves to a `RoomSettings`: how a room is run, and what the user may change.
     #[wasm_bindgen(js_name = roomSettings)]
     pub async fn room_settings(&self, room_id: String) -> Result<JsValue, JsError> {

@@ -3082,6 +3082,94 @@ fn read_by<'a>(items: &'a [TimelineItem], message: &str) -> Option<Vec<&'a str>>
     })
 }
 
+/// Typing kept to oneself (`Privacy::typing_notices` off): the other sees nothing however
+/// much is typed, and the choice is the account's, kept on the server: a second session of
+/// the account, made later, has it too. Switched on again, the other sees the typing.
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_kept_to_oneself_is_not_sent() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (dewi_name, ezra_name) = (format!("dewi{run}"), format!("ezra{run}"));
+    register(&lab, &dewi_name, "dewi-secret-1").await;
+    let ezra_id = register(&lab, &ezra_name, "ezra-secret-1").await;
+    let (dewi, _dewi_sub, _dewi_rooms) = syncing(&store, &lab, &dewi_name, "dewi-secret-1").await;
+    let (ezra, _ezra_sub, mut ezra_rooms) =
+        syncing(&store, &lab, &ezra_name, "ezra-secret-1").await;
+    let room = dewi
+        .create_room(Some("Quiet keys"), &[ezra_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut ezra_rooms, "ezra's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    ezra.join_room(&room).await.unwrap();
+    wait_for(
+        &mut ezra_rooms,
+        "ezra's client to know he joined",
+        |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Joined)
+                .map(|_| ())
+        },
+    )
+    .await;
+    wait_until_known(&dewi, &ezra).await;
+    let (on_typing, mut typing_at_dewi) = channel::<Vec<Person>>();
+    let _dewi_typing = dewi.subscribe_typing(&room, on_typing).unwrap();
+
+    assert!(ezra.privacy().await.typing_notices);
+    let quiet = Privacy {
+        typing_notices: false,
+        ..Privacy::default()
+    };
+    ezra.set_privacy(quiet).await.unwrap();
+    assert_eq!(ezra.privacy().await, quiet);
+    // Another session of the account, signed in after the change, finds it on the server.
+    let later = tempfile::tempdir().unwrap();
+    let later = StoreConfig {
+        base: later.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (again, _again_sub, _again_rooms) =
+        syncing(&later, &lab, &ezra_name, "ezra-secret-1").await;
+    let mut kept = again.privacy().await;
+    for _ in 0..100 {
+        if !kept.typing_notices {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        kept = again.privacy().await;
+    }
+    assert_eq!(kept, quiet, "the choice is the account's");
+
+    // Typing, again and again: nothing reaches Dewi.
+    for _ in 0..4 {
+        ezra.set_typing(&room, true).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        typing_at_dewi.borrow_and_update().is_empty(),
+        "typing was sent while kept to oneself"
+    );
+    ezra.set_typing(&room, false).await.unwrap();
+
+    // Switched on again: Dewi sees him typing.
+    ezra.set_privacy(Privacy::default()).await.unwrap();
+    ezra.set_typing(&room, true).await.unwrap();
+    let typing = wait_for(&mut typing_at_dewi, "ezra typing, at dewi", |people| {
+        people.first().cloned()
+    })
+    .await;
+    assert_eq!(typing.user_id, ezra_id.as_str());
+}
+
 /// Seeing that the other is typing, and how far they have read.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
@@ -3345,6 +3433,7 @@ async fn read_receipts_and_presence_are_kept_to_oneself() {
     let quiet = Privacy {
         read_receipts: false,
         presence: false,
+        typing_notices: true,
     };
     joep.set_privacy(quiet).await.unwrap();
     assert_eq!(joep.privacy().await, quiet);
@@ -10538,6 +10627,62 @@ async fn an_ignored_person_stays_out_of_the_timeline() {
         "teun's first message back: {:?}",
         texts(&rika_items.borrow())
     );
+}
+
+/// The people the user ignores, listed as the settings show them: by name where their
+/// server gives one, by Matrix ID where it does not (someone it does not know at all), in
+/// the order of their names; and each one let go again from the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ignored_people_are_listed_and_let_go() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (tamar_name, elko_name) = (format!("tamar{run}"), format!("elko{run}"));
+    register(&lab, &tamar_name, "tamar-secret-1").await;
+    let elko_id = register(&lab, &elko_name, "elko-secret-1").await;
+    let (tamar, _tamar_sub, _tamar_rooms) =
+        syncing(&store, &lab, &tamar_name, "tamar-secret-1").await;
+    let (elko, _elko_sub, _elko_rooms) = syncing(&store, &lab, &elko_name, "elko-secret-1").await;
+    elko.set_display_name("Elko Zwart").await.unwrap();
+    // Someone nobody registered: their server has no profile for them.
+    let nemo_id = format!("@nemo{run}:{}", elko_id.server_name());
+
+    assert_eq!(tamar.ignored_people().await.unwrap(), vec![]);
+    tamar.set_ignored(elko_id.as_str(), true).await.unwrap();
+    tamar.set_ignored(&nemo_id, true).await.unwrap();
+    let listed = tamar.ignored_people().await.unwrap();
+    assert_eq!(
+        listed,
+        vec![
+            Person {
+                user_id: elko_id.to_string(),
+                display_name: Some("Elko Zwart".to_owned()),
+                avatar_url: None,
+            },
+            Person {
+                user_id: nemo_id.clone(),
+                display_name: None,
+                avatar_url: None,
+            },
+        ]
+    );
+
+    // Let go one by one: the list follows at once.
+    tamar.set_ignored(elko_id.as_str(), false).await.unwrap();
+    let listed = tamar.ignored_people().await.unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|p| p.user_id.as_str())
+            .collect::<Vec<_>>(),
+        [nemo_id.as_str()]
+    );
+    tamar.set_ignored(&nemo_id, false).await.unwrap();
+    assert_eq!(tamar.ignored_people().await.unwrap(), vec![]);
 }
 
 /// When the list of who is ignored changes, the SDK empties its cache of every room and

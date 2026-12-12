@@ -25,7 +25,7 @@ use matrix_sdk::{
     sleep::sleep,
 };
 
-use crate::Subscription;
+use crate::{App, Person, Result, Subscription};
 
 /// How long a change of the list waits at most to come back from the server.
 const COMES_BACK: Duration = Duration::from_secs(10);
@@ -81,6 +81,57 @@ impl Ignored {
     /// a state event.
     pub(crate) fn shows(&self, event: &AnySyncTimelineEvent) -> bool {
         matches!(event, AnySyncTimelineEvent::State(_)) || !self.has(event.sender())
+    }
+}
+
+impl App {
+    /// The people the user ignores (`m.ignored_user_list`), as this device holds the list:
+    /// with the name and picture each one's server gives, where it gives one, in the order
+    /// of their names. To be asked again after `set_ignored`, which waits for the change to
+    /// come back, so that what is asked then holds it.
+    pub async fn ignored_people(&self) -> Result<Vec<Person>> {
+        let ignored: Vec<OwnedUserId> = match self
+            .client
+            .account()
+            .account_data::<IgnoredUserListEventContent>()
+            .await?
+        {
+            Some(raw) => match raw.deserialize() {
+                Ok(list) => list.ignored_users.into_keys().collect(),
+                Err(e) => {
+                    tracing::warn!("the list of ignored people could not be read: {e}");
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        };
+        // Their profiles asked all at once; someone whose server says nothing (or cannot be
+        // reached) is still listed, by their Matrix ID, to be stopped ignoring.
+        let mut people = futures_util::future::join_all(ignored.iter().map(|user| async move {
+            match self.find_person(user.as_str()).await {
+                Ok(Some(person)) => Person {
+                    display_name: person.display_name.map(crate::bidi::cleaned),
+                    ..person
+                },
+                _ => Person {
+                    user_id: user.to_string(),
+                    display_name: None,
+                    avatar_url: None,
+                },
+            }
+        }))
+        .await;
+        people.sort_by_cached_key(|person| {
+            (
+                person
+                    .display_name
+                    .as_deref()
+                    .unwrap_or(person.user_id.trim_start_matches('@'))
+                    .to_lowercase(),
+                person.user_id.clone(),
+            )
+        });
+        Ok(people)
     }
 }
 

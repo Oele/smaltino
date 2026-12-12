@@ -219,6 +219,14 @@ const DRAWINGS = {
   // What a row of the settings does, as Android draws them: a key, for a password or a
   // recovery key; a device of one's own, to verify with; once more from the start, for a new
   // identity; up, to a newer version of a room; and the keys of a keyboard, for its shortcuts.
+  // What a hidden field holds, shown or hidden again (TextInput.tsx): an eye, and the eye struck through.
+  eye: (
+    <>
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  "eye-off": <path d="M9.9 5.2A9.6 9.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.4 3.3M14.1 14.1a3 3 0 0 1-4.2-4.2M17.5 17.5A10 10 0 0 1 12 19c-6.4 0-10-7-10-7a17 17 0 0 1 4.5-5.5M2 2l20 20" />,
   key: (
     <>
       <circle cx="7.5" cy="15.5" r="4.5" />

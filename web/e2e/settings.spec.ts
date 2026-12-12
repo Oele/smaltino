@@ -1,0 +1,212 @@
+// Settings that Element X has and Smaltino gained with them: an eye on every secret field, the
+// typing notifications kept to oneself, the people one ignores (each to be let go again), and
+// under About the privacy policy and the open-source licences. As on Android (SettingsExtrasTest)
+// and iOS (SettingsExtrasTests).
+import { type Browser, expect, type Page, test } from "@playwright/test";
+import { accountData, apiToken, createPlainRoom, joinRoom, LAB, register, runId, setAccountData, type User } from "./lab";
+
+// An error nobody caught, or the "Something went wrong" screen, fails the test that caused it.
+const opened: Page[] = [];
+const pageErrors: string[] = [];
+
+async function openPage(browser: Browser): Promise<Page> {
+  const context = await browser.newContext({ reducedMotion: "reduce" });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("console", (message) => {
+    if (message.text().includes("Content Security Policy")) pageErrors.push(message.text());
+  });
+  opened.push(page);
+  return page;
+}
+
+test.afterEach(async ({}, testInfo) => {
+  const pages = opened.splice(0);
+  for (const page of pages) {
+    if (!page.isClosed()) await expect(page.getByRole("heading", { name: "Something went wrong" })).toHaveCount(0);
+  }
+  expect(pageErrors.splice(0)).toEqual([]);
+  if (testInfo.status === testInfo.expectedStatus) for (const page of pages) if (!page.isClosed()) await page.context().close();
+});
+
+async function openSignInForm(page: Page) {
+  await page.goto("/");
+  await page.getByLabel("Server").waitFor({ timeout: 15_000 }).catch(() => page.reload());
+}
+
+async function signIn(page: Page, user: User) {
+  await openSignInForm(page);
+  await page.getByLabel("Server").fill(LAB);
+  await page.getByLabel("Username").fill(user.name);
+  await page.getByLabel("Password").fill(user.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+}
+
+/** Opens the account's dialog at one of its tabs. */
+async function account(page: Page, tab: "Profile" | "Settings" | "Security") {
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: tab }).click();
+  return page.getByRole("dialog", { name: "Account" });
+}
+
+function composer(page: Page) {
+  return page.getByRole("textbox", { name: "Message" });
+}
+
+test("a secret is hidden until its eye shows it: the password, and the recovery key over three lines", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const alice = await register(`eyealice${run()}`);
+  const a = await openPage(browser);
+  await openSignInForm(a);
+  await a.getByLabel("Server").fill(LAB);
+  await a.getByLabel("Username").fill(alice.name);
+  const password = a.getByLabel("Password");
+  await password.fill(alice.password);
+  // Hidden at first; the eye says what it does, and once pressed, what it does now.
+  await expect(password).toHaveAttribute("type", "password");
+  await a.getByRole("button", { name: "Show password" }).click();
+  await expect(password).not.toHaveAttribute("type", "password");
+  await expect(password).toHaveValue(alice.password);
+  // (The field keeps the keyboard while its eye is pressed.)
+  await expect(password).toBeFocused();
+  await a.getByRole("button", { name: "Hide password" }).click();
+  await expect(password).toHaveAttribute("type", "password");
+  await expect(a.getByRole("button", { name: "Show password" })).toBeVisible();
+  await a.getByRole("button", { name: "Sign in" }).click();
+  await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+
+  await a.getByRole("button", { name: "Set up recovery" }).click();
+  await a.getByRole("button", { name: "Create recovery key" }).click();
+  const key = (await a.getByLabel("Recovery key").innerText()).trim();
+  expect(key).toMatch(/^\w{4}( \w{4}){11}$/);
+  await a.getByRole("button", { name: "I have saved it" }).click();
+  await expect(a.getByRole("button", { name: "Set up recovery" })).toHaveCount(0);
+
+  // A second device asks for it: hidden as a password is, shown over three lines.
+  const a2 = await openPage(browser);
+  await signIn(a2, alice);
+  await a2.getByRole("button", { name: "Verify", exact: true }).click();
+  const field = a2.getByLabel("Recovery key");
+  await expect(field).toHaveAttribute("type", "password");
+  await field.fill(key);
+  await a2.getByRole("button", { name: "Show recovery key" }).click();
+  await expect(field).toHaveJSProperty("tagName", "TEXTAREA");
+  await expect(field).toHaveValue(key);
+  await a2.getByRole("button", { name: "Hide recovery key" }).click();
+  await expect(field).toHaveAttribute("type", "password");
+  await expect(field).toHaveValue(key);
+  await a2.getByRole("button", { name: "Verify this device" }).click();
+  await expect(a2.getByRole("dialog", { name: "Account" }).getByRole("status")).toContainText("This device is verified");
+});
+
+test("typing kept to oneself: the other sees nothing, and the choice outlasts a reload", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const id = run();
+  const ann = await register(`typann${id}`);
+  const ben = await register(`typben${id}`);
+  const room = await createPlainRoom(await apiToken(ann), "Quiet keys", [ben]);
+  await joinRoom(await apiToken(ben), room);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await signIn(a, ann);
+  await signIn(b, ben);
+  for (const page of [a, b]) await page.getByRole("navigation", { name: "Rooms" }).locator("button.room-row").filter({ hasText: "Quiet keys" }).click();
+  await expect(composer(a)).toBeEnabled();
+  await expect(composer(b)).toBeEnabled();
+
+  // On at first, as everywhere: Ben sees Ann typing.
+  await composer(a).pressSequentially("hel");
+  await expect(b.getByText(`${ann.name} is typing`)).toBeVisible();
+  await composer(a).fill("");
+  await expect(b.getByText(`${ann.name} is typing`)).toHaveCount(0);
+
+  // Off: what she types reaches nobody.
+  let settings = await account(a, "Settings");
+  const typing = settings.getByRole("switch", { name: "Send typing notifications" });
+  await expect(typing).toBeChecked();
+  await expect(settings.getByText("On: others in a room see when you are typing.")).toBeVisible();
+  await typing.click();
+  await expect(typing).not.toBeChecked();
+  await expect(settings.getByText("Off: others do not see when you are typing. You still see when they are.")).toBeVisible();
+  // Kept with the account, where its other devices find it.
+  const annToken = await apiToken(ann);
+  await expect.poll(async () => (await accountData(annToken, ann.userId, "net.oele.smaltino.privacy"))?.typing_notices).toBe(false);
+  await a.getByRole("button", { name: "Close" }).click();
+  await composer(a).pressSequentially("hello there", { delay: 150 });
+  await a.waitForTimeout(3_000);
+  await expect(b.getByText(`${ann.name} is typing`)).toHaveCount(0);
+  await composer(a).fill("");
+
+  // After a reload it is still off; and turned on again, Ben sees her typing.
+  await a.reload();
+  await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  settings = await account(a, "Settings");
+  await expect(settings.getByRole("switch", { name: "Send typing notifications" })).not.toBeChecked();
+  await settings.getByRole("switch", { name: "Send typing notifications" }).click();
+  await expect(settings.getByRole("switch", { name: "Send typing notifications" })).toBeChecked();
+  await a.getByRole("button", { name: "Close" }).click();
+  await a.getByRole("navigation", { name: "Rooms" }).locator("button.room-row").filter({ hasText: "Quiet keys" }).click();
+  await composer(a).pressSequentially("hel");
+  await expect(b.getByText(`${ann.name} is typing`)).toBeVisible();
+});
+
+test("the people one ignores are listed in the settings, by name, and let go there", async ({ browser }) => {
+  const id = run();
+  const ida = await register(`ignida${id}`);
+  // An unregistered ID guarantees there is no profile. A server may set a default name at registration.
+  const ben = ida.userId.replace("@ignida", "@ignben");
+  const carl = await register(`igncarl${id}`);
+  const carlToken = await apiToken(carl);
+  await fetch(`${LAB}/_matrix/client/v3/profile/${encodeURIComponent(carl.userId)}/displayname`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${carlToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ displayname: "Zeno Kiln" }),
+  });
+  const idaToken = await apiToken(ida);
+  // Ignored from another device: a person without a name, and one with.
+  await setAccountData(idaToken, ida.userId, "m.ignored_user_list", { ignored_users: { [ben]: {}, [carl.userId]: {} } });
+  const a = await openPage(browser);
+  await signIn(a, ida);
+  const settings = await account(a, "Settings");
+  await settings.getByRole("button", { name: "Ignored people" }).click();
+  const page = a.getByRole("dialog", { name: "Ignored people" });
+  await expect(page.getByText("You do not see what the people you ignore write, and they cannot invite you. They are not told.")).toBeVisible();
+  const list = page.getByRole("list", { name: "Ignored people" });
+  // In the order of their names; the one without a name by his Matrix ID, the other by her name over it.
+  await expect(list.locator(".list-row-headline")).toHaveText([ben, "Zeno Kiln"]);
+  await expect(list.getByText(carl.userId)).toBeVisible();
+
+  await page.getByRole("button", { name: `Stop ignoring ${ben}` }).click();
+  await expect(list.locator(".list-row-headline")).toHaveText(["Zeno Kiln"]);
+  await page.getByRole("button", { name: "Stop ignoring Zeno Kiln" }).click();
+  await expect(page.getByText("You are not ignoring anyone.")).toBeVisible();
+  // And so at the server: nobody left on the account's list.
+  await expect.poll(async () => Object.keys(((await accountData(idaToken, ida.userId, "m.ignored_user_list"))?.ignored_users ?? {}) as object)).toEqual([]);
+});
+
+test("About has the privacy policy and the open-source licences of what the client holds", async ({ browser }) => {
+  const ola = await register(`aboutola${run()}`);
+  const a = await openPage(browser);
+  await signIn(a, ola);
+  const profile = await account(a, "Profile");
+  await expect(profile.getByRole("link", { name: /Privacy policy/ })).toHaveAttribute("href", "https://smaltino.org/privacy/");
+  await expect(profile.getByRole("link", { name: /Community rules/ })).toHaveAttribute("href", "https://smaltino.org/terms/");
+  await profile.getByRole("button", { name: "Open-source licences" }).click();
+  const licences = a.getByRole("dialog", { name: "Open-source licences" });
+  await expect(licences.getByText(/^Smaltino is open source, under the Apache License 2\.0\./)).toBeVisible();
+  await expect(licences.getByRole("link", { name: /Source code/ })).toHaveAttribute("href", "https://github.com/Oele/smaltino");
+  // Each group from what the build went by: the core's crates, the client's packages, and the rest.
+  const core = licences.getByRole("list", { name: "The core (Rust)" });
+  await expect(core.getByRole("listitem").filter({ has: a.getByText("matrix-sdk", { exact: true }) })).toContainText("Apache-2.0");
+  const libraries = licences.getByRole("list", { name: "Libraries of the app" });
+  await expect(libraries.getByRole("listitem").filter({ has: a.getByText("react", { exact: true }) })).toContainText("MIT");
+  const material = licences.getByRole("list", { name: "Fonts, emoji and pictures" });
+  await expect(material.getByRole("listitem").filter({ has: a.getByText("OpenMoji (stickers)", { exact: true }) })).toContainText("CC-BY-SA-4.0");
+  expect(await core.getByRole("listitem").count()).toBeGreaterThan(100);
+});
+
+/** A suffix of names, new with every test. */
+function run(): string {
+  return runId();
+}

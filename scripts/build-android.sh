@@ -2,6 +2,8 @@
 # Builds the Android app with the core inside it, from nothing:
 #   android/app/generated/jniLibs/  smaltino-ffi compiled for each Android target
 #   android/app/generated/kotlin/   its Kotlin bindings
+#   android/app/generated/assets/   licences.json: what the app holds that others made, with
+#                                   their licences (scripts/licences.py), for "Open-source licences"
 #   android/app/build/outputs/apk/website/debug/app-website-debug.apk
 #
 #   scripts/build-android.sh [--dev] [--only ABI] [--flavor website|play]
@@ -83,6 +85,10 @@ cargo run -q -p smaltino-bindgen -- \
     --language kotlin --no-format --out-dir "$generated/kotlin"
 [ -s "$generated/kotlin/net/oele/smaltino/smaltino_ffi.kt" ] \
     && [ -s "$generated/kotlin/net/oele/smaltino/core/smaltino_core.kt" ]
+
+# What the app holds that others made, from the lists the build itself goes by: the core's
+# crates for Android, and the release build's libraries as Gradle resolves them for this flavor.
+python3 scripts/licences.py android "$generated/assets/licences.json" --flavor "$flavor"
 
 # Gradle packs the processors it is told of, and checks that the core is there for each.
 # A build for a phone knows which version it is and where newer ones are published

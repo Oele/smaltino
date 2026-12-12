@@ -7,6 +7,5 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/build-web.sh
 cd web
-pnpm install --frozen-lockfile
 pnpm build
 exec pnpm exec vite preview --host 127.0.0.1 --port "${SMALTINO_WEB_PORT:-4780}" --strictPort

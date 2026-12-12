@@ -12,4 +12,9 @@ read_receipts: boolean,
 /**
  * Whether others see the user online, and when they were last active.
  */
-presence: boolean, };
+presence: boolean, 
+/**
+ * Whether others in a room see the user typing. Without, no typing notice goes out
+ * (`App::set_typing`); the user still sees others typing.
+ */
+typing_notices: boolean, };

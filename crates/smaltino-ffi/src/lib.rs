@@ -2134,6 +2134,11 @@ impl Client {
         in_runtime(async { Ok(self.app.set_ignored(&user_id, ignored).await?) }).await
     }
 
+    /// The people the user ignores, by name; to be asked again after `set_ignored`.
+    pub async fn ignored_people(&self) -> Result<Vec<Person>, ClientError> {
+        in_runtime(async { Ok(self.app.ignored_people().await?) }).await
+    }
+
     /// Where a link leads, if it is a link to a person, a room or a message in Matrix.
     pub async fn link_target(&self, link: String) -> Result<Option<LinkTarget>, ClientError> {
         in_runtime(async { Ok(self.app.link_target(&link).await?) }).await

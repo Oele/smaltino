@@ -210,14 +210,9 @@ private struct SignOutDevices: View {
 
     var body: some View {
         Asked(title: title, cancel: cancel) {
-            SecureField(ids.count == 1 ? t("Your password, to sign this device out") : t("Your password, to sign these devices out"), text: $password)
-                .focused($typing)
-                // A touch on the row about the words, `Touch.least` high, gives it the keyboard
-                // too, as a field's in a form does (Fields.swift).
-                .background {
-                    Rectangle().fill(.clear).touchArea().onTapGesture { typing = true }
-                }
-                .accessibilityIdentifier("sign-out password")
+            // (A field of a form, with the eye that shows what was typed: Fields.swift.)
+            Field(ids.count == 1 ? t("Your password, to sign this device out") : t("Your password, to sign these devices out"),
+                  text: $password, id: "sign-out password", kind: .password, row: true, focus: $typing)
             if let problem { ErrorText(problem, id: "sign-out problem") }
             Button(role: .destructive) {
                 busy = true

@@ -102,8 +102,11 @@ sealed interface FieldKind {
      */
     data class Code(val digits: Int, val hidden: Boolean) : FieldKind
 
-    /** Words over several lines: it grows from one line to [lines], then scrolls; Enter is a new line. */
-    data class Lines(val lines: Int, val monospaced: Boolean = false) : FieldKind
+    /**
+     * Words over several lines: it grows from one line to [lines], then scrolls; Enter is a new
+     * line. [hidden] as a password is, until its eye shows it (a recovery key).
+     */
+    data class Lines(val lines: Int, val monospaced: Boolean = false, val hidden: Boolean = false) : FieldKind
 
     /** A day, which is not typed: the field is one button that opens Material's date picker. */
     data object Day : FieldKind
@@ -130,7 +133,10 @@ private const val COUNT_FROM = 0.8f
  * is not typed in (a select's, which its menu fills); [family] shows its words in a typeface
  * of their own (a typeface's name in itself). [prefix] and [suffix] are Material's: words
  * before and after what is typed, inside the edge (a room address's `#`, and its server,
- * which is not typed).
+ * which is not typed). A field that hides what is typed (a password, a hidden code or key) has
+ * an eye at its end that shows it, and hides it again, as Material's password field: named
+ * "Show password" and "Hide password", or by [reveal] for another secret (its words to show
+ * it and to hide it); hidden again each time the field is shown anew.
  */
 @Composable
 fun TextInput(
@@ -155,9 +161,13 @@ fun TextInput(
     family: FontFamily? = null,
     prefix: String? = null,
     suffix: String? = null,
+    reveal: Pair<String, String>? = null,
     onClick: () -> Unit = {},
 ) {
     val said = error.takeIf { saysError }
+    val secret = kind == FieldKind.Password || (kind is FieldKind.Code && kind.hidden) || (kind is FieldKind.Lines && kind.hidden)
+    var shown by remember { mutableStateOf(false) }
+    val eye = reveal ?: if (kind is FieldKind.Code) t("Show code") to t("Hide code") else t("Show password") to t("Hide password")
     if (kind == FieldKind.Day) {
         DayInput(value, label.orEmpty(), modifier, supporting, said, error, enabled, onClick)
         return
@@ -188,20 +198,36 @@ fun TextInput(
         label = label?.let { { Text(it) } },
         placeholder = placeholder?.let { { Text(it) } },
         leadingIcon = leading,
-        trailingIcon = trailing,
+        trailingIcon = if (secret) {
+            {
+                Row {
+                    trailing?.invoke()
+                    DrawnButton(
+                        if (shown) Drawing.EyeOff else Drawing.Eye,
+                        if (shown) eye.second else eye.first,
+                        onClick = { shown = !shown },
+                        enabled = enabled,
+                    )
+                }
+            }
+        } else {
+            trailing
+        },
         prefix = prefix?.let { { Text(it) } },
         // (The words after it cut short where the field is narrow: what is typed keeps its room.)
         suffix = suffix?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
         supportingText = line,
         isError = error != null,
-        visualTransformation = if (kind == FieldKind.Password || (kind is FieldKind.Code && kind.hidden)) {
+        visualTransformation = if (secret && !shown) {
             PasswordVisualTransformation()
         } else {
             VisualTransformation.None
         },
-        keyboardOptions = when (kind) {
-            FieldKind.Password -> keyboard.copy(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
-            is FieldKind.Code -> keyboard.copy(keyboardType = if (kind.hidden) KeyboardType.NumberPassword else KeyboardType.Number)
+        keyboardOptions = when {
+            // (A hidden key is not to be offered words either, nor kept by the keyboard.)
+            kind == FieldKind.Password || (kind is FieldKind.Lines && kind.hidden) ->
+                keyboard.copy(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+            kind is FieldKind.Code -> keyboard.copy(keyboardType = if (kind.hidden) KeyboardType.NumberPassword else KeyboardType.Number)
             else -> keyboard
         },
         keyboardActions = keyboardActions,

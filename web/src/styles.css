@@ -1524,6 +1524,16 @@ input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface
 .text-input.invalid > .text-input-box:focus-within { box-shadow: inset 0 0 0 1px var(--md-sys-color-error); }
 .text-input.invalid > .text-input-box > input { caret-color: var(--md-sys-color-error); }
 .text-input.disabled > .text-input-box { border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent); color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); }
+/* A secret's eye at the field's end, as Material's trailing icon: 12px from the edge, in the
+   supporting words' colour, a press of 40. A secret of several lines (a recovery key) has its
+   lines beside it, the eye by the first. */
+.text-input-box:has(> .text-input-eye) { padding-inline-end: var(--space-xs); gap: var(--space-xs); }
+.text-input-box:has(> textarea) { align-items: flex-start; }
+.text-input .text-input-box > textarea, .text-input .text-input-box > textarea:is(:hover, :focus) {
+  display: block; flex: 1 1 4ch; width: auto; min-height: calc(var(--field-height) - 2px); max-height: calc(var(--lines) * 1.5rem + 2 * var(--field-block)); padding-inline: 0; border: none; box-shadow: none; overflow-y: auto; resize: none;
+}
+.text-input-box:has(> textarea) > button.icon-button.text-input-eye { margin-top: var(--space-s); }
+.text-input.monospace .text-input-box > :is(input, textarea) { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 /* Under it: help or the error, and the count at its end, in line with the words above. */
 .text-input-under { display: flex; align-items: baseline; gap: var(--space-l); padding: var(--space-xs) var(--space-l) 0; }
 .text-input .text-input-supporting { flex: 1; margin: 0; font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }

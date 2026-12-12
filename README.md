@@ -36,8 +36,8 @@ authentication-service tests also need Docker.
 
 ```sh
 scripts/lab.sh start        # throwaway asaroton on http://localhost:38008, open registration
-scripts/build-web.sh        # core → WebAssembly + TypeScript definitions (--dev: faster, bigger)
-(cd web && pnpm install && pnpm dev)   # development server on http://localhost:5173
+scripts/build-web.sh        # web packages, WebAssembly and TypeScript definitions (--dev: faster, bigger)
+(cd web && pnpm dev)        # development server on http://localhost:5173
 ```
 
 To try a production build against an existing homeserver, run `scripts/run-web.sh`

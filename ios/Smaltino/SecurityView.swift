@@ -125,8 +125,9 @@ private struct RecoverView: View {
 
     var body: some View {
         Text(t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it."))
-        // As a password is typed: no capitals, no corrections. But readable, over three lines.
-        Field(t("Recovery key"), text: $key, prompt: "EsTc 5oNy …", id: "recovery-key-entry", kind: .lines(3, monospaced: true))
+        // As a password is typed: no capitals, no corrections, hidden; readable over three lines
+        // once its eye shows it.
+        Field(t("Recovery key"), text: $key, prompt: "EsTc 5oNy …", id: "recovery-key-entry", kind: .key(lines: 3))
         Quiet(t("You got it when you set up recovery, here or in another Matrix app such as Element. It may be called a security key there."))
         // On success the state changes and the screen shows the verified view.
         Button(busy ? t("Checking…") : t("Verify this device")) {

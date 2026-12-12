@@ -9,8 +9,9 @@ import SwiftUI
 // of its own (Q2), with a magnifier, and a cross that empties it while there are words.
 //
 // The test name stays on the text field itself, where every test finds it; a search's cross
-// is `<id>-clear` (the main search's "search-clear"). The composer (ComposerBox.swift) and
-// the alerts' fields are fields of their own.
+// is `<id>-clear` (the main search's "search-clear"), the eye of a field that hides what is
+// typed `<id>-reveal`. The composer (ComposerBox.swift) and the alerts' fields are fields of
+// their own.
 
 /// Whether iOS is kept from offering to keep a password, as the UI tests ask: with
 /// `SMALTINO_PASSWORD_OFFER=off` in the app's environment (which a test's own launch arguments
@@ -48,13 +49,27 @@ enum FieldKind: Equatable {
     /// Words over several lines: it grows from one line to `lines`, then scrolls; Return is a
     /// new line. A key in figures of one width (`monospaced`), as typed.
     case lines(Int, monospaced: Bool = false)
+    /// The recovery key: hidden as a password is, until its eye shows it; shown, over as many
+    /// as `lines` lines in figures of one width, as typed.
+    case key(lines: Int)
 
     /// Written as typed: no capitals, no corrections.
     fileprivate var asTyped: Bool {
         switch self {
         case .words: false
-        case .password, .code: true
+        case .password, .code, .key: true
         case let .lines(_, monospaced): monospaced
+        }
+    }
+
+    /// What the eye at the end of a field that hides what is typed says it does, hidden and
+    /// shown (to VoiceOver its name); nil for a field that hides nothing.
+    fileprivate var eye: (show: String, hide: String)? {
+        switch self {
+        case .password: (t("Show password"), t("Hide password"))
+        case .code(_, true): (t("Show code"), t("Hide code"))
+        case .key: (t("Show recovery key"), t("Hide recovery key"))
+        default: nil
         }
     }
 }
@@ -67,6 +82,11 @@ enum FieldKind: Equatable {
 /// the primary (twice as wide) while it has the keyboard. As a `row` of a form, the system's
 /// row: its label (or its prompt) is what it shows while empty, and its supporting words,
 /// error and count go in the section's footer (`FieldCount`).
+///
+/// A field that hides what is typed (a password, a code that is `hidden`, the recovery key)
+/// has an eye at its end, inside its edge, that shows what is typed and hides it again
+/// (`<id>-reveal`, "Show password" and "Hide password" to VoiceOver): hidden as it comes, as
+/// Element X's and the system's own. The keyboard stays with the field.
 struct Field: View {
     let label: String
     @Binding var text: String
@@ -88,6 +108,9 @@ struct Field: View {
     var focus: FocusState<Bool>.Binding?
 
     @FocusState private var own: Bool
+    @FocusState private var shownPassword: Bool
+    /// Whether what is typed is shown, where the field hides it (its eye).
+    @State private var revealed = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced
     /// A line of body, growing with the device's size of text: as high as a line of words is
@@ -115,7 +138,9 @@ struct Field: View {
         self.focus = focus
     }
 
-    private var focused: FocusState<Bool>.Binding { focus ?? $own }
+    private var focused: FocusState<Bool>.Binding {
+        kind == .password && revealed ? $shownPassword : focus ?? $own
+    }
 
     private var code: Bool {
         if case .code = kind { true } else { false }
@@ -124,7 +149,7 @@ struct Field: View {
     var body: some View {
         Group {
             if row {
-                input
+                withEye
                     // A touch on the row about the words, `Touch.least` high, gives the field the
                     // keyboard too, as its outline does outside a form (`whole`).
                     .background {
@@ -149,11 +174,23 @@ struct Field: View {
         let shown: Text? = row ? prompt.map { Text($0) } : Text(prompt ?? "").foregroundStyle(Theme.onSurfaceVariant)
         switch kind {
         case .password:
-            SecureField(label, text: $text, prompt: shown)
-                .textContentType(content ?? .password)
+            // Removing a filled SecureField makes iOS offer to save the password,
+            // even before sign-in. Keep it in the form while the eye is open.
+            ZStack {
+                SecureField(label, text: $text, prompt: shown)
+                    .focused(focus ?? $own)
+                    .opacity(revealed ? 0 : 1)
+                    .accessibilityHidden(revealed)
+                    .allowsHitTesting(!revealed)
+                if revealed {
+                    TextField(label, text: $text, prompt: shown)
+                        .focused($shownPassword)
+                }
+            }
+            .textContentType(content ?? .password)
         case let .code(_, hidden):
             Group {
-                if hidden {
+                if hidden && !revealed {
                     SecureField(label, text: $text, prompt: shown)
                 } else {
                     TextField(label, text: $text, prompt: shown)
@@ -161,6 +198,19 @@ struct Field: View {
             }
             .keyboardType(.numberPad)
             // (Not a password of the user's: iOS is not to offer one, nor to keep it.)
+            .textContentType(.oneTimeCode)
+        case let .key(lines):
+            Group {
+                if revealed {
+                    TextField(label, text: $text, prompt: shown, axis: .vertical)
+                        .lineLimit(1...lines)
+                        // (As `lines` below: made anew at another size of text.)
+                        .id(typeSize)
+                } else {
+                    SecureField(label, text: $text, prompt: shown)
+                }
+            }
+            // (Not a password of the user's either.)
             .textContentType(.oneTimeCode)
         case let .lines(lines, _):
             TextField(label, text: $text, prompt: shown, axis: .vertical)
@@ -180,7 +230,7 @@ struct Field: View {
     private var font: Font {
         switch kind {
         case .code: .bodyLarge.monospacedDigit()
-        case .lines(_, monospaced: true): .bodyLarge.monospaced()
+        case .lines(_, monospaced: true), .key: .bodyLarge.monospaced()
         default: .bodyLarge
         }
     }
@@ -188,16 +238,60 @@ struct Field: View {
     /// The field with what it says of itself to VoiceOver and the tests: after its value, its
     /// error or its supporting words.
     private var input: some View {
-        field
+        Group {
+            if kind == .password {
+                // Each password input has its own focus; only the visible one takes the keyboard.
+                field
+            } else {
+                field.focused(focused)
+            }
+        }
             .textInputAutocapitalization(asTyped || kind.asTyped ? .never : nil)
             .autocorrectionDisabled(asTyped || kind.asTyped)
             .multilineTextAlignment(code ? .center : .leading)
-            .focused(focused)
             // Its label, said by the field itself (given a prompt, iOS's field says none of its
             // own: an empty one was heard as no more than "text field").
             .accessibilityLabel(label)
             .accessibilityIdentifier(id)
             .accessibilityHint(error ?? supporting ?? "")
+    }
+
+    /// The field, and where it hides what is typed, its eye at its end: after the words; over
+    /// a code's end, whose digits stay in the middle of all of it (and its words where they
+    /// begin, `Space.m` in).
+    @ViewBuilder private var withEye: some View {
+        if let eye = kind.eye {
+            if code {
+                input.overlay(alignment: .trailing) { eyeButton(eye) }
+            } else {
+                HStack(spacing: Space.s) {
+                    input
+                    eyeButton(eye)
+                }
+            }
+        } else {
+            input
+        }
+    }
+
+    /// The eye: what is typed shown or hidden again at a touch, the keyboard kept in the field.
+    private func eyeButton(_ eye: (show: String, hide: String)) -> some View {
+        Button {
+            let had = focused.wrappedValue
+            revealed.toggle()
+            // The field is made anew, shown or hidden: the keyboard goes back to it.
+            if had { Task { @MainActor in focused.wrappedValue = true } }
+        } label: {
+            eyeDrawing.foregroundStyle(Theme.onSurfaceVariant).touchArea()
+        }
+        .buttonStyle(.pressed)
+        .accessibilityLabel(revealed ? eye.hide : eye.show)
+        .accessibilityIdentifier("\(id)-reveal")
+    }
+
+    /// The eye: open while what is typed is hidden (a touch shows it), struck through while it is shown.
+    private var eyeDrawing: some View {
+        Image(systemName: revealed ? "eye.slash" : "eye")
     }
 
     /// Outside a form: the field in its outline, with its label and what is under it. Given
@@ -231,7 +325,7 @@ struct Field: View {
                 .font(.bodySmall)
                 .foregroundStyle(tone ?? Theme.onSurfaceVariant)
                 .accessibilityHidden(true)
-            input
+            withEye
                 .font(font)
                 .foregroundStyle(Theme.onSurface)
                 .frame(minHeight: line)
