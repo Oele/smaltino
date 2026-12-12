@@ -2963,55 +2963,6 @@ async fn say(who: &App, room: &str, text: &str) -> String {
         .to_string()
 }
 
-/// Waits until the homeserver hands out `events` of `room` to `app`, as a sync of its own,
-/// beside the app's, finds them: from then on every answer that the server works out has
-/// them. A server answers with what came before the writes that are still under way: of
-/// two events sent one after the other the first can be in an answer and the second not
-/// yet, while a slower write of something else (another test's, with the machine busy)
-/// holds the second back (asaroton's `settled_positions`). So a sync that waits at the proxy
-/// for both to be sent can still get them in two answers; let go after this, in one.
-async fn settled(lab: &str, app: &App, room: &str, events: &[&str]) {
-    let http = reqwest::Client::new();
-    let started = std::time::Instant::now();
-    loop {
-        // (A connection without a position: the server starts it anew each time, and its
-        // answer has the room's latest events.)
-        let answer: serde_json::Value = http
-            .post(format!(
-                "{lab}/_matrix/client/unstable/org.matrix.simplified_msc3575/sync"
-            ))
-            .bearer_auth(token(app))
-            .json(&json!({
-                "conn_id": "settled",
-                "room_subscriptions": { room: { "timeline_limit": 20, "required_state": [] } },
-            }))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .expect("a sync answer")
-            .json()
-            .await
-            .unwrap();
-        let timeline = answer["rooms"][room]["timeline"].as_array();
-        let has =
-            |event: &&str| timeline.is_some_and(|t| t.iter().any(|e| e["event_id"] == *event));
-        if events.iter().all(has) {
-            eprintln!(
-                "{:>6} ms  {} handed out",
-                started.elapsed().as_millis(),
-                events.join(" and ")
-            );
-            return;
-        }
-        assert!(
-            started.elapsed() < TIMEOUT,
-            "the server did not hand out {events:?}: {answer}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 /// The answers to the room list's sync of `app` that brought `what` (a regular expression),
 /// as a query of the proxy's log.
 fn brought(app: &App, what: &str) -> serde_json::Value {
@@ -3037,7 +2988,7 @@ fn members(all: &[CallUpdate]) -> Option<Vec<String>> {
 /// membership that a call sends again for someone who joins after it, beside that one's
 /// ring (2026-12-01); here the room list waits at the proxy until the server hands out both
 /// (`common::Handout`: with the machine busy they came in two answers otherwise, 2026-12-08,
-/// and also after [`settled`] had seen both, 2026-12-12).
+/// and also after a sync without a position had seen both, 2026-12-12).
 #[tokio::test(flavor = "multi_thread")]
 async fn who_joins_a_call_beside_more_in_one_answer_is_in_it() {
     use futures_util::StreamExt;
@@ -3308,7 +3259,7 @@ async fn own_membership_and_anothers_in_one_answer_show_her_from_the_first_list(
 /// room list did not ask for that extension (matrix-sdk-ui's `unstable-msc4354` was off),
 /// and the bridge to sliding sync as it was accepted (`/v4/sync`, `vendor/matrix-sdk`) left
 /// it out: against asaroton the list showed no call (2026-12-01). The room list's sync
-/// waits at the proxy until the server hands out both ([`settled`]).
+/// waits at the proxy until the server hands out both (`common::Handout`).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sticky_membership_beside_more_in_one_answer_shows_in_the_list() {
     /// How long her membership is sticky: longer than the test.
@@ -3341,6 +3292,7 @@ async fn a_sticky_membership_beside_more_in_one_answer_shows_in_the_list() {
     )
     .await;
     let waiting = hold_the_list(&proxy, &yuri, invite_elsewhere(&xena, &yuri)).await;
+    let mut handout = common::Handout::open(&lab, &token(&yuri), &room).await;
 
     // Her membership, a sticky event that rings no one, and then a word.
     let device = xena.session().matrix.meta.device_id.to_string();
@@ -3372,7 +3324,7 @@ async fn a_sticky_membership_beside_more_in_one_answer_shows_in_the_list() {
     let said = say(&xena, &room, "in the kitchen").await;
 
     // The two come to yuri in one answer, and his list says that she is in a call.
-    settled(&lab, &yuri, &room, &[&membership, &said]).await;
+    handout.events(&[&membership, &said]).await;
     proxy.remove(waiting).await;
     let answer = proxy
         .wait_for(
