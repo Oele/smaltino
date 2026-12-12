@@ -183,6 +183,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.key
@@ -751,8 +752,12 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
         problem = null
         scope.launch {
             try {
-                call()
-                then()
+                // Carried through when this leaves the screen, as accepting itself brings about:
+                // the room list says the room is joined before the core's join is done with it
+                // (a conversation of two listed as one, history shared with the user taken in),
+                // and a call stopped there stops in the middle.
+                withContext(NonCancellable) { call() }
+                if (isActive) then()
             } catch (e: ClientException) {
                 problem = e.message
                 busy = null
