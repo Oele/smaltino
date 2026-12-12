@@ -105,9 +105,10 @@ class RoomHeadTest : AppTest() {
         // On one line, under the name, each its name under its round.
         val tops = listOf("head-mute", "head-call", "head-invite", "head-share").map { app.onNodeWithTag(it).fetchSemanticsNode().boundsInWindow.top }
         assertTrue("one line: $tops", tops.distinct().size == 1)
-        // Editing and the link, in the bar.
-        waitFor("editing, in the bar", hasTestTag("edit-room") and hasContentDescription("Edit"))
+        // The link, in the bar; editing too, for who may change the room's name or topic, which
+        // ida, a member, may not (PagesLookTest and RoomsTest edit from there).
         waitFor("the link, in the bar", hasTestTag("copy-link") and hasContentDescription("Copy link"))
+        assertTrue("no editing for a member", app.onAllNodes(hasTestTag("edit-room")).fetchSemanticsNodes().isEmpty())
         shot("room-head")
 
         // Muted from the head: the choice under it follows, and the server keeps it; the
@@ -143,10 +144,6 @@ class RoomHeadTest : AppTest() {
         // The link copied, from the bar.
         app.onNodeWithTag("copy-link").performClick()
         waitFor("word that it was copied", hasText("Link copied.") and hasAnyAncestor(hasTestTag("toast")))
-        // Edited from the bar, as before.
-        app.onNodeWithTag("edit-room").performClick()
-        waitFor("the room's name, to edit", hasText("Name and topic"))
-        back()
         // Invite leads to the invitation.
         app.onNodeWithTag("head-invite").performScrollTo().performClick()
         waitFor("the invitation's title", hasText("Invite to Glaze lab"))
@@ -187,6 +184,7 @@ class RoomHeadTest : AppTest() {
         signIn("ida$run", "ida-secret-1")
         waitFor("the invitation", hasText("Invitation from jon$run", substring = true))
         app.onNode(hasText("Invitation from jon$run", substring = true)).performClick()
+        waitFor("who asked, and that it is to talk", hasText("invited you to talk.", substring = true))
         waitFor("the offer to join", hasText("Accept"))
         app.onNodeWithText("Accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -241,6 +239,7 @@ class RoomHeadTest : AppTest() {
         waitFor("this device vouching for itself", hasText("If you lose this device now, your message history is lost with it."))
         waitFor("the invitation", hasText("Invitation from jan$run", substring = true))
         app.onNode(hasText("Invitation from jan$run", substring = true)).performClick()
+        waitFor("who asked, and that it is to talk", hasText("invited you to talk.", substring = true))
         waitFor("the offer to join", hasText("Accept"))
         app.onNodeWithText("Accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -398,21 +397,32 @@ class RoomHeadTest : AppTest() {
         runBlocking { ann.invite(room, ida) }
         waitFor("the invitation", hasText("Kiln log"))
         app.onNodeWithText("Kiln log").performClick()
+        waitFor("who asked", hasText("Ann Kiln invited you to Kiln log.", substring = true))
         waitFor("the offer to join", hasText("Accept"))
         app.onNodeWithText("Accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         // What was said before she came: read, and marked as shared by Ann.
         waitFor("the message from before", hasText("fired at cone 6"))
         val words = "Ann Kiln (${ann.userId()}) shared this message since you were not in the room when it was sent."
-        waitFor("its mark", hasTestTag("shared-history") and hasContentDescription(words))
+        // Said with the message, which is one thing to a screen reader; the mark itself drawn
+        // beside its time.
+        waitFor("its mark, said with the message", hasText("fired at cone 6", substring = true) and hasContentDescription(words))
+        assertTrue(
+            "the mark beside its time",
+            app.onAllNodes(hasTestTag("shared-history"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(),
+        )
         shot("shared-history")
-        app.onNodeWithText("fired at cone 6").performTouchInput { longClick() }
-        waitFor("who shared it, at the top of its sheet", hasTestTag("shared-why") and hasText(words))
+        app.onNode(hasText("fired at cone 6", substring = true)).performTouchInput { longClick() }
+        waitFor("who shared it, at the top of its sheet", hasText(words) and hasAnyAncestor(hasTestTag("shared-why")))
         back()
         // What is said after she came: no mark.
         runBlocking { looking.sendText("and glazed after") }
         waitFor("the message after", hasText("and glazed after"))
-        assertEquals("one mark, on the message from before", 1, app.onAllNodes(hasTestTag("shared-history")).fetchSemanticsNodes().size)
+        assertEquals(
+            "one mark, on the message from before",
+            1,
+            app.onAllNodes(hasTestTag("shared-history"), useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
         // The room's info says so under its name.
         openInfo("Kiln log")
         waitFor("what the room shares, under its name", hasTestTag("mark-history") and hasText("New members see history"))
