@@ -84,6 +84,8 @@ pub struct ImagePack {
 /// What a picture of a pack is for, as a pack says it.
 pub(crate) const STICKER: &str = "sticker";
 pub(crate) const EMOTICON: &str = "emoticon";
+/// Asked for with no use in mind: every picture, whatever it is for (`room_packs`).
+const ANY: &str = "";
 
 /// What a picture put into a pack is to be: an emoji of one's own, a sticker, or both.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -110,6 +112,9 @@ impl PackUse {
 /// Whether a pack, or a picture in one, is meant for `usage`: it is unless it says that it
 /// is for something else only.
 fn meant_for(said: Option<&Value>, usage: &str) -> bool {
+    if usage == ANY {
+        return true;
+    }
     match said.and_then(Value::as_array) {
         Some(uses) if !uses.is_empty() => uses.iter().any(|u| u.as_str() == Some(usage)),
         _ => true,
@@ -292,29 +297,7 @@ impl Packs<'_> {
         };
         let mut packs = Vec::new();
 
-        // The room's own: its whole state is asked for, since any key may hold a pack.
-        // Under both names the same key is one pack, and the name that lasts wins.
-        let state = self
-            .0
-            .send(get_state_events::v3::Request::new(here.clone()))
-            .await?;
-        let mut own: BTreeMap<String, Value> = BTreeMap::new();
-        for event_type in [PACK_BEFORE, PACK] {
-            for event in &state.room_state {
-                let Ok(event) = serde_json::from_str::<Value>(event.json().get()) else {
-                    continue;
-                };
-                if event.get("type").and_then(Value::as_str) != Some(event_type) {
-                    continue;
-                }
-                if let (Some(key), Some(content)) = (
-                    event.get("state_key").and_then(Value::as_str),
-                    event.get("content"),
-                ) {
-                    own.insert(key.to_owned(), content.clone());
-                }
-            }
-        }
+        let own = self.held(&here).await?;
         let may_change = self.may_change_packs(&here).await;
         // Only stickers are added to a pack from here.
         let may_add = may_change && usage == STICKER;
@@ -381,6 +364,62 @@ impl Packs<'_> {
         Ok(packs)
     }
 
+    /// The packs a room holds itself, by key: its whole state is asked for, since any key
+    /// may hold a pack. Under both names the same key is one pack, and the name that lasts
+    /// wins.
+    async fn held(&self, room: &RoomId) -> Result<BTreeMap<String, Value>> {
+        let state = self
+            .0
+            .send(get_state_events::v3::Request::new(room.to_owned()))
+            .await?;
+        let mut own: BTreeMap<String, Value> = BTreeMap::new();
+        for event_type in [PACK_BEFORE, PACK] {
+            for event in &state.room_state {
+                let Ok(event) = serde_json::from_str::<Value>(event.json().get()) else {
+                    continue;
+                };
+                if event.get("type").and_then(Value::as_str) != Some(event_type) {
+                    continue;
+                }
+                if let (Some(key), Some(content)) = (
+                    event.get("state_key").and_then(Value::as_str),
+                    event.get("content"),
+                ) {
+                    own.insert(key.to_owned(), content.clone());
+                }
+            }
+        }
+        Ok(own)
+    }
+
+    /// The packs the room itself holds, each with all its pictures, emoji and stickers
+    /// alike: what its info lists, as Element X has the room's packs there. Packs without a
+    /// picture are left out. Asked of the server each time, as `of_room`.
+    pub(crate) async fn held_by(&self, room_id: &str) -> Result<Vec<ImagePack>> {
+        let here = <&RoomId>::try_from(room_id)?.to_owned();
+        let everywhere = self.everywhere().await;
+        let may_change = self.may_change_packs(&here).await;
+        Ok(self
+            .held(&here)
+            .await?
+            .iter()
+            .filter_map(|(key, content)| {
+                let (name, attribution, images) = read_whole_pack(content, ANY)?;
+                (!images.is_empty()).then(|| ImagePack {
+                    room_id: Some(here.to_string()),
+                    key: key.clone(),
+                    name: name.unwrap_or_else(|| self.room_name(&here)),
+                    everywhere: everywhere
+                        .iter()
+                        .any(|(r, k)| r == here.as_str() && k == key),
+                    may_change,
+                    attribution,
+                    images,
+                })
+            })
+            .collect())
+    }
+
     /// The user's own pack, kept with the account: always there, and first among the
     /// packs, so that there is somewhere to put a sticker in any room.
     async fn own_pack(&self, usage: &str) -> ImagePack {
@@ -416,6 +455,12 @@ impl App {
     /// `:name:`, or reacted with: see [`Packs::of_room`].
     pub async fn emoticon_packs(&self, room_id: &str) -> Result<Vec<ImagePack>> {
         self.packs().of_room(room_id, EMOTICON).await
+    }
+
+    /// The packs a room holds itself, with all their pictures, for its info: see
+    /// [`Packs::held_by`].
+    pub async fn room_packs(&self, room_id: &str) -> Result<Vec<ImagePack>> {
+        self.packs().held_by(room_id).await
     }
 
     /// Puts pictures that are on the server already into the user's own pack, which is

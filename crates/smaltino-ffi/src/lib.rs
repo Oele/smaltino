@@ -2129,6 +2129,12 @@ impl Client {
         in_runtime(async { Ok(self.app.emoticon_packs(&room_id).await?) }).await
     }
 
+    /// The packs a room holds itself, each with all its pictures (emoji and stickers
+    /// alike), for its info. See `App::room_packs`.
+    pub async fn room_packs(&self, room_id: String) -> Result<Vec<ImagePack>, ClientError> {
+        in_runtime(async { Ok(self.app.room_packs(&room_id).await?) }).await
+    }
+
     /// Uploads a picture into a pack of a room; resolves to the name it got there.
     #[allow(clippy::too_many_arguments)]
     pub async fn add_to_pack(

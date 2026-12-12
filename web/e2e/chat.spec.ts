@@ -18298,3 +18298,72 @@ test("the other person of a conversation of two is verified from its info", asyn
   await expect(info.getByRole("button", { name: `About ${otto.name}` })).toContainText("Verified");
   await expect(verify).toHaveCount(0);
 });
+
+// The room's own emoji and stickers (MSC2545) are reached from its info: a row "Emoji and
+// stickers", how many packs at its end, only where the room holds any; behind it each pack
+// under its name, how many pictures and whom they are owed to, the switch that takes it along
+// to every room, and its pictures with their names as they are written (`:name:`). A pack
+// made by another app under the older name is listed as well.
+test("the room's emoji and stickers, from its info", async ({ browser }) => {
+  const run = runId();
+  const ida = await register(`packida${run}`);
+  const jon = await register(`packjon${run}`);
+  const idaToken = await apiToken(ida);
+  const jonToken = await apiToken(jon);
+  const roomName = `Glaze packs ${run}`;
+  const roomId = await createPlainRoom(idaToken, roomName, [jon]);
+  await joinRoom(jonToken, roomId);
+  const bare = `Bare ${run}`;
+  await joinRoom(jonToken, await createPlainRoom(idaToken, bare, [jon]));
+  const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload?filename=sticker.png`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${idaToken}`, "content-type": "image/png" },
+    body: readFileSync(STICKER),
+  });
+  const { content_uri } = (await uploaded.json()) as { content_uri: string };
+  const info = { mimetype: "image/png", w: 96, h: 96, size: statSync(STICKER).size };
+  await sendState(idaToken, roomId, "m.room.image_pack", "", {
+    pack: { display_name: "Kiln faces", attribution: "Drawn by the club" },
+    images: { blob_glaze: { url: content_uri, body: "a glaze blob", info, usage: ["emoticon"] }, cone: { url: content_uri, body: "a cone", info } },
+  });
+  await sendState(idaToken, roomId, "im.ponies.room_emotes", "older", { pack: { display_name: "Older faces" }, images: { wave: { url: content_uri, info } } });
+
+  const j = await openPage(browser);
+  await signIn(j, jon);
+  // A room that holds none: no row.
+  await openRow(j, bare);
+  const bareInfo = await roomInfo(j);
+  await expect(bareInfo.getByRole("button", { name: /^Files/ })).toBeVisible();
+  await expect(bareInfo.getByRole("button", { name: /Emoji and stickers/ })).toHaveCount(0);
+  await bareInfo.getByRole("button", { name: "Close" }).click();
+
+  await openRow(j, roomName);
+  const info_ = await roomInfo(j);
+  const way = info_.getByRole("button", { name: /^Emoji and stickers/ });
+  await expect(way).toBeVisible();
+  await expect(way).toContainText("2");
+  await way.click();
+  const page = j.getByRole("complementary", { name: "Emoji and stickers" });
+  const faces = page.getByRole("region", { name: "Kiln faces" });
+  await expect(faces).toContainText("2 pictures · Drawn by the club");
+  await expect(faces.getByRole("list", { name: "Pictures in Kiln faces" }).getByRole("listitem")).toHaveText([":blob_glaze:", ":cone:"]);
+  const older = page.getByRole("region", { name: "Older faces" });
+  await expect(older).toContainText("1 picture");
+  await expect(older.getByRole("listitem")).toHaveText([":wave:"]);
+  // The pictures themselves, drawn.
+  await expect(faces.getByRole("listitem").first().locator("img")).toBeVisible();
+  await themedShots(j, "room-packs");
+  // Taken along to every room, and back: the account keeps it.
+  const takeAlong = faces.getByRole("switch", { name: "Use in every room" });
+  await expect(takeAlong).not.toBeChecked();
+  await takeAlong.click();
+  await expect(takeAlong).toBeChecked();
+  await expect
+    .poll(async () => JSON.stringify((await accountData(jonToken, jon.userId, "m.image_pack.rooms")) ?? {}))
+    .toContain(roomId);
+  await takeAlong.click();
+  await expect(takeAlong).not.toBeChecked();
+  // Back to the info.
+  await page.getByRole("button", { name: "Back to the room info" }).click();
+  await expect(j.getByRole("complementary", { name: "Room info" })).toBeVisible();
+});

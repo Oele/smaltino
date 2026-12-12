@@ -180,6 +180,57 @@ final class RoomHeadTests: RoomTest {
         shot("direct-verified")
         _ = looking
     }
+
+    /// The room's own emoji and stickers (MSC2545), from its info: a row with how many packs,
+    /// only where it holds any; behind it each pack under its name, how many pictures and whom
+    /// they are owed to, the switch that takes it along, and its pictures with their names.
+    func testTheRoomsEmojiAndStickersFromItsInfo() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        try await lab.register(me, "ida-secret-1")
+        let mine = try await lab.login(me, "ida-secret-1")
+        let jon = try await lab.register("jon\(run)", "jon-secret-1", signedIn: true)
+        let room = "Glaze packs \(run)"
+        let roomId = try await jon.createRoom(named: room, invite: [mine.userId])
+        try await jon.send("welcome", to: roomId)
+        let picture = try await jon.uploadMedia(pngOf(.systemOrange, width: 96, height: 96), mime: "image/png", named: "cone.png")
+        let info: [String: Any] = ["mimetype": "image/png", "w": 96, "h": 96]
+        try await jon.setState("m.room.image_pack", [
+            "pack": ["display_name": "Kiln faces", "attribution": "Drawn by the club"],
+            "images": ["blob_glaze": ["url": picture, "body": "a glaze blob", "info": info, "usage": ["emoticon"]],
+                       "cone": ["url": picture, "body": "a cone", "info": info]],
+        ], in: roomId)
+
+        signIn(lab, me, "ida-secret-1")
+        accept(room, saying: "welcome")
+        touch(app.buttons["room-title"], until: element("threads-row"), "the room's info")
+        let way = element("packs-row")
+        XCTAssertTrue(way.waitForExistence(timeout: 30), "the way to the room's emoji and stickers")
+        XCTAssertTrue(way.label.contains("Emoji and stickers"), way.label)
+        XCTAssertTrue(way.label.contains("1"), "how many packs, before the chevron: \(way.label)")
+        touch(way, until: element("room-pack"), "the room's packs")
+        XCTAssertTrue(element("room-pack").label.contains("Kiln faces"), element("room-pack").label)
+        XCTAssertTrue(element("room-pack").label.contains("2 pictures · Drawn by the club"), element("room-pack").label)
+        let pictures = app.descendants(matching: .any).matching(identifier: "pack-picture")
+        try await eventually("its two pictures") { pictures.count == 2 }
+        XCTAssertEqual(Set(pictures.allElementsBoundByIndex.map(\.label)), ["a glaze blob", "a cone"])
+        shot("room-packs")
+        // Taken along to every room, and back: the account keeps it.
+        XCTAssertFalse(isOn(toggle("pack-everywhere")), "not taken along yet")
+        flip("pack-everywhere")
+        try await eventually("taken along, as the account has it") {
+            let kept = await mine.accountData("m.image_pack.rooms")
+            return (kept?["rooms"] as? [String: Any])?[roomId] != nil
+        }
+        flip("pack-everywhere")
+        try await eventually("left again, as the account has it") {
+            let kept = await mine.accountData("m.image_pack.rooms")
+            return (kept?["rooms"] as? [String: Any])?[roomId] == nil
+        }
+        back()
+        XCTAssertTrue(element("threads-row").waitForExistence(timeout: 30), "the info again")
+    }
 }
 
 /// A conversation a peer in a test has open without reading it.

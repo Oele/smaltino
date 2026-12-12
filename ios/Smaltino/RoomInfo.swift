@@ -73,6 +73,8 @@ enum InfoPage: Hashable, Identifiable {
     case people, files, threads, settings, developer
     /// Someone looked at closely: the other person of a conversation of two.
     case person(String)
+    /// The room's own emoji and stickers (RoomPacks.swift).
+    case packs
     var id: Self { self }
 }
 
@@ -107,6 +109,7 @@ struct InfoPageView: View {
             case .settings: RoomSettingsPage(session: session, roomId: from.roomId)
             case .developer: RoomDeveloperTools(session: session, roomId: from.roomId)
             case .person(let userId): PersonPage(session: session, roomId: from.roomId, userId: userId, info: from.info) { back() }
+            case .packs: RoomPacksPage(session: session, roomId: from.roomId)
             }
         }
         .environment(\.showInConversation, from.showInConversation)
@@ -180,6 +183,9 @@ struct RoomInfoView: View {
     @State private var unmuting = false
     /// The link to the room, made as the info opens, for its "Share".
     @State private var link: URL?
+    /// How many packs of pictures the room holds, for the row that leads to them: asked as
+    /// the info opens, and again whenever it is back from a page.
+    @State private var packs = 0
     /// Whether the other person of a conversation of two was asked to verify from here: the
     /// comparing of emoji is shown over the info for as long as it goes on.
     @State private var verifying = false
@@ -418,6 +424,9 @@ struct RoomInfoView: View {
         .task {
             if let made = try? await client.roomLink(roomId: roomId) { link = URL(string: made) }
         }
+        .task(id: page) {
+            if page == nil, let held = try? await client.roomPacks(roomId: roomId) { packs = held.count }
+        }
         .task {
             guard let start, !started else { return }
             started = true
@@ -522,6 +531,13 @@ struct RoomInfoView: View {
                 .accessibilityIdentifier("files-row")
             row(t("Threads"), "bubble.left.and.bubble.right", trailing: .chevron()) { go(.threads) }
                 .accessibilityIdentifier("threads-row")
+            // The room's own emoji and stickers (MSC2545), how many packs at the row's end: only
+            // where it holds any (RoomPacks.swift).
+            if packs > 0 {
+                row(t("Emoji and stickers"), "face.smiling", trailing: .chevron(aside: "\(packs)")) { go(.packs) }
+                    .accessibilityHint(t("Show the emoji and stickers"))
+                    .accessibilityIdentifier("packs-row")
+            }
             // How the room is run, for a room of more than two.
             if room?.isDirect != true && !ParentalControl.shared.locked {
                 row(t("Settings"), "gearshape", trailing: .chevron()) { go(.settings) }

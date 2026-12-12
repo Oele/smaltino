@@ -1156,6 +1156,18 @@ button.icon-button.back { display: none; }
 .sticker-pack { display: flex; justify-content: space-between; align-items: center; gap: var(--space-s); }
 .sticker-pack button { font-size: 0.75rem; font-weight: 400; }
 .sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: var(--space-xs); }
+/* A room's packs, on a page of its info (RoomPacks.tsx): each picture over its name, as it is
+   written (`:name:`), in a grid as the picker has them. */
+.room-pack + .room-pack { margin-top: var(--space-l); }
+.room-pack-about { margin: 0 0 var(--space-xs); }
+.room-pack-pictures {
+  list-style: none; margin: var(--space-s) 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: var(--space-xs);
+}
+.room-pack-pictures > li { display: grid; justify-items: center; gap: var(--space-xxs); min-width: 0; }
+.room-pack-pictures img { width: 3.5rem; height: 3.5rem; object-fit: contain; }
+.room-pack-pictures .sticker-waiting { width: 3.5rem; height: 3.5rem; }
+.room-pack-name { font-size: 0.75rem; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sticker-cell { position: relative; display: grid; }
 .sticker-cell > button:first-child, .sticker-add { height: 4.5rem; padding: var(--space-xs); border-radius: var(--radius-s); background: none; display: grid; place-items: center; }
 .sticker-cell > button:first-child:hover, .sticker-cell > button:first-child:focus-visible, .sticker-add:hover { background: var(--hover); }

@@ -1741,6 +1741,13 @@ impl Client {
         to_js(&self.app.emoticon_packs(&room_id).await.map_err(js_error)?)
     }
 
+    /// Resolves to a list of `ImagePack`: the packs a room holds itself, each with all its
+    /// pictures (emoji and stickers alike), for its info.
+    #[wasm_bindgen(js_name = roomPacks)]
+    pub async fn room_packs(&self, room_id: String) -> Result<JsValue, JsError> {
+        to_js(&self.app.room_packs(&room_id).await.map_err(js_error)?)
+    }
+
     /// Uploads a picture into a pack of a room; resolves to the name it got there.
     #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen(js_name = addToPack)]

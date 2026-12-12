@@ -8077,6 +8077,7 @@ async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
 /// arrives as that picture (with the name in the plain text), and a reaction with it is
 /// that picture too. A name that is no emoji stays as written.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -8129,6 +8130,35 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
         .find(|image| image.name == "blobcat")
         .cloned()
         .unwrap_or_else(|| panic!("no blobcat among {packs:?}"));
+    // The room's info lists the packs the room holds, with all their pictures, emoji and
+    // stickers alike; only who may change the room may change them. A room that holds
+    // none lists none.
+    hilde
+        .add_to_pack(
+            &room,
+            "",
+            "wave",
+            "image/png",
+            PICTURE.to_vec(),
+            Some(2),
+            Some(2),
+            PackUse::Sticker,
+        )
+        .await
+        .unwrap();
+    let held = ivo.room_packs(&room).await.unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].name, "Emoji club");
+    assert!(!held[0].may_change && !held[0].everywhere);
+    let mut names: Vec<&str> = held[0].images.iter().map(|i| i.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["blobcat", "wave"]);
+    assert!(hilde.room_packs(&room).await.unwrap()[0].may_change);
+    let bare = ivo
+        .create_room(Some("Bare"), &[], false, None)
+        .await
+        .unwrap();
+    assert_eq!(ivo.room_packs(&bare).await.unwrap(), []);
 
     let (on_hilde, mut hilde_items) = channel::<Vec<TimelineItem>>();
     let hilde_timeline = hilde.open_timeline(&room, on_hilde).await.unwrap();

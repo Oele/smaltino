@@ -4,10 +4,14 @@ import android.Manifest
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isOff
+import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -18,6 +22,7 @@ import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.Intents.intending
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
@@ -265,5 +270,89 @@ class RoomHeadTest : AppTest() {
         assertTrue("nothing left to ask", app.onAllNodes(hasTestTag("verify-direct")).fetchSemanticsNodes().isEmpty())
         looking.close()
         subscriptions.forEach { it.cancel() }
+    }
+
+    /** Signs in over the API as another device of `name`'s: its access token. */
+    private fun tokenOf(name: String, password: String): String = JSONObject(
+        post(
+            "/_matrix/client/v3/login",
+            JSONObject().put("type", "m.login.password")
+                .put("identifier", JSONObject().put("type", "m.id.user").put("user", name))
+                .put("password", password),
+        ),
+    ).getString("access_token")
+
+    /**
+     * The room's own emoji and stickers (MSC2545), from its info: a row with how many packs,
+     * only where it holds any; behind it each pack under its name, how many pictures and whom
+     * they are owed to, the switch that takes it along to every room, and its pictures with
+     * their names as they are written.
+     */
+    @Test
+    fun theRoomsEmojiAndStickersFromItsInfo() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val jon = peer("jon$run", "jon-secret-1")
+        val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(0, 71, 171)) }
+        val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        val url = runBlocking { jon.uploadForPack("image/png", png) }
+        val room = runBlocking { jon.createRoom("Glaze packs", listOf(ida), false, null) }
+        val bare = runBlocking { jon.createRoom("Bare", listOf(ida), false, null) }
+        val info = JSONObject().put("mimetype", "image/png").put("w", 96).put("h", 96)
+        val pack = JSONObject()
+            .put("pack", JSONObject().put("display_name", "Kiln faces").put("attribution", "Drawn by the club"))
+            .put(
+                "images",
+                JSONObject()
+                    .put("blob_glaze", JSONObject().put("url", url).put("body", "a glaze blob").put("info", info).put("usage", org.json.JSONArray().put("emoticon")))
+                    .put("cone", JSONObject().put("url", url).put("body", "a cone").put("info", info)),
+            )
+        val jons = tokenOf("jon$run", "jon-secret-1")
+        send("PUT", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/state/m.room.image_pack/", pack, jons)
+
+        signIn("ida$run", "ida-secret-1")
+        // A room that holds none: no row.
+        waitFor("the invitation to the bare room", hasText("Bare"))
+        app.onNodeWithText("Bare").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("Bare")
+        waitFor("its threads' row", hasTestTag("threads-row"))
+        assertTrue("no way to packs it does not hold", app.onAllNodes(hasTestTag("packs-row")).fetchSemanticsNodes().isEmpty())
+        back()
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+
+        waitFor("the invitation", hasText("Glaze packs"))
+        app.onNodeWithText("Glaze packs").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("Glaze packs")
+        waitFor("the way to its emoji and stickers, with how many packs", hasTestTag("packs-row") and hasText("Emoji and stickers"))
+        waitFor("how many packs", hasTestTag("packs-row") and hasText("1", substring = true))
+        app.onNodeWithTag("packs-row").performScrollTo().performClick()
+        waitFor("the pack, under its name", hasText("Kiln faces") and hasAnyAncestor(hasTestTag("room-pack")))
+        waitFor("how many pictures, and whom they are owed to", hasText("2 pictures · Drawn by the club"))
+        waitUntil("its two pictures") { app.onAllNodes(hasTestTag("pack-picture")).fetchSemanticsNodes().size == 2 }
+        waitFor("a picture's name, as it is written", hasText(":blob_glaze:"))
+        waitFor("the other's", hasText(":cone:"))
+        waitFor("the picture itself", hasContentDescription("a glaze blob"))
+        shot("room-packs")
+        // Taken along to every room, and back: the account keeps it.
+        val idas = tokenOf("ida$run", "ida-secret-1")
+        fun keptAlong(): Boolean = runCatching {
+            JSONObject(send("GET", "/_matrix/client/v3/user/${URLEncoder.encode(ida, "UTF-8")}/account_data/m.image_pack.rooms", "", idas))
+                .optJSONObject("rooms")?.has(room) == true
+        }.getOrDefault(false)
+        waitFor("not taken along yet", hasTestTag("pack-everywhere") and isOff())
+        app.onNodeWithTag("pack-everywhere").performClick()
+        waitFor("taken along", hasTestTag("pack-everywhere") and isOn())
+        waitUntil("taken along, as the account has it") { keptAlong() }
+        app.onNodeWithTag("pack-everywhere").performClick()
+        waitFor("left again", hasTestTag("pack-everywhere") and isOff())
+        waitUntil("left again, as the account has it") { !keptAlong() }
+        back()
+        waitFor("the info again", hasTestTag("packs-row"))
     }
 }

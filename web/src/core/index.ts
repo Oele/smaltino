@@ -1275,6 +1275,11 @@ export class Client {
     return this.call("emoticonPacks", [roomId]);
   }
 
+  /** The packs a room holds itself, each with all its pictures (emoji and stickers alike), for its info. */
+  roomPacks(roomId: string): Promise<ImagePack[]> {
+    return this.call("roomPacks", [roomId]);
+  }
+
   /** Uploads a picture into a pack of a room; resolves to the name it got there. */
   addToPack(
     roomId: string,

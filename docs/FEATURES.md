@@ -134,6 +134,7 @@ through Android's location button. Where a row differs, its Android cell says so
 | Stickers, shown as the pictures they are | yes | yes | yes |
 | Sticker packs: those of the room and those taken along to every room; send one, add pictures to a room's pack, take them out | yes | yes: a long press takes one out | yes: a long press takes one out |
 | A sticker pack of one's own, kept with the account and there in every room; the OpenMoji stickers that come with the app are put into it with one touch | yes | yes | yes |
+| The room's own emoji and stickers (MSC2545) from its info: a row with how many packs, only where it holds any; behind it each pack under its name, with how many pictures and whom they are owed to, the switch that takes it along to every room, and its pictures with the names they are written by (adding and taking out stay in the picker) | yes | yes | yes |
 | Emoji of the room's own (custom emoji, MSC2545): the pictures of its packs, offered first among the emoji, written as `:name:` and sent as the picture; shown as big as the words in messages from any client; reacted with | yes | yes | yes |
 | An emoji of one's own added from the emoji: a picture, the name it is written by, for oneself in every room or for everyone in the room (who may change it), as an emoji only or as a sticker too | yes | yes | yes |
 | GIFs from Giphy, where the build was given a key: searched for, and the one chosen is fetched and sent as a picture | yes | yes | yes |

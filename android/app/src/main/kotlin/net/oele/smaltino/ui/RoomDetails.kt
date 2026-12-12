@@ -250,6 +250,9 @@ fun RoomDetailsScreen(
     // settings ("info", "people", "files", "settings"), each sliding in from the side.
     var page by rememberSaveable { mutableStateOf(startAt) }
     var sought by rememberSaveable { mutableStateOf("") }
+    // The packs of pictures the room holds, for the row that leads to them: only where it
+    // holds any. (Asked again whenever the info is back from a page.)
+    val packs = rememberRoomPacks(client, room.id, if (page == "info") 1 else 0)
     val back = when (page) {
         "info" -> onBack
         else -> ({
@@ -270,6 +273,7 @@ fun RoomDetailsScreen(
                             "threads" -> t("Threads")
                             "developer" -> t("Developer tools")
                             "settings" -> t("Room settings")
+                            "packs" -> t("Emoji and stickers")
                             else -> t("Room info")
                         },
                     )
@@ -311,6 +315,10 @@ fun RoomDetailsScreen(
         }
         if (shown == "developer") {
             RoomDeveloperTools(client, room.id, Modifier.padding(inner).consumeWindowInsets(inner))
+            return@AnimatedContent
+        }
+        if (shown == "packs") {
+            RoomPacks(client, room.id, Modifier.padding(inner).consumeWindowInsets(inner))
             return@AnimatedContent
         }
         // Once the people are there, those who come, go, or move to another group (a
@@ -494,6 +502,13 @@ fun RoomDetailsScreen(
                 }
                 PageRow(Drawing.File, t("Files"), t("Show the files"), "files-row") { page = "files" }
                 PageRow(Drawing.Chat, t("Threads"), t("Show the threads"), "threads-row") { page = "threads" }
+                // The room's own emoji and stickers (MSC2545), how many packs at the row's end:
+                // only where it holds any (RoomPacks.kt).
+                if (!packs.isNullOrEmpty()) {
+                    PageRow(Drawing.Sticker, t("Emoji and stickers"), t("Show the emoji and stickers"), "packs-row", aside = "${packs.size}") {
+                        page = "packs"
+                    }
+                }
                 // How the room is run, for a room of more than two.
                 if (!room.isDirect && !locked) {
                     PageRow(Drawing.Settings, t("Settings"), t("Show the settings"), "room-settings") { page = "settings" }

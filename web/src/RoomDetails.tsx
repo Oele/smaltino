@@ -20,6 +20,7 @@ import { LoadingInline, LoadingRows } from "./Loading";
 import { HEARING, hear, onHeard, unmute } from "./RoomMenu";
 import { SearchField, TextInput } from "./TextInput";
 import { DeveloperPage } from "./Sources";
+import { PacksPage, useRoomPacks } from "./RoomPacks";
 import { useDeveloperMode } from "./developer";
 
 /** How many placeholder rows stand for a list while it comes (the people: by the room's count). */
@@ -69,7 +70,7 @@ function groupsOf(members: Member[], banned: Banned[], sought: string): [string,
   return groups.filter(([, inIt]) => inIt.length > 0);
 }
 
-type Page = "info" | "people" | "files" | "settings" | "threads" | "developer";
+type Page = "info" | "people" | "files" | "settings" | "threads" | "developer" | "packs";
 /** A page the info can open on, rather than on the info itself: where the lock's panel leads (RoomLock.tsx). */
 export type InfoStart = "people" | "settings";
 
@@ -146,7 +147,18 @@ export function RoomInfoPanel({
   const developer = useDeveloperMode();
   const name = room.name || t("Unnamed room");
   const topic = details ? details.topic : room.topic;
-  const titles: Record<Page, string> = { info: t("Room info"), people: t("People"), files: t("Files"), settings: t("Room settings"), threads: t("Threads"), developer: t("Developer tools") };
+  const titles: Record<Page, string> = {
+    info: t("Room info"),
+    people: t("People"),
+    files: t("Files"),
+    settings: t("Room settings"),
+    threads: t("Threads"),
+    developer: t("Developer tools"),
+    packs: t("Emoji and stickers"),
+  };
+  // The packs of pictures the room holds, for the row that leads to them: only where it
+  // holds any. (Asked again whenever the info is back from a page.)
+  const { packs } = useRoomPacks(client, room.id, page === "info" ? 1 : 0);
   // As on Android: everyone in it and invited, once all are known.
   const people = !details ? t("People") : !details.members_complete ? t("People (loading…)") : t("People ({size})", { size: details.members.length });
   // A conversation of two is about the other person, as Element X has it: their Matrix ID
@@ -325,6 +337,17 @@ export function RoomInfoPanel({
             {onThread && (
               <ListRow title={t("Show the threads")} headline={t("Threads")} leading={{ icon: "thread" }} trailing="chevron" onClick={() => setPage("threads")} />
             )}
+            {/* The room's own emoji and stickers (MSC2545), how many packs at the row's end:
+                only where it holds any (RoomPacks.tsx). */}
+            {packs && packs.length > 0 && (
+              <ListRow
+                title={t("Show the emoji and stickers")}
+                headline={t("Emoji and stickers")}
+                leading={{ icon: "sticker" }}
+                trailing={{ chevron: String(packs.length) }}
+                onClick={() => setPage("packs")}
+              />
+            )}
             {/* A conversation between two goes by the other person's name, and is not run. */}
             {!room.is_direct && (
               <ListRow title={t("Show the settings")} headline={t("Settings")} leading={{ icon: "settings" }} trailing="chevron" onClick={() => setPage("settings")} />
@@ -394,6 +417,7 @@ export function RoomInfoPanel({
       {/* How the room is run: the name, topic and picture are changed on its info, as on Android. */}
       {page === "settings" && <RoomSettingsSection client={client} roomId={room.id} onOpenRoom={onOpenRoom} />}
       {page === "developer" && <DeveloperPage client={client} roomId={room.id} />}
+      {page === "packs" && <PacksPage client={client} roomId={room.id} />}
       </div>
     </aside>
   );
