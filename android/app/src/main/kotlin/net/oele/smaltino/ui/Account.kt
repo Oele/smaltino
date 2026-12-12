@@ -103,6 +103,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.annotation.RequiresApi
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import android.content.pm.verify.domain.DomainVerificationManager
@@ -310,11 +311,15 @@ fun AccountScreen(
                         PrivacySettings(client)
                         Divider()
                         LinkPreviews()
-                        MatrixLinks()
                         MapsInEncrypted()
                         PictureChoices(client)
                         AdultRoomsSetting(client)
                         SmallerSetting()
+                        // A group of its own, as on the web (nothing to set before Android 12).
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Divider()
+                            MatrixLinks()
+                        }
                         Divider()
                         LanguageChoice()
                         Divider()
@@ -1785,9 +1790,9 @@ private fun LinkPreviews() {
  * before ask which app opens such a link: nothing to set, nothing said.) As the web's "Matrix
  * links", which asks the browser for `matrix:` ones.
  */
+@RequiresApi(Build.VERSION_CODES.S)
 @Composable
 private fun MatrixLinks() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val context = LocalContext.current
     // Looked at again whenever smaltino comes back in front, from Android's settings say.
     var looked by remember { mutableStateOf(0) }
