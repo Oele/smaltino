@@ -75,6 +75,8 @@ export function PersonPanel({
   // Asked again after ignoring or no longer ignoring them: an answer asked for before is
   // dropped, as it may come in after the change and still say the opposite.
   const [changed, setChanged] = useState(0);
+  // After an invitation is declined, this panel can open before its sender is ignored.
+  useEffect(() => client.onIgnoreChange(() => setChanged((n) => n + 1)), [client]);
   const known = useRef(standing);
   known.current = standing;
   useEffect(() => {
@@ -220,7 +222,6 @@ export function PersonPanel({
                 "ignore",
                 client.setIgnored(userId, !standing.ignored).then(() => {
                   setStanding({ ...standing, ignored: !standing.ignored });
-                  setChanged((n) => n + 1);
                 }),
               )
             }

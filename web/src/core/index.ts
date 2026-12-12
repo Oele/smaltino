@@ -1418,8 +1418,9 @@ export class Client {
   }
 
   /** Declines an invitation and ignores who sent it. */
-  declineAndIgnore(roomId: string): Promise<void> {
-    return this.call("declineAndIgnore", [roomId]);
+  async declineAndIgnore(roomId: string): Promise<void> {
+    await this.call("declineAndIgnore", [roomId]);
+    for (const listener of this.ignoreListeners) listener();
   }
 
   /** What can be told of a room before it is joined, by its address or ID. */
@@ -1462,9 +1463,18 @@ export class Client {
     return this.call("slap", [roomId, userId]);
   }
 
+  private readonly ignoreListeners = new Set<() => void>();
+
+  /** A change made here to the people ignored, once the core has finished it. */
+  onIgnoreChange(listener: () => void): () => void {
+    this.ignoreListeners.add(listener);
+    return () => this.ignoreListeners.delete(listener);
+  }
+
   /** Ignores someone in every room, or stops ignoring them. */
-  setIgnored(userId: string, ignored: boolean): Promise<void> {
-    return this.call("setIgnored", [userId, ignored]);
+  async setIgnored(userId: string, ignored: boolean): Promise<void> {
+    await this.call("setIgnored", [userId, ignored]);
+    for (const listener of this.ignoreListeners) listener();
   }
 
   /** The people the user ignores, by name; to be asked again after `setIgnored`. */

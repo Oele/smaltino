@@ -823,12 +823,29 @@ test("reporting someone and a room, and declining an invitation with ignoring", 
   await row(l, louder).click();
   await l.getByRole("button", { name: "Decline and ignore", exact: true }).click();
   const asked = l.getByRole("alertdialog", { name: `Decline and ignore ${kim.name}?` });
-  await asked.getByRole("button", { name: "Decline and ignore", exact: true }).click();
-  await expect(row(l, louder)).toHaveCount(0);
-  await expect(l.getByRole("button", { name: "Decline and ignore", exact: true })).toHaveCount(0);
-  await row(l, roomName).click();
-  await expect(composer(l)).toBeEnabled();
-  await (await roomInfo(l, "People")).getByRole("listitem").filter({ hasText: kim.userId }).click();
+  // The invitation can disappear before the ignore list is written. Open the panel in between.
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  let writing = false;
+  await l.context().route((url) => url.pathname.endsWith("/account_data/m.ignored_user_list"), async (route) => {
+    if (route.request().method() === "PUT") {
+      writing = true;
+      await held;
+    }
+    await route.continue();
+  });
+  try {
+    await asked.getByRole("button", { name: "Decline and ignore", exact: true }).click();
+    await expect(row(l, louder)).toHaveCount(0);
+    await expect(l.getByRole("button", { name: "Decline and ignore", exact: true })).toHaveCount(0);
+    await row(l, roomName).click();
+    await expect(composer(l)).toBeEnabled();
+    await (await roomInfo(l, "People")).getByRole("listitem").filter({ hasText: kim.userId }).click();
+    await expect.poll(() => writing).toBe(true);
+    await expect(about.getByRole("button", { name: "Ignore", exact: true })).toBeVisible();
+  } finally {
+    release();
+  }
   await expect(about.getByRole("button", { name: "Stop ignoring" })).toBeVisible();
 });
 
@@ -3025,6 +3042,7 @@ test("a name typed in full is a mention, and a chosen one stays one when the roo
   const people = p.getByRole("listbox", { name: "People to mention" });
 
   // Typed out in full, the people offered left be: the space after the name puts them away.
+  await expect(composer(p)).toBeEnabled();
   await composer(p).pressSequentially(`@${kiln}`);
   await expect(people.getByRole("option", { name: new RegExp(kiln) })).toBeVisible();
   await composer(p).pressSequentially(" hello");
@@ -3088,6 +3106,7 @@ test("a name typed out in full is a pill as soon as it is done, and a mention wh
   const pills = p.locator(".composer .field-pills .pill");
 
   // Still being written, the name is no pill: it might go on ("@kiln…fan").
+  await expect(composer(p)).toBeEnabled();
   await composer(p).pressSequentially(`@${kiln}`);
   await expect(composer(p)).toHaveValue(`@${kiln}`);
   await expect(pills).toHaveCount(0);
