@@ -45,10 +45,17 @@ export function recency(timestamp: number, now = Date.now()): string {
   return shortDate.format(then);
 }
 
+// A local day can last 23 or 25 hours when the clocks change.
+function yesterday(now: number): string {
+  const date = new Date(now);
+  date.setDate(date.getDate() - 1);
+  return date.toDateString();
+}
+
 export function dayLabel(timestamp: number, now = Date.now()): string {
   const then = new Date(timestamp);
   if (then.toDateString() === new Date(now).toDateString()) return t("Today");
-  if (then.toDateString() === new Date(now - DAY).toDateString()) return t("Yesterday");
+  if (then.toDateString() === yesterday(now)) return t("Yesterday");
   return then.getFullYear() === new Date(now).getFullYear() ? longDate.format(then) : fullDate.format(then);
 }
 
@@ -61,7 +68,7 @@ export function dayLabel(timestamp: number, now = Date.now()): string {
 export function readAt(timestamp: number, now = Date.now()): string {
   const then = new Date(timestamp);
   if (then.toDateString() === new Date(now).toDateString()) return time.format(then);
-  if (then.toDateString() === new Date(now - DAY).toDateString()) return `${t("Yesterday")}, ${time.format(then)}`;
+  if (then.toDateString() === yesterday(now)) return `${t("Yesterday")}, ${time.format(then)}`;
   return then.getFullYear() === new Date(now).getFullYear() ? shortDateAndTime.format(then) : dayAndClock.format(then);
 }
 

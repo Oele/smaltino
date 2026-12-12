@@ -19156,23 +19156,47 @@ test("signing in the older way through a browser: single sign-on", async ({ brow
   await expect(a.getByLabel("Server")).toBeVisible({ timeout: 30_000 });
 });
 
+test("Yesterday follows the local calendar when the clocks change", async ({ browser }) => {
+  const page = await openPage(browser, undefined, { timezoneId: "Europe/Amsterdam", locale: "en-GB" });
+  await page.goto("/");
+  const labels = await page.evaluate(async () => {
+    const module = "/src/format.ts";
+    const { dayLabel, readAt } = (await import(/* @vite-ignore */ module)) as typeof import("../src/format");
+    // At the start of Monday after a short Sunday, and the end of a long Sunday.
+    const dates = [["2026-03-29T12:00", "2026-03-30T00:18"], ["2026-10-24T12:00", "2026-10-25T23:30"]] as const;
+    return dates.map(([at, now]) => [
+      dayLabel(Date.parse(at), Date.parse(now)),
+      readAt(Date.parse(at), Date.parse(now)),
+    ]);
+  });
+  expect(labels).toEqual([["Yesterday", "Yesterday, 12:00"], ["Yesterday", "Yesterday, 12:00"]]);
+});
+
 test("reloading a short timeline shows when earlier messages are on their way", async ({ browser }, testInfo) => {
   const ann = await register(`ann${runId()}`);
   const token = await apiToken(ann);
   const name = "History after reload";
   const room = await createPlainRoom(token, name);
   await sendRaw(token, room, { msgtype: "m.text", body: "Yesterday's notes" });
+  const early = "The midnight note";
+  await sendRaw(token, room, { msgtype: "m.text", body: early });
   // The initial sync includes just the latest conversation and invisible room updates.
   for (let n = 0; n < 45; n++) await sendState(token, room, "org.example.change", String(n), { n });
   const recent = "The latest notes";
   await sendRaw(token, room, { msgtype: "m.text", body: recent });
 
-  const page = await openPage(browser);
+  const page = await openPage(browser, undefined, { timezoneId: "Europe/Amsterdam" });
   // The reload can cross midnight. Keep today on the day the server stamped the latest note.
   const note = (await rawEvents(token, room)).find(({ content }) => content.body === recent);
   if (!note || !("origin_server_ts" in note) || typeof note.origin_server_ts !== "number") throw new Error("Missing timestamp for the latest note");
   await page.clock.setFixedTime(note.origin_server_ts);
-  const yesterday = note.origin_server_ts - 24 * 60 * 60 * 1000;
+  // Yesterday at noon and today at local midnight are on the same UTC day.
+  const { yesterday, midnight } = await page.evaluate((timestamp) => {
+    const date = new Date(timestamp);
+    const midnight = date.setHours(0, 0, 0, 0);
+    date.setDate(date.getDate() - 1);
+    return { yesterday: date.setHours(12), midnight };
+  }, note.origin_server_ts);
   const roomPath = `/rooms/${room}/messages`;
   let reloading = false;
   let checkingReadMarker = false;
@@ -19197,7 +19221,8 @@ test("reloading a short timeline shows when earlier messages are on their way", 
     const response = await route.fetch();
     const json = await response.json();
     for (const event of json.chunk) {
-      if (event.content.body !== recent) event.origin_server_ts = yesterday;
+      if (event.content.body === early || event.type === "org.example.change") event.origin_server_ts = midnight;
+      else if (event.content.body !== recent) event.origin_server_ts = yesterday;
     }
     await route.fulfill({ response, json });
   });
@@ -19248,6 +19273,7 @@ test("reloading a short timeline shows when earlier messages are on their way", 
     await expect(notice).toHaveCount(0);
     await expect(list.getByRole("button", { name: "Yesterday", exact: true })).toBeVisible();
     await expect(today).toHaveCount(1);
+    await expect(list).toContainText(/Yesterday's notes.*Today.*The midnight note/s);
     await expect(composer(page)).toHaveValue("a draft while reading");
     await expect.poll(async () => Math.abs((await latest.boundingBox())!.y - readingAt)).toBeLessThan(3);
   } finally {

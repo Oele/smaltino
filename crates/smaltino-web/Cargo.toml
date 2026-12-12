@@ -11,6 +11,9 @@ crate-type = ["cdylib", "rlib"]
 # The crate is empty anywhere but in the browser (src/lib.rs), and so are its needs.
 [target.'cfg(target_family = "wasm")'.dependencies]
 console_error_panic_hook = "0.1"
+# The SDK resolves the browser's time zone through Jiff. Without zone data
+# it groups messages for timeline dividers at UTC midnight.
+jiff = { version = "1.0.2", default-features = false, features = ["tzdb-bundle-platform"] }
 js-sys = "0.3"
 serde = "1"
 serde-wasm-bindgen = "0.6"
