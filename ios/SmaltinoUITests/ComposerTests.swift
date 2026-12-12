@@ -733,6 +733,189 @@ final class ComposerTests: RoomTest {
         }
     }
 
+    /// The line being written stays in view once the box stops growing and its words scroll
+    /// (from the seventh line on): after each return, as a long line wraps on, and after a
+    /// paste, at the usual size of text and at a large one, with the keyboard up. In view is
+    /// inside the room its words are drawn in, 12 under the box's top and over its foot: the
+    /// cursor (in the theme's colour, the words being black) whole, as high as on one line,
+    /// on the last line. A hand that scrolls the words back up is not pulled back down;
+    /// writing on brings the cursor into view again. (As a long message wrapped on, from the
+    /// seventh line, the line being written stood under the room at the box's foot, only the
+    /// top of its letters showing: a report from a tester, December 2026.)
+    func testTheLineBeingWrittenStaysInViewOnceTheBoxScrolls() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "rhea\(run)"
+        let mine = try await lab.register(me, "rhea-secret-1", signedIn: true)
+        let tom = try await lab.register("tom\(run)", "tom-secret-1", signedIn: true)
+        let room = "Long notes \(run)"
+        let roomId = try await tom.createRoom(named: room, invite: [mine.userId])
+        try await tom.send("send me the whole firing log", to: roomId)
+
+        signIn(lab, me, "rhea-secret-1")
+        accept(room, saying: "send me the whole firing log")
+        let composer = element("composer")
+
+        /// Where the words are drawn in the box's view: 12 under its top and over its foot
+        /// (once it is more than a line high), short of its scroll bar; and how high a line is,
+        /// six of them filling it once it stops growing.
+        func drawn() -> (area: CGRect, line: CGFloat) {
+            let words = composer.frame
+            let area = CGRect(x: words.minX + 1, y: words.minY + 12, width: words.width - 10, height: words.height - 24)
+            return (area, area.height / 6)
+        }
+        /// The cursor as it is drawn in `area` at its tallest, as it blinks, in the pictures of
+        /// the screen of a few seconds (or until it is `enough` high).
+        func tallestCursor(in area: CGRect, seconds: TimeInterval, enough: CGFloat = .infinity) -> CGRect? {
+            var seen: CGRect?
+            let until = Date().addingTimeInterval(seconds)
+            repeat {
+                if let now = cursor(in: area), now.height > (seen?.height ?? 0) { seen = now }
+                if let seen, seen.height >= enough { break }
+                Thread.sleep(forTimeInterval: 0.15)
+            } while Date() < until
+            return seen
+        }
+        /// How high the cursor is drawn whole: on the one line of a box that does not scroll,
+        /// where nothing cuts it off.
+        var whole: CGFloat = 0
+        func measureTheCursor(_ what: String) {
+            whole = tallestCursor(in: composer.frame, seconds: 2)?.height ?? 0
+            XCTAssertGreaterThan(whole, 10, "\(what): the cursor, on one line")
+        }
+        /// That the cursor stands whole in the room the words are drawn in (as high as on one
+        /// line: not cut off where that room ends), on its last line.
+        func cursorInView(_ what: String, file: StaticString = #filePath, line: UInt = #line) {
+            let (area, high) = drawn()
+            let seen = tallestCursor(in: area, seconds: 4, enough: whole - 1)
+            let said = "\(what): cursor \(String(describing: seen)) in \(area), \(whole) high whole, lines \(high) high"
+            if seen.map({ $0.height < whole - 1 || $0.maxY < area.maxY - high - 2 }) ?? true { shot("composer-caret-lost-\(what)") }
+            guard let seen else { return XCTFail("\(said): the cursor in view", file: file, line: line) }
+            XCTAssertGreaterThanOrEqual(seen.height, whole - 1, "\(said): the cursor whole, not cut off at an edge", file: file, line: line)
+            XCTAssertGreaterThanOrEqual(seen.maxY, area.maxY - high - 2, "\(said): on the last line", file: file, line: line)
+        }
+        /// Empties the box.
+        func empty(_ what: String) {
+            let written = composer.value as? String ?? ""
+            if !written.isEmpty {
+                composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (written as NSString).length + 2))
+            }
+            composerHolds("", "\(what): empty")
+        }
+        /// A line typed, a return at a time, to eleven, then "end": the cursor in view on each
+        /// from the seventh, and at the end the last line where the first stood (the lines
+        /// between are empty: only the first and the last have ink).
+        func returns(_ what: String) async throws {
+            composer.typeText("top")
+            measureTheCursor(what)
+            for number in 2...11 {
+                composer.typeText("\n")
+                if number >= 7 { cursorInView("\(what), line \(number)") }
+            }
+            composer.typeText("end")
+            composerHolds("top" + String(repeating: "\n", count: 10) + "end", "\(what): eleven lines")
+            cursorInView("\(what), end")
+            let (area, high) = drawn()
+            let first = CGRect(x: area.minX, y: area.minY + 2, width: area.width, height: high - 4)
+            let last = CGRect(x: area.minX, y: area.maxY - high + 2, width: area.width, height: high - 4)
+            XCTAssertTrue(anyPixel(in: last) { $0.dark }, "\(what): \"end\" on the box's last line")
+            XCTAssertFalse(anyPixel(in: first) { $0.dark }, "\(what): \"top\" scrolled away over the first")
+            shot("composer-caret-returns-\(what)")
+            // Scrolled back up by hand: it stays there, "top" in view.
+            composer.swipeDown()
+            try await eventually("\(what): scrolled back up by hand, \"top\" in view", seconds: 10) {
+                anyPixel(in: first) { $0.dark }
+            }
+            Thread.sleep(forTimeInterval: 1.5)
+            XCTAssertTrue(anyPixel(in: first) { $0.dark }, "\(what): still up, as the hand left it")
+            // Written on: the cursor in view again.
+            composer.typeText("!")
+            cursorInView("\(what), written on after scrolling up")
+            empty(what)
+        }
+        /// A long line that wraps over more lines than the box holds, typed on: the cursor in
+        /// view as it goes on.
+        func wraps(_ what: String) {
+            let sentence = "The kiln went up to cone 6 overnight and the cobalt came out a deep even blue, "
+                + "with none of the crawling we had on the last batch. "
+            for round in 1...4 {
+                composer.typeText(sentence)
+                if round >= 3 { cursorInView("\(what), wrapped \(round)") }
+            }
+            composerHolds(String(repeating: sentence, count: 4), "\(what): the long line")
+            shot("composer-caret-wraps-\(what)")
+            empty(what)
+        }
+
+        composer.tap()
+        try await returns("usual")
+        wraps("usual")
+        // Pasted: twelve lines at once, the cursor after the last, in view.
+        let pasted = (1...12).map { "pasted line \($0)" }.joined(separator: "\n")
+        UIPasteboard.general.string = pasted
+        paste()
+        composerHolds(pasted, "pasted")
+        cursorInView("pasted")
+        empty("pasted")
+
+        // At a large size of text (Settings, Accessibility, Larger Text), the same.
+        app.terminate()
+        app.launchArguments = app.launchArguments.filter { $0 != "--forget-everything" }
+            + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        app.launch()
+        let row = app.buttons["room \(room)"]
+        try await eventually("the conversation, or the list", seconds: 60) { composer.exists || row.exists }
+        if !composer.exists { tap(row, until: composer, "the conversation of \(room)") }
+        composer.tap()
+        try await eventually("the box with the keyboard") { composer.value(forKey: "hasKeyboardFocus") as? Bool == true }
+        empty("large")
+        try await returns("large")
+        wraps("large")
+    }
+
+    /// Where the cursor is drawn in `rect`, in points from the screen's top left: the
+    /// tallest upright stroke in a colour (the theme's), not the black and greys of the words
+    /// and the box, nor a spelling mark under a word (which lies flat); nil where there is
+    /// none. From one picture of the screen.
+    private func cursor(in rect: CGRect) -> CGRect? {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+        let scale = CGFloat(image.width) / app.windows.firstMatch.frame.width
+        let cut = CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale).integral
+        guard let part = image.cropping(to: cut) else { return nil }
+        let (width, height) = (part.width, part.height)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn: Bool = bytes.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.draw(part, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        let inColour = { (x: Int, y: Int) -> Bool in
+            let at = (y * width + x) * 4
+            let (red, green, blue) = (Int(bytes[at]), Int(bytes[at + 1]), Int(bytes[at + 2]))
+            return max(red, green, blue) - min(red, green, blue) > 60
+        }
+        // (The longest run down a column of pixels, of any column.)
+        var tallest: (x: Int, top: Int, length: Int)?
+        for x in 0..<width {
+            var top = 0, length = 0
+            for y in 0...height {
+                if y < height, inColour(x, y) {
+                    if length == 0 { top = y }
+                    length += 1
+                } else {
+                    if length > (tallest?.length ?? 0) { tallest = (x, top, length) }
+                    length = 0
+                }
+            }
+        }
+        guard let tallest else { return nil }
+        return CGRect(x: (cut.minX + CGFloat(tallest.x)) / scale, y: (cut.minY + CGFloat(tallest.top)) / scale,
+                      width: 1 / scale, height: CGFloat(tallest.length) / scale)
+    }
+
     /// Pastes what is on the pasteboard into the box, from iOS's menu.
     private func paste() {
         let composer = element("composer")

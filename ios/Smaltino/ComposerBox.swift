@@ -147,6 +147,7 @@ struct ComposerBox: UIViewRepresentable {
             [coordinator = context.coordinator] (view: ComposerTextView, _: UITraitCollection) in
             coordinator.style(view, again: true)
             view.invalidateIntrinsicContentSize()
+            view.follow()
         }
         view.text = text
         hand.view = view
@@ -173,6 +174,7 @@ struct ComposerBox: UIViewRepresentable {
             view.selectedRange = NSRange(location: (text as NSString).length, length: 0)
             coordinator.quiet = false
             view.invalidateIntrinsicContentSize()
+            view.follow()
             let range = view.selectedRange
             DispatchQueue.main.async { [hand] in hand.note(range) }
         }
@@ -205,7 +207,11 @@ struct ComposerBox: UIViewRepresentable {
         let wanted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height - room.top - room.bottom
         // Higher than that, it scrolls.
         let scrolls = wanted > most
-        if view.isScrollEnabled != scrolls { view.isScrollEnabled = scrolls }
+        if view.isScrollEnabled != scrolls {
+            view.isScrollEnabled = scrolls
+            // (The line that made it scroll, in view: it was typed before the view scrolled.)
+            if scrolls { view.follow() }
+        }
         let size = CGSize(width: width, height: view.hold(max(ceil(line), min(ceil(wanted), most))))
         coordinator.measured = size
         return size
@@ -246,6 +252,7 @@ struct ComposerBox: UIViewRepresentable {
             if view.isFirstResponder { parent.hand.note(view.selectedRange) }
             parent.typed(now)
             view.invalidateIntrinsicContentSize()
+            (view as? ComposerTextView)?.follow()
         }
 
         func textViewDidChangeSelection(_ view: UITextView) {
@@ -254,6 +261,9 @@ struct ComposerBox: UIViewRepresentable {
             parent.hand.note(view.selectedRange)
             // A name typed out is a pill once the cursor has left its end.
             style(view)
+            // (A cursor, not what is selected: a hand drawing out a selection is not pulled
+            // to its end.)
+            if view.selectedRange.length == 0 { (view as? ComposerTextView)?.follow() }
         }
 
         func textViewDidBeginEditing(_ view: UITextView) { parent.focused(true) }
@@ -470,8 +480,44 @@ final class ComposerTextView: UITextView {
         return height
     }
 
+    /// Whether the cursor is to be brought into view at the next layout (`showCursor`).
+    private var following = false
+
+    /// Has the cursor brought into view once the box is laid out again: what is written
+    /// changed, the cursor moved, or the box began to scroll.
+    func follow() {
+        following = true
+        setNeedsLayout()
+    }
+
+    /// Scrolls words that scroll so that the line the cursor stands on is whole in the room
+    /// they are drawn in, not under the room kept over and under them (`hold`), where they
+    /// are cut off. UIKit's own scrolling to the cursor brings it no further than the view's
+    /// edge: as a long message wrapped onto a new line, from the seventh on, that line stood
+    /// under the room at the box's foot, only the top of its letters showing (a report from
+    /// a tester, December 2026; ComposerTests).
+    private func showCursor() {
+        guard isScrollEnabled, let end = selectedTextRange?.end else { return }
+        let cursor = caretRect(for: end)
+        guard cursor.height > 0, cursor.minY.isFinite, cursor.maxY.isFinite else { return }
+        let room = textContainerInset
+        // (Down to it where it stands under the room at the foot, up to it over the top's.)
+        var top = max(contentOffset.y, cursor.maxY + room.bottom - bounds.height)
+        top = max(0, min(top, cursor.minY - room.top))
+        if top != contentOffset.y { setContentOffset(CGPoint(x: contentOffset.x, y: top), animated: false) }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        if following {
+            // (Not while its words are being changed: they are laid out once that is through.)
+            if textStorage.editedMask.isEmpty {
+                following = false
+                showCursor()
+            } else {
+                DispatchQueue.main.async { [weak self] in self?.setNeedsLayout() }
+            }
+        }
         // Words that scroll are cut off where the room about them begins: never drawn nearer
         // the box's edge than words that stand still, as when the view was only as high as
         // its words.
