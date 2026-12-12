@@ -427,6 +427,7 @@ mod tests {
             effect: None,
             emoji_only: false,
             shield: None,
+            link_preview: crate::BundledPreview::Absent,
         }
     }
 

@@ -6,7 +6,7 @@
 //! the user has said so.
 
 use matrix_sdk::ruma::api::client::authenticated_media::get_media_preview;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{App, Result};
@@ -14,7 +14,7 @@ use crate::{App, Result};
 /// What a page says of itself.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkPreview {
     /// The link the preview is of, as it stands in the message; one written from `www.`
     /// on has `https://` before it.
@@ -29,7 +29,9 @@ pub struct LinkPreview {
     /// without a port or a user.
     pub host: String,
     /// The page's picture as the homeserver keeps it, an `mxc://` URI: for
-    /// [`App::avatar`], which gives a small version of it.
+    /// [`App::avatar`], which gives a small version of it. In a preview its sender sent
+    /// along in an encrypted room (`bundled.rs`) the picture is encrypted too: then this is
+    /// a handle such as an attachment's `source`, which [`App::avatar`] takes as well.
     pub image: Option<String>,
 }
 
@@ -41,43 +43,49 @@ const DESCRIPTION: usize = 300;
 /// without what merely stands around it (a bracket, the full stop of the sentence). Links
 /// to Matrix itself, which is what naming a person makes, are passed over.
 pub fn first_link(text: &str) -> Option<String> {
-    for word in text.split_whitespace() {
-        let Some(start) = word
-            .find("https://")
-            .or_else(|| word.find("http://"))
-            .or_else(|| www_at(word))
-        else {
-            continue;
+    links_in(text).next().map(|(_, link)| link)
+}
+
+/// Each link in `text` that a preview could be of, in order, as [`first_link`] finds the
+/// first: as it is written there, and as a preview names it (with `https://` before one
+/// written from `www.` on).
+pub(crate) fn links_in(text: &str) -> impl Iterator<Item = (&str, String)> {
+    text.split_whitespace().filter_map(link_in)
+}
+
+/// The link in one word of a message, if it holds one: see [`links_in`].
+fn link_in(word: &str) -> Option<(&str, String)> {
+    let start = word
+        .find("https://")
+        .or_else(|| word.find("http://"))
+        .or_else(|| www_at(word))?;
+    let mut link = &word[start..];
+    // A Markdown link, `[words](address)`, ends at its bracket; so does `<address>`.
+    if start > 0 {
+        let closing = match word.as_bytes()[start - 1] {
+            b'(' => Some(')'),
+            b'<' => Some('>'),
+            b'[' => Some(']'),
+            _ => None,
         };
-        let mut link = &word[start..];
-        // A Markdown link, `[words](address)`, ends at its bracket; so does `<address>`.
-        if start > 0 {
-            let closing = match word.as_bytes()[start - 1] {
-                b'(' => Some(')'),
-                b'<' => Some('>'),
-                b'[' => Some(']'),
-                _ => None,
-            };
-            if let Some(end) = closing.and_then(|closing| link.find(closing)) {
-                link = &link[..end];
-            }
+        if let Some(end) = closing.and_then(|closing| link.find(closing)) {
+            link = &link[..end];
         }
-        let link = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'', ')', ']', '>']);
-        let link = if link.starts_with("www.") {
-            format!("https://{link}")
-        } else {
-            link.to_owned()
-        };
-        let host = link.split_once("://").map_or("", |(_, rest)| {
-            rest.split(['/', '?', '#']).next().unwrap_or("")
-        });
-        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-        if host.is_empty() || !host.contains('.') || host.eq_ignore_ascii_case("matrix.to") {
-            continue;
-        }
-        return Some(link);
     }
-    None
+    let written = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'', ')', ']', '>']);
+    let link = if written.starts_with("www.") {
+        format!("https://{written}")
+    } else {
+        written.to_owned()
+    };
+    let host = link.split_once("://").map_or("", |(_, rest)| {
+        rest.split(['/', '?', '#']).next().unwrap_or("")
+    });
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    if host.is_empty() || !host.contains('.') || host.eq_ignore_ascii_case("matrix.to") {
+        return None;
+    }
+    Some((written, link))
 }
 
 /// Where an address written from `www.` on begins in `word`: at its start, or after an
@@ -98,7 +106,7 @@ fn www_at(word: &str) -> Option<usize> {
     (!name.is_empty() && !rest.is_empty()).then_some(start)
 }
 
-fn said(preview: &Value, key: &str) -> Option<String> {
+pub(crate) fn said(preview: &Value, key: &str) -> Option<String> {
     let words = preview
         .get(key)?
         .as_str()?
@@ -109,7 +117,7 @@ fn said(preview: &Value, key: &str) -> Option<String> {
 }
 
 /// The host of `url` as [`LinkPreview::host`] has it.
-fn host_of(url: &str) -> String {
+pub(crate) fn host_of(url: &str) -> String {
     url::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
@@ -122,8 +130,14 @@ fn host_of(url: &str) -> String {
 /// and the preview is of where it leads. Links to Matrix itself are passed over, as in
 /// [`first_link`].
 pub fn first_shown_link(html: &str) -> Option<String> {
+    shown_links(html).into_iter().next()
+}
+
+/// Every link a formatted message shows, in order, as [`first_shown_link`] finds the first.
+pub(crate) fn shown_links(html: &str) -> Vec<String> {
     use matrix_sdk::ruma::html::{Html, NodeRef};
     let html = Html::parse(html);
+    let mut found = Vec::new();
     // In document order: each node, then its children, then its next sibling.
     let mut nodes: Vec<NodeRef> = html.children().collect();
     nodes.reverse();
@@ -142,22 +156,20 @@ pub fn first_shown_link(html: &str) -> Option<String> {
                 if (lower.starts_with("https://") || lower.starts_with("http://"))
                     && let Some(link) = first_link(href.trim())
                 {
-                    return Some(link);
+                    found.push(link);
                 }
             }
             // A link's own words are its words, not another link.
             continue;
         }
-        if let Some(text) = node.as_text()
-            && let Some(link) = first_link(&text.borrow())
-        {
-            return Some(link);
+        if let Some(text) = node.as_text() {
+            found.extend(links_in(&text.borrow()).map(|(_, link)| link));
         }
         let mut children: Vec<NodeRef> = node.children().collect();
         children.reverse();
         nodes.extend(children);
     }
-    None
+    found
 }
 
 /// The link a message's preview is of: the first one it shows, formatted (`html`) or not.
@@ -168,7 +180,14 @@ fn previewed_link(text: &str, html: Option<&str>) -> Option<String> {
     }
 }
 
-fn read(url: &str, preview: &Value) -> Option<LinkPreview> {
+pub(crate) fn read(url: &str, preview: &Value) -> Option<LinkPreview> {
+    let image = said(preview, "og:image").filter(|image| image.starts_with("mxc://"));
+    read_with(url, preview, image)
+}
+
+/// As [`read`], with the picture given apart: one sent encrypted is not where a page names
+/// its picture (`bundled.rs`).
+pub(crate) fn read_with(url: &str, preview: &Value, image: Option<String>) -> Option<LinkPreview> {
     let description = said(preview, "og:description").map(|all| {
         if all.chars().count() > DESCRIPTION {
             all.chars().take(DESCRIPTION).collect::<String>() + "…"
@@ -182,7 +201,7 @@ fn read(url: &str, preview: &Value) -> Option<LinkPreview> {
         description,
         site: said(preview, "og:site_name"),
         host: host_of(url),
-        image: said(preview, "og:image").filter(|image| image.starts_with("mxc://")),
+        image,
     };
     // A page that says nothing of itself has no preview.
     (found.title.is_some() || found.description.is_some() || found.image.is_some()).then_some(found)

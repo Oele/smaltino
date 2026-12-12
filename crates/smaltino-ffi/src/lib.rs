@@ -17,11 +17,11 @@ use smaltino_core::{
     AccountState, Announcement, App, Attachment, CallHandle, CallSfu, CallUpdate, Commanded,
     Device, EventSource, Gif, Hearing, History, IdentityChange, IdentityReset, ImagePack,
     JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention, MessageVersion, Notifying,
-    PackImage, PackUse, Parental, Person, Pins, Presence, Privacy, PublicRoom, QrStep, Ring, Role,
-    RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPreview, RoomSettings, RoomSources,
-    RoomThread, SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper,
-    SignInWays, SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending, TimelineChange,
-    TimelineHandle, TimelineItem, Verification,
+    OutgoingPreview, PackImage, PackUse, Parental, Person, Pins, Presence, Privacy, PublicRoom,
+    QrStep, Ring, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPreview,
+    RoomSettings, RoomSources, RoomThread, SearchAbilities, SearchFilter, SearchResults, Security,
+    Session, SessionKeeper, SignInWays, SignOutRisk, Standing, Status, StoreConfig, SyncState,
+    Tending, TimelineChange, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::runtime::Runtime;
 
@@ -413,6 +413,14 @@ pub fn voice_message(recording: Vec<u8>) -> Result<VoiceMessage, ClientError> {
 #[uniffi::export]
 pub fn room_address_part(typed: String) -> String {
     smaltino_core::room_address_part(&typed)
+}
+
+/// The first link in `text` that a preview could be of, as a preview names it: see
+/// `smaltino_core::first_link`. What a box being written in keys its preview by.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn first_link(text: String) -> Option<String> {
+    smaltino_core::first_link(&text)
 }
 
 /// The address proposed for a new public room of this name, the part before the colon:
@@ -2481,23 +2489,41 @@ impl Timeline {
         in_runtime(async { Ok(self.handle.send_text(&text).await?) }).await
     }
 
-    /// Sends a text message that points at people.
+    /// Sends a text message that points at people; with `preview`, what the sender chose
+    /// for the preview of its link (one sent along, or none wanted).
+    #[uniffi::method(default(preview = None))]
     pub async fn send_message(
         &self,
         text: String,
         mentions: Vec<Mention>,
+        preview: Option<OutgoingPreview>,
     ) -> Result<(), ClientError> {
-        in_runtime(async { Ok(self.handle.send_message(&text, &mentions).await?) }).await
+        in_runtime(async {
+            Ok(self
+                .handle
+                .send_message_with_preview(&text, &mentions, preview.as_ref())
+                .await?)
+        })
+        .await
     }
 
-    /// Sends a text answer to the message with the given item `id`.
+    /// Sends a text answer to the message with the given item `id`; `preview` as in
+    /// `send_message`.
+    #[uniffi::method(default(preview = None))]
     pub async fn send_reply(
         &self,
         to: String,
         text: String,
         mentions: Vec<Mention>,
+        preview: Option<OutgoingPreview>,
     ) -> Result<(), ClientError> {
-        in_runtime(async { Ok(self.handle.send_reply(&to, &text, &mentions).await?) }).await
+        in_runtime(async {
+            Ok(self
+                .handle
+                .send_reply_with_preview(&to, &text, &mentions, preview.as_ref())
+                .await?)
+        })
+        .await
     }
 
     /// A `matrix.to` link to a message, to give to others.
@@ -2615,9 +2641,23 @@ impl Timeline {
         in_runtime(async { Ok(self.handle.end_poll(&id).await?) }).await
     }
 
-    /// Replaces the text of one of the user's own messages, or the caption of a file.
-    pub async fn edit(&self, id: String, text: String) -> Result<(), ClientError> {
-        in_runtime(async { Ok(self.handle.edit(&id, &text).await?) }).await
+    /// Replaces the text of one of the user's own messages, or the caption of a file;
+    /// `preview` as in `send_message` (without one, a preview the message had stays where
+    /// its link does).
+    #[uniffi::method(default(preview = None))]
+    pub async fn edit(
+        &self,
+        id: String,
+        text: String,
+        preview: Option<OutgoingPreview>,
+    ) -> Result<(), ClientError> {
+        in_runtime(async {
+            Ok(self
+                .handle
+                .edit_with_preview(&id, &text, preview.as_ref())
+                .await?)
+        })
+        .await
     }
 
     /// Adds the user's reaction to a message, or takes it back if it is there.

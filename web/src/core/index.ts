@@ -56,6 +56,7 @@ import type { RoomList } from "./generated/RoomList";
 import type { RoomFiles } from "./generated/RoomFiles";
 import type { RoomSummary } from "./generated/RoomSummary";
 import type { LinkPreview } from "./generated/LinkPreview";
+import type { OutgoingPreview } from "./generated/OutgoingPreview";
 import type { SearchResults } from "./generated/SearchResults";
 import type { SearchFilter } from "./generated/SearchFilter";
 import type { SearchAbilities } from "./generated/SearchAbilities";
@@ -98,6 +99,8 @@ export type { Effect } from "./generated/Effect";
 export type { IdentityReset } from "./generated/IdentityReset";
 export type { IdentityChange } from "./generated/IdentityChange";
 export type { Shield } from "./generated/Shield";
+export type { BundledPreview } from "./generated/BundledPreview";
+export type { OutgoingPreview } from "./generated/OutgoingPreview";
 export type { PackUse } from "./generated/PackUse";
 export type { RoomThread } from "./generated/RoomThread";
 export type { Privacy } from "./generated/Privacy";
@@ -390,19 +393,25 @@ export class Timeline {
     return ask<T>({ op: "timeline", handle: this.handle, method, args }, transfer);
   }
 
-  /** Sends a text message; `mentions` says who it points at and how they are written in it. */
-  sendText(text: string, mentions: Mention[] = []): Promise<void> {
-    return this.call("sendMessage", [text, mentions]);
+  /**
+   * Sends a text message; `mentions` says who it points at and how they are written in it;
+   * `preview` what the sender chose for the preview of its link (sent along, or none wanted).
+   */
+  sendText(text: string, mentions: Mention[] = [], preview?: OutgoingPreview): Promise<void> {
+    return this.call("sendMessage", [text, mentions, preview ?? null]);
   }
 
-  /** Sends a text answer to the message with the given item `id`; `mentions` as in `sendText`. */
-  sendReply(to: string, text: string, mentions: Mention[] = []): Promise<void> {
-    return this.call("sendReply", [to, text, mentions]);
+  /** Sends a text answer to the message with the given item `id`; `mentions` and `preview` as in `sendText`. */
+  sendReply(to: string, text: string, mentions: Mention[] = [], preview?: OutgoingPreview): Promise<void> {
+    return this.call("sendReply", [to, text, mentions, preview ?? null]);
   }
 
-  /** Replaces the text of one of the user's own messages, or the caption of a file. */
-  edit(id: string, text: string): Promise<void> {
-    return this.call("edit", [id, text]);
+  /**
+   * Replaces the text of one of the user's own messages, or the caption of a file; `preview`
+   * as in `sendText` (without one, a preview the message had stays where its link does).
+   */
+  edit(id: string, text: string, preview?: OutgoingPreview): Promise<void> {
+    return this.call("edit", [id, text, preview ?? null]);
   }
 
   /** Adds the user's reaction to a message, or takes it back if it is there. */
@@ -1689,6 +1698,11 @@ export class Client {
    */
   searchAll(text: string, filter: SearchFilter, more?: string): Promise<SearchResults> {
     return this.call("searchAll", [text, filter, more]);
+  }
+
+  /** The first link in `text` that a preview could be of, as a preview names it: what the box keys its preview by. */
+  async firstLink(text: string): Promise<string | undefined> {
+    return (await this.call<string | null>("firstLink", [text])) ?? undefined;
   }
 
   /**
