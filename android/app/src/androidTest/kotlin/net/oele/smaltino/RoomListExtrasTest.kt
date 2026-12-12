@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomList
@@ -145,6 +146,17 @@ class RoomListExtrasTest : AppTest() {
         waitFor("declining it there", row and hasTestTag("row-decline") and hasContentDescription("Decline: Kiln rota"))
         waitFor("declining and ignoring there", row and hasTestTag("row-decline-ignore") and hasContentDescription("Decline and ignore: Kiln rota"))
         shot("extras-invitation-row")
+        // Decline and Accept together at the end of one line; Decline and ignore before them on
+        // it where it fits, else under them.
+        fun bounds(tag: String) = app.onNode(hasTestTag(tag) and row).fetchSemanticsNode().boundsInRoot
+        val decline = bounds("row-decline")
+        val accept = bounds("row-accept")
+        val ignore = bounds("row-decline-ignore")
+        assertTrue("Decline and Accept side by side: $decline $accept", abs(decline.center.y - accept.center.y) < 1f && decline.right <= accept.left)
+        assertTrue(
+            "Decline and ignore before them or under them: $ignore $decline",
+            (abs(ignore.center.y - decline.center.y) < 1f && ignore.right <= decline.left) || ignore.top >= accept.bottom,
+        )
 
         // Opened: what the room is, and who invited.
         app.onNode(hasText("Kiln rota") and hasClickAction() and row).performClick()

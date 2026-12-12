@@ -3,7 +3,7 @@ package net.oele.smaltino.ui
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.layout.Layout
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
@@ -910,12 +910,13 @@ internal fun RoomRow(
 /**
  * An invitation in the list: its row ([RoomRow]: the room, who sent it and their Matrix ID),
  * which opens it at a touch to see more of it, and under the row's words, where they begin,
- * the answers, as iOS's list and Element X's have them: "Decline and ignore" at the start
- * (where who sent it is known; asked once more), and "Decline" and "Accept" at the end, the
- * main answer last. Each says which room to a screen reader. Buttons that do not fit on one
- * line go to the next (the accessibility sizes of text). Accepted, [onJoined]; declined, the
- * row goes with the list. Suspended, accepting is joining, which is refused: said under them,
- * declining still works.
+ * the answers, as iOS's list and Element X's have them: "Decline" and "Accept" together at the
+ * end, the main answer last, and "Decline and ignore" (where who sent it is known; asked once
+ * more) at the start of their line where it fits there, else on a line of its own under them
+ * ([AnswersWithAside], as the web has it). Each says which room to a screen reader. At the
+ * accessibility sizes of text "Decline" and "Accept" go one under the other where they do not
+ * fit side by side. Accepted, [onJoined]; declined, the row goes with the list. Suspended,
+ * accepting is joining, which is refused: said under them, declining still works.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -963,33 +964,39 @@ private fun InvitationEntry(
             Modifier.padding(start = Space.l + RowDensity.TwoLine.words, end = Space.l, bottom = Space.s),
             verticalArrangement = Arrangement.spacedBy(Space.xs),
         ) {
-            FlowRow(
+            AnswersWithAside(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(Space.xs),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
                 // As Element's "decline and block", and as in the invitation opened: declined,
                 // and who sent it ignored from then on; asked once more.
-                if (inviter != null) {
-                    DangerTextButton(
+                aside = if (inviter == null) {
+                    null
+                } else {
+                    {
+                        DangerTextButton(
+                            enabled = !busy,
+                            onClick = { ignoring = true },
+                            modifier = Modifier.testTag("row-decline-ignore").semantics { contentDescription = t("Decline and ignore: {name}", "name" to name) },
+                        ) { Text(t("Decline and ignore")) }
+                    }
+                },
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(Space.xs, Alignment.CenterVertically),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // (Not danger: the room can invite again. The way out before the answer.)
+                    TextButton(
                         enabled = !busy,
-                        onClick = { ignoring = true },
-                        modifier = Modifier.testTag("row-decline-ignore").semantics { contentDescription = t("Decline and ignore: {name}", "name" to name) },
-                    ) { Text(t("Decline and ignore")) }
-                    Spacer(Modifier.weight(1f))
+                        onClick = { answer({ client.leaveRoom(room.id) }) },
+                        modifier = Modifier.testTag("row-decline").semantics { contentDescription = t("Decline: {name}", "name" to name) },
+                    ) { Text(t("Decline")) }
+                    Button(
+                        enabled = !busy && !suspended,
+                        onClick = { answer({ client.joinRoom(room.id) }, onJoined) },
+                        modifier = Modifier.testTag("row-accept").semantics { contentDescription = t("Accept: {name}", "name" to name) },
+                    ) { Text(t("Accept")) }
                 }
-                // (Not danger: the room can invite again. The way out before the answer.)
-                TextButton(
-                    enabled = !busy,
-                    onClick = { answer({ client.leaveRoom(room.id) }) },
-                    modifier = Modifier.testTag("row-decline").semantics { contentDescription = t("Decline: {name}", "name" to name) },
-                ) { Text(t("Decline")) }
-                Button(
-                    enabled = !busy && !suspended,
-                    onClick = { answer({ client.joinRoom(room.id) }, onJoined) },
-                    modifier = Modifier.testTag("row-accept").semantics { contentDescription = t("Accept: {name}", "name" to name) },
-                ) { Text(t("Accept")) }
             }
             if (suspended) {
                 ErrorText(suspendedWords(), Modifier.testTag("row-invitation-suspended"))
@@ -1014,6 +1021,47 @@ private fun InvitationEntry(
             },
             dismissButton = { TextButton(onClick = { ignoring = false }) { Text(t("Cancel")) } },
         )
+    }
+}
+
+/**
+ * Answers in one line: [main] at the end, and [aside] (a lesser answer) at the start of the
+ * same line where both fit side by side, else on a line of its own under [main], at the start
+ * (as the web's wrap-reverse has it): the main answers stay together and in their place.
+ */
+@Composable
+private fun AnswersWithAside(
+    modifier: Modifier,
+    aside: (@Composable () -> Unit)?,
+    main: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            aside?.invoke()
+            main()
+        },
+        modifier = modifier,
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val mains = children.last().measure(loose)
+        val asides = children.dropLast(1).firstOrNull()?.measure(loose)
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else (asides?.width ?: 0) + mains.width
+        val gap = Space.s.roundToPx()
+        val beside = asides == null || asides.width + gap + mains.width <= width
+        val height = when {
+            asides == null -> mains.height
+            beside -> maxOf(asides.height, mains.height)
+            else -> mains.height + Space.xs.roundToPx() + asides.height
+        }.coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            if (beside) {
+                mains.placeRelative(width - mains.width, (height - mains.height) / 2)
+                asides?.placeRelative(0, (height - asides.height) / 2)
+            } else {
+                mains.placeRelative(width - mains.width, 0)
+                asides?.placeRelative(0, mains.height + Space.xs.roundToPx())
+            }
+        }
     }
 }
 
