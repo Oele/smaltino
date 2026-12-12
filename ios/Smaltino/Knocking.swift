@@ -12,13 +12,12 @@ final class JoinRequestsHeard: JoinRequestsListener, @unchecked Sendable {
     func onUpdate(requests: [JoinRequest]) { heard(requests) }
 }
 
-/// A room that is opened from the list, a notification or a link, as it stands for the
-/// user: while they asked to join it, what happens next and the way to withdraw; once they
-/// are let in from there, the invitation that letting in is, to be accepted; an invitation
-/// otherwise, what the room is and who invited, to be answered (Invitation.swift); else
-/// `room`, the room itself (an invitation accepted here too). A room asked for, or invited to,
-/// that is gone again (refused, withdrawn or declined elsewhere) leads back to the list
-/// (`back`), as on Android.
+/// A room that is opened from the list, the search, a notification or a link, as it stands for
+/// the user: while they asked to join it, what happens next and the way to withdraw; an
+/// invitation (also the one being let in is, where they asked), what the room is and who
+/// invited, to be answered (Invitation.swift); else `room`, the room itself (an invitation
+/// accepted here too). A room asked for, or invited to, that is gone again (refused, withdrawn
+/// or declined elsewhere) leads back to the list (`back`), as on Android and the web.
 struct AskedOrRoom<Room: View>: View {
     let session: Session
     let roomId: String
@@ -37,8 +36,6 @@ struct AskedOrRoom<Room: View>: View {
         Group {
             if let summary, summary.membership == .knocked {
                 AskedToJoin(session: session, room: summary, withdrawn: back)
-            } else if asked, let summary, summary.membership == .invited {
-                LetInHere(session: session, room: summary, declined: back)
             } else if let summary, summary.membership == .invited {
                 InvitationView(session: session, room: summary, back: back)
             } else {
@@ -108,28 +105,6 @@ struct AskedToJoin: View {
                 busy = false
             }
         }
-    }
-}
-
-/// In place of a room the user asked to join and was let into: the invitation that is, with
-/// its answers; accepted, the room opens here.
-private struct LetInHere: View {
-    let session: Session
-    let room: RoomSummary
-    let declined: () -> Void
-
-    var body: some View {
-        VStack {
-            Spacer(minLength: 0)
-            // (The row has its own room at its sides.)
-            InvitationRow(session: session, room: room) {}
-                .padding(.vertical, Space.s)
-                .background(RoundedRectangle(cornerRadius: Radius.l).fill(Palette.others))
-                .padding(Space.l)
-            Spacer(minLength: 0)
-        }
-        .navigationTitle(room.name)
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

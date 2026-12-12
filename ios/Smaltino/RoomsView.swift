@@ -414,11 +414,23 @@ struct InvitationRow: View {
         let name = room.name.isEmpty ? t("Unnamed room") : room.name
         VStack(alignment: .leading, spacing: 0) {
             // (Its picture only where the account lets invitations show one: PictureRules.swift.
-            // Who invited is copied from the opened invitation, where the row is no button.)
+            // A button that opens the invitation, so its words are not chosen as text: who
+            // invited is copied from its menu, after a long press, as a room's row has one.)
             ListRow(name, supporting: from, thirdLine: room.inviter?.userId, thirdLineCut: .middle,
                     leading: .picture(session, id: room.id, name: name, mxc: Shown.shared.invitationPicture(room.avatarUrl)),
                     density: .twoLine, emphasized: true, selectable: open == nil, action: open)
                 .accessibilityIdentifier("invitation \(room.name)")
+                .contentShape(.contextMenuPreview, InsetRow())
+                .contextMenu {
+                    if let inviter = room.inviter {
+                        Section(inviter.userId) {
+                            Button { UIPasteboard.general.string = inviter.userId } label: {
+                                Label(t("Copy"), systemImage: "doc.on.doc")
+                            }
+                            .accessibilityIdentifier("copy-inviter")
+                        }
+                    }
+                }
             VStack(alignment: .leading, spacing: Space.s) {
                 answers
                 // Suspended: accepting is joining, which is refused; declining still works. (In
@@ -613,8 +625,11 @@ struct RoomPageView: View {
         case let .search(roomId):
             SearchView(session: session, roomId: roomId, pages: push)
         case let .found(roomId, sought):
-            // (Closed, back to the search: its room was left.)
-            FoundRoom(session: session, roomId: roomId, sought: sought, close: back, pages: push)
+            // (Closed, back to the search: its room was left. As it stands for the user, as
+            // from the list: an invitation opened from the search shows what the room is.)
+            AskedOrRoom(session: session, roomId: roomId, back: back) {
+                FoundRoom(session: session, roomId: roomId, sought: sought, close: back, pages: push)
+            }
         case let .behindInfo(page, from):
             InfoPageView(session: session, page: page, from: from, push: { push(.behindInfo($0, of: from)) }, back: back)
         }

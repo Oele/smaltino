@@ -5,6 +5,8 @@ import XCTest
 /// at a touch, with what the room is (how many are in it, its topic) and who invited; a muted
 /// room marked so; a count that names the user reading apart from a plain one ("@"); and a
 /// filter that leaves nothing, with the way back to all of them. As on Android and the web.
+/// (Here also: who invited, copied from the row's menu after a long press; and an invitation
+/// found by its name in the search, opened there as from the list.)
 final class RoomListExtrasTests: RoomListTest {
     func testInvitationsAreAnsweredInTheListAndOpenedWithWhatTheRoomIs() async throws {
         let lab = try Lab()
@@ -52,6 +54,30 @@ final class RoomListExtrasTests: RoomListTest {
         shot("extras-invitation-view")
         back()
 
+        // Who invited, by Matrix ID, copied from the row's menu after a long press (pasted
+        // into the conversation once it is accepted, below).
+        app.buttons["invitation \(kiln)"].press(forDuration: 1.2)
+        let copy = app.buttons.matching(NSPredicate(format: "identifier == 'copy-inviter' OR label == 'Copy'")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 10), "Copy, in the invitation's menu")
+        shot("extras-invitation-copy")
+        copy.tap()
+        XCTAssertTrue(copy.waitForNonExistence(timeout: 10), "the menu, closed")
+
+        // Found by its name in the search, the invitation opens there as from the list: what
+        // the room is, and who invited.
+        tap(app.buttons["search-open"], until: element("search"), "the search")
+        let box = element("search")
+        box.tap()
+        box.typeText(kiln + "\n")
+        let found = app.buttons["invitation \(kiln)"]
+        XCTAssertTrue(found.waitForExistence(timeout: 30), "the invitation, found by its name")
+        tap(found, until: element("invitation-view"), "the invitation, opened from the search")
+        XCTAssertEqual(element("invitation-name").label, kiln)
+        XCTAssertTrue(element("invited-by").label.contains(moe.userId), "who invited, opened from the search")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(box.waitForExistence(timeout: 30), "back to the search")
+        back()
+
         // Another opened and declined there: back to the list, without it.
         tap(app.buttons["invitation \(spare)"], until: element("invitation-view"), "the second invitation, opened")
         element("invitation-decline").tap()
@@ -64,6 +90,18 @@ final class RoomListExtrasTests: RoomListTest {
         // Accepted from the opened invitation: the conversation stands in its place.
         tap(app.buttons["invitation \(kiln)"], until: element("invitation-view"), "the invitation, opened again")
         tap(element("invitation-accept"), until: element("composer"), "accepted, the conversation")
+        // What was copied from its row: who invited, by Matrix ID.
+        let composer = element("composer")
+        composer.tap()
+        let paste = app.menuItems["Paste"]
+        for _ in 0..<4 where !paste.exists {
+            composer.tap()
+            _ = paste.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(paste.exists, "Paste, in iOS's menu")
+        paste.tap()
+        try await eventually("who invited, as copied") { (composer.value as? String ?? "").contains(moe.userId) }
+        composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: moe.userId.count + 8))
         back()
 
         // Muted from its menu: its row says so.

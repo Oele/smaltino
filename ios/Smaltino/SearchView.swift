@@ -266,7 +266,11 @@ struct SearchView: View {
             if let eventId = place.eventId {
                 FoundRoom(session: session, roomId: place.roomId, sought: eventId) { looked = nil }
             } else {
-                FoundRoom(session: session, roomId: place.roomId) { looked = nil }
+                // (A conversation found by its name, as it stands for the user: an invitation
+                // shows what the room is, as from the list.)
+                AskedOrRoom(session: session, roomId: place.roomId, back: { looked = nil }) {
+                    FoundRoom(session: session, roomId: place.roomId) { looked = nil }
+                }
             }
         }
         .task { await search.open(session.client) }
@@ -374,7 +378,9 @@ struct SearchView: View {
                 // (The room list's own rows: RoomsView.swift.)
                 ForEach(named) { room in
                     if room.membership == .invited {
-                        InvitationRow(session: session, room: room) { look(at: room.id) }
+                        // (Opened, what the room is and who invited, as from the list:
+                        // `AskedOrRoom`, around what is looked at.)
+                        InvitationRow(session: session, room: room, open: { look(at: room.id) }, joined: { look(at: room.id) })
                     } else {
                         RoomRow(session: session, room: room) { look(at: room.id) }
                             .accessibilityIdentifier("chat \(room.name)")
