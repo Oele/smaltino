@@ -2586,23 +2586,26 @@ body { letter-spacing: var(--interface-spacing, normal); }
    words, as wide as their longest word (`min-content`, of words in a column: a grid of words
    that are cut short has none), and it do not fit side by side; it then stands the room of what
    is at the row's start further in (`--lead-room`), which the words give back on their own
-   line, so that beside each other nothing moves.) */
+   line, so that beside each other nothing moves. A chevron so moved stays at the row's end, in
+   line with the chevrons of the rows around it: "Roles & permissions" left "permissions" broken
+   beside it.) */
 :root[data-large-text] .list-row { --lead-room: 0px; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) { flex-wrap: wrap; row-gap: var(--space-s); align-content: center; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) { flex-wrap: wrap; row-gap: var(--space-s); align-content: center; }
 :root[data-large-text] .list-row:has(> :is(.avatar, .list-row-emoji)) { --lead-room: calc(var(--row-picture) + var(--space-l)); }
 :root[data-large-text] .list-row:has(> :is(.icon, .list-row-box, .list-row-radio), > .list-row-hit > :is(.icon, .list-row-box)) { --lead-room: calc(1.5rem + var(--space-l)); }
 :root[data-large-text] .list-row:has(> .list-row-thumbnail) { --lead-room: calc(3.5rem + var(--space-l)); }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) > :is(.list-row-text, .list-row-hit) {
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) > :is(.list-row-text, .list-row-hit) {
   flex: 1 1 auto; width: min-content; max-width: calc(100% - var(--lead-room)); margin-inline-end: calc(-1 * var(--lead-room));
 }
 /* (A box at the start and the words are one label, which holds the room of what is at the start
    itself.) */
 :root[data-large-text] .list-row.stretched:has(> .list-row-control) > .list-row-hit { max-width: 100%; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) .list-row-text { display: flex; flex-direction: column; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) :is(.list-row-headline, .list-row-supporting, .list-row-mark > span) {
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) .list-row-text { display: flex; flex-direction: column; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) :is(.list-row-headline, .list-row-supporting, .list-row-mark > span) {
   overflow-wrap: break-word;
 }
 :root[data-large-text] .list-row > :is(.list-row-control, .list-row-switch, .list-row-meta) { margin-inline-start: var(--lead-room); }
+:root[data-large-text] .list-row > .list-row-chevron { margin-inline-start: auto; }
 /* (A setting's switch stands under its words always, where they begin, its words the whole width,
    whether or not their longest word would fit beside it (the owner's choice, 2026-12-11; as
    Android and iOS have it): beside it, words that did fit stood in a narrow column ("Link",
