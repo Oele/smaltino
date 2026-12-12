@@ -12847,6 +12847,9 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   await expect(people.locator(".list-row-aside")).toHaveText("1 banned");
   // (Once everyone in it is known.)
   await expect(people.locator(".list-row-headline")).toHaveText("People (2)");
+  // (Once the room is read, as opening it reads it: until the server has the receipt, the info
+  // offers to mark it read.)
+  await expect(panel.getByRole("button", { name: "Mark as unread" })).toBeVisible();
   // (The room's ID, of two lines, under "Advanced", is measured on its own, below.)
   const info = panel.locator(".room-info-rows .list-row").filter({ hasNotText: "Room ID" });
   expect(await lined(info, edge, 56, ["Report room", "Leave room"], "the room's info")).toEqual([
