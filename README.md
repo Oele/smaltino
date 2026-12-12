@@ -89,11 +89,35 @@ JDK in `$JAVA_HOME`; without them it takes `~/android-sdk` and the `jdk/` inside
 libraries through Gradle.
 
 ```sh
-scripts/build-android.sh                # → android/app/build/outputs/apk/debug/app-debug.apk
+scripts/build-android.sh                # → android/app/build/outputs/apk/website/debug/app-website-debug.apk
 scripts/build-android.sh --dev          # the core unoptimised: faster to build, bigger
 scripts/build-android.sh --dev --only x86_64   # for an emulator on this machine: a minute or two
-(cd android && ./gradlew assembleDebug) # afterwards, when only Kotlin changed
+(cd android && ./gradlew assembleWebsiteDebug) # afterwards, when only Kotlin changed
 scripts/test-android.sh                 # the app's tests on the one device or emulator adb shows
+```
+
+The app comes in two builds, Gradle product flavors of one dimension, `distribution`, with
+the same application ID and signing key so that each updates the other on a device:
+
+- `website` (the default): the APK published on the project's own site by
+  `scripts/publish-android.sh`. It updates itself, can "Stay connected" where there is no
+  push, and shows the device's recent photos at the top of the attach panel.
+- `play`: the build for Google Play, published by `scripts/publish-play.sh` as an app bundle
+  through the Google Play Developer API (`--dry-run` builds and checks it without sending).
+  It leaves out what Play does not allow: no updater and no `REQUEST_INSTALL_PACKAGES`, no
+  "Stay connected" and its special-use service, and no permission to read the device's
+  photos and videos (Android's own photo picker in the attach panel instead). A place is
+  sent once through Android's location button.
+
+What differs lives in `android/app/src/website` and `android/app/src/play`, behind the
+interface in `Distribution.kt`; each has its own tests beside the shared ones
+(`src/androidTestWebsite`, `src/androidTestPlay`). Gradle's tasks carry the flavor's name:
+`assembleWebsiteDebug`, `assemblePlayDebug`, `bundlePlayRelease`, and so on.
+
+```sh
+scripts/build-android.sh --dev --only x86_64 --flavor play   # → apk/play/debug/app-play-debug.apk
+SMALTINO_ANDROID_FLAVOR=play scripts/test-android.sh         # the play build's tests
+(cd android && ./gradlew bundlePlayRelease -Psmaltino.debugSigned=1)   # a bundle to try, debug-signed
 ```
 
 The versions belong together. Android Gradle plugin 9.5.1 (`android/build.gradle.kts`) needs
