@@ -306,8 +306,7 @@ struct EmojiBody: View {
         .sheet(isPresented: $adding) {
             if let home {
                 // A selection and the right to add it belong to this room and account alone.
-                AddEmoji(session: home.session, roomId: home.roomId,
-                         mayChangeEmojiPack: packs.contains { $0.roomId == home.roomId && $0.mayChange })
+                AddEmoji(session: home.session, roomId: home.roomId)
                     .id(home.roomId).id(ObjectIdentifier(home.session))
             }
         }
@@ -459,8 +458,6 @@ func emojiName(_ said: String) -> String {
 struct AddEmoji: View {
     let session: Session
     let roomId: String
-    /// An emoji-only pack may be absent from the sticker packs asked for below.
-    let mayChangeEmojiPack: Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var choosing = false
@@ -473,11 +470,10 @@ struct AddEmoji: View {
     @State private var usage = PackUse.emoji
     @State private var busy = false
     @State private var problem: String?
-    /// The room's pack the user may add to, if there is one.
-    @State private var roomPack: ImagePack?
+    @State private var permissions: EmojiPermissions?
 
     private var written: String { emojiName(name) }
-    private var mayImport: Bool { mayChangeEmojiPack || roomPack != nil }
+    private var mayImport: Bool { permissions?.mayImport == true }
 
     var body: some View {
         NavigationStack {
@@ -498,9 +494,9 @@ struct AddEmoji: View {
                 Section {
                     ChoiceRow(label: t("Me, in every room"), chosen: mine, id: "emoji-mine") { mine = true }
                     // (Out of reach, and faded so, where the room's pack is not the user's to change.)
-                    ChoiceRow(label: roomPack != nil ? t("Everyone in this room") : t("Everyone in this room (only for who may change the room)"),
+                    ChoiceRow(label: permissions?.packKey != nil ? t("Everyone in this room") : t("Everyone in this room (only for who may change the room)"),
                               chosen: !mine, id: "emoji-room") { mine = false }
-                        .disabled(roomPack == nil)
+                        .disabled(permissions?.packKey == nil)
                 } header: {
                     SettingsHeader(t("For whom"), id: "for-whom-head")
                 }
@@ -565,7 +561,7 @@ struct AddEmoji: View {
             }
         }
         .task {
-            roomPack = (try? await session.client.imagePacks(roomId: roomId))?.first { $0.roomId == roomId && $0.mayChange }
+            permissions = try? await session.client.emojiPermissions(roomId: roomId)
         }
     }
 
@@ -594,8 +590,8 @@ struct AddEmoji: View {
         let written = written
         Task {
             do {
-                if !mine, let pack = roomPack {
-                    _ = try await session.client.addToPack(roomId: roomId, key: pack.key, name: written, mime: shown.mime, bytes: shown.bytes,
+                if !mine, let key = permissions?.packKey {
+                    _ = try await session.client.addToPack(roomId: roomId, key: key, name: written, mime: shown.mime, bytes: shown.bytes,
                                                            width: shown.width, height: shown.height, usage: usage)
                 } else {
                     let url = try await session.client.uploadForPack(mime: shown.mime, bytes: shown.bytes)

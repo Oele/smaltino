@@ -89,6 +89,15 @@ pub struct ImagePack {
     pub images: Vec<PackImage>,
 }
 
+/// A ZIP creates a new pack. A single picture needs a suitable pack to add to.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct EmojiPermissions {
+    pub may_import: bool,
+    pub pack_key: Option<String>,
+}
+
 /// What a picture of a pack is for, as a pack says it.
 pub(crate) const STICKER: &str = "sticker";
 pub(crate) const EMOTICON: &str = "emoticon";
@@ -337,6 +346,20 @@ impl Packs<'_> {
         Ok(self.with_permissions(room_id, usage).await?.0)
     }
 
+    async fn emoji_permissions(&self, room_id: &str) -> Result<EmojiPermissions> {
+        let (packs, may_import) = self.with_permissions(room_id, STICKER).await?;
+        // A redacted or emoji-only default pack is not a target for stickers.
+        // Its absence from the picker says nothing about creating a new pack.
+        let pack_key = packs
+            .into_iter()
+            .find(|pack| pack.room_id.as_deref() == Some(room_id) && pack.may_change)
+            .map(|pack| pack.key);
+        Ok(EmojiPermissions {
+            may_import,
+            pack_key,
+        })
+    }
+
     async fn with_permissions(&self, room_id: &str, usage: &str) -> Result<(Vec<ImagePack>, bool)> {
         let here = <&RoomId>::try_from(room_id)?.to_owned();
         let everywhere = self.everywhere().await;
@@ -512,6 +535,14 @@ impl App {
     /// [`Packs::held_by`].
     pub async fn room_packs(&self, room_id: &str) -> Result<Vec<ImagePack>> {
         self.packs().held_by(room_id).await
+    }
+
+    /// What the user can add for everyone in this room, from the emoji picker.
+    pub async fn emoji_permissions(&self, room_id: &str) -> Result<EmojiPermissions> {
+        if self.room(room_id)?.state() != matrix_sdk::RoomState::Joined {
+            return Ok(EmojiPermissions::default());
+        }
+        self.packs().emoji_permissions(room_id).await
     }
 
     /// Puts pictures that are on the server already into the user's own pack, which is
@@ -796,6 +827,84 @@ mod tests {
     use serde_json::json;
 
     use super::{EMOTICON, STICKER, can_edit_packs, pack_name, read_everywhere, read_pack};
+
+    #[tokio::test]
+    async fn importing_a_new_pack_does_not_require_a_writable_sticker_pack() {
+        use matrix_sdk::{
+            Client, SessionMeta, SessionTokens,
+            authentication::matrix::MatrixSession,
+            ruma::{api::MatrixVersion, owned_user_id},
+        };
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{method, path_regex},
+        };
+
+        let server = MockServer::start().await;
+        let client = Client::builder()
+            .homeserver_url(server.uri())
+            .server_versions([MatrixVersion::V1_11])
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: SessionMeta {
+                    user_id: owned_user_id!("@me:example.org"),
+                    device_id: "MINE".into(),
+                },
+                tokens: SessionTokens {
+                    access_token: "fixture".into(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        let packs = super::Packs(&client);
+        let room = "!kiln:example.org";
+        for (creator, may_import) in [("@me:example.org", true), ("@other:example.org", false)] {
+            for (content, emoji_count, target) in [
+                (json!({}), 0, false),
+                (
+                    json!({"pack": {"usage": ["emoticon"]}, "images": {}}),
+                    0,
+                    false,
+                ),
+                (
+                    json!({"pack": {"usage": ["emoticon"]}, "images": {"wave": {"url": "mxc://example.org/wave"}}}),
+                    1,
+                    false,
+                ),
+                (json!({"images": {}}), 0, true),
+            ] {
+                let state = json!([
+                    {"type":"m.room.create", "state_key":"", "sender":creator, "content":{"room_version":"12"}},
+                    {"type":"m.room.image_pack", "state_key":"", "content":content}
+                ]);
+                let _state = Mock::given(method("GET"))
+                    .and(path_regex("/state$"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(state))
+                    .mount_as_scoped(&server)
+                    .await;
+                let allowed = packs.emoji_permissions(room).await.unwrap();
+                assert_eq!(allowed.may_import, may_import);
+                assert_eq!(
+                    allowed.pack_key.as_deref(),
+                    (may_import && target).then_some("")
+                );
+                let emoji = packs.of_room(room, EMOTICON).await.unwrap();
+                assert_eq!(emoji.len(), emoji_count);
+                if emoji_count == 1 {
+                    assert_eq!(emoji[0].images[0].name, "wave");
+                }
+                let stickers = packs.of_room(room, STICKER).await.unwrap();
+                assert_eq!(
+                    stickers.iter().any(|pack| pack.room_id.is_some()),
+                    may_import && target
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_new_room_uses_the_permissions_in_the_pack_response_even_before_sync() {

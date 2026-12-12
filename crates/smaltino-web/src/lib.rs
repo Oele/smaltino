@@ -1792,6 +1792,17 @@ impl Client {
         to_js(&self.app.emoticon_packs(&room_id).await.map_err(js_error)?)
     }
 
+    #[wasm_bindgen(js_name = emojiPermissions)]
+    pub async fn emoji_permissions(&self, room_id: String) -> Result<JsValue, JsError> {
+        to_js(
+            &self
+                .app
+                .emoji_permissions(&room_id)
+                .await
+                .map_err(js_error)?,
+        )
+    }
+
     #[wasm_bindgen(js_name = previewEmojiZip)]
     pub async fn preview_emoji_zip(
         &self,

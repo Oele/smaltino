@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Client, EmojiZipPreview, ImagePack, PackImage, PackUse } from "./core";
+import type { Client, EmojiPermissions, EmojiZipPreview, ImagePack, PackImage, PackUse } from "./core";
 import type { EmojiGroup } from "./emoji-data";
 import { drawnOnly } from "./emojiDrawn";
 import { Sticker } from "./PackPicture";
@@ -292,7 +292,6 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
           key={`${client.userId} ${roomId}`}
           client={client}
           roomId={roomId}
-          mayChangeEmoji={packs.some((pack) => pack.room_id === roomId && pack.may_change)}
           onAdded={() => {
             setAdding(false);
             setAdded((n) => n + 1);
@@ -368,7 +367,7 @@ type EmojiRoom = { client: Client; roomId: string; onAdded: () => void; onClose:
  * room's, for everyone in it, where they may change the room's pack; an emoji only, or a
  * sticker as well. Its name is what is written between colons.
  */
-function AddEmoji({ client, roomId, mayChangeEmoji, onAdded, onClose }: EmojiRoom & { mayChangeEmoji: boolean }) {
+function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   const [zip, setZip] = useState(false);
   const [picture, setPicture] = useState<{ mime: string; bytes: Uint8Array; width?: number; height?: number }>();
   const [name, setName] = useState("");
@@ -376,14 +375,14 @@ function AddEmoji({ client, roomId, mayChangeEmoji, onAdded, onClose }: EmojiRoo
   const [usage, setUsage] = useState<PackUse>("emoji");
   const forWhomHeader = useId();
   const asHeader = useId();
-  // The room's pack the user may add to, if there is one.
-  const [roomPack, setRoomPack] = useState<ImagePack>();
+  const [permissions, setPermissions] = useState<EmojiPermissions>();
+  const packKey = permissions?.pack_key;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   useEffect(() => {
     let current = true;
-    client.imagePacks(roomId).then(
-      (packs) => current && setRoomPack(packs.find((pack) => pack.room_id === roomId && pack.may_change)),
+    client.emojiPermissions(roomId).then(
+      (allowed) => current && setPermissions(allowed),
       () => undefined,
     );
     return () => {
@@ -404,8 +403,8 @@ function AddEmoji({ client, roomId, mayChangeEmoji, onAdded, onClose }: EmojiRoo
     setBusy(true);
     setProblem(undefined);
     try {
-      if (forWhom === "room" && roomPack) {
-        await client.addToPack(roomId, roomPack.key, { name: written, ...picture }, usage);
+      if (forWhom === "room" && packKey != null) {
+        await client.addToPack(roomId, packKey, { name: written, ...picture }, usage);
       } else {
         const size = picture.bytes.byteLength;
         const url = await client.uploadForPack(picture.mime, picture.bytes);
@@ -421,9 +420,7 @@ function AddEmoji({ client, roomId, mayChangeEmoji, onAdded, onClose }: EmojiRoo
       setBusy(false);
     }
   };
-  // An emoji-only pack may be absent from imagePacks, which lists stickers. A ZIP
-  // creates a new pack and only needs permission to change the room's packs.
-  const mayImport = !!roomPack || mayChangeEmoji;
+  const mayImport = permissions?.may_import;
   if (zip && mayImport) return <ImportEmojiZip client={client} roomId={roomId} onAdded={onAdded} onClose={onClose} />;
   return (
     <Dialog title={t("Add emoji")} onClose={onClose}>
@@ -454,8 +451,8 @@ function AddEmoji({ client, roomId, mayChangeEmoji, onAdded, onClose }: EmojiRoo
             density="compact"
             wrap
             leading={{ radio: { name: "for-whom", checked: forWhom === "room", onChange: () => setForWhom("room") } }}
-            disabled={!roomPack}
-            headline={roomPack ? t("Everyone in this room") : t("Everyone in this room (only for who may change the room)")}
+            disabled={packKey == null}
+            headline={packKey != null ? t("Everyone in this room") : t("Everyone in this room (only for who may change the room)")}
           />
         </fieldset>
         <fieldset className="choices" aria-labelledby={asHeader}>

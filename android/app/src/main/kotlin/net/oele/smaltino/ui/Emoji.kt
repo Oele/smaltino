@@ -64,6 +64,7 @@ import androidx.compose.foundation.layout.size
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.backOnMain
+import net.oele.smaltino.core.EmojiPermissions
 import net.oele.smaltino.core.ImagePack
 import net.oele.smaltino.core.PackImage
 import net.oele.smaltino.core.PackUse
@@ -382,7 +383,6 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
                 AddEmoji(
                     custom.client,
                     custom.roomId,
-                    mayChangeEmoji = packs.any { it.roomId == custom.roomId && it.mayChange },
                     onAdded = {
                         done()
                         sought = ""
@@ -507,7 +507,7 @@ private fun emojiName(said: String): String =
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddEmoji(client: Client, roomId: String, mayChangeEmoji: Boolean, onAdded: () -> Unit, onDismiss: () -> Unit) {
+private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var picture by remember { mutableStateOf<Attachment?>(null) }
@@ -518,14 +518,15 @@ private fun AddEmoji(client: Client, roomId: String, mayChangeEmoji: Boolean, on
     var problem by remember { mutableStateOf<String?>(null) }
     // The answer can come on a core thread while the dialog is first being composed.
     // Publish it on the main thread so the picker sees the permission change.
-    val roomPack by produceState<ImagePack?>(null, client, roomId) {
+    val permissions by produceState<EmojiPermissions?>(null, client, roomId) {
         val editable = try {
-            client.imagePacks(roomId).firstOrNull { it.roomId == roomId && it.mayChange }
+            client.emojiPermissions(roomId)
         } catch (_: ClientException) {
             null
         }
         backOnMain { value = editable }
     }
+    val packKey = permissions?.packKey
     val picking = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         problem = null
@@ -560,9 +561,8 @@ private fun AddEmoji(client: Client, roomId: String, mayChangeEmoji: Boolean, on
         problem = null
         scope.launch {
             try {
-                val pack = roomPack
-                if (!mine && pack != null) {
-                    client.addToPack(roomId, pack.key, written, shown.mime, shown.bytes, shown.width, shown.height, usage)
+                if (!mine && packKey != null) {
+                    client.addToPack(roomId, packKey, written, shown.mime, shown.bytes, shown.width, shown.height, usage)
                 } else {
                     val url = client.uploadForPack(shown.mime, shown.bytes)
                     client.putInOwnPack(
@@ -589,8 +589,7 @@ private fun AddEmoji(client: Client, roomId: String, mayChangeEmoji: Boolean, on
                     OutlinedButton(onClick = { picking.launch("image/*") }, modifier = Modifier.testTag("emoji-picture-pick")) {
                         Text(picture?.filename ?: t("Picture"))
                     }
-                    // A room with only an emoji pack may have no sticker pack in imagePacks.
-                    if (roomPack != null || mayChangeEmoji) {
+                    if (permissions?.mayImport == true) {
                         OutlinedButton(
                             onClick = { pickingZip.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
                             enabled = !busy,
@@ -610,9 +609,9 @@ private fun AddEmoji(client: Client, roomId: String, mayChangeEmoji: Boolean, on
                 SectionHeader(t("For whom"), Modifier.outset(), tone = HeaderTone.Primary)
                 Choosing(t("Me, in every room"), mine, enabled = true, tag = "emoji-mine") { mine = true }
                 Choosing(
-                    if (roomPack != null) t("Everyone in this room") else t("Everyone in this room (only for who may change the room)"),
+                    if (packKey != null) t("Everyone in this room") else t("Everyone in this room (only for who may change the room)"),
                     !mine,
-                    enabled = roomPack != null,
+                    enabled = packKey != null,
                     tag = "emoji-room",
                 ) { mine = false }
                 SectionHeader(t("As"), Modifier.outset(), tone = HeaderTone.Primary)

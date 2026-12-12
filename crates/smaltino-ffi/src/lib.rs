@@ -15,13 +15,14 @@ use std::{
 
 use smaltino_core::{
     AccountState, Announcement, App, Attachment, CallHandle, CallSfu, CallUpdate, Commanded,
-    Device, EmojiZipPreview, EventSource, Gif, Hearing, History, IdentityChange, IdentityReset,
-    ImagePack, JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention, MessageVersion,
-    Notifying, OutgoingPreview, PackImage, PackUse, Parental, Person, Pins, Presence, Privacy,
-    PublicRoom, QrStep, Ring, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPolls,
-    RoomPreview, RoomSettings, RoomSources, RoomThread, SearchAbilities, SearchFilter,
-    SearchResults, Security, Session, SessionKeeper, SignInWays, SignOutRisk, Standing, Status,
-    StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle, TimelineItem, Verification,
+    Device, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing, History, IdentityChange,
+    IdentityReset, ImagePack, JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention,
+    MessageVersion, Notifying, OutgoingPreview, PackImage, PackUse, Parental, Person, Pins,
+    Presence, Privacy, PublicRoom, QrStep, Ring, Role, RoomDetails, RoomFiles, RoomList,
+    RoomListFilter, RoomPolls, RoomPreview, RoomSettings, RoomSources, RoomThread, SearchAbilities,
+    SearchFilter, SearchResults, Security, Session, SessionKeeper, SignInWays, SignOutRisk,
+    Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
+    TimelineItem, Verification,
 };
 use tokio::runtime::Runtime;
 
@@ -2183,6 +2184,13 @@ impl Client {
     /// `:name:`, or reacted with.
     pub async fn emoticon_packs(&self, room_id: String) -> Result<Vec<ImagePack>, ClientError> {
         in_runtime(async { Ok(self.app.emoticon_packs(&room_id).await?) }).await
+    }
+
+    pub async fn emoji_permissions(
+        &self,
+        room_id: String,
+    ) -> Result<EmojiPermissions, ClientError> {
+        in_runtime(async { Ok(self.app.emoji_permissions(&room_id).await?) }).await
     }
 
     pub async fn preview_emoji_zip(

@@ -7734,6 +7734,35 @@ test("a Slack emoji ZIP is previewed locally and imported once for everyone in t
   await expect(adding.getByRole("button", { name: "Import ZIP" })).toHaveCount(0);
 });
 
+for (const [kind, content] of [
+  ["a cleared", {}],
+  ["an empty emoji-only", { pack: { usage: ["emoticon"] }, images: {} }],
+] as const) {
+  test(`a Slack emoji ZIP can be imported with ${kind} default pack`, async ({ browser }) => {
+    const owner = await register(`potter${runId()}`);
+    const token = await apiToken(owner);
+    const room = await createPlainRoom(token, "Workshop");
+    await sendState(token, room, "m.room.image_pack", "", content);
+    const page = await openPage(browser);
+    await signIn(page, owner);
+    await openRow(page, "Workshop");
+    await page.getByRole("button", { name: "Emoji", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+    await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+    await picker.getByRole("button", { name: "Add emoji", exact: true }).click();
+    const adding = page.getByRole("dialog", { name: "Add emoji" });
+    const open = adding.getByRole("button", { name: "Import ZIP" });
+    await expect(open).toBeVisible();
+    // Permission to create a new pack doesn't make the old one a sticker target.
+    await expect(adding.getByRole("radio", { name: /Everyone in this room/ })).toBeDisabled();
+    await open.click();
+    const dialog = page.getByRole("dialog", { name: "Import ZIP" });
+    await dialog.getByLabel("ZIP file").setInputFiles(resolve("../tests/fixtures/emoji.zip"));
+    await dialog.getByRole("button", { name: "Import", exact: true }).click();
+    await expect(picker.getByRole("button", { name: ":party-cat:" })).toBeVisible();
+  });
+}
+
 test("a Slack emoji ZIP in an emoji-only room pack needs a new preview after an upload fails", async ({ browser }) => {
   const owner = await register(`potter${runId()}`);
   const token = await apiToken(owner);
