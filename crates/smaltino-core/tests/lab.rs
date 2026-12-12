@@ -13035,6 +13035,7 @@ async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
         key: None,
     };
     let run = common::run();
+    // check-test-names: two tests come here, one with `direct` and one without.
     let (xena_name, yuri_name) = if direct {
         (format!("hangxena{run}"), format!("hangyuri{run}"))
     } else {

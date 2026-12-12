@@ -5648,6 +5648,7 @@ async fn a_connection_that_goes_dead_is_left_within_seconds() {
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
     let run = common::run();
+    // check-test-names: made in a process of its own (above), with letters of its own.
     let (yara_name, zoe_name) = (format!("yara{run}"), format!("zoe{run}"));
     register(&lab, &yara_name, "yara-secret-1").await;
     let zoe = register(&lab, &zoe_name, "zoe-secret-1").await;

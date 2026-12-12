@@ -60,6 +60,9 @@ scripts/check-design.py
 scripts/check-theme.py
 # The page at links.smaltino.org reads a link to a room as the apps do (deploy/sign-in-links).
 node --test scripts/test-links-page.cjs
+# No two lab tests of one test program make the same user name (the run's letters are the
+# program's, so the second is refused).
+scripts/check-test-names.py
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 # The two sets of bindings offer the same calls, and the feature table answers for both clients.

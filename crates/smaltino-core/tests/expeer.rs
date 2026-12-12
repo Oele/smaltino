@@ -98,6 +98,7 @@ async fn ready() -> Option<(String, &'static ExAccount)> {
         .get_or_init(|| async {
             let run = common::run();
             // (Letters and digits only: they are typed on the device.)
+            // check-test-names: registered once per program, for all its tests (`ACCOUNT`).
             let (name, password) = (format!("expeer{run}"), format!("ex{run}pw"));
             let id = register(&lab, &name, &password).await;
             ex_says(&["login", &lab, &name, &password])
