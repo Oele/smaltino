@@ -5,11 +5,35 @@
 //! it nothing new; in an encrypted room it would, so there the server is asked only when
 //! the user has said so.
 
-use matrix_sdk::ruma::api::client::authenticated_media::get_media_preview;
+use std::{collections::HashMap, time::Duration};
+
+use matrix_sdk::ruma::{api::client::authenticated_media::get_media_preview, time::Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{App, Result};
+
+/// How long the homeserver's answer that a link has no preview is kept: it may have one
+/// later (a site that turned its fetcher away lets it in, its fetcher is changed). A
+/// preview it gave is kept for as long as the app runs.
+const NONE_KEPT: Duration = Duration::from_mins(10);
+
+/// What is known of links (`App::previews`): the homeserver's answer for each, and when it
+/// was had.
+#[derive(Debug, Default)]
+pub(crate) struct Known(HashMap<String, (Option<LinkPreview>, Instant)>);
+
+impl Known {
+    /// The answer for `url` that still holds `now`: `None` where the server is to be asked.
+    fn get(&self, url: &str, now: Instant) -> Option<&Option<LinkPreview>> {
+        let (preview, had) = self.0.get(url)?;
+        (preview.is_some() || now.saturating_duration_since(*had) < NONE_KEPT).then_some(preview)
+    }
+
+    fn put(&mut self, url: String, preview: Option<LinkPreview>, now: Instant) {
+        self.0.insert(url, (preview, now));
+    }
+}
 
 /// What a page says of itself.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -218,7 +242,8 @@ impl App {
     /// The homeserver is asked about a link from a room it can read. About a link from an
     /// encrypted room, or from one not known for certain to be unencrypted, it is asked
     /// only with `sealed_too`: the user's word that the server may learn such links.
-    /// An answer is kept for as long as the app runs, also the answer that there is none.
+    /// A preview is kept for as long as the app runs; the answer that there is none, for ten
+    /// minutes.
     pub async fn link_preview(
         &self,
         room_id: &str,
@@ -233,8 +258,14 @@ impl App {
         if !sealed_too && !crate::search::server_can_read(&room).await {
             return Ok(None);
         }
-        if let Some(known) = self.previews.lock().expect("not poisoned").get(&url) {
-            return Ok(known.clone());
+        let known = self
+            .previews
+            .lock()
+            .expect("not poisoned")
+            .get(&url, Instant::now())
+            .cloned();
+        if let Some(known) = known {
+            return Ok(known);
         }
         let request = get_media_preview::v1::Request::new(url.clone());
         let found = match self.client.send(request).await {
@@ -250,15 +281,59 @@ impl App {
         self.previews
             .lock()
             .expect("not poisoned")
-            .insert(url, found.clone());
+            .put(url, found.clone(), Instant::now());
         Ok(found)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{first_link, previewed_link, read};
+    use std::time::Duration;
+
+    use super::{Known, LinkPreview, first_link, previewed_link, read};
+    use matrix_sdk::ruma::time::Instant;
     use serde_json::json;
+
+    /// The answer that a link has no preview is asked again after ten minutes; a preview
+    /// found stays.
+    #[test]
+    fn no_preview_is_asked_again_after_a_while() {
+        let then = Instant::now();
+        let found = LinkPreview {
+            url: "https://glass.example.org/".into(),
+            title: Some("Glass".into()),
+            description: None,
+            site: None,
+            host: "glass.example.org".into(),
+            image: None,
+        };
+        let mut known = Known::default();
+        known.put(
+            "https://glass.example.org/".into(),
+            Some(found.clone()),
+            then,
+        );
+        known.put("https://kiln.example.net/".into(), None, then);
+        assert_eq!(known.get("https://kiln.example.net/", then), Some(&None));
+        let soon = then + Duration::from_mins(9);
+        assert_eq!(known.get("https://kiln.example.net/", soon), Some(&None));
+        let later = then + Duration::from_mins(10);
+        assert_eq!(known.get("https://kiln.example.net/", later), None);
+        assert_eq!(
+            known.get(
+                "https://glass.example.org/",
+                later + Duration::from_hours(1)
+            ),
+            Some(&Some(found))
+        );
+        assert_eq!(known.get("https://other.example.com/", then), None);
+        // Asked again, the answer is new: kept anew.
+        known.put("https://kiln.example.net/".into(), None, later);
+        assert_eq!(
+            known.get("https://kiln.example.net/", later + Duration::from_mins(1)),
+            Some(&None)
+        );
+    }
 
     /// A formatted message whose words name one page and whose link leads to another: the
     /// preview is of where the link leads, which is what the message shows and opens.

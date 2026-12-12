@@ -118,8 +118,7 @@ pub struct App {
     pub(crate) parental: Guard,
     pub(crate) devices_changed: DevicesChanged,
     /// What is known of links: see `previews.rs`.
-    pub(crate) previews:
-        std::sync::Mutex<std::collections::HashMap<String, Option<crate::LinkPreview>>>,
+    pub(crate) previews: std::sync::Mutex<crate::previews::Known>,
     /// The servers through which rooms that were found can be joined: see `directory.rs`.
     pub(crate) ways_in: std::sync::Mutex<
         std::collections::HashMap<
