@@ -5007,18 +5007,21 @@ fn latest(all: &[Vec<TimelineItem>]) -> Vec<TimelineItem> {
     all.last().cloned().unwrap_or_default()
 }
 
-/// Sets up a [`LogOpenAtAda`], with Ada behind `proxy`. `tag` goes into Ada's and Bob's
-/// user names, which each test of the program needs its own of.
-async fn a_log_open_at_ada(lab: &str, proxy: &Proxy, tag: &str) -> LogOpenAtAda {
+/// Each caller supplies its own names so check-test-names.py can check them
+/// against the other accounts registered in this test program.
+async fn a_log_open_at_ada(
+    lab: &str,
+    proxy: &Proxy,
+    ada_name: &str,
+    bob_name: &str,
+) -> LogOpenAtAda {
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    let run = common::run();
-    let (ada_name, bob_name) = (format!("ada{tag}{run}"), format!("bob{tag}{run}"));
-    register(lab, &ada_name, "ada-secret-1").await;
-    register(lab, &bob_name, "bob-secret-1").await;
+    register(lab, ada_name, "ada-secret-1").await;
+    register(lab, bob_name, "bob-secret-1").await;
     let (ada, ada_sub, mut ada_rooms) =
-        syncing(&store, proxy.url(), &ada_name, "ada-secret-1").await;
-    let (bob, bob_sub, mut bob_rooms) = syncing(&store, lab, &bob_name, "bob-secret-1").await;
+        syncing(&store, proxy.url(), ada_name, "ada-secret-1").await;
+    let (bob, bob_sub, mut bob_rooms) = syncing(&store, lab, bob_name, "bob-secret-1").await;
     let room = shared_room(lab, (&bob, &mut bob_rooms), (&ada, &mut ada_rooms)).await;
     // Bob's log: more lines than a conversation is first given (twenty), so that Ada pages
     // back for its start. The send queue sends them one at a time, each once the server has
@@ -5126,6 +5129,7 @@ fn assert_whole_since(ada_items: &watch::Receiver<Vec<Vec<TimelineItem>>>, since
 #[tokio::test(flavor = "multi_thread")]
 async fn an_expired_sync_session_leaves_the_open_conversation_whole() {
     let Some(lab) = lab_url() else { return };
+    let run = common::run();
     // Only Ada is behind the proxy: it is her session that expires.
     let proxy = Proxy::start(&lab);
     // (Each bound, so that none is dropped here: `..` would drop the rest at once.)
@@ -5138,7 +5142,13 @@ async fn an_expired_sync_session_leaves_the_open_conversation_whole() {
         _bob,
         _rooms,
         _store,
-    } = Box::pin(a_log_open_at_ada(&lab, &proxy, "")).await;
+    } = Box::pin(a_log_open_at_ada(
+        &lab,
+        &proxy,
+        &format!("adaexpired{run}"),
+        &format!("bobexpired{run}"),
+    ))
+    .await;
 
     // The server forgets where Ada's sync of the rooms stood: her next request is told
     // so. (A message from Bob ends the request that waits, which brings it on.)
@@ -5188,6 +5198,7 @@ async fn an_expired_sync_session_leaves_the_open_conversation_whole() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_in_a_new_sync_sessions_first_answer_leaves_the_open_conversation_whole() {
     let Some(lab) = lab_url() else { return };
+    let run = common::run();
     // Only Ada is behind the proxy: it is her session that expires.
     let proxy = Proxy::start(&lab);
     // (Each bound, so that none is dropped here: `..` would drop the rest at once.)
@@ -5200,7 +5211,13 @@ async fn a_message_in_a_new_sync_sessions_first_answer_leaves_the_open_conversat
         _bob,
         _rooms,
         _store,
-    } = Box::pin(a_log_open_at_ada(&lab, &proxy, "new")).await;
+    } = Box::pin(a_log_open_at_ada(
+        &lab,
+        &proxy,
+        &format!("adanew{run}"),
+        &format!("bobnew{run}"),
+    ))
+    .await;
 
     // While Ada's sync stands still, Bob asks; and the server forgets where her sync of the
     // rooms stood.
