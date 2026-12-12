@@ -31,7 +31,11 @@ type Entry = (String, UInt);
 
 /// What was picked on this device before the account's copy, as sync brings it, had it.
 #[derive(Default)]
-pub(crate) struct PickedHere(std::sync::Mutex<Picks>);
+pub(crate) struct PickedHere {
+    picks: std::sync::Mutex<Picks>,
+    /// Only the writers wait for one another, and only for this account.
+    turn: tokio::sync::Mutex<()>,
+}
 
 #[derive(Default)]
 struct Picks {
@@ -71,7 +75,7 @@ impl PickedHere {
     /// The list to offer from, given the account's list as this device holds it now: that
     /// list, or, while it is still behind what was picked here, what was made of it.
     fn over(&self, held: Vec<Entry>) -> Vec<Entry> {
-        let mut picks = self.0.lock().unwrap();
+        let mut picks = self.picks.lock().unwrap();
         match picks.ahead.as_ref() {
             Some(ahead) if ahead.behind(&held) => ahead.made.clone(),
             _ => {
@@ -86,7 +90,7 @@ impl PickedHere {
     /// `emoji` was picked here: counted once more here, from now on. Returns the pick's
     /// number, for [`Self::writing`].
     fn picked(&self, held: Vec<Entry>, emoji: &str) -> u64 {
-        let mut picks = self.0.lock().unwrap();
+        let mut picks = self.picks.lock().unwrap();
         picks.counted += 1;
         let last = picks.counted;
         let (mut made, written) = match picks.ahead.take() {
@@ -103,10 +107,28 @@ impl PickedHere {
         last
     }
 
+    /// Count a pick here and add it to the latest list from the server.
+    async fn record(
+        &self,
+        held: Vec<Entry>,
+        emoji: &str,
+        fetch: impl Future<Output = Result<Vec<Entry>>>,
+        write: impl AsyncFnOnce(Vec<Entry>) -> Result<()>,
+    ) -> Result<()> {
+        let pick = self.picked(held, emoji);
+        // The server replaces the whole list. Wait for the previous write before
+        // fetching it, or two quick picks can both add one to the same old count.
+        let _turn = self.turn.lock().await;
+        let mut recent = fetch.await?;
+        picked_once_more(&mut recent, emoji);
+        self.writing(pick, recent.clone());
+        write(recent).await
+    }
+
     /// `list` is being written to the account for the pick numbered `pick`: when it comes
     /// back while a later pick is not in it, it is behind.
     fn writing(&self, pick: u64, list: Vec<Entry>) {
-        if let Some(ahead) = self.0.lock().unwrap().ahead.as_mut() {
+        if let Some(ahead) = self.picks.lock().unwrap().ahead.as_mut() {
             ahead.written.push((pick, list));
         }
     }
@@ -178,22 +200,28 @@ impl App {
     /// rest in the order of how often they were picked.)
     pub async fn emoji_picked(&self, emoji: &str) -> Result<()> {
         let held = self.held_recent_emoji().await?;
-        let pick = self.emoji_picked_here.picked(held, emoji);
         let account = self.client.account();
-        // What the server holds now, which another device may have changed.
-        let mut recent = account
-            .fetch_account_data(GlobalAccountDataEventType::from(EVENT_TYPE))
-            .await?
-            .map_or_default(|raw| entries(raw.json().get()));
-        picked_once_more(&mut recent, emoji);
-        self.emoji_picked_here.writing(pick, recent.clone());
-        account
-            .set_account_data_raw(
-                GlobalAccountDataEventType::from(EVENT_TYPE),
-                Raw::new(&json!({ "recent_emoji": recent }))?.cast_unchecked(),
+        self.emoji_picked_here
+            .record(
+                held,
+                emoji,
+                async {
+                    Ok(account
+                        .fetch_account_data(GlobalAccountDataEventType::from(EVENT_TYPE))
+                        .await?
+                        .map_or_default(|raw| entries(raw.json().get())))
+                },
+                async |recent| {
+                    account
+                        .set_account_data_raw(
+                            GlobalAccountDataEventType::from(EVENT_TYPE),
+                            Raw::new(&json!({ "recent_emoji": recent }))?.cast_unchecked(),
+                        )
+                        .await?;
+                    Ok(())
+                },
             )
-            .await?;
-        Ok(())
+            .await
     }
 }
 
@@ -288,6 +316,45 @@ mod tests {
         let newer = listed(&[("🎉", 3), ("🚀", 1), ("👍", 2), ("🦊", 4)]);
         assert_eq!(here.over(newer.clone()), newer);
         assert_eq!(here.over(held.clone()), held);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn two_quick_picks_count_twice_here_and_on_the_server() {
+        use std::{cell::RefCell, pin::pin};
+
+        use futures_util::poll;
+
+        let here = PickedHere::default();
+        let held = listed(&[("🦊", 2)]);
+        let server = RefCell::new(held.clone());
+        let pick = async || {
+            here.record(
+                held.clone(),
+                "❤️",
+                async { Ok(server.borrow().clone()) },
+                async |list| {
+                    // Stop just before the server receives the new list.
+                    tokio::task::yield_now().await;
+                    *server.borrow_mut() = list;
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let mut first = pin!(pick());
+        let mut second = pin!(pick());
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
+        // Both count locally even while the first write is still in flight.
+        let twice = listed(&[("❤️", 2), ("🦊", 2)]);
+        assert_eq!(here.over(held.clone()), twice);
+        first.await;
+        assert_eq!(*server.borrow(), listed(&[("❤️", 1), ("🦊", 2)]));
+        assert_eq!(here.over(server.borrow().clone()), twice);
+        second.await;
+        assert_eq!(*server.borrow(), twice);
     }
 
     /// The copy of the account's list written for one pick came back with sync after the next
