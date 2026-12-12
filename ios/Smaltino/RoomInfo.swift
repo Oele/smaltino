@@ -178,6 +178,9 @@ struct RoomInfoView: View {
     @State private var page: InfoPage?
     /// Whether the room is among the favourites, as chosen here until the list says the same.
     @State private var favouriteNow: Bool?
+    /// Those who ask to join, and whether their list is open (Knocking.swift).
+    @State private var asking = JoinRequests()
+    @State private var requestsOpen = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var client: Client { session.client }
@@ -347,6 +350,7 @@ struct RoomInfoView: View {
         .navigationTitle(t("Room info"))
         .navigationBarTitleDisplayMode(.inline)
         .task { info.open(session, roomId: roomId) }
+        .task { asking.open(session, roomId: roomId) }
         .task {
             guard let start, !started else { return }
             started = true
@@ -372,6 +376,7 @@ struct RoomInfoView: View {
             }
         }
         .sheet(isPresented: $exporting) { ExportView(session: session, roomId: roomId, roomName: name) }
+        .sheet(isPresented: $requestsOpen) { JoinRequestsList(session: session, roomId: roomId, asking: asking, keptWhenEmpty: true) }
         .navigationDestination(item: $page) { page in
             InfoPageView(session: session, page: page, from: from, push: nil) { self.page = nil }
         }
@@ -420,6 +425,14 @@ struct RoomInfoView: View {
             }
             row(peopleWords, "person.2", trailing: .chevron(aside: banned > 0 ? t("{n} banned", ["n": banned]) : nil)) { go(.people) }
                 .accessibilityIdentifier("people-row")
+            // Who asks to join, where anyone may ask, for those who may let them in: how many at
+            // the row's end, as Element X has it.
+            if info.details?.joining == .asking && info.details?.canInvite == true && !ParentalControl.shared.locked && !suspended {
+                let count = asking.requests.count
+                row(t("Requests to join"), "person.badge.plus", trailing: .chevron(aside: count > 0 ? "\(count)" : nil)) { requestsOpen = true }
+                    .accessibilityHint(t("Show who asks to join"))
+                    .accessibilityIdentifier("join-requests-row")
+            }
             // What the room keeps pinned, how many at the row's end, as in Element X: the list
             // the conversation's bar opens. Only where something is.
             if pinned > 0, let showPinned {

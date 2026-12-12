@@ -7,6 +7,7 @@ import { ListRow } from "./ListRow";
 import { Unfold } from "./Unfold";
 import { Banner } from "./Banner";
 import { useListMotion } from "./motion";
+import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
 import { TextInput } from "./TextInput";
 
@@ -71,12 +72,29 @@ export function JoinRequests({ client, roomId }: { client: Client; roomId: strin
           />
         )}
       </Unfold>
-      {asking && open && <RequestsDialog client={client} roomId={roomId} requests={requests} onClose={() => setOpen(false)} />}
+      {asking && open && <JoinRequestsDialog client={client} roomId={roomId} requests={requests} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-function RequestsDialog({ client, roomId, requests, onClose }: { client: Client; roomId: string; requests: JoinRequest[]; onClose: () => void }) {
+/**
+ * Who asks to join, each with why, to let in or refuse: from the bar over the conversation,
+ * which closes it as the last is answered; and from the room's info, which keeps it open
+ * (`keptWhenEmpty`) and says when nobody asks.
+ */
+export function JoinRequestsDialog({
+  client,
+  roomId,
+  requests,
+  keptWhenEmpty,
+  onClose,
+}: {
+  client: Client;
+  roomId: string;
+  requests: JoinRequest[];
+  keptWhenEmpty?: boolean;
+  onClose: () => void;
+}) {
   const [busy, setBusy] = useState<string>();
   const [refusing, setRefusing] = useState<string>();
   const [why, setWhy] = useState("");
@@ -95,6 +113,7 @@ function RequestsDialog({ client, roomId, requests, onClose }: { client: Client;
   };
   return (
     <Dialog title={t("Asking to join")} onClose={onClose}>
+      {keptWhenEmpty && requests.length === 0 && <EmptyState text={t("Nobody is asking to join right now.")} />}
       {/* Each who asks a row of two lines; why they ask, and the answers, under it in line
           with its words. */}
       <ul className="join-requests outset" aria-label={t("Asking to join")} ref={listed}>

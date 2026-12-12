@@ -130,6 +130,16 @@ fn level_of(role: Role) -> i64 {
     }
 }
 
+/// Who may come into a room, by its rule as this device has it.
+pub(crate) fn joining_of(room: &matrix_sdk::Room) -> Joining {
+    match room.join_rule() {
+        Some(JoinRule::Public) => Joining::Anyone,
+        Some(JoinRule::Invite) | None => Joining::Invited,
+        Some(JoinRule::Knock) => Joining::Asking,
+        Some(_) => Joining::Other,
+    }
+}
+
 /// How long the settings of a room wait for the server to say whether the room is listed.
 const LISTED_WAIT: Duration = Duration::from_secs(5);
 
@@ -159,12 +169,7 @@ impl App {
             .await
             .is_ok_and(|asked| asked.is_ok_and(|listed| listed == Visibility::Public));
         Ok(RoomSettings {
-            joining: match room.join_rule() {
-                Some(JoinRule::Public) => Joining::Anyone,
-                Some(JoinRule::Invite) | None => Joining::Invited,
-                Some(JoinRule::Knock) => Joining::Asking,
-                Some(_) => Joining::Other,
-            },
+            joining: joining_of(&room),
             history: match room.history_visibility_or_default() {
                 HistoryVisibility::Joined => History::SinceJoined,
                 HistoryVisibility::Invited => History::SinceInvited,

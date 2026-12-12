@@ -1,11 +1,12 @@
 import { t } from "./i18n";
 import { useSuspended } from "./account";
 import { RoomSettingsSection } from "./RoomSettings";
+import { JoinRequestsDialog } from "./Knocking";
 import { type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { ExportDialog } from "./Export";
 import { OwnPicture } from "./OwnPicture";
-import type { Banned, Client, EventBody, Member, Notifying, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
+import type { Banned, Client, EventBody, JoinRequest, Member, Notifying, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
 import { dayLabel, localpart } from "./format";
 import { copyWhenReady } from "./clipboard";
 import { Icon, IconButton } from "./Icon";
@@ -172,6 +173,17 @@ export function RoomInfoPanel({
     });
   }
 
+  // Who asks to join, where anyone may ask: for those who may let them in, a row with how
+  // many, which opens them as the bar over the conversation does (Knocking.tsx).
+  const [requests, setRequests] = useState<JoinRequest[]>([]);
+  const [requestsOpen, setRequestsOpen] = useState(false);
+  useEffect(() => {
+    setRequests([]);
+    setRequestsOpen(false);
+    return client.onJoinRequests(room.id, setRequests);
+  }, [client, room.id]);
+  const mayLetIn = details?.joining === "asking" && details.can_invite && !suspended;
+
   function copyLink() {
     setProblem(undefined);
     // (Handed to the clipboard while the click is still being answered, for Safari.)
@@ -261,6 +273,17 @@ export function RoomInfoPanel({
               trailing={details && details.banned.length > 0 ? { chevron: t("{n} banned", { n: details.banned.length }) } : "chevron"}
               onClick={() => setPage("people")}
             />
+            {/* Who asks to join, where anyone may ask, for those who may let them in: how many
+                at the row's end, as Element X has it. */}
+            {mayLetIn && (
+              <ListRow
+                title={t("Show who asks to join")}
+                headline={t("Requests to join")}
+                leading={{ icon: "invite" }}
+                trailing={requests.length > 0 ? { chevron: String(requests.length) } : "chevron"}
+                onClick={() => setRequestsOpen(true)}
+              />
+            )}
             {/* What the room keeps pinned, how many at the row's end, as in Element X: the list
                 the conversation's pin opens. Only where something is. */}
             {onPinned && pinned !== undefined && pinned > 0 && (
@@ -314,6 +337,7 @@ export function RoomInfoPanel({
             <ListRow headline={t("Report room")} leading={{ icon: "report" }} danger onClick={() => setReporting(true)} />
             <ListRow headline={t("Leave room")} leading={{ icon: "leave" }} danger onClick={onLeave} />
           </div>
+          {requestsOpen && mayLetIn && <JoinRequestsDialog client={client} roomId={room.id} requests={requests} keptWhenEmpty onClose={() => setRequestsOpen(false)} />}
           {exporting && <ExportDialog client={client} roomId={room.id} roomName={room.name || t("Unnamed room")} onClose={() => setExporting(false)} />}
           {reporting && (
             <ConfirmDialog

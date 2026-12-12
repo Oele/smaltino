@@ -3508,7 +3508,24 @@ async fn asking_to_join_is_let_in_refused_or_withdrawn() {
         .create_room(Some("Glaze course"), &[], false, None)
         .await
         .unwrap();
+    // Its details say so too, as its info offers who asks to join from them.
+    let (on_details, mut host_details) = channel::<Option<RoomDetails>>();
+    let _host_details = host
+        .subscribe_room_details(&room, Box::new(move |d| on_details(Some(d))))
+        .unwrap();
+    wait_for(&mut host_details, "a room anyone may join, first", |d| {
+        d.as_ref()
+            .filter(|d| d.joining == Joining::Invited && d.can_invite)
+            .map(|_| ())
+    })
+    .await;
     host.set_joining(&room, Joining::Asking).await.unwrap();
+    wait_for(&mut host_details, "a room anyone may ask to join", |d| {
+        d.as_ref()
+            .filter(|d| d.joining == Joining::Asking)
+            .map(|_| ())
+    })
+    .await;
     let (on_requests, mut requests) = channel::<Vec<smaltino_core::JoinRequest>>();
     let watching = host.subscribe_join_requests(&room, on_requests).unwrap();
 

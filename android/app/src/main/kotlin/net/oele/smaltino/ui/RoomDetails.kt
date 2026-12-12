@@ -79,6 +79,7 @@ import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.HearingListener
 import net.oele.smaltino.InternalException
+import net.oele.smaltino.JoinRequestsListener
 import net.oele.smaltino.Subscription
 import net.oele.smaltino.backOnMain
 import net.oele.smaltino.core.Hearing
@@ -88,6 +89,8 @@ import net.oele.smaltino.core.Member
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.Role
+import net.oele.smaltino.core.Joining
+import net.oele.smaltino.core.JoinRequest
 import net.oele.smaltino.core.RoomDetails
 import net.oele.smaltino.core.RoomPoll
 import net.oele.smaltino.core.RoomSummary
@@ -152,6 +155,25 @@ fun RoomDetailsScreen(
             null
         }
         onDispose { subscription?.cancel() }
+    }
+
+    // Who asks to join, where anyone may ask: for those who may let them in, a row with how
+    // many, which opens them as the bar over the conversation does (Knocking.kt).
+    val asked = remember(client, room.id) { mutableStateOf<List<JoinRequest>>(emptyList()) }
+    val requests by asked
+    var requestsOpen by rememberSaveable(room.id) { mutableStateOf(false) }
+    DisposableEffect(client, room.id) {
+        val listening = try {
+            client.subscribeJoinRequests(
+                room.id,
+                object : JoinRequestsListener {
+                    override fun onUpdate(requests: List<JoinRequest>) = onMain { asked.value = requests }
+                },
+            )
+        } catch (_: ClientException) {
+            null
+        }
+        onDispose { listening?.cancel() }
     }
 
     // How many messages the room keeps pinned, as the conversation's pin counts them: asked
@@ -433,6 +455,17 @@ fun RoomDetailsScreen(
                     "people-row",
                     aside = if (banned.isNotEmpty()) t("{n} banned", "n" to banned.size) else null,
                 ) { page = "people" }
+                // Who asks to join, where anyone may ask, for those who may let them in: how
+                // many at the row's end, as Element X has it.
+                if (details?.joining == Joining.ASKING && details?.canInvite == true && !locked && !LocalSuspended.current) {
+                    PageRow(
+                        Drawing.Invite,
+                        t("Requests to join"),
+                        t("Show who asks to join"),
+                        "join-requests-row",
+                        aside = requests.size.takeIf { it > 0 }?.toString(),
+                    ) { requestsOpen = true }
+                }
                 // What the room keeps pinned, how many at the row's end, as in Element X: the
                 // list the conversation's pin opens. Only where something is.
                 val kept = pinned ?: 0
@@ -490,6 +523,10 @@ fun RoomDetailsScreen(
       }
       Toast(told, Modifier.align(Alignment.BottomCenter).padding(bottom = inner.calculateBottomPadding()))
      }
+    }
+
+    if (requestsOpen && details?.canInvite == true) {
+        JoinRequestsDialog(client, room.id, requests, keptWhenEmpty = true) { requestsOpen = false }
     }
 
     val shown = details

@@ -18,7 +18,7 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use crate::{App, Callback, Error, Membership, Result, Subscription};
+use crate::{App, Callback, Error, Joining, Membership, Result, Subscription};
 
 /// What someone may do in a room, in the usual three steps. The person who made a room of
 /// a newer kind stands above those and cannot be demoted.
@@ -86,6 +86,9 @@ pub struct RoomDetails {
     pub can_change_topic: bool,
     pub can_invite: bool,
     pub can_set_picture: bool,
+    /// Who may come into the room: where anyone may ask (`Joining::Asking`), those who may
+    /// invite see who asks, from the room's info as over its conversation.
+    pub joining: Joining,
 }
 
 /// Someone who is banned from a room.
@@ -246,6 +249,7 @@ async fn details(room: &Room, members_complete: bool) -> Result<(RoomDetails, bo
         can_change_topic: may_set(StateEventType::RoomTopic),
         can_invite: power_levels.user_can_invite(own_user),
         can_set_picture: may_set(StateEventType::RoomAvatar),
+        joining: crate::settings::joining_of(room),
     };
     Ok((details, can_vouch))
 }
