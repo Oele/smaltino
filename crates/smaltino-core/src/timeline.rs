@@ -1289,6 +1289,27 @@ fn reply_preview(reply: &InReplyToDetails) -> ReplyPreview {
 /// How many times the message a reply answers is asked for, at most (`load_answered_messages`).
 const ANSWERED_ASKS: u8 = 3;
 
+/// One reply can still look unavailable across several updates (e.g. read receipts)
+/// before its scheduled fetch has even started. The task owns the guard until the
+/// SDK has finished, so those updates do not consume the remaining attempts.
+#[derive(Default)]
+struct ReplyLoads {
+    attempts: u8,
+    running: Weak<()>,
+}
+
+impl ReplyLoads {
+    fn start(&mut self) -> Option<Arc<()>> {
+        if self.attempts >= ANSWERED_ASKS || self.running.strong_count() > 0 {
+            return None;
+        }
+        let guard = Arc::new(());
+        self.running = Arc::downgrade(&guard);
+        self.attempts += 1;
+        Some(guard)
+    }
+}
+
 /// Has the SDK load the messages that replies in `items` answer, where it has not done so
 /// by itself. The loaded message arrives as an update of the reply. Asked again where the
 /// reply stands without it once more, up to [`ANSWERED_ASKS`] times: the SDK makes the item of
@@ -1296,11 +1317,10 @@ const ANSWERED_ASKS: u8 = 3;
 /// reply, which the send queue puts in the room's cache and the sync brings again (vendor/
 /// README.md): sent from a part of the room around an older message, to that message, it stood
 /// at the latest as an answer to "an earlier message" for good (asaroton, 12 December 2026).
-/// While a load is under way the reply says so (`Pending`), and is not asked for twice.
 fn load_answered_messages(
     timeline: &Arc<Timeline>,
     items: &Vector<Arc<SdkItem>>,
-    asked: &mut HashMap<OwnedEventId, u8>,
+    asked: &mut HashMap<OwnedEventId, ReplyLoads>,
 ) {
     for item in items {
         let Some(event) = item.as_event() else {
@@ -1323,14 +1343,13 @@ fn load_answered_messages(
         let Some(event_id) = event.event_id().filter(|_| unloaded) else {
             continue;
         };
-        let times = asked.entry(event_id.to_owned()).or_default();
-        if *times < ANSWERED_ASKS {
-            *times += 1;
+        if let Some(guard) = asked.entry(event_id.to_owned()).or_default().start() {
             let (timeline, event_id) = (timeline.clone(), event_id.to_owned());
             matrix_sdk::executor::spawn(async move {
                 if let Err(e) = timeline.fetch_details_for_event(&event_id).await {
                     tracing::debug!("could not load the message {event_id} answers: {e}");
                 }
+                drop(guard);
             });
         }
     }
@@ -2881,6 +2900,8 @@ impl App {
                                     fresh.clone();
                                 (timeline, items, updates) =
                                     (fresh, fresh_items, Box::pin(fresh_updates));
+                                // Any outstanding fetch can only update the old timeline.
+                                asked_for.clear();
                                 sent_order.note(&items);
                                 // (It numbers its items anew: an ID may be another's now.)
                                 delivery.whole_next();
@@ -4153,6 +4174,19 @@ mod tests {
         caption_with_names, compose, describe, effect_of, reason_shown, safe_html, said,
         with_new_line,
     };
+
+    #[test]
+    fn updates_before_a_reply_load_starts_do_not_use_up_its_retries() {
+        let mut loads = super::ReplyLoads::default();
+        for _ in 0..super::ANSWERED_ASKS {
+            let scheduled = loads.start().unwrap();
+            for _ in 0..20 {
+                assert!(loads.start().is_none());
+            }
+            drop(scheduled);
+        }
+        assert!(loads.start().is_none());
+    }
 
     /// A message as an interface gets it: `$name` by its event ID, or a local echo where
     /// `name` is empty.
