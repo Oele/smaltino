@@ -59,8 +59,8 @@ class PersonMenuTest : AppTest() {
         val room = runBlocking { jan.createRoom("Kiln", listOf(ivo), false, null) }
         waitFor("the invitation in the list", hasText("Invitation from jan$run"))
         app.onNodeWithText("Kiln").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         val jans = runBlocking {

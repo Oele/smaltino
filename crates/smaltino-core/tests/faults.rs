@@ -22,10 +22,10 @@ use matrix_sdk_crypto::{
 };
 use serde_json::json;
 use smaltino_core::{
-    Announcement, App, Attachment, CallHandle, CallStatus, CallUpdate, Device, DeviceTrust,
-    EventBody, Hearing, Membership, Notifying, RecoveryStatus, Ring, RoomListHandle, RoomSummary,
-    SearchFilter, Security, SendState, Status, StoreConfig, SyncState, TimelineHandle,
-    TimelineItem, Verification,
+    Announcement, App, Attachment, BundledPreview, CallHandle, CallStatus, CallUpdate, Device,
+    DeviceTrust, EventBody, Hearing, Membership, Notifying, OutgoingPreview, RecoveryStatus, Ring,
+    RoomListHandle, RoomSummary, SearchFilter, Security, SendState, Status, StoreConfig, SyncState,
+    TimelineHandle, TimelineItem, Verification,
 };
 use tokio::sync::watch;
 
@@ -2417,6 +2417,38 @@ async fn a_ring_that_arrives_before_its_key_rings_when_the_key_comes() {
     assert!(ring.rings, "a conversation of two is rung, not merely told");
 }
 
+/// The room can echo our membership before the join request returns. The call
+/// reports changes to the member list, so it need not send that list again when
+/// the status becomes Joined. Wait for both observations in either order.
+async fn joined_member(
+    call: &mut vermiculatum_matrix_sdk::Call,
+    user_id: &str,
+) -> vermiculatum::Member {
+    use futures_util::StreamExt;
+    use vermiculatum::{call::Event, upkeep::Status};
+
+    tokio::time::timeout(TIMEOUT, async {
+        let mut joined = false;
+        let mut own = None;
+        while let Some(event) = call.events().next().await {
+            match event {
+                Event::Status(Status::Joined) => joined = true,
+                Event::Status(Status::Failed(kind)) => panic!("call failed: {kind:?}"),
+                Event::Members(members) => {
+                    own = members.into_iter().find(|m| m.user_id == user_id);
+                }
+                _ => {}
+            }
+            if joined && let Some(member) = own {
+                return member;
+            }
+        }
+        panic!("call ended before joining");
+    })
+    .await
+    .expect("joined and in the member list")
+}
+
 /// The one who called is in the call by a sticky membership (MSC4354, as Element X sends
 /// it) that this device cannot read, its key held back; this device joins their call, and
 /// they hang up with a leave it can read. The call here then sees itself alone, as if it had
@@ -2426,9 +2458,8 @@ async fn a_ring_that_arrives_before_its_key_rings_when_the_key_comes() {
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn a_call_joined_beside_a_membership_it_cannot_read_rings_nobody_when_that_one_leaves() {
-    use futures_util::StreamExt;
     use matrix_sdk::room::MessagesOptions;
-    use vermiculatum::{Format, Slot, call::Event, upkeep::Status};
+    use vermiculatum::{Format, Slot};
     let Some(lab) = lab_url() else { return };
     if !common::advertises(&lab, "org.matrix.msc4354").await {
         eprintln!("SKIPPED: this homeserver has no sticky events");
@@ -2469,24 +2500,7 @@ async fn a_call_joined_beside_a_membership_it_cannot_read_rings_nobody_when_that
                 return;
             }
         };
-    let member_id = tokio::time::timeout(TIMEOUT, async {
-        let mut joined = false;
-        while let Some(event) = xenas.events().next().await {
-            match event {
-                Event::Status(Status::Joined) => joined = true,
-                Event::Status(Status::Failed(kind)) => panic!("xena's call failed: {kind:?}"),
-                Event::Members(members) if joined => {
-                    if let Some(own) = members.iter().find(|m| m.user_id == xena_id.as_str()) {
-                        return own.member_id.clone();
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("xena's call ended");
-    })
-    .await
-    .expect("xena's membership out");
+    let member_id = joined_member(&mut xenas, xena_id.as_str()).await.member_id;
     assert!(
         held_soon(&proxy, &key).await,
         "the key to her membership was not held back"
@@ -2578,8 +2592,7 @@ struct BesideUnreadable {
 }
 
 async fn beside_unreadable(names: (&str, &str)) -> Option<BesideUnreadable> {
-    use futures_util::StreamExt;
-    use vermiculatum::{Format, Slot, call::Event, upkeep::Status};
+    use vermiculatum::{Format, Slot};
     let lab = lab_url()?;
     if !common::advertises(&lab, "org.matrix.msc4354").await {
         eprintln!("SKIPPED: this homeserver has no sticky events");
@@ -2615,24 +2628,7 @@ async fn beside_unreadable(names: (&str, &str)) -> Option<BesideUnreadable> {
                 return None;
             }
         };
-    let member_id = tokio::time::timeout(TIMEOUT, async {
-        let mut joined = false;
-        while let Some(event) = xenas.events().next().await {
-            match event {
-                Event::Status(Status::Joined) => joined = true,
-                Event::Status(Status::Failed(kind)) => panic!("xena's call failed: {kind:?}"),
-                Event::Members(members) if joined => {
-                    if let Some(own) = members.iter().find(|m| m.user_id == xena_id.as_str()) {
-                        return own.member_id.clone();
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("xena's call ended");
-    })
-    .await
-    .expect("xena's membership out");
+    let member_id = joined_member(&mut xenas, xena_id.as_str()).await.member_id;
     assert!(
         held_soon(&proxy, &key).await,
         "the key to her membership was not held back"
@@ -3024,8 +3020,7 @@ fn members(all: &[CallUpdate]) -> Option<Vec<String>> {
 /// and also after a sync without a position had seen both, 2026-12-12).
 #[tokio::test(flavor = "multi_thread")]
 async fn who_joins_a_call_beside_more_in_one_answer_is_in_it() {
-    use futures_util::StreamExt;
-    use vermiculatum::{Format, Slot, call::Event, upkeep::Status};
+    use vermiculatum::{Format, Slot};
     let Some(lab) = lab_url() else { return };
     if !common::advertises(&lab, "org.matrix.msc4354").await {
         eprintln!("SKIPPED: this homeserver has no sticky events");
@@ -3061,24 +3056,7 @@ async fn who_joins_a_call_beside_more_in_one_answer_is_in_it() {
     let mut xenas = vermiculatum_matrix_sdk::join(&at_xena, Slot::room_call(), Some(config))
         .await
         .expect("xena in the call");
-    let membership = tokio::time::timeout(TIMEOUT, async {
-        let mut joined = false;
-        while let Some(event) = xenas.events().next().await {
-            match event {
-                Event::Status(Status::Joined) => joined = true,
-                Event::Status(Status::Failed(kind)) => panic!("xena's call failed: {kind:?}"),
-                Event::Members(members) if joined => {
-                    if let Some(own) = members.iter().find(|m| m.user_id == xena_id.as_str()) {
-                        return own.event_id.clone();
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("xena's call ended");
-    })
-    .await
-    .expect("xena's membership out");
+    let membership = joined_member(&mut xenas, xena_id.as_str()).await.event_id;
     let said = say(&xena, &room, "there you are").await;
 
     // The two come to yuri in one answer, and his call has her in it.
@@ -3133,8 +3111,7 @@ async fn who_joins_a_call_beside_more_in_one_answer_is_in_it() {
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn own_membership_and_anothers_in_one_answer_show_her_from_the_first_list() {
-    use futures_util::StreamExt;
-    use vermiculatum::{Format, Slot, call::Event, upkeep::Status};
+    use vermiculatum::{Format, Slot};
     let Some(lab) = lab_url() else { return };
     if !common::advertises(&lab, "org.matrix.msc4354").await {
         eprintln!("SKIPPED: this homeserver has no sticky events");
@@ -3198,24 +3175,7 @@ async fn own_membership_and_anothers_in_one_answer_show_her_from_the_first_list(
     let mut xenas = vermiculatum_matrix_sdk::join(&at_xena, Slot::room_call(), Some(config))
         .await
         .expect("xena in the call");
-    let hers = tokio::time::timeout(TIMEOUT, async {
-        let mut joined = false;
-        while let Some(event) = xenas.events().next().await {
-            match event {
-                Event::Status(Status::Joined) => joined = true,
-                Event::Status(Status::Failed(kind)) => panic!("xena's call failed: {kind:?}"),
-                Event::Members(members) if joined => {
-                    if let Some(own) = members.iter().find(|m| m.user_id == xena_id.as_str()) {
-                        return own.event_id.clone();
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("xena's call ended");
-    })
-    .await
-    .expect("xena's membership out");
+    let hers = joined_member(&mut xenas, xena_id.as_str()).await.event_id;
 
     // The two come to him in one answer.
     proxy.remove(waiting).await;
@@ -3724,6 +3684,370 @@ async fn a_link_in_an_encrypted_room_is_not_shown_to_the_server_unasked() {
         requests[2].path.contains("kiln.example.net"),
         "{requests:#?}"
     );
+}
+
+/// What a message with this text, once it reached the server, says of its preview.
+fn preview_of(items: &[TimelineItem], wanted: &str) -> Option<BundledPreview> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            event_id: Some(_),
+            body: EventBody::Text { text, .. },
+            link_preview,
+            ..
+        } if text == wanted => Some(link_preview.clone()),
+        _ => None,
+    })
+}
+
+/// The item ID of the message with this text.
+fn item_of(items: &[TimelineItem], wanted: &str) -> Option<String> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            id,
+            event_id: Some(_),
+            body: EventBody::Text { text, .. },
+            ..
+        } if text == wanted => Some(id.clone()),
+        _ => None,
+    })
+}
+
+/// How often `who`'s homeserver was asked for a link's preview, through the proxy.
+async fn previews_asked(proxy: &Proxy, who: &App) -> usize {
+    proxy
+        .log(&json!({ "path": "/media/preview_url", "token": token(who) }))
+        .await
+        .len()
+}
+
+/// The content of the latest message in `room` whose plain text is `body`, as the server
+/// keeps it (so not in an encrypted room).
+async fn content_sent(lab: &str, who: &App, room: &str, body: &str) -> serde_json::Value {
+    for _ in 0..50 {
+        let history: serde_json::Value = reqwest::Client::new()
+            .get(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/messages?dir=b&limit=30"
+            ))
+            .bearer_auth(token(who))
+            .send()
+            .await
+            .expect("lab server reachable")
+            .json()
+            .await
+            .expect("a JSON response");
+        if let Some(event) = history["chunk"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|event| event["content"]["body"] == body)
+        {
+            return event["content"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    panic!("{body:?} never reached the server");
+}
+
+/// A link's preview goes along with its message (MSC4095): the sender's homeserver is
+/// asked for it once, and the reader's not at all. Its picture is uploaded anew for the
+/// message (encrypted in an encrypted room, and shown to the reader decrypted), and it goes
+/// under the proposal's name and Beeper's. A card taken away says that none is wanted; an
+/// edit keeps a preview where it keeps its link and drops it where it does not; and a
+/// preview of a link the message does not hold is not shown.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_preview_sent_along_is_shown_without_asking_the_server() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (ada_name, bo_name) = (format!("ada{run}"), format!("bo{run}"));
+    register(&lab, &ada_name, "ada-secret-1").await;
+    register(&lab, &bo_name, "bo-secret-1").await;
+    let (ada, _ada_sub, mut ada_rooms) =
+        syncing(&store, proxy.url(), &ada_name, "ada-secret-1").await;
+    let (bo, _bo_sub, mut bo_rooms) = syncing(&store, proxy.url(), &bo_name, "bo-secret-1").await;
+
+    // The page's picture, as the sender's homeserver keeps it once it fetched the page.
+    let kept = ada
+        .client()
+        .media()
+        .upload(&mime::IMAGE_PNG, PICTURE.to_vec(), None)
+        .await
+        .unwrap()
+        .content_uri
+        .to_string();
+    proxy
+        .add(&json!({
+            "action": "answer", "path": format!("/media/preview_url.*bundled{run}"),
+            "json": {
+                "og:title": "Smaltino, sent along",
+                "og:description": "Potash glass coloured with cobalt oxide.",
+                "og:site_name": "Glass Notes",
+                "og:image": kept,
+            },
+        }))
+        .await;
+
+    let open = ada
+        .create_room(Some("Sent along"), &[bo.user_id().to_owned()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut bo_rooms, "the invitation to the open room", |rooms| {
+        find(rooms, &open)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    bo.join_room(&open).await.unwrap();
+    let secret = shared_room(&lab, (&ada, &mut ada_rooms), (&bo, &mut bo_rooms)).await;
+    let (on_items, mut ada_open_items) = channel::<Vec<TimelineItem>>();
+    let ada_open = ada.open_timeline(&open, on_items).await.unwrap();
+    let (on_items, mut bo_open_items) = channel::<Vec<TimelineItem>>();
+    let _bo_open = bo.open_timeline(&open, on_items).await.unwrap();
+
+    // The sender's app asks its own server, once, and sends what it gave along.
+    let page = format!("https://glass.example.org/bundled{run}");
+    let said = format!("the pigment: {page} (all of it)");
+    let preview = ada
+        .link_preview(&open, &said, None, false)
+        .await
+        .unwrap()
+        .expect("a preview from ada's server");
+    assert_eq!(previews_asked(&proxy, &ada).await, 1);
+    ada_open
+        .send_message_with_preview(
+            &said,
+            &[],
+            Some(&OutgoingPreview::Bundle {
+                preview: preview.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+    let given = wait_for(
+        &mut bo_open_items,
+        "the message with its preview at bo",
+        |items| preview_of(items, &said),
+    )
+    .await;
+    let BundledPreview::Given { preview: shown } = given else {
+        panic!("not sent along: {given:?}");
+    };
+    assert_eq!(shown.url, page);
+    assert_eq!(shown.host, "glass.example.org");
+    assert_eq!(shown.title.as_deref(), Some("Smaltino, sent along"));
+    assert_eq!(shown.site.as_deref(), Some("Glass Notes"));
+    let image = shown.image.clone().expect("its picture");
+    assert!(
+        image.starts_with("mxc://") && image != kept,
+        "uploaded anew for the message: {image}"
+    );
+    let picture = bo.avatar(&image, 64).await.unwrap();
+    assert!(
+        picture.starts_with(b"\x89PNG") || picture.starts_with(b"\xff\xd8"),
+        "not a picture: {:?}",
+        &picture[..picture.len().min(16)]
+    );
+    // Under both names, as the server keeps it.
+    let content = content_sent(&lab, &ada, &open, &said).await;
+    assert_eq!(
+        content["m.url_previews"][0]["matrix:matched_url"],
+        page.as_str()
+    );
+    assert_eq!(content["m.url_previews"][0]["og:image"], image.as_str());
+    assert_eq!(
+        content["com.beeper.linkpreviews"][0]["matched_url"],
+        page.as_str()
+    );
+    assert_eq!(
+        content["com.beeper.linkpreviews"][0]["og:title"],
+        "Smaltino, sent along"
+    );
+
+    // An edit that keeps the link keeps the preview, picture and all, without asking.
+    let item = wait_for(&mut ada_open_items, "ada's message, sent", |items| {
+        item_of(items, &said)
+    })
+    .await;
+    let kept_link = format!("the pigment, again: {page}");
+    ada_open.edit(&item, &kept_link).await.unwrap();
+    let given = wait_for(
+        &mut bo_open_items,
+        "the edit with its preview at bo",
+        |items| preview_of(items, &kept_link),
+    )
+    .await;
+    assert!(
+        matches!(&given, BundledPreview::Given { preview } if preview.image.as_deref() == Some(image.as_str())),
+        "{given:?}"
+    );
+    // One that changes the link drops it: the readers' apps do as they did before.
+    let other_link = format!("no, this one: https://kiln.example.net/{run}");
+    ada_open.edit(&item, &other_link).await.unwrap();
+    let given = wait_for(&mut bo_open_items, "the second edit at bo", |items| {
+        preview_of(items, &other_link)
+    })
+    .await;
+    assert_eq!(given, BundledPreview::Absent);
+
+    // A card taken away: none wanted, under both names.
+    let bare = format!("no card for {page}/bare");
+    let removed = OutgoingPreview::Removed {
+        url: format!("{page}/bare"),
+    };
+    ada_open
+        .send_message_with_preview(&bare, &[], Some(&removed))
+        .await
+        .unwrap();
+    let given = wait_for(
+        &mut bo_open_items,
+        "the message without a card at bo",
+        |items| preview_of(items, &bare),
+    )
+    .await;
+    assert_eq!(given, BundledPreview::Refused);
+    let content = content_sent(&lab, &ada, &open, &bare).await;
+    assert_eq!(content["m.url_previews"], json!([]));
+    assert_eq!(content["com.beeper.linkpreviews"], json!([]));
+    // Taken away of a link the message no longer begins with: that is no choice of this
+    // one, which says nothing of previews.
+    let moved = format!("a card for {page}/moved, not the bare one");
+    ada_open
+        .send_message_with_preview(&moved, &[], Some(&removed))
+        .await
+        .unwrap();
+    let given = wait_for(&mut bo_open_items, "the moved link at bo", |items| {
+        preview_of(items, &moved)
+    })
+    .await;
+    assert_eq!(given, BundledPreview::Absent);
+    let content = content_sent(&lab, &ada, &open, &moved).await;
+    assert!(content.get("m.url_previews").is_none(), "{content}");
+    assert!(
+        content.get("com.beeper.linkpreviews").is_none(),
+        "{content}"
+    );
+
+    // A preview of a link the message does not hold, from another app: not shown.
+    let words = format!("nothing but words, and https://kiln.example.net/real{run}");
+    reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/rooms/{open}/send/m.room.message/false{run}"
+        ))
+        .bearer_auth(token(&bo))
+        .json(&json!({
+            "msgtype": "m.text",
+            "body": words,
+            "m.url_previews": [{ "matrix:matched_url": "https://bank.example.org", "og:title": "Your bank" }],
+        }))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .error_for_status()
+        .expect("sent");
+    let given = wait_for(&mut ada_open_items, "the false preview at ada", |items| {
+        preview_of(items, &words)
+    })
+    .await;
+    assert_eq!(given, BundledPreview::Refused);
+
+    // The sender sees what they sent along at once, before the server has the message, and
+    // also when it could not be sent.
+    let refused = json!({
+        "method": "PUT", "path": "/send/m.room.message", "token": token(&ada), "action": "fail",
+        "status": 413, "times": 1,
+    });
+    proxy.add(&refused).await;
+    let stuck = format!("not sent: {page}");
+    ada_open
+        .send_message_with_preview(
+            &stuck,
+            &[],
+            Some(&OutgoingPreview::Bundle {
+                preview: preview.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+    let given = wait_for(&mut ada_open_items, "the unsent message at ada", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                event_id: None,
+                body: EventBody::Text { text, .. },
+                send_state: Some(SendState::Failed { .. }),
+                link_preview,
+                ..
+            } if *text == stuck => Some(link_preview.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    assert!(
+        matches!(&given, BundledPreview::Given { preview: own } if own.url == page && own.image.is_some()),
+        "{given:?}"
+    );
+
+    // In the encrypted room the sender asks its server only when the user says so, and the
+    // picture goes encrypted; the reader sees it decrypted, and its server is asked nothing.
+    let (on_items, _ada_secret_items) = channel::<Vec<TimelineItem>>();
+    let ada_secret = ada.open_timeline(&secret, on_items).await.unwrap();
+    let (on_items, mut bo_secret_items) = channel::<Vec<TimelineItem>>();
+    let _bo_secret = bo.open_timeline(&secret, on_items).await.unwrap();
+    let sealed_page = format!("https://glass.example.org/bundled{run}/sealed");
+    let sealed = format!("and sealed: {sealed_page}");
+    assert_eq!(
+        ada.link_preview(&secret, &sealed, None, false)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(previews_asked(&proxy, &ada).await, 1);
+    let preview = ada
+        .link_preview(&secret, &sealed, None, true)
+        .await
+        .unwrap()
+        .expect("a preview, asked for");
+    assert_eq!(previews_asked(&proxy, &ada).await, 2);
+    ada_secret
+        .send_message_with_preview(&sealed, &[], Some(&OutgoingPreview::Bundle { preview }))
+        .await
+        .unwrap();
+    let given = wait_for(
+        &mut bo_secret_items,
+        "the sealed message with its preview at bo",
+        |items| preview_of(items, &sealed),
+    )
+    .await;
+    let BundledPreview::Given { preview: shown } = given else {
+        panic!("not sent along: {given:?}");
+    };
+    assert_eq!(shown.host, "glass.example.org");
+    let image = shown.image.expect("its picture");
+    assert!(
+        image.starts_with('{') && image.contains("\"key\""),
+        "a handle of an encrypted picture: {image}"
+    );
+    let picture = bo.avatar(&image, 64).await.unwrap();
+    assert!(
+        picture.starts_with(b"\x89PNG") || picture.starts_with(b"\xff\xd8"),
+        "not decrypted: {:?}",
+        &picture[..picture.len().min(16)]
+    );
+
+    // Bo's server was asked about no link at all; Ada's twice, once for each.
+    assert_eq!(previews_asked(&proxy, &bo).await, 0);
+    assert_eq!(previews_asked(&proxy, &ada).await, 2);
+    // What it answered is kept; the user who tries again has it asked anew.
+    ada.link_preview(&secret, &sealed, None, true)
+        .await
+        .unwrap();
+    assert_eq!(previews_asked(&proxy, &ada).await, 2);
+    ada.link_preview_again(&secret, &sealed, None, true)
+        .await
+        .unwrap();
+    assert_eq!(previews_asked(&proxy, &ada).await, 3);
 }
 
 /// The message with this text among these items, and how its sending stands.
@@ -4643,18 +4967,21 @@ fn latest(all: &[Vec<TimelineItem>]) -> Vec<TimelineItem> {
     all.last().cloned().unwrap_or_default()
 }
 
-/// Sets up a [`LogOpenAtAda`], with Ada behind `proxy`. `tag` goes into Ada's and Bob's
-/// user names, which each test of the program needs its own of.
-async fn a_log_open_at_ada(lab: &str, proxy: &Proxy, tag: &str) -> LogOpenAtAda {
+/// Each caller supplies its own names so check-test-names.py can check them
+/// against the other accounts registered in this test program.
+async fn a_log_open_at_ada(
+    lab: &str,
+    proxy: &Proxy,
+    ada_name: &str,
+    bob_name: &str,
+) -> LogOpenAtAda {
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    let run = common::run();
-    let (ada_name, bob_name) = (format!("ada{tag}{run}"), format!("bob{tag}{run}"));
-    register(lab, &ada_name, "ada-secret-1").await;
-    register(lab, &bob_name, "bob-secret-1").await;
+    register(lab, ada_name, "ada-secret-1").await;
+    register(lab, bob_name, "bob-secret-1").await;
     let (ada, ada_sub, mut ada_rooms) =
-        syncing(&store, proxy.url(), &ada_name, "ada-secret-1").await;
-    let (bob, bob_sub, mut bob_rooms) = syncing(&store, lab, &bob_name, "bob-secret-1").await;
+        syncing(&store, proxy.url(), ada_name, "ada-secret-1").await;
+    let (bob, bob_sub, mut bob_rooms) = syncing(&store, lab, bob_name, "bob-secret-1").await;
     let room = shared_room(lab, (&bob, &mut bob_rooms), (&ada, &mut ada_rooms)).await;
     // Bob's log: more lines than a conversation is first given (twenty), so that Ada pages
     // back for its start. The send queue sends them one at a time, each once the server has
@@ -4762,6 +5089,7 @@ fn assert_whole_since(ada_items: &watch::Receiver<Vec<Vec<TimelineItem>>>, since
 #[tokio::test(flavor = "multi_thread")]
 async fn an_expired_sync_session_leaves_the_open_conversation_whole() {
     let Some(lab) = lab_url() else { return };
+    let run = common::run();
     // Only Ada is behind the proxy: it is her session that expires.
     let proxy = Proxy::start(&lab);
     // (Each bound, so that none is dropped here: `..` would drop the rest at once.)
@@ -4774,7 +5102,13 @@ async fn an_expired_sync_session_leaves_the_open_conversation_whole() {
         _bob,
         _rooms,
         _store,
-    } = Box::pin(a_log_open_at_ada(&lab, &proxy, "")).await;
+    } = Box::pin(a_log_open_at_ada(
+        &lab,
+        &proxy,
+        &format!("adaexpired{run}"),
+        &format!("bobexpired{run}"),
+    ))
+    .await;
 
     // The server forgets where Ada's sync of the rooms stood: her next request is told
     // so. (A message from Bob ends the request that waits, which brings it on.)
@@ -4824,6 +5158,7 @@ async fn an_expired_sync_session_leaves_the_open_conversation_whole() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_in_a_new_sync_sessions_first_answer_leaves_the_open_conversation_whole() {
     let Some(lab) = lab_url() else { return };
+    let run = common::run();
     // Only Ada is behind the proxy: it is her session that expires.
     let proxy = Proxy::start(&lab);
     // (Each bound, so that none is dropped here: `..` would drop the rest at once.)
@@ -4836,7 +5171,13 @@ async fn a_message_in_a_new_sync_sessions_first_answer_leaves_the_open_conversat
         _bob,
         _rooms,
         _store,
-    } = Box::pin(a_log_open_at_ada(&lab, &proxy, "new")).await;
+    } = Box::pin(a_log_open_at_ada(
+        &lab,
+        &proxy,
+        &format!("adanew{run}"),
+        &format!("bobnew{run}"),
+    ))
+    .await;
 
     // While Ada's sync stands still, Bob asks; and the server forgets where her sync of the
     // rooms stood.
@@ -7290,4 +7631,221 @@ async fn a_status_that_is_not_there_is_asked_for_once() {
     assert_eq!(sem.status_of(sem_id.as_str()).await.unwrap(), Some(meeting));
     sem.set_status(None).await.unwrap();
     assert_eq!(sem.status_of(sem_id.as_str()).await.unwrap(), None);
+}
+
+/// Read receipts switched off are private from that moment on: while the change is on its
+/// way to the server, and after, for as long as sync has not brought it back (the device
+/// keeps the account's data as sync brings it; here that is held back). Before, a receipt
+/// sent in between went out by the old choice, for everyone in the room to see. A change
+/// the server refuses goes back to what it has from this device; once sync has brought the
+/// change, one made on another device is taken up.
+#[tokio::test(flavor = "multi_thread")]
+async fn read_receipts_switched_off_are_private_at_once() {
+    use smaltino_core::Privacy;
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (lotte_name, stijn_name) = (format!("lotte{run}"), format!("stijn{run}"));
+    let lotte_id = register(&lab, &lotte_name, "lotte-secret-1").await;
+    register(&lab, &stijn_name, "stijn-secret-1").await;
+    let (lotte, _lotte_sub, mut lotte_rooms) =
+        syncing(&store, proxy.url(), &lotte_name, "lotte-secret-1").await;
+    let (stijn, _stijn_sub, mut stijn_rooms) =
+        syncing(&store, &lab, &stijn_name, "stijn-secret-1").await;
+    let room = shared_room(&lab, (&stijn, &mut stijn_rooms), (&lotte, &mut lotte_rooms)).await;
+    let (on_items, mut lotte_items) = channel::<Vec<TimelineItem>>();
+    let timeline = lotte.open_timeline(&room, on_items).await.unwrap();
+    // Three messages at Lotte, none of them read: one is read at each step below. (Her sync
+    // brings nothing new while the change is held back.)
+    let one = say(&stijn, &room, "one").await;
+    let two = say(&stijn, &room, "two").await;
+    say(&stijn, &room, "three").await;
+    wait_for(&mut lotte_items, "the three messages at Lotte", |items| {
+        has_text(items, "three")
+    })
+    .await;
+
+    let receipts = json!({ "method": "POST", "path": "/receipt/", "token": token(&lotte) });
+    // What Lotte's sync brings of her privacy waits until the test lets it go.
+    let brought = json!({
+        "path": SYNC, "token": token(&lotte),
+        "response": r#""type":"net\.oele\.smaltino\.privacy""#,
+    });
+    let echo = proxy
+        .add(&with(&brought, json!({ "action": "hold" })))
+        .await;
+    let writes = json!({
+        "method": "PUT", "path": r"/account_data/net\.oele\.smaltino\.privacy",
+        "token": token(&lotte),
+    });
+    let off = Privacy {
+        read_receipts: false,
+        ..Privacy::default()
+    };
+
+    // Switched off, and read while the server's answer to the change is on its way.
+    let held = proxy
+        .add(&with(&writes, json!({ "action": "hold", "times": 1 })))
+        .await;
+    let (switched, ()) = tokio::join!(lotte.set_privacy(off), async {
+        proxy
+            .wait_for(
+                "the change at the server, its answer held",
+                &writes,
+                one_held,
+            )
+            .await;
+        lotte.mark_notification_read(&room, &one).await.unwrap();
+        all_private(&proxy.log(&receipts).await, 1, "read while switching off");
+        assert_eq!(lotte.privacy().await, off, "the choice, at once");
+        proxy.remove(held).await;
+    });
+    switched.unwrap();
+
+    // Switched off, and read before sync has brought that back.
+    proxy
+        .wait_for("sync bringing the change back, held", &brought, one_held)
+        .await;
+    lotte.mark_notification_read(&room, &two).await.unwrap();
+    all_private(
+        &proxy.log(&receipts).await,
+        2,
+        "read before sync brought it back",
+    );
+    assert_eq!(
+        lotte.privacy().await,
+        off,
+        "the choice, before sync brought it back"
+    );
+
+    // Switched on again, which the server refuses: still off, as the server has it from her.
+    reject_public_receipts(&proxy, &writes, &lotte, off).await;
+    timeline.mark_as_read().await.unwrap();
+    all_private(
+        &proxy.log(&receipts).await,
+        3,
+        "read after a change refused",
+    );
+
+    // Sync brings it back; then her other device switches read receipts on, and that is
+    // taken up here: what she reads next, everyone sees.
+    proxy.remove(echo).await;
+    wait_until_brought(&lotte, "net.oele.smaltino.privacy").await;
+    assert_eq!(lotte.privacy().await, off, "the change, brought back");
+    let other = api_login(&lab, &lotte_name, "lotte-secret-1").await;
+    set_privacy_elsewhere(&lab, lotte_id.as_str(), &other, &lotte, Privacy::default()).await;
+    say(&stijn, &room, "four").await;
+    wait_for(&mut lotte_items, "the fourth message at Lotte", |items| {
+        has_text(items, "four")
+    })
+    .await;
+    timeline.mark_as_read().await.unwrap();
+    let sent = proxy.log(&receipts).await;
+    assert_eq!(sent.len(), 4);
+    assert!(
+        sent[3].path.contains("/receipt/m.read/"),
+        "read receipts on again, from the other device"
+    );
+}
+
+fn all_private(sent: &[Passed], count: usize, what: &str) {
+    assert_eq!(sent.len(), count, "{what}");
+    assert!(
+        sent.iter()
+            .all(|p| p.path.contains("/receipt/m.read.private/")),
+        "{what}: a receipt for everyone to see"
+    );
+}
+
+async fn reject_public_receipts(
+    proxy: &Proxy,
+    writes: &serde_json::Value,
+    app: &App,
+    off: smaltino_core::Privacy,
+) {
+    let reject = proxy
+        .add(&with(
+            writes,
+            json!({ "action": "fail", "status": 400, "times": 1, "wait": true }),
+        ))
+        .await;
+    let (result, ()) = tokio::join!(app.set_privacy(smaltino_core::Privacy::default()), async {
+        proxy
+            .wait_for("a rejected opt-in, its answer held", writes, one_held)
+            .await;
+        assert_eq!(app.privacy().await, off, "still private while waiting");
+        proxy.remove(reject).await;
+    });
+    result.expect_err("the change refused");
+    assert_eq!(app.privacy().await, off, "back to what the server has");
+}
+
+/// Change privacy from another device using the older format (without a change ID).
+async fn set_privacy_elsewhere(
+    lab: &str,
+    user: &str,
+    other: &str,
+    app: &App,
+    setting: smaltino_core::Privacy,
+) {
+    let answer = reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/user/{user}/account_data/net.oele.smaltino.privacy"
+        ))
+        .bearer_auth(other)
+        .json(&setting)
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(answer.status().is_success(), "{answer:?}");
+    let started = std::time::Instant::now();
+    while app.privacy().await != setting {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the other device's change never taken up"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// If the server only sends the last change between syncs, another device can
+/// supersede the local choice without this device ever receiving its own echo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_privacy_change_elsewhere_can_replace_a_skipped_echo() {
+    use smaltino_core::Privacy;
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("pleun{}", common::run());
+    let id = register(&lab, &name, "pleun-secret-1").await;
+    let (app, _sub, _rooms) = syncing(&store, proxy.url(), &name, "pleun-secret-1").await;
+    let other = api_login(&lab, &name, "pleun-secret-1").await;
+    let brought = json!({
+        "path": SYNC, "token": token(&app),
+        "response": r#""type":"net\.oele\.smaltino\.privacy""#,
+    });
+    proxy
+        .add(&with(
+            &brought,
+            json!({ "action": "strip", "member": ACCOUNT_DATA, "times": 1 }),
+        ))
+        .await;
+    let off = Privacy {
+        read_receipts: false,
+        ..Privacy::default()
+    };
+    app.set_privacy(off).await.unwrap();
+    proxy
+        .wait_for("sync without the echo", &brought, |passed| {
+            passed
+                .iter()
+                .any(|p| p.fault.as_deref() == Some("strip") && p.status == Some(200))
+                .then_some(())
+        })
+        .await;
+    assert_eq!(app.privacy().await, off);
+    set_privacy_elsewhere(&lab, id.as_str(), &other, &app, Privacy::default()).await;
 }

@@ -11,20 +11,27 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
  * What both app stores ask of an app where people write to each other, as the web's and
- * iOS's tests have it: the community rules agreed to once per account before the rooms; where
- * to write and where help is, under About; and the server's room directory without the rooms
+ * iOS's tests have it: in Google Play's build, the community rules agreed to once per account
+ * before the rooms (the website build does not ask, as the web app does not: run with
+ * SMALTINO_ANDROID_FLAVOR=play for those, scripts/test-android.sh); in both, where to write and
+ * where help is, and the rules, under About; and the server's room directory without the rooms
  * marked as for adults unless asked. (Reporting messages, people and rooms, and ignoring
  * people: RoomsTest, PersonMenuTest, ConversationLookTest.)
  */
 @RunWith(AndroidJUnit4::class)
 class SafetyTest : AppTest() {
+    /** Google Play's build, which asks for the community rules (Distribution.kt's `asksRules`). */
+    private val storeBuild = Built.name == "play"
+
     private fun path(part: String): String = URLEncoder.encode(part, "UTF-8").replace("+", "%20")
 
     private fun token(name: String, password: String): String = JSONObject(
@@ -40,9 +47,10 @@ class SafetyTest : AppTest() {
 
     private fun none(tag: String) = app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()
 
-    /** After the first sign-in, before the rooms; agreed, kept with the account and not asked again. */
+    /** Google Play's build: after the first sign-in, before the rooms; agreed, kept with the account and not asked again. */
     @Test
     fun theCommunityRulesComeOncePerAccountBeforeTheRooms() {
+        assumeTrue("only Google Play's build asks for the community rules", storeBuild)
         val name = "ann$run"
         val ann = register(name, "ann-secret-1", agreed = false)
         signIn(name, "ann-secret-1")
@@ -68,9 +76,10 @@ class SafetyTest : AppTest() {
         assertTrue("the rules not asked again", none("community-rules"))
     }
 
-    /** Not agreed to: the way back is signing out, to the form. */
+    /** Google Play's build, not agreed to: the way back is signing out, to the form. */
     @Test
     fun theCommunityRulesCanBeLeftBySigningOut() {
+        assumeTrue("only Google Play's build asks for the community rules", storeBuild)
         val name = "bea$run"
         register(name, "bea-secret-1", agreed = false)
         signIn(name, "bea-secret-1")
@@ -78,6 +87,33 @@ class SafetyTest : AppTest() {
         app.onNodeWithTag("rules-sign-out").performClick()
         waitFor("the sign-in form", hasTestTag("server"))
         assertTrue("no rooms", none("me"))
+    }
+
+    /**
+     * The website build does not ask for the community rules: an account that never agreed to
+     * them goes to the rooms at once, after a new start too, and nothing is written to its
+     * data; the rules are still under About.
+     */
+    @Test
+    fun theWebsiteBuildDoesNotAskForTheCommunityRules() {
+        assumeFalse("Google Play's build asks for the community rules", storeBuild)
+        assertFalse("the website build asks for no rules", Built.asksRules)
+        val name = "fay$run"
+        val fay = register(name, "fay-secret-1", agreed = false)
+        signIn(name, "fay-secret-1")
+        waitFor("the rooms", hasTestTag("me"))
+        assertTrue("no community rules before the rooms", none("community-rules"))
+        startAgain()
+        waitFor("the rooms again", hasTestTag("me"))
+        assertTrue("no community rules after a new start", none("community-rules"))
+        val token = token(name, "fay-secret-1")
+        val kept = runCatching { accountData(fay, token, RULES_TYPE) }
+        assertTrue("nothing agreed in the account's data: $kept", kept.exceptionOrNull()?.message.orEmpty().contains(" 404"))
+        app.onNodeWithTag("me").performClick()
+        waitFor("the account's tabs", hasTestTag("tab-profile"))
+        app.onNodeWithTag("tab-profile").performClick()
+        app.onNodeWithTag("about-rules").performScrollTo()
+        waitFor("the rules under About", hasTestTag("about-rules") and hasText("Community rules") and hasText("smaltino.org/terms"))
     }
 
     /** Under About in the account's profile: a mail to the project, its help, the rules, the version. */

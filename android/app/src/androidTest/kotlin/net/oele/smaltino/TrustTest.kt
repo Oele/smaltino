@@ -362,8 +362,8 @@ class TrustTest : AppTest() {
         runBlocking { jan.client.createRoom("Kiln", listOf(ida), true, null) }
         waitFor("the invitation in the list", hasText("Kiln"))
         app.onNodeWithText("Kiln").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // Asked from the other's details, among the room's people: its name leads to the
@@ -436,8 +436,8 @@ class TrustTest : AppTest() {
         val room = runBlocking { wout.createRoom("Glazes", listOf(vera), true, null) }
         waitFor("the invitation", hasText("Glazes"))
         app.onNodeWithText("Glazes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         // Vera speaks first, which has her look up Wout's devices.
         app.onNodeWithTag("composer").performTextReplacement("the kiln is hot")

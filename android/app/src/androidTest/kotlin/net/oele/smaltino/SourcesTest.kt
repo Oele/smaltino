@@ -105,8 +105,8 @@ class SourcesTest : AppTest() {
         val room = runBlocking { jon.createRoom("Sources", listOf(ivy), true, null) }
         waitFor("the invitation in the list", hasText("Invitation from jon$run"))
         app.onNodeWithText("Sources").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val words = "made of json"
         runBlocking {

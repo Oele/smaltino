@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import android.graphics.BitmapFactory
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Ringing
 import net.oele.smaltino.Calls
 import net.oele.smaltino.t
@@ -83,6 +84,8 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import net.oele.smaltino.core.RoomPreview
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Badge
@@ -113,6 +116,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.CompositionLocalProvider
@@ -120,6 +124,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -215,7 +220,11 @@ import net.oele.smaltino.Timeline
 import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.PackImage
 import net.oele.smaltino.core.CallStanding
+import net.oele.smaltino.core.BundledPreview
 import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.LinkPreview
+import net.oele.smaltino.core.OutgoingPreview
+import net.oele.smaltino.firstLink
 import net.oele.smaltino.core.ForwardedFrom
 import net.oele.smaltino.core.MediaKind
 import net.oele.smaltino.core.Member
@@ -738,6 +747,13 @@ fun RoomScreen(
     }
 }
 
+/**
+ * An invitation opened, as Element X shows one: what the room is (its picture and name, how
+ * many are in it and what it is about, as its summary tells the one invited) and who invited
+ * (their picture, name and Matrix ID, which a look-alike name cannot borrow), then the answers:
+ * "Decline" or "Accept", the main one last, and "Decline and ignore" under them. As on the web
+ * and iOS.
+ */
 @Composable
 private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit) {
     var busy by remember { mutableStateOf<String?>(null) }
@@ -745,13 +761,30 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
     val scope = rememberCoroutineScope()
     val inviter = room.inviter
     val who = inviter?.let { it.displayName ?: localpart(it.userId) }
+    // Who invited, and the room's picture, are someone else's choice: shown as the user wants
+    // (PictureRules.kt).
+    val pictures = LocalPictureRules.current.invitePictures
+    // What the room's summary tells the one invited: its topic, and how many are in it, of
+    // which the SDK holds nothing for a room the user is only invited to. Asked once; where it
+    // cannot be had (an older server), what the list knows of the room.
+    val seen by produceState<RoomPreview?>(null, client, room.id) {
+        value = try {
+            client.roomPreview(room.id)
+        } catch (_: ClientException) {
+            null
+        }
+    }
+    val topic = (seen?.topic ?: room.topic)?.takeIf { it.isNotBlank() }
+    val members = seen?.members?.takeIf { it > 0uL } ?: room.memberCount.takeIf { it > 0uL }
+    val name = room.name.ifEmpty { t("Unnamed room") }
 
     fun answer(how: String, call: suspend () -> Unit, then: () -> Unit = {}) {
         busy = how
         problem = null
         scope.launch {
             try {
-                call()
+                // Carried through when this leaves the screen, as accepting itself brings about.
+                carriedThrough { call() }
                 then()
             } catch (e: ClientException) {
                 problem = e.message
@@ -760,77 +793,121 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().padding(Space.xl),
-        verticalArrangement = Arrangement.spacedBy(Space.m, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            when {
-                room.isDirect && who != null -> t("{inviter} invited you to talk.", "inviter" to who)
-                room.isDirect -> t("You are invited to talk.")
-                who != null -> t("{inviter} invited you to {room}.", "inviter" to who, "room" to room.name.ifEmpty { t("this room") })
-                else -> t("You are invited to {room}.", "room" to room.name.ifEmpty { t("this room") })
-            },
-            textAlign = TextAlign.Center,
-        )
-        if (inviter != null) {
-            Text(
-                inviter.userId,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        // Suspended: accepting is joining, which is refused; declining still works. (Said in
-        // place of the refusal itself, which says the same.)
-        val suspended = LocalSuspended.current
-        if (suspended) {
-            ErrorText(suspendedWords(), Modifier.testTag("invitation-suspended"), textAlign = TextAlign.Center)
-        } else {
-            problem?.let { ErrorText(it, textAlign = TextAlign.Center) }
-        }
-        // An invitation is a question, answered "Accept" or "Decline" (as on the web and iOS):
-        // the way out first and the main answer last, as a dialog's answers are.
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                enabled = busy == null,
-                onClick = { answer("decline", { client.leaveRoom(room.id) }, onDeclined) },
-                modifier = Modifier.testTag("decline"),
-            ) {
-                Text(if (busy == "decline") t("Declining…") else t("Decline"))
-            }
-            // Joined, the room list says so, and this screen shows the conversation instead.
-            Button(enabled = busy == null && !suspended, onClick = { answer("join", { client.joinRoom(room.id) }) }, modifier = Modifier.testTag("accept")) {
-                Text(if (busy == "join") t("Joining…") else t("Accept"))
-            }
-        }
-        // As Element's "decline and block", and as on the web: declined, and who sent it
-        // ignored from then on; asked once more.
-        if (who != null) {
-            var ignoring by remember { mutableStateOf(false) }
-            DangerTextButton(enabled = busy == null, onClick = { ignoring = true }, modifier = Modifier.testTag("decline-ignore")) {
-                Text(t("Decline and ignore"))
-            }
-            if (ignoring) {
-                AlertDialog(
-                    onDismissRequest = { ignoring = false },
-                    title = { Text(t("Decline and ignore {name}?", "name" to who)) },
-                    text = { Text(t("Nothing they write is shown to you any more, in any room, and they cannot invite you again. They are not told.")) },
-                    confirmButton = {
-                        DangerTextButton(
-                            onClick = {
-                                ignoring = false
-                                answer("ignore", { client.declineAndIgnore(room.id) }, onDeclined)
-                            },
-                            modifier = Modifier.testTag("decline-ignore-confirm"),
-                        ) { Text(t("Decline and ignore")) }
-                    },
-                    dismissButton = { TextButton(onClick = { ignoring = false }) { Text(t("Cancel")) } },
+    // In the middle of the screen where it fits, and scrolled where it does not (large text).
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val high = maxHeight
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = high).padding(Space.xl).testTag("invitation"),
+            verticalArrangement = Arrangement.spacedBy(Space.l, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // What the room is.
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                Avatar(client, room.id, if (pictures) room.avatarUrl else null, name, 72.dp)
+                Text(
+                    name,
+                    style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = Space.s).semantics { heading() },
                 )
+                // (Of a conversation of two, no count: it is the two of them.)
+                if (!room.isDirect && members != null) {
+                    Text(
+                        if (members == 1uL) t("1 person") else t("{n} people", "n" to members),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("invitation-members"),
+                    )
+                }
+                topic?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = Space.xs).testTag("invitation-topic"),
+                    )
+                }
+            }
+            // Who invited: their picture, name and Matrix ID, in a row of the list's kind.
+            if (inviter != null && who != null) {
+                Column(Modifier.widthIn(max = INVITER_WIDTH).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        t("Invited by"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ListRow(
+                        who,
+                        Modifier.testTag("invited-by"),
+                        supporting = inviter.userId,
+                        leading = Leading.Picture(client, inviter.userId, if (pictures) inviter.avatarUrl else null, who),
+                        density = RowDensity.TwoLine,
+                    )
+                }
+            } else {
+                Text(
+                    if (room.isDirect) t("You are invited to talk.") else t("You are invited to {room}.", "room" to room.name.ifEmpty { t("this room") }),
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.m)) {
+                // Suspended: accepting is joining, which is refused; declining still works. (Said in
+                // place of the refusal itself, which says the same.)
+                val suspended = LocalSuspended.current
+                if (suspended) {
+                    ErrorText(suspendedWords(), Modifier.testTag("invitation-suspended"), textAlign = TextAlign.Center)
+                } else {
+                    problem?.let { ErrorText(it, textAlign = TextAlign.Center) }
+                }
+                // An invitation is a question, answered "Accept" or "Decline" (as on the web and iOS):
+                // the way out first and the main answer last, as a dialog's answers are.
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        enabled = busy == null,
+                        onClick = { answer("decline", { client.leaveRoom(room.id) }, onDeclined) },
+                        modifier = Modifier.testTag("decline"),
+                    ) {
+                        Text(if (busy == "decline") t("Declining…") else t("Decline"))
+                    }
+                    // Joined, the room list says so, and this screen shows the conversation instead.
+                    Button(enabled = busy == null && !suspended, onClick = { answer("join", { client.joinRoom(room.id) }) }, modifier = Modifier.testTag("accept")) {
+                        Text(if (busy == "join") t("Joining…") else t("Accept"))
+                    }
+                }
+                // As Element's "decline and block", and as on the web: declined, and who sent it
+                // ignored from then on; asked once more.
+                if (who != null) {
+                    var ignoring by remember { mutableStateOf(false) }
+                    DangerTextButton(enabled = busy == null, onClick = { ignoring = true }, modifier = Modifier.testTag("decline-ignore")) {
+                        Text(t("Decline and ignore"))
+                    }
+                    if (ignoring) {
+                        AlertDialog(
+                            onDismissRequest = { ignoring = false },
+                            title = { Text(t("Decline and ignore {name}?", "name" to who)) },
+                            text = { Text(t("Nothing they write is shown to you any more, in any room, and they cannot invite you again. They are not told.")) },
+                            confirmButton = {
+                                DangerTextButton(
+                                    onClick = {
+                                        ignoring = false
+                                        answer("ignore", { client.declineAndIgnore(room.id) }, onDeclined)
+                                    },
+                                    modifier = Modifier.testTag("decline-ignore-confirm"),
+                                ) { Text(t("Decline and ignore")) }
+                            },
+                            dismissButton = { TextButton(onClick = { ignoring = false }) { Text(t("Cancel")) } },
+                        )
+                    }
+                }
             }
         }
     }
 }
+
+/** How wide the row of who invited is at most, in an invitation opened. */
+private val INVITER_WIDTH = 360.dp
 
 private val TimelineItem.id: String
     get() = when (this) {
@@ -886,6 +963,13 @@ private fun Conversation(
     val wanted = jump ?: sought
     var at by remember(client, roomId, thread, wanted, asks) { mutableStateOf<String?>(null) }
     var gone by remember(client, roomId, thread, asks) { mutableStateOf<String?>(null) }
+    // The room as it goes on (or the thread), open for as long as the conversation is: also
+    // while a part of it around an older message is looked at, so that the way back to the
+    // latest is there at once, with what was loaded and what came meanwhile. (It was closed for
+    // that part, and opened anew on the way back: seconds, every time.) Going to an older part
+    // is not leaving the room: the line above what is new stands where it stood, back at the
+    // latest (as on iOS and the web).
+    val live = openTimeline(client, roomId, thread, null)
     key(at) {
         ConversationAt(
             client,
@@ -900,6 +984,7 @@ private fun Conversation(
             onThread,
             onPinned,
             at = at,
+            live = live.takeIf { at == null },
             onAt = { event ->
                 if (event == null) gone = wanted
                 at = event
@@ -913,6 +998,65 @@ private fun Conversation(
 
 /** What stands in the box's place while nothing is written from there. */
 private enum class Foot { Older, Replaced, Choosing, Suspended }
+
+/** A timeline of a room that is open (`openTimeline`), and what the conversation keeps of it. */
+@Stable
+private class OpenTimeline {
+    /** What the core says changed in the room, made to the items here (Changes.kt). */
+    val changes = Changes()
+    var timeline by mutableStateOf<Timeline?>(null)
+    /** Why it could not be opened, and how many times it was asked to open since ("Try again"). */
+    var problem by mutableStateOf<String?>(null)
+    var attempts by mutableStateOf(0)
+    /**
+     * The last message that came in while it was on screen, by its event ID: where the reading
+     * stops when the conversation is left.
+     */
+    val lastSeen = mutableStateOf<String?>(null)
+}
+
+/**
+ * Opens the room as it goes on, a part of it around the message [at], or the [thread], for as
+ * long as this is composed; and closes it after, noting where the reading stopped in the room
+ * as it goes on (a thread has no such place of its own, and a look at an older part of the
+ * room moves nothing).
+ */
+@Composable
+private fun openTimeline(client: Client, roomId: String, thread: String?, at: String?): OpenTimeline {
+    val open = remember(client, roomId, thread, at) { OpenTimeline() }
+    LaunchedEffect(open, open.attempts) {
+        val opened = try {
+            val listener = open.changes.listener()
+            when {
+                thread != null -> client.openThreadChanges(roomId, thread, listener)
+                at != null -> client.openTimelineAtChanges(roomId, at, listener)
+                else -> client.openTimelineChanges(roomId, listener)
+            }
+        } catch (e: ClientException) {
+            open.problem = e.message
+            return@LaunchedEffect
+        }
+        open.changes.opened(opened)
+        open.timeline = opened
+        try {
+            awaitCancellation()
+        } finally {
+            open.timeline = null
+            open.changes.closing(opened)
+            if (thread == null && at == null) {
+                withContext(NonCancellable) {
+                    try {
+                        open.lastSeen.value?.let { opened.markLeftAt(it) }
+                    } catch (_: ClientException) {
+                        // Then the line stays where it was.
+                    }
+                }
+            }
+            opened.close()
+        }
+    }
+    return open
+}
 
 @Composable
 private fun ConversationAt(
@@ -935,13 +1079,15 @@ private fun ConversationAt(
     onAt: (String?) -> Unit,
     /** Called to go to a message that is not among those loaded. */
     onJumpTo: (String) -> Unit,
+    /** The room as it goes on, kept open by the conversation around this: shown where [at] is none. */
+    live: OpenTimeline? = null,
     replacedBy: String? = null,
     onOpenRoom: (String) -> Unit = {},
 ) {
-    // What the core says changed in the room, made to the items here (Changes.kt).
-    val changes = remember(client, roomId, thread) { Changes() }
-    val items by changes.items
-    var timeline by remember(client, roomId, thread) { mutableStateOf<Timeline?>(null) }
+    // The room as it goes on, or the part of it around [at], which is open while this is.
+    val here = live ?: openTimeline(client, roomId, thread, at)
+    val items by here.changes.items
+    val timeline = here.timeline
     // Messages chosen to be forwarded together, while some are being chosen.
     var chosen by remember(client, roomId, thread) { mutableStateOf<Set<String>?>(null) }
     BackHandler(enabled = chosen != null) { chosen = null }
@@ -964,49 +1110,13 @@ private fun ConversationAt(
             if (value) break
         }
     }
-    var problem by remember(client, roomId, thread) { mutableStateOf<String?>(null) }
-    // How many times it was asked to open, after it could not be ("Try again").
-    var attempts by remember(client, roomId, thread) { mutableStateOf(0) }
+    val problem = here.problem
+    val attempts = here.attempts
     val leaving = rememberCoroutineScope()
     // The last message that came in while this was on screen, by its event ID: where the
     // reading stops when the conversation is left.
-    val lastSeen = remember(client, roomId, thread) { mutableStateOf<String?>(null) }
+    val lastSeen = here.lastSeen
     (items.lastOrNull { it is TimelineItem.Event && it.eventId != null } as? TimelineItem.Event)?.eventId?.let { lastSeen.value = it }
-
-    // The room stays open, and its items up to date, for as long as this is on screen.
-    LaunchedEffect(client, roomId, thread, attempts) {
-        val opened = try {
-            val listener = changes.listener()
-            when {
-                thread != null -> client.openThreadChanges(roomId, thread, listener)
-                at != null -> client.openTimelineAtChanges(roomId, at, listener)
-                else -> client.openTimelineChanges(roomId, listener)
-            }
-        } catch (e: ClientException) {
-            problem = e.message
-            return@LaunchedEffect
-        }
-        changes.opened(opened)
-        timeline = opened
-        try {
-            awaitCancellation()
-        } finally {
-            timeline = null
-            changes.closing(opened)
-            // Where the reading stopped is noted as a room is left; a thread has no such
-            // place of its own, and a look at an older part of the room moves nothing.
-            if (thread == null && at == null) {
-                withContext(NonCancellable) {
-                    try {
-                        lastSeen.value?.let { opened.markLeftAt(it) }
-                    } catch (_: ClientException) {
-                        // Then the line stays where it was.
-                    }
-                }
-            }
-            opened.close()
-        }
-    }
 
     // Tell the server what has been read: when something new is there while the app is in
     // front, and when it comes back to the front.
@@ -1039,8 +1149,8 @@ private fun ConversationAt(
 
     problem?.let {
         ErrorView(t("Could not open the conversation"), it, onRetry = {
-            problem = null
-            attempts += 1
+            here.problem = null
+            here.attempts += 1
         })
         return
     }
@@ -2520,6 +2630,8 @@ private fun EventRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                 val small = MaterialTheme.typography.labelSmall
                 item.shield?.let { ShieldMark(it, colour) }
+                // Shared with the user as they were invited, sent before they came (MSC4268).
+                item.sharedBy?.let { SharedMark(it, colour) }
                 if (edited) Text(t("(edited)"), style = small, color = colour)
                 Text(time, style = small, color = colour)
             }
@@ -2684,7 +2796,11 @@ private fun EventRow(
                                     large = item.emojiOnly,
                                     onTextLayout = { laid[0] = it },
                                 )
-                                if (item.body !is EventBody.Media) LinkCard(client, text, formattedOf(item.body))
+                                // Also on one's own still on its way, or not sent: what went along
+                                // is theirs to see at once (the core reads it from what is sent).
+                                if (item.body !is EventBody.Media) {
+                                    LinkCard(client, text, formattedOf(item.body), item.linkPreview, own = item.isOwn)
+                                }
                             }
                         }
                     }
@@ -3589,7 +3705,47 @@ private fun Composer(
     // or correcting one, the user wants to type next: the box takes the keyboard, as on the web
     // and iOS (and in Element X).
     val boxFocus = remember { FocusRequester() }
+    // The preview of the link in what is written, which goes along with the message (MSC4095,
+    // the core's bundled.rs; LinkCard.kt): fetched once, from the user's own homeserver, so that
+    // no reader's need fetch the page. By the link it is of (the core's `firstLink`): a card
+    // that was fetched, a card taken away, a preview asked for (in an encrypted room, where
+    // it is offered and fetched only when asked for), and the link of a message being
+    // corrected whose sender sent none along, which is not fetched by itself (the proposal:
+    // not for what the user did not write just now), and a link whose preview could not be
+    // had, which is not asked for again by itself. As on the web and iOS.
+    var previewShown by remember(client, kept) { mutableStateOf<LinkPreview?>(null) }
+    var previewRemoved by remember(client, kept) { mutableStateOf<String?>(null) }
+    var previewAsked by remember(client, kept) { mutableStateOf<String?>(null) }
+    var previewQuiet by remember(client, kept) { mutableStateOf<String?>(null) }
+    var previewFailed by remember(client, kept) { mutableStateOf<String?>(null) }
+    // The link whose preview is tried again: asked of the server anew, not as kept.
+    var previewAgain by remember(client, kept) { mutableStateOf<String?>(null) }
+    // Counted up whenever the box starts its preview anew, so that it is looked for again
+    // even where the words stay the same (after a correction is sent, what was written before
+    // it is back, and may be the very same words), and when it is tried again.
+    var previewRound by remember(client, kept) { mutableIntStateOf(0) }
+    fun forgetPreview() {
+        previewShown = null
+        previewRemoved = null
+        previewAsked = null
+        previewQuiet = null
+        previewFailed = null
+        previewAgain = null
+        previewRound++
+    }
     LaunchedEffect(draft) {
+        // (Answering keeps what the box had of it: the words stay too.)
+        if (draft !is Draft.Reply) forgetPreview()
+        if (draft is Draft.Edit) {
+            // A message being corrected comes with its own: as it was sent along, taken away,
+            // or none.
+            val own = firstLink(messageText(draft.item.body).first)
+            when (val had = draft.item.linkPreview) {
+                is BundledPreview.Given -> previewShown = had.preview
+                is BundledPreview.Refused -> previewRemoved = own
+                else -> previewQuiet = own
+            }
+        }
         if (draft is Draft.Edit) box.setTextAndPlaceCursorAtEnd(messageText(draft.item.body).first)
         if (draft !is Draft.New) {
             try {
@@ -3849,6 +4005,34 @@ private fun Composer(
     }
     val filesToSend = if (draft is Draft.Edit) emptyList() else picked
     val stickersToSend = if (draft is Draft.New) pickedStickers else emptyList()
+    // The link a preview would be of, and whether its preview comes by itself: in a room the
+    // homeserver can read anyway, or where the user let it see links from encrypted rooms.
+    val linkNow = remember(text) { firstLink(text) }
+    val previewsByThemselves = !LocalRoomSealed.current || Previews.sealedToo(context)
+    LaunchedEffect(client, roomId, linkNow, previewsByThemselves, previewAsked, previewRound) {
+        val wanted = linkNow ?: return@LaunchedEffect
+        if (previewShown?.url == wanted || previewRemoved == wanted || previewFailed == wanted) return@LaunchedEffect
+        val asked = previewAsked == wanted
+        if (!asked && (!previewsByThemselves || previewQuiet == wanted)) return@LaunchedEffect
+        // Not for every letter of an address being typed: once it has stood a moment.
+        if (!asked) delay(PREVIEW_SETTLES)
+        val sealedToo = asked || Previews.sealedToo(context)
+        val found = try {
+            if (previewAgain == wanted) {
+                previewAgain = null
+                client.linkPreviewAgain(roomId, wanted, null, sealedToo)
+            } else {
+                client.linkPreview(roomId, wanted, null, sealedToo)
+            }
+        } catch (_: ClientException) {
+            null
+        }
+        // None to be had is said as a failure is: the user may try again.
+        when {
+            found == null -> previewFailed = wanted
+            found.url == wanted -> previewShown = found
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         if (preparing > 0) {
             Text(
@@ -3975,6 +4159,35 @@ private fun Composer(
                 )
             }
             return@Column
+        }
+        // The preview of the link in what is written, above the box: a card that can be taken
+        // away, or in an encrypted room the offer of one. Not for files or stickers, whose
+        // words are a caption.
+        val outgoingCard = previewShown?.takeIf { linkNow != null && it.url == linkNow && previewRemoved != linkNow }
+        if (filesToSend.isEmpty() && stickersToSend.isEmpty() && linkNow != null) {
+            if (outgoingCard != null) {
+                OutgoingPreviewCard(
+                    client,
+                    outgoingCard,
+                    onRemove = { previewRemoved = linkNow },
+                    modifier = Modifier.padding(start = Space.l, end = Space.xs, top = Space.xs),
+                )
+            } else if (previewFailed == linkNow && previewRemoved != linkNow) {
+                PreviewFailed(
+                    onRetry = {
+                        previewFailed = null
+                        previewAsked = linkNow
+                        previewAgain = linkNow
+                        previewRound++
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(start = Space.l, end = Space.s),
+                )
+            } else if (!previewsByThemselves && previewRemoved != linkNow && previewAsked != linkNow && previewQuiet != linkNow) {
+                PreviewOffer(
+                    onAdd = { previewAsked = linkNow },
+                    modifier = Modifier.fillMaxWidth().padding(start = Space.s, end = Space.l),
+                )
+            }
         }
         if (formatting) {
             // The formatting bar: the marks, then the way to close it. A mark keeps what is
@@ -4184,6 +4397,16 @@ private fun Composer(
                             val chosen = stickersToSend
                             // Those whose name is still in what was written, each once.
                             val named = mentions.filter { words.contains(it.text) }.distinctBy { it.userId }
+                            // What goes along of the preview: the card, or the word that none is
+                            // wanted; else nothing is said of it. Not with files or stickers.
+                            val link = linkNow
+                            val previewChoice = when {
+                                files.isNotEmpty() || chosen.isNotEmpty() || link == null -> null
+                                previewRemoved == link -> OutgoingPreview.Removed(url = link)
+                                outgoingCard != null -> OutgoingPreview.Bundle(outgoingCard)
+                                else -> null
+                            }
+                            forgetPreview()
                             // After a correction, what was being written before it is back, with
                             // the people named in it.
                             if (answering != null) {
@@ -4241,9 +4464,9 @@ private fun Composer(
                                             }
                                         }
                                         else -> when (writing) {
-                                            Draft.New -> if (named.isEmpty()) open.sendText(words) else open.sendMessage(words, named)
-                                            is Draft.Reply -> open.sendReply(writing.to.id, words, named)
-                                            is Draft.Edit -> open.edit(writing.item.id, words)
+                                            Draft.New -> if (named.isEmpty() && previewChoice == null) open.sendText(words) else open.sendMessage(words, named, previewChoice)
+                                            is Draft.Reply -> open.sendReply(writing.to.id, words, named, previewChoice)
+                                            is Draft.Edit -> open.edit(writing.item.id, words, previewChoice)
                                         }
                                     }
                                     if (answering != null && drafting === answering) {
@@ -4311,6 +4534,9 @@ private fun Composer(
 
 /** How many messages up from the end the reader is taken to have moved away from it. */
 private const val AWAY_FROM_END = 3
+
+/** How long, in milliseconds, a link in the box stands before its preview is fetched by itself. */
+private const val PREVIEW_SETTLES = 700L
 
 /**
  * Calls `onLongPress` when a finger rests on this or on anything inside it, whatever that

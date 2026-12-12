@@ -55,8 +55,10 @@ import type { Tending } from "./generated/Tending";
 import type { RoomListFilter } from "./generated/RoomListFilter";
 import type { RoomList } from "./generated/RoomList";
 import type { RoomFiles } from "./generated/RoomFiles";
+import type { RoomPolls } from "./generated/RoomPolls";
 import type { RoomSummary } from "./generated/RoomSummary";
 import type { LinkPreview } from "./generated/LinkPreview";
+import type { OutgoingPreview } from "./generated/OutgoingPreview";
 import type { SearchResults } from "./generated/SearchResults";
 import type { SearchFilter } from "./generated/SearchFilter";
 import type { SearchAbilities } from "./generated/SearchAbilities";
@@ -99,8 +101,11 @@ export type { Effect } from "./generated/Effect";
 export type { IdentityReset } from "./generated/IdentityReset";
 export type { IdentityChange } from "./generated/IdentityChange";
 export type { Shield } from "./generated/Shield";
+export type { BundledPreview } from "./generated/BundledPreview";
+export type { OutgoingPreview } from "./generated/OutgoingPreview";
 export type { PackUse } from "./generated/PackUse";
 export type { RoomThread } from "./generated/RoomThread";
+export type { RoomPoll } from "./generated/RoomPoll";
 export type { Privacy } from "./generated/Privacy";
 export type { Status } from "./generated/Status";
 export type { JoinRequest } from "./generated/JoinRequest";
@@ -148,6 +153,7 @@ export type {
   RoomDetails,
   RoomFiles,
   RoomList,
+  RoomPolls,
   RoomSummary,
   LinkPreview,
   SearchAbilities,
@@ -392,19 +398,25 @@ export class Timeline {
     return ask<T>({ op: "timeline", handle: this.handle, method, args }, transfer);
   }
 
-  /** Sends a text message; `mentions` says who it points at and how they are written in it. */
-  sendText(text: string, mentions: Mention[] = []): Promise<void> {
-    return this.call("sendMessage", [text, mentions]);
+  /**
+   * Sends a text message; `mentions` says who it points at and how they are written in it;
+   * `preview` what the sender chose for the preview of its link (sent along, or none wanted).
+   */
+  sendText(text: string, mentions: Mention[] = [], preview?: OutgoingPreview): Promise<void> {
+    return this.call("sendMessage", [text, mentions, preview ?? null]);
   }
 
-  /** Sends a text answer to the message with the given item `id`; `mentions` as in `sendText`. */
-  sendReply(to: string, text: string, mentions: Mention[] = []): Promise<void> {
-    return this.call("sendReply", [to, text, mentions]);
+  /** Sends a text answer to the message with the given item `id`; `mentions` and `preview` as in `sendText`. */
+  sendReply(to: string, text: string, mentions: Mention[] = [], preview?: OutgoingPreview): Promise<void> {
+    return this.call("sendReply", [to, text, mentions, preview ?? null]);
   }
 
-  /** Replaces the text of one of the user's own messages, or the caption of a file. */
-  edit(id: string, text: string): Promise<void> {
-    return this.call("edit", [id, text]);
+  /**
+   * Replaces the text of one of the user's own messages, or the caption of a file; `preview`
+   * as in `sendText` (without one, a preview the message had stays where its link does).
+   */
+  edit(id: string, text: string, preview?: OutgoingPreview): Promise<void> {
+    return this.call("edit", [id, text, preview ?? null]);
   }
 
   /** Adds the user's reaction to a message, or takes it back if it is there. */
@@ -1295,6 +1307,11 @@ export class Client {
     return this.call("importEmojiZip", [roomId, packName, bytes, names]);
   }
 
+  /** The packs a room holds itself, each with all its pictures (emoji and stickers alike), for its info. */
+  roomPacks(roomId: string): Promise<ImagePack[]> {
+    return this.call("roomPacks", [roomId]);
+  }
+
   /** Uploads a picture into a pack of a room; resolves to the name it got there. */
   addToPack(
     roomId: string,
@@ -1389,16 +1406,6 @@ export class Client {
     return this.call("reportPerson", [userId, reason]);
   }
 
-  /** Whether the user has agreed to the community rules on this account. */
-  rulesAgreed(): Promise<boolean> {
-    return this.call("rulesAgreed");
-  }
-
-  /** Agrees to the community rules, on this device and with the account. */
-  agreeToRules(): Promise<void> {
-    return this.call("agreeToRules");
-  }
-
   /** Reports a whole room to those who run the homeserver, with why. */
   reportRoom(roomId: string, reason: string): Promise<void> {
     return this.call("reportRoom", [roomId, reason]);
@@ -1452,6 +1459,11 @@ export class Client {
   /** Ignores someone in every room, or stops ignoring them. */
   setIgnored(userId: string, ignored: boolean): Promise<void> {
     return this.call("setIgnored", [userId, ignored]);
+  }
+
+  /** The people the user ignores, by name; to be asked again after `setIgnored`. */
+  ignoredPeople(): Promise<Person[]> {
+    return this.call("ignoredPeople");
   }
 
   /** Puts a room among the favourites, or takes it out. */
@@ -1536,6 +1548,15 @@ export class Client {
    */
   setNotifying(roomId: string, how: Notifying): Promise<void> {
     return this.call("setNotifying", [roomId, how]);
+  }
+
+  /**
+   * Hears of a muted room again, as the user's general settings have a room of its kind (or
+   * every message, where those mute it too), as Element X's "Unmute" does: resolves to how much
+   * is heard of it now. Done, as `setNotifying` is, once this device has it back.
+   */
+  unmuteRoom(roomId: string): Promise<Notifying> {
+    return this.call("unmuteRoom", [roomId]);
   }
 
   /** How someone stands to a room, whether they are in it or not. */
@@ -1629,6 +1650,15 @@ export class Client {
   }
 
   /**
+   * The polls asked in a room, latest first, each with whether it has ended: some of them,
+   * and `more` to hand back here for older ones. One answer may hold few or none and still
+   * have `more`.
+   */
+  roomPolls(roomId: string, more?: string): Promise<RoomPolls> {
+    return this.call("roomPolls", [roomId, more]);
+  }
+
+  /**
    * Creates a room and resolves to its ID. Encrypted unless said otherwise. Inside a space, if
    * one is given (one of spacesToAddTo): its members may join it. A `public` one anyone may
    * join, and the server lists; by `address`, if one is given: the part before the colon,
@@ -1701,6 +1731,11 @@ export class Client {
     return this.call("searchAll", [text, filter, more]);
   }
 
+  /** The first link in `text` that a preview could be of, as a preview names it: what the box keys its preview by. */
+  async firstLink(text: string): Promise<string | undefined> {
+    return (await this.call<string | null>("firstLink", [text])) ?? undefined;
+  }
+
   /**
    * The preview of the first link in `text`, a message of the room `roomId`, if there is one
    * to show. The homeserver fetches the page; about a link from an encrypted room it is
@@ -1708,6 +1743,11 @@ export class Client {
    */
   async linkPreview(roomId: string, text: string, html: string | null, sealedToo: boolean): Promise<LinkPreview | undefined> {
     return (await this.call<LinkPreview | null>("linkPreview", [roomId, text, html, sealedToo])) ?? undefined;
+  }
+
+  /** As `linkPreview`, but the homeserver is asked anew, whatever it answered before: for the user who tries again. */
+  async linkPreviewAgain(roomId: string, text: string, html: string | null, sealedToo: boolean): Promise<LinkPreview | undefined> {
+    return (await this.call<LinkPreview | null>("linkPreviewAgain", [roomId, text, html, sealedToo])) ?? undefined;
   }
 
   /** Searches the homeserver's user directory by part of a name or ID. */

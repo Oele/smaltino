@@ -171,6 +171,7 @@ struct MessageStamp: View {
         HStack(spacing: Space.xs) {
             // (The shield is a button of its own: what it means is asked of it.)
             ShieldMark(of: message.id, doubt: onPicture ? .white : InChat.onSurfaceVariant)
+            SharedMark(of: message.id, colour: onPicture ? .white : InChat.onSurfaceVariant)
             if message.edited { Text(t("(edited)")) }
             Text(clockTime(message.timestamp))
                 // Read with the message: whether it is still on its way, or why it could not go.
@@ -197,8 +198,9 @@ struct MessageStamp: View {
     /// Room for it after the last line of the words it stands beside: as wide as it is, in
     /// words of no colour, which go to a line of their own where the last one is full. The
     /// time itself is laid over that room (as on the web: styles.css, `.tail`).
-    static func room(for message: Message, shielded: Bool) -> Text {
+    static func room(for message: Message, shielded: Bool, shared: Bool = false) -> Text {
         let words = (message.edited ? t("(edited)") + " " : "") + clockTime(message.timestamp) + (shielded ? "\u{2003}\u{2003}" : "")
+            + (shared ? "\u{2003}\u{2003}" : "")
         // (A space that does not break, then the room: some of the gap between the two.)
         return Text("\u{00A0}\u{2002}" + words).font(.labelSmall.monospacedDigit()).foregroundColor(.clear)
     }

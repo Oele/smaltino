@@ -503,7 +503,10 @@ final class RoomInfoTests: RoomTest {
         XCTAssertTrue(element("room-encrypted").waitForExistence(timeout: 30), "encrypted, here")
         try await eventually("encrypted, at Xan") { try await xan.state("m.room.encryption", in: roomId) != nil }
 
-        // What it takes to invite someone.
+        // What it takes to invite someone: on a page of its own, as Element X has it.
+        back()
+        reach(element("room-roles"), "the way to the room's roles")
+        touch(element("room-roles"), until: element("level-invite"), "the room's roles")
         let invite = element("level-invite")
         reach(invite, "who may invite")
         invite.tap()
@@ -517,6 +520,7 @@ final class RoomInfoTests: RoomTest {
 
         // Back to the info, and in again: as it was left.
         back()
+        reach(element("room-settings"), "the way to the room's settings again")
         touch(element("room-settings"), until: element("joining-anyone"), "the room's settings again")
         chosen(element("joining-anyone"), "anyone may join, still")
         chosen(element("history-joined"), "read from joining on, still")

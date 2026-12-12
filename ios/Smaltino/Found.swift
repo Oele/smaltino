@@ -27,6 +27,11 @@ struct FoundRoom: View {
 
     /// The message the room is opened at; none for the room as it goes on.
     @State private var at: String?
+    /// The room as it goes on, open for as long as this is: also while a part of it around an
+    /// older message is looked at, so that the way back to the latest is there at once, with
+    /// what was loaded and what came meanwhile. (It was closed for that part, and opened anew
+    /// on the way back: seconds, every time.)
+    @State private var live = Conversation()
     /// The message to go to, by its event ID: the one the room was opened for, or one the
     /// reader asked for from the conversation since (a day gone to, the line above what is
     /// new: ConversationFurniture.swift). None once they came back to the latest from it: it
@@ -57,7 +62,8 @@ struct FoundRoom: View {
 
     var body: some View {
         if placed {
-            RoomView(session: session, roomId: roomId, sought: wanted, marking: marking, at: at, close: close, pages: pages,
+            RoomView(session: session, roomId: roomId, sought: wanted, marking: marking, at: at,
+                     conversation: at == nil ? live : nil, close: close, pages: pages,
                      onPlace: { place in
                          stay.inOlderPart = true
                          marking = false

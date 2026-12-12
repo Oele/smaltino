@@ -59,8 +59,8 @@ class SearchTest : AppTest() {
         val studio = runBlocking { hal.createRoom("Studio", listOf(gus), true, null) }
         waitFor("the invitation in the list", hasText("Studio"))
         app.onNodeWithText("Studio").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         runBlocking {
             val timeline = hal.openTimeline(studio, quiet)
@@ -119,8 +119,8 @@ class SearchTest : AppTest() {
         }
         waitFor("the invitation in the list", hasText("Notices"))
         app.onNodeWithText("Notices").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // In this conversation: the server searches, and a touch leads to the message.
@@ -267,8 +267,8 @@ class SearchTest : AppTest() {
         runBlocking { kimApp.joinRoom(glazes) }
         waitFor("the invitation in the list", hasText("Glazes"))
         app.onNodeWithText("Glazes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         runBlocking {
             val timeline = jet.openTimeline(glazes, quiet)
@@ -433,6 +433,9 @@ class SearchTest : AppTest() {
         signIn("lou$run", "lou-secret-1")
         waitFor("an empty room list", hasText("No conversations yet."))
         // A room that is not encrypted, filled before lou is in it: the find lies a long way back.
+        // Each of the four jumps can add two pages to the live timeline, plus a page
+        // to fill the view. Keep the original beyond all of them for the last jump.
+        val crates = 420
         runBlocking {
             val room = max.createRoom("Glaze notes", emptyList(), false, null)
             val sent = AtomicReference<List<TimelineItem>>(emptyList())
@@ -443,10 +446,10 @@ class SearchTest : AppTest() {
                 },
             )
             timeline.sendText("The cobalt arrived on Monday")
-            for (n in 1..120) timeline.sendText("crate $n is unpacked")
+            for (n in 1..crates) timeline.sendText("crate $n is unpacked")
             withTimeout(120_000) {
                 while (sent.get().none {
-                        it is TimelineItem.Event && it.eventId != null && (it.body as? EventBody.Text)?.text == "crate 120 is unpacked"
+                        it is TimelineItem.Event && it.eventId != null && (it.body as? EventBody.Text)?.text == "crate $crates is unpacked"
                     }
                 ) {
                     delay(200)
@@ -457,10 +460,10 @@ class SearchTest : AppTest() {
         }
         waitFor("the invitation in the list", hasText("Glaze notes"))
         app.onNodeWithText("Glaze notes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
-        waitFor("its latest message", hasText("crate 120 is unpacked"))
+        waitFor("its latest message", hasText("crate $crates is unpacked"))
 
         val cobalt = hasText("The cobalt arrived on Monday") and hasAnyAncestor(hasTestTag("messages"))
         fun none(matcher: SemanticsMatcher) = app.onAllNodes(matcher).fetchSemanticsNodes().isEmpty()
@@ -485,7 +488,7 @@ class SearchTest : AppTest() {
             waitFor("the found message in its part of the conversation", cobalt)
             waitUntil("no longer looked for") { none(hasTestTag("looking")) }
             waitUntil("the message in sight") { cobaltInSight() }
-            assertTrue("the latest is shown too", none(hasText("crate 120 is unpacked")))
+            assertTrue("the latest is shown too", none(hasText("crate $crates is unpacked")))
         }
         fun reply() {
             app.onNode(cobalt).performTouchInput { longClick() }
@@ -513,7 +516,7 @@ class SearchTest : AppTest() {
             app.onNodeWithTag("composer").assertIsFocused()
             waitFor("the way to the latest in the corner", hasTestTag("jump-latest"))
             waitUntil("the message in sight over the box") { cobaltInSight() }
-            assertTrue("the latest is shown", none(hasText("crate 120 is unpacked")))
+            assertTrue("the latest is shown", none(hasText("crate $crates is unpacked")))
             shot("older-answering")
 
             // Given up with nothing written: the banner again, and no box.
@@ -531,7 +534,7 @@ class SearchTest : AppTest() {
             waitUntil("the message in sight over the keyboard") { cobaltInSight() }
             app.onNodeWithTag("composer").performTextReplacement("it was the wrong blue")
             send()
-            waitFor("the latest", hasText("crate 120 is unpacked"))
+            waitFor("the latest", hasText("crate $crates is unpacked"))
             val answer = hasText("it was the wrong blue") and hasAnyAncestor(hasTestTag("messages"))
             waitFor("the answer there", answer)
             app.onNode(answer).assertIsDisplayed()
@@ -561,7 +564,7 @@ class SearchTest : AppTest() {
         assertTrue("the banner over the words", none(hasTestTag("to-latest")))
         waitFor("the way to the latest in the corner", hasTestTag("jump-latest"))
         app.onNodeWithTag("jump-latest").performClick()
-        waitFor("the latest", hasText("crate 120 is unpacked"))
+        waitFor("the latest", hasText("crate $crates is unpacked"))
         waitFor("the box with the words still", hasTestTag("composer") and hasText("half a thought about the glaze"))
         // Emptied in an older part of the room, the box goes: the banner is there again.
         goBack()

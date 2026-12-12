@@ -5,6 +5,10 @@
 //! ask again, and on this device (`smaltino.rules` in the store), so that a start without
 //! the server does not ask again either.
 //!
+//! The rules are the server's and its community's: only the store builds ask for them
+//! (iOS, and Android's Google Play build, by its `Built.asksRules`). The web app and
+//! Android's website build do not, and the web's bindings leave these calls out.
+//!
 //! An agreement made while the account's data could not be written (offline) is kept on the
 //! device at once, and reaches the account later by itself, once and quietly: tried again
 //! while the app runs, and at every start until it is there (`smaltino.rules.account` notes

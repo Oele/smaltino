@@ -177,8 +177,8 @@ class PagesLookTest : AppTest() {
         waitFor("its address under its name", hasTestTag("info-address") and hasText(address))
         still("room-info")
 
-        // Its name and topic, in a dialog: the fields 16 apart.
-        app.onAllNodes(hasText("Edit") and hasClickAction()).onFirst().performClick()
+        // Its name and topic, in a dialog (from the pencil in the bar): the fields 16 apart.
+        app.onNodeWithTag("edit-room").performClick()
         waitFor("the field for the topic", hasTestTag("room-topic"))
         keyboardSettled()
         still("name-and-topic")

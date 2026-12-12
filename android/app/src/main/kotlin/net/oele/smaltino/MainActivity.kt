@@ -158,9 +158,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 is Stage.SignedOut -> key(now.again, now.unread) { SignInScreen(account, now.notice, now.back, now.again, now.unread) }
                                 // Another account is another app as far as the screens go: nothing
                                 // that was remembered for the one holds for the other.
-                                // The community rules first, where the account has not agreed to them (ui/CommunityRules.kt).
+                                // In a store's build, the community rules first, where the account has not
+                                // agreed to them (ui/CommunityRules.kt, Distribution.kt).
                                 is Stage.SignedIn -> key(now.client) {
-                                    AgreedToRules(now.client, onSignOut = account::signOut) { Chat(account, now.client) }
+                                    if (Built.asksRules) {
+                                        AgreedToRules(now.client, onSignOut = account::signOut) { Chat(account, now.client) }
+                                    } else {
+                                        Chat(account, now.client)
+                                    }
                                 }
                             }
                             // Over whatever screen is open.
@@ -562,10 +567,12 @@ private fun Chat(signedIn: Account, client: Client) {
                         scope.launch {
                             try {
                                 // A room that lets in only those who ask is asked; it opens as asked for.
-                                val room = if (askingToJoin) {
-                                    client.knock(asked.address, reasonToJoin.trim().ifEmpty { null })
-                                } else {
-                                    client.join(asked.address)
+                                val room = carriedThrough {
+                                    if (askingToJoin) {
+                                        client.knock(asked.address, reasonToJoin.trim().ifEmpty { null })
+                                    } else {
+                                        client.join(asked.address)
+                                    }
                                 }
                                 joining = null
                                 asked.eventId?.let {
@@ -696,6 +703,11 @@ private fun Chat(signedIn: Account, client: Client) {
                 onPinned = {
                     pinnedOf = showing.room!!.id
                     details = false
+                },
+                // Marked as unread, the room is left for the list, where it stays so.
+                onMarkedUnread = {
+                    details = false
+                    open = null
                 },
             )
             Kind.SEARCH -> SearchScreen(

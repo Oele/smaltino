@@ -114,9 +114,9 @@ class ChatTest : AppTest() {
         waitFor("the invitation in the list", hasText("Invitation from ben$run"))
         shot("list")
         app.onNodeWithText("Plans").performClick()
-        waitFor("the offer to join", hasText("Accept"))
+        waitFor("the offer to join", hasTestTag("accept"))
         shot("invitation")
-        app.onNodeWithText("Accept").performClick()
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         // The conversation is black on white, or white on black when the phone is set to
         // dark: not the theme's grey ground; the box it is written in a filled field a step
@@ -418,8 +418,8 @@ class ChatTest : AppTest() {
         signIn("eli$run", "eli-secret-1")
         waitFor("the invitation", hasText("Kiln"))
         app.onNodeWithText("Kiln").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         app.onNodeWithContentDescription("Back to rooms").performClick()
         val own = java.io.File(instrumentation.targetContext.filesDir, "not-for-sharing.txt").apply { writeText("smaltino's own") }
@@ -639,8 +639,8 @@ class ChatTest : AppTest() {
         signIn("lea$run", "lea-secret-1")
         waitFor("the invitation", hasText("Twins"))
         app.onNodeWithText("Twins").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("the other one's message", hasText("the other one"))
         waitFor("max, by name and ID", hasText("Pim Glaze ($max)"))
@@ -710,8 +710,8 @@ class ChatTest : AppTest() {
         val room = runBlocking { dee.createRoom("Plans", listOf(cas), true, null) }
         waitFor("the invitation in the list", hasText("Invitation from dee$run"))
         app.onNodeWithText("Plans").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
@@ -1124,8 +1124,8 @@ class ChatTest : AppTest() {
         val room = runBlocking { fay.createRoom("Days", listOf(eve), true, null) }
         waitFor("the invitation in the list", hasText("Invitation from fay$run"))
         app.onNodeWithText("Days").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         // A room this new is seen from its very beginning, which is said, as on the web.
         waitFor("the beginning", hasText("This is the beginning of the conversation."))
@@ -1731,8 +1731,8 @@ class ChatTest : AppTest() {
         runBlocking { ben.createRoom("Plans", listOf(ann), true, null) }
         waitFor("the invitation in the list", hasText("Invitation from ben$run"))
         app.onNodeWithText("Plans").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // Ben is online, in his details.
@@ -1753,7 +1753,7 @@ class ChatTest : AppTest() {
         waitFor("read receipts off", hasTestTag("read-receipts-on"))
         app.onNodeWithTag("online-status-off").performScrollTo().performClick()
         waitFor("online status off", hasText("Off: you appear offline to others."))
-        val quiet = Privacy(readReceipts = false, presence = false)
+        val quiet = Privacy(readReceipts = false, presence = false, typingNotices = true)
         waitUntil("kept with the account") { runBlocking { account.everyone().single().privacy() } == quiet }
         val gone = System.currentTimeMillis() + 70_000
         var seen: Presence? = null
@@ -1779,8 +1779,8 @@ class ChatTest : AppTest() {
         runBlocking { ben.createRoom("Studio", listOf(ann), true, null) }
         waitFor("the invitation in the list", hasText("Invitation from ben$run"))
         app.onNodeWithText("Studio").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // Ben's status, in his details.
@@ -1844,8 +1844,8 @@ class ChatTest : AppTest() {
         shot("asked-to-join")
         waitUntil("ann's request at ben") { askedOfBen.get().any { it.userId == ann && it.reason == "for the course" } }
         runBlocking { ben.answerJoinRequest(bens, ann, true, null) }
-        waitFor("the invitation", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the invitation", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("in the room", hasTestTag("composer"))
         listening.cancel()
 
@@ -1952,8 +1952,8 @@ class ChatTest : AppTest() {
         val room = runBlocking { fay.createRoom("Glaze", listOf(eve), true, null) }
         waitFor("the invitation in the list", hasText("Invitation from fay$run"))
         app.onNodeWithText("Glaze").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val fays = runBlocking {
             fay.openTimeline(
@@ -2023,8 +2023,8 @@ class ChatTest : AppTest() {
         signIn("$who$run", "$who-secret-1")
         waitFor("the invitation in the list", hasText("Invitation from $from$run"))
         app.onNodeWithText(name).performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("the last of them", hasText(last, substring = true))
         app.waitForIdle()

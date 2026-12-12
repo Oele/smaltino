@@ -104,9 +104,9 @@ class NotifyTest : AppTest() {
         // In front, with the list on screen, the invitation is announced; opened, it is gone.
         waitUntil("the invitation announced") { ("pam$run invited you" to "to Wheel") in shown() }
         app.onNodeWithText("Wheel").performClick()
-        waitFor("the offer to join", hasText("Accept"))
+        waitFor("the offer to join", hasTestTag("accept"))
         waitUntil("the invitation's announcement gone, opened") { shown().isEmpty() }
-        app.onNodeWithText("Accept").performClick()
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         app.onNodeWithContentDescription("Back to rooms").performClick()
         waitFor("the room list", hasContentDescription("New chat, room or space"))

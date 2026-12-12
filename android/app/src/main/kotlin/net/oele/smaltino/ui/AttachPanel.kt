@@ -248,7 +248,7 @@ private const val PER_ROW = 4
  * is then filled, and a screen reader hears it as chosen.
  */
 @Composable
-private fun RoundButton(drawing: Drawing, label: String, switched: Boolean?, modifier: Modifier, onClick: () -> Unit) {
+internal fun RoundButton(drawing: Drawing, label: String, switched: Boolean?, modifier: Modifier, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val on = switched == true
     Column(

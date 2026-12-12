@@ -123,7 +123,7 @@ async fn stores_made_by_an_earlier_build_open() {
     let fixtures = fixtures();
     assert!(!fixtures.is_empty(), "no tests/fixtures/stores-* folder");
     for dir in fixtures {
-        opens(&dir).await;
+        Box::pin(opens(&dir)).await;
     }
 }
 

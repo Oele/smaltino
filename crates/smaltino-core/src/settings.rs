@@ -61,6 +61,19 @@ pub enum History {
     Anyone,
 }
 
+impl History {
+    /// What the room's history visibility says, in these words. (One the server made up
+    /// itself, or none, is read as Matrix's default: everything, for members.)
+    pub(crate) fn of(visibility: &HistoryVisibility) -> Self {
+        match visibility {
+            HistoryVisibility::Joined => Self::SinceJoined,
+            HistoryVisibility::Invited => Self::SinceInvited,
+            HistoryVisibility::WorldReadable => Self::Anyone,
+            _ => Self::Everything,
+        }
+    }
+}
+
 /// The role it takes to do each thing in a room.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -130,6 +143,16 @@ fn level_of(role: Role) -> i64 {
     }
 }
 
+/// Who may come into a room, by its rule as this device has it.
+pub(crate) fn joining_of(room: &matrix_sdk::Room) -> Joining {
+    match room.join_rule() {
+        Some(JoinRule::Public) => Joining::Anyone,
+        Some(JoinRule::Invite) | None => Joining::Invited,
+        Some(JoinRule::Knock) => Joining::Asking,
+        Some(_) => Joining::Other,
+    }
+}
+
 /// How long the settings of a room wait for the server to say whether the room is listed.
 const LISTED_WAIT: Duration = Duration::from_secs(5);
 
@@ -159,18 +182,8 @@ impl App {
             .await
             .is_ok_and(|asked| asked.is_ok_and(|listed| listed == Visibility::Public));
         Ok(RoomSettings {
-            joining: match room.join_rule() {
-                Some(JoinRule::Public) => Joining::Anyone,
-                Some(JoinRule::Invite) | None => Joining::Invited,
-                Some(JoinRule::Knock) => Joining::Asking,
-                Some(_) => Joining::Other,
-            },
-            history: match room.history_visibility_or_default() {
-                HistoryVisibility::Joined => History::SinceJoined,
-                HistoryVisibility::Invited => History::SinceInvited,
-                HistoryVisibility::WorldReadable => History::Anyone,
-                _ => History::Everything,
-            },
+            joining: joining_of(&room),
+            history: History::of(&room.history_visibility_or_default()),
             address: room.canonical_alias().map(|alias| alias.to_string()),
             listed,
             encrypted,

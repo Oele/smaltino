@@ -425,11 +425,13 @@ final class AuditScene {
         ("dismiss ", "a banner's action (touchArea)"),
         ("choosing-cancel", "a banner's action (touchArea)"),
         ("join-requests-view", "a banner's action (touchArea)"),
-        // A message that was not sent (Unsent.swift), an invitation (RoomsView.swift), who
+        // A message that was not sent (Unsent.swift), an invitation (RoomsView.swift, Invitation.swift), who
         // asks to join (Knocking.swift), the stickers' packs (ComposerPicker.swift).
         ("send-again", "touchArea"),
         ("send-delete", "touchArea"),
         ("decline-ignore ", "touchArea"),
+        ("invitation-decline", "touchArea"),
+        ("invitation-decline-ignore", "touchArea"),
         ("refuse", "touchArea"),
         ("add-openmoji", "touchArea"),
         ("pack-everywhere", "touchArea"),
@@ -442,6 +444,10 @@ final class AuditScene {
         // person away (Fields.swift, Attachments.swift, NewChat.swift).
         ("-clear", "touchArea"),
         ("xmark.circle.fill", "touchArea"),
+        // The eye of a field that hides what is typed (Fields.swift); stopping ignoring someone
+        // (IgnoredPeople.swift).
+        ("-reveal", "touchArea"),
+        ("unignore-", "touchArea"),
         // Fields in a form: the row about them (Fields.swift, Devices.swift).
         ("lock-new-code", "the row about it"),
         ("lock-new-code-again", "the row about it"),

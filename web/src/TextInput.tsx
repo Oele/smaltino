@@ -1,4 +1,4 @@
-import { type CSSProperties, type InputHTMLAttributes, type ReactNode, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { type CSSProperties, type InputHTMLAttributes, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ErrorText } from "./ErrorText";
 import { t } from "./i18n";
 import { Icon, IconButton } from "./Icon";
@@ -33,7 +33,10 @@ type Shared = {
  * suffix: `prefix` and `suffix` (a room address's `#`, and its server, which is not typed). A
  * press on them puts the caret in the field.
  *
- * Kinds: `password` (hidden as typed: the caller says which `autoComplete`); `code` (digits
+ * Kinds: `password` (hidden as typed: the caller says which `autoComplete`; an eye at its end
+ * shows it, and hides it again, its name saying which: "Show password", or `reveal`'s words
+ * for another secret; a secret of several lines, a recovery key, is a field of `shownLines`
+ * while it is shown); `code` (digits
  * only, `digits` of them at most where that is known, centred in figures of one width, as
  * wide as they need, numeric keys); `multiline` (grows from one line to `lines`, then
  * scrolls; Enter is a new line; `monospace` for a key); `date` (the browser's own picker).
@@ -54,6 +57,8 @@ export function TextInput({
   monospace = false,
   prefix,
   suffix,
+  reveal,
+  shownLines,
   className,
   id,
   ...field
@@ -72,6 +77,10 @@ export function TextInput({
   /** Words before and after what is typed, inside the edge (a one-line field's). */
   prefix?: string;
   suffix?: string;
+  /** A secret's eye, by what it shows: its words to show it and to hide it again ("Show password"). */
+  reveal?: { show: string; hide: string };
+  /** A secret of several lines: how many it has while it is shown. */
+  shownLines?: number;
   /** On the whole: the label, the field and the line under it. */
   className?: string;
 } & Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "className" | "size" | "prefix">) {
@@ -79,13 +88,19 @@ export function TextInput({
   const fieldId = id ?? own;
   const underId = `${fieldId}-under`;
   const countId = `${fieldId}-count`;
+  // A secret is hidden until its eye is pressed, and hidden again by the eye.
+  const secret = kind === "password";
+  const [shown, setShown] = useState(false);
+  const eye = reveal ?? { show: t("Show password"), hide: t("Hide password") };
+  // (Shown, a secret of several lines is a field of several lines: a recovery key.)
+  const lined = kind === "multiline" || (secret && shown && shownLines !== undefined);
   const counted = limit !== undefined && value.length >= limit * 0.8;
   const describedBy = [(error || supporting) && underId, counted && countId, field["aria-describedby"]].filter(Boolean).join(" ") || undefined;
 
   // A multi-line field as high as its lines, up to `lines` of them (then it scrolls).
   const area = useRef<HTMLTextAreaElement>(null);
   const line = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => fit(area.current), [value, kind]);
+  useLayoutEffect(() => fit(area.current), [value, kind, lined]);
   // (And again once it is laid out, or laid out wider or narrower: a dialog shows what is in it
   // only after it is made, when its words had no width to wrap in.)
   useEffect(() => {
@@ -99,7 +114,7 @@ export function TextInput({
     });
     watching.observe(el);
     return () => watching.disconnect();
-  }, [kind]);
+  }, [kind, lined]);
 
   const classes = ["text-input", monospace && "monospace", digits !== undefined && "digits", error && "invalid", field.disabled && "disabled", className]
     .filter(Boolean)
@@ -137,7 +152,7 @@ export function TextInput({
   );
   const input = (
     <input
-      type={kind === "password" ? "password" : kind === "date" ? "date" : undefined}
+      type={secret && !shown ? "password" : kind === "date" ? "date" : undefined}
       inputMode={kind === "code" ? "numeric" : undefined}
       {...field}
       {...shared}
@@ -145,31 +160,49 @@ export function TextInput({
       onChange={(e) => onChange(kind === "code" && digits !== undefined ? e.target.value.replace(/\D/g, "").slice(0, digits) : e.target.value)}
     />
   );
+  const textarea = (
+    <textarea
+      {...(field as InputHTMLAttributes<HTMLTextAreaElement>)}
+      {...shared}
+      ref={area}
+      rows={1}
+      style={{ "--lines": secret ? shownLines : lines } as CSSProperties}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
   return (
     <div className={classes} data-kind={kind} style={digits !== undefined ? ({ "--digits": digits } as CSSProperties) : undefined}>
       {label && <label htmlFor={fieldId}>{label}</label>}
       {kind === "multiline" ? (
-        <textarea
-          {...(field as InputHTMLAttributes<HTMLTextAreaElement>)}
-          {...shared}
-          ref={area}
-          rows={1}
-          style={{ "--lines": lines } as CSSProperties}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      ) : prefix || suffix ? (
-        // The edge round the words before and after as well; a press on them goes to the field.
+        textarea
+      ) : prefix || suffix || secret ? (
+        // The edge round the words before and after as well, and a secret's eye; a press on
+        // them goes to the field, which keeps the keyboard while the eye is pressed.
         <div
           className="text-input-box"
           onMouseDown={(e) => {
-            if (e.target === line.current) return;
+            if (e.target === line.current || e.target === area.current) return;
             e.preventDefault();
-            line.current?.focus();
+            (line.current ?? area.current)?.focus();
           }}
         >
           {prefix && <span className="text-input-affix">{prefix}</span>}
-          {input}
+          {lined ? textarea : input}
           {suffix && <span className="text-input-affix">{suffix}</span>}
+          {/* Named by words in it that only a screen reader says, not by an aria-label: a
+              field is found by its label ("Password"), which this is not. */}
+          {secret && (
+            <button
+              type="button"
+              className="icon-button text-input-eye"
+              title={shown ? eye.hide : eye.show}
+              disabled={field.disabled}
+              onClick={() => setShown(!shown)}
+            >
+              <Icon name={shown ? "eye-off" : "eye"} />
+              <span className="sr-only">{shown ? eye.hide : eye.show}</span>
+            </button>
+          )}
         </div>
       ) : (
         input

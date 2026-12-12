@@ -432,6 +432,13 @@ pub enum TimelineItem {
         emoji_only: bool,
         /// A warning about who sent it, in an encrypted room.
         shield: Option<Shield>,
+        /// Who handed the user the key to it, where that is how it can be read: someone who
+        /// invited them after it was sent shared the room's history with them then
+        /// (MSC4268). Element X marks such a message, saying by whom.
+        shared_by: Option<Person>,
+        /// The preview of a link its sender sent along, or what they said of previews
+        /// (MSC4095, `bundled.rs`): for messages with words, as the card under them is.
+        link_preview: crate::BundledPreview,
     },
     DateDivider {
         id: String,
@@ -1121,6 +1128,33 @@ pub(crate) fn describe(
     }
 }
 
+/// Someone as the room knows them; by their Matrix ID alone where it does not.
+fn known_as(known: &Known, user: &UserId) -> Person {
+    known.people.get(user).cloned().unwrap_or_else(|| Person {
+        user_id: user.to_string(),
+        display_name: None,
+        avatar_url: None,
+    })
+}
+
+/// Who shared the room's history with the user as they were invited (MSC4268), where that is
+/// how this event can be read: as the room knows them, else as their profile came with it.
+fn shared_by(event: &EventTimelineItem, known: &Known) -> Option<Person> {
+    let forwarder = event.forwarder()?;
+    if let Some(person) = known.people.get(forwarder) {
+        return Some(person.clone());
+    }
+    let profile = match event.forwarder_profile() {
+        Some(TimelineDetails::Ready(profile)) => Some(profile),
+        _ => None,
+    };
+    Some(Person {
+        user_id: forwarder.to_string(),
+        display_name: profile.and_then(|p| p.display_name.clone().map(crate::bidi::cleaned)),
+        avatar_url: profile.and_then(|p| p.avatar_url.as_ref().map(ToString::to_string)),
+    })
+}
+
 pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> TimelineItem {
     let id = item.unique_id().0.clone();
     match item.kind() {
@@ -1153,13 +1187,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                             own: senders.contains_key(own_user),
                             by: senders
                                 .keys()
-                                .map(|sender| {
-                                    known.people.get(sender).cloned().unwrap_or_else(|| Person {
-                                        user_id: sender.to_string(),
-                                        display_name: None,
-                                        avatar_url: None,
-                                    })
-                                })
+                                .map(|sender| known_as(known, sender))
                                 .collect(),
                         })
                         .collect(),
@@ -1171,7 +1199,6 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
             if let EventBody::Call { standing } = &mut body {
                 *standing = known.calls.standing(event);
             }
-            let emoji_only = crate::emoji_only::emoji_only(&body);
             TimelineItem::Event {
                 id,
                 event_id: event.event_id().map(ToString::to_string),
@@ -1181,6 +1208,9 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 sender_avatar: profile.and_then(|p| p.avatar_url.as_ref().map(ToString::to_string)),
                 timestamp: event.timestamp().0.into(),
                 is_own: event.is_own(),
+                // (Of the body, before it is moved in.)
+                emoji_only: crate::emoji_only::emoji_only(&body),
+                link_preview: crate::bundled::of(event, &body, &known.sending),
                 body,
                 edited,
                 send_state: event.send_state().map(|state| match state {
@@ -1207,16 +1237,12 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 actionable: event.event_id().is_some() && event.can_be_replied_to(),
                 highlighted: event.is_highlighted(),
                 effect: effect_of_content(event.content()),
-                emoji_only,
                 shield: Shield::of(event),
+                shared_by: shared_by(event, known),
                 read_by: readers(event, own_user)
                     .into_iter()
                     .map(|(reader, timestamp)| Reader {
-                        person: known.people.get(reader).cloned().unwrap_or_else(|| Person {
-                            user_id: reader.to_string(),
-                            display_name: None,
-                            avatar_url: None,
-                        }),
+                        person: known_as(known, reader),
                         timestamp,
                     })
                     .collect(),
@@ -1288,12 +1314,41 @@ fn reply_preview(reply: &InReplyToDetails) -> ReplyPreview {
     }
 }
 
+/// How many times the message a reply answers is asked for, at most (`load_answered_messages`).
+const ANSWERED_ASKS: u8 = 3;
+
+/// One reply can still look unavailable across several updates (e.g. read receipts)
+/// before its scheduled fetch has even started. The task owns the guard until the
+/// SDK has finished, so those updates do not consume the remaining attempts.
+#[derive(Default)]
+struct ReplyLoads {
+    attempts: u8,
+    running: Weak<()>,
+}
+
+impl ReplyLoads {
+    fn start(&mut self) -> Option<Arc<()>> {
+        if self.attempts >= ANSWERED_ASKS || self.running.strong_count() > 0 {
+            return None;
+        }
+        let guard = Arc::new(());
+        self.running = Arc::downgrade(&guard);
+        self.attempts += 1;
+        Some(guard)
+    }
+}
+
 /// Has the SDK load the messages that replies in `items` answer, where it has not done so
-/// by itself: once for each. The loaded message arrives as an update of the reply.
+/// by itself. The loaded message arrives as an update of the reply. Asked again where the
+/// reply stands without it once more, up to [`ANSWERED_ASKS`] times: the SDK makes the item of
+/// an event that comes again anew, without what was loaded for it. So it does with one's own
+/// reply, which the send queue puts in the room's cache and the sync brings again (vendor/
+/// README.md): sent from a part of the room around an older message, to that message, it stood
+/// at the latest as an answer to "an earlier message" for good (asaroton, 12 December 2026).
 fn load_answered_messages(
     timeline: &Arc<Timeline>,
     items: &Vector<Arc<SdkItem>>,
-    asked: &mut HashSet<OwnedEventId>,
+    asked: &mut HashMap<OwnedEventId, ReplyLoads>,
 ) {
     for item in items {
         let Some(event) = item.as_event() else {
@@ -1307,7 +1362,7 @@ fn load_answered_messages(
             .as_ref()
             .is_some_and(|reply| matches!(reply.event, TimelineDetails::Unavailable));
         // Not while it is the user's own sent reply that the server has not echoed back yet: the
-        // SDK loads for a remote event only, and the one asking is not asked again. (A reply
+        // SDK loads for a remote event only, and refuses the asking. (A reply
         // written in an older part of the room, to a message that the latest does not hold,
         // went without what it answers on Synapse, whose echo comes later.)
         if !event.is_remote_event() {
@@ -1316,12 +1371,13 @@ fn load_answered_messages(
         let Some(event_id) = event.event_id().filter(|_| unloaded) else {
             continue;
         };
-        if asked.insert(event_id.to_owned()) {
+        if let Some(guard) = asked.entry(event_id.to_owned()).or_default().start() {
             let (timeline, event_id) = (timeline.clone(), event_id.to_owned());
             matrix_sdk::executor::spawn(async move {
                 if let Err(e) = timeline.fetch_details_for_event(&event_id).await {
                     tracing::debug!("could not load the message {event_id} answers: {e}");
                 }
+                drop(guard);
             });
         }
     }
@@ -1355,6 +1411,7 @@ pub(crate) struct Known {
     people: HashMap<OwnedUserId, Person>,
     origins: Origins,
     calls: CallItems,
+    sending: crate::bundled::Sending,
 }
 
 /// The rendered rows of one open timeline. The SDK replaces an item's `Arc` on every edit,
@@ -1390,6 +1447,7 @@ impl Views {
             self.rows.clear();
         }
         known.calls.learn(room, items).await;
+        known.sending.learn(room, items).await;
     }
 
     fn render(&mut self, kept: Vec<&Arc<SdkItem>>) -> Vec<Arc<TimelineItem>> {
@@ -2604,6 +2662,8 @@ pub struct TimelineHandle {
     left: Arc<Left>,
     /// Whether the app is paused: what is sent waits until it is not (`pause.rs`).
     pub(crate) pausing: Arc<Pausing>,
+    /// What the user tells others, for the receipts (`privacy.rs`).
+    privacy: Arc<crate::privacy::ChosenHere>,
     /// Whose turn it is to send in the room: what is sent goes out in the order in which
     /// it was sent (`turns.rs`).
     pub(crate) turn: Turn,
@@ -2801,7 +2861,7 @@ impl App {
         let shared = Arc::new(Mutex::new(timeline.clone()));
         let recipients = Arc::new(Recipients::new());
         let mut seen_joins = HashSet::new();
-        let (mut asked_for, mut views) = (HashSet::new(), Views::new(own_user.clone()));
+        let (mut asked_for, mut views) = (HashMap::new(), Views::new(own_user.clone()));
         recipients.note_joins(&items, &mut seen_joins, &own_user);
         load_answered_messages(&timeline, &items, &mut asked_for);
         views.learn(&room, &items).await;
@@ -2811,10 +2871,17 @@ impl App {
         let mut delivery = Delivery::new(sink);
         let resend = delivery.resend();
         // Where the reader left this conversation the last time: the line above what is
-        // new is drawn there for as long as it is open. A thread has no such place.
-        let left = first_look(&room, matches!(focus, Focus::Thread(_)), |left| {
-            delivery.send(snapshot(&items, &mut views, &mut hidden, &sent_order, left));
-        })
+        // new is drawn there for as long as it is open. A thread has no such place. A part
+        // of the room around an older message is not kept waiting for the server's word on
+        // it: it is opened to show one message, now (a link followed took seconds).
+        let left = first_look(
+            &room,
+            matches!(focus, Focus::Thread(_)),
+            matches!(focus, Focus::Live),
+            |left| {
+                delivery.send(snapshot(&items, &mut views, &mut hidden, &sent_order, left));
+            },
+        )
         .await;
         let unplaced = match (&left, &focus) {
             (None, Focus::Live) => newest_where_unplaced(&room, &items),
@@ -2865,6 +2932,8 @@ impl App {
                                     fresh.clone();
                                 (timeline, items, updates) =
                                     (fresh, fresh_items, Box::pin(fresh_updates));
+                                // Any outstanding fetch can only update the old timeline.
+                                asked_for.clear();
                                 sent_order.note(&items);
                                 // (It numbers its items anew: an ID may be another's now.)
                                 delivery.whole_next();
@@ -2896,6 +2965,7 @@ impl App {
             left,
             resend,
             pausing: self.pausing.clone(),
+            privacy: self.presenting.chosen.clone(),
             turn,
             _updates: updates,
         })
@@ -2947,16 +3017,21 @@ async fn left_at(room: &Room, elsewhere: bool) -> Option<OwnedEventId> {
 
 /// Shows a conversation that is opened with `show`, given where the line above what is
 /// new is drawn: at once, where the device has it (`left_at_at_hand`), so that what the
-/// device kept is there without waiting for the server; then once more where the server
-/// says the reader left the room, which it knows better (`left_at`), if that is elsewhere.
-/// A device just woken may take seconds to hear the server. Gives where the reader left.
+/// device kept is there without waiting for the server; then, with `ask`, once more where
+/// the server says the reader left the room, which it knows better (`left_at`), if that is
+/// elsewhere. A device just woken may take seconds to hear the server. Gives where the
+/// reader left.
 async fn first_look(
     room: &Room,
     elsewhere: bool,
+    ask: bool,
     mut show: impl FnMut(Option<&EventId>),
 ) -> Option<OwnedEventId> {
     let at_hand = left_at_at_hand(room, elsewhere).await;
     show(at_hand.as_deref());
+    if !ask {
+        return at_hand;
+    }
     let left = left_at(room, elsewhere).await;
     if left != at_hand {
         show(left.as_deref());
@@ -3532,17 +3607,36 @@ impl TimelineHandle {
     /// told that they are meant. So does a name of someone in the room written with an "@"
     /// that was not chosen (see `named_html`).
     pub async fn send_message(&self, text: &str, mentions: &[Mention]) -> Result<()> {
-        self.send_naming(text, mentions, true).await
+        self.send_naming(text, mentions, true, None).await
+    }
+
+    /// As `send_message`, with what the sender chose for the preview of its link: one
+    /// sent along, or none wanted (`bundled.rs`). A preview of a link the message does not
+    /// hold does not go. Its picture is uploaded first, encrypted in an encrypted room: the
+    /// message waits for that, for a while.
+    pub async fn send_message_with_preview(
+        &self,
+        text: &str,
+        mentions: &[Mention],
+        preview: Option<&crate::OutgoingPreview>,
+    ) -> Result<()> {
+        self.send_naming(text, mentions, true, preview).await
     }
 
     /// As `send_message`, pointing at those of `mentions` only: a name in it that was not
     /// handed over stays words. For a program that says whom it means, as the Matrix
     /// channel does, where a mention asks another session to answer.
     pub async fn send_message_naming_only(&self, text: &str, mentions: &[Mention]) -> Result<()> {
-        self.send_naming(text, mentions, false).await
+        self.send_naming(text, mentions, false, None).await
     }
 
-    async fn send_naming(&self, text: &str, mentions: &[Mention], typed_too: bool) -> Result<()> {
+    async fn send_naming(
+        &self,
+        text: &str,
+        mentions: &[Mention],
+        typed_too: bool,
+        preview: Option<&crate::OutgoingPreview>,
+    ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         settle(self.timeline().room()).await;
         self.recipients.refresh(self.timeline().room()).await;
@@ -3553,7 +3647,17 @@ impl TimelineHandle {
             Vec::new()
         };
         let content = RoomMessageEventContent::from(compose(text, mentions, &emoticons, &people)?);
-        self.timeline().send(content.into()).await?;
+        let timeline = self.timeline();
+        match crate::bundled::sent_along(timeline.room(), content.body(), preview, None, false)
+            .await
+        {
+            Some(extra) => {
+                timeline
+                    .send_with_extra_content(content.into(), Some(extra))
+                    .await?
+            }
+            None => timeline.send(content.into()).await?,
+        };
         Ok(())
     }
 
@@ -3645,6 +3749,17 @@ impl TimelineHandle {
     /// Sends an answer to the message with the given item `id`, with Markdown and
     /// mentions as in `send_message`.
     pub async fn send_reply(&self, to: &str, text: &str, mentions: &[Mention]) -> Result<()> {
+        self.send_reply_with_preview(to, text, mentions, None).await
+    }
+
+    /// As `send_reply`, with a preview chosen as for `send_message_with_preview`.
+    pub async fn send_reply_with_preview(
+        &self,
+        to: &str,
+        text: &str,
+        mentions: &[Mention],
+        preview: Option<&crate::OutgoingPreview>,
+    ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let emoticons = emoticons_for(text, self.timeline().room()).await;
         let people = nameable_for(text, self.timeline().room()).await;
@@ -3652,13 +3767,54 @@ impl TimelineHandle {
         let event_id = self.reply_event_id(to).await?;
         settle(self.timeline().room()).await;
         self.recipients.refresh(self.timeline().room()).await;
-        self.timeline().send_reply(content, event_id).await?;
+        let timeline = self.timeline();
+        let room = timeline.room();
+        match crate::bundled::sent_along(room, content.msgtype.body(), preview, None, false).await {
+            None => {
+                timeline.send_reply(content, event_id).await?;
+            }
+            // As the timeline answers (`Timeline::send_reply`), with the preview beside.
+            Some(extra) => {
+                use matrix_sdk::{
+                    room::reply::{EnforceThread, Reply},
+                    ruma::events::room::message::{AddMentions, ReplyWithinThread},
+                };
+                let reply = Reply {
+                    event_id,
+                    enforce_thread: if timeline.is_threaded() {
+                        EnforceThread::Threaded(ReplyWithinThread::Yes)
+                    } else {
+                        EnforceThread::MaybeThreaded
+                    },
+                    add_mentions: AddMentions::Yes,
+                };
+                let content = room
+                    .make_reply_event(content, reply)
+                    .await
+                    .map_err(matrix_sdk_ui::timeline::Error::from)?;
+                timeline
+                    .send_with_extra_content(content.into(), Some(extra))
+                    .await?;
+            }
+        }
         Ok(())
     }
 
     /// Replaces the text of one of the user's own messages, or the caption of an
-    /// attachment. Others see the message marked as edited.
+    /// attachment. Others see the message marked as edited. A preview sent along with the
+    /// message stays where its link does (`bundled.rs`).
     pub async fn edit(&self, id: &str, text: &str) -> Result<()> {
+        self.edit_with_preview(id, text, None).await
+    }
+
+    /// As `edit`, with a preview chosen as for `send_message_with_preview`: the one the
+    /// message had (its `link_preview`) stays as it was, picture and all.
+    pub async fn edit_with_preview(
+        &self,
+        id: &str,
+        text: &str,
+        preview: Option<&crate::OutgoingPreview>,
+    ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let item = self.item(id).await?;
         let is_attachment = matches!(
@@ -3700,7 +3856,33 @@ impl TimelineHandle {
             }
             EditedContent::RoomMessage(content)
         };
-        self.timeline().edit(&item.identifier(), new).await?;
+        let timeline = self.timeline();
+        // Previews go with words, not with captions; and with a message that has reached
+        // the server (one that has not is replaced as it waits, without them).
+        if let (EditedContent::RoomMessage(content), Some(event_id)) = (&new, item.event_id()) {
+            let before = item
+                .latest_json()
+                .and_then(|raw| raw.get_field::<serde_json::Value>("content").ok().flatten());
+            let room = timeline.room();
+            if let Some(extra) = crate::bundled::sent_along(
+                room,
+                content.msgtype.body(),
+                preview,
+                before.as_ref(),
+                true,
+            )
+            .await
+            {
+                let edit = room.make_edit_event(event_id, new).await.map_err(|e| {
+                    matrix_sdk_ui::timeline::Error::from(
+                        matrix_sdk_ui::timeline::EditError::RoomError(e),
+                    )
+                })?;
+                timeline.send_with_extra_content(edit, Some(extra)).await?;
+                return Ok(());
+            }
+        }
+        timeline.edit(&item.identifier(), new).await?;
         Ok(())
     }
 
@@ -4072,13 +4254,17 @@ impl TimelineHandle {
     /// alone, as their privacy says. A room the user marked as unread is read now, and the
     /// mark goes: the SDK takes it away only for a receipt outside every thread, and this
     /// timeline's receipts are for the main thread (threaded events are hidden in it).
+    /// Only a mark that was there before the receipt went: one set while it was on its way
+    /// stays. (The app sends one as its page is looked at again; a click there on "Mark as
+    /// unread" in the room's info, at once, was undone by the receipt it set off.)
     pub async fn mark_as_read(&self) -> Result<()> {
         self.pausing
             .through(|| async {
                 let room = self.timeline().room().clone();
-                let receipt = crate::privacy::read_receipt(&room.client()).await;
+                let marked = room.is_marked_unread();
+                let receipt = self.privacy.read_receipt(&room.client()).await;
                 self.timeline().mark_as_read(receipt).await?;
-                if room.is_marked_unread() {
+                if marked && room.is_marked_unread() {
                     room.set_unread_flag(false).await?;
                 }
                 Ok(())
@@ -4133,6 +4319,19 @@ mod tests {
         with_new_line,
     };
 
+    #[test]
+    fn updates_before_a_reply_load_starts_do_not_use_up_its_retries() {
+        let mut loads = super::ReplyLoads::default();
+        for _ in 0..super::ANSWERED_ASKS {
+            let scheduled = loads.start().unwrap();
+            for _ in 0..20 {
+                assert!(loads.start().is_none());
+            }
+            drop(scheduled);
+        }
+        assert!(loads.start().is_none());
+    }
+
     /// A message as an interface gets it: `$name` by its event ID, or a local echo where
     /// `name` is empty.
     fn message(name: &str, own: bool) -> TimelineItem {
@@ -4167,6 +4366,8 @@ mod tests {
             effect: None,
             emoji_only: false,
             shield: None,
+            shared_by: None,
+            link_preview: crate::BundledPreview::Absent,
         }
     }
 

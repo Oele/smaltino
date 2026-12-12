@@ -1,0 +1,187 @@
+package net.oele.smaltino
+
+import android.content.ClipboardManager
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.Joining
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.TimelineItem
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * The rows of a room's info that Element X has: its polls, on a page of their own; who asks
+ * to join, for those who may let them in; the room's address and its ID, copied with a
+ * touch; a long topic folded to its first lines; and marking the room as unread, which
+ * leaves it for the list.
+ */
+@RunWith(AndroidJUnit4::class)
+class RoomInfoRowsTest : AppTest() {
+    /** What the device's clipboard holds, as words. */
+    private fun copied(): String? {
+        var text: String? = null
+        instrumentation.runOnMainSync {
+            text = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)
+                ?.primaryClip?.getItemAt(0)?.text?.toString()
+        }
+        return text
+    }
+
+    /**
+     * The room's polls, from its info: the one still open under "Ongoing", the ended one
+     * under "Ended", each with who asked it; a touch goes to it in the conversation.
+     */
+    @Test
+    fun thePollsOfARoom() {
+        val ann = register("ann$run", "ann-secret-1")
+        register("ben$run", "ben-secret-1")
+        val ben = peer("ben$run", "ben-secret-1")
+        signIn("ann$run", "ann-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { ben.createRoom("Kiln day", listOf(ann), true, null) }
+        waitFor("the invitation in the list", hasText("Kiln day"))
+        app.onNodeWithText("Kiln day").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        val bens = runBlocking {
+            ben.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                },
+            )
+        }
+        fun poll(question: String) = seen.get().firstNotNullOfOrNull {
+            (it as? TimelineItem.Event)?.takeIf { event -> (event.body as? EventBody.Poll)?.question == question && event.eventId != null }?.id
+        }
+        // One asked and ended, one asked and still open; then enough words to send both out of sight.
+        runBlocking { bens.sendPoll("Which day?", listOf("Friday", "Saturday"), false, false) }
+        waitUntil("ben's first poll, sent") { poll("Which day?") != null }
+        runBlocking {
+            bens.endPoll(poll("Which day?")!!)
+            bens.sendPoll("Which glazes?", listOf("celadon", "shino"), true, false)
+            for (n in 1..20) bens.sendText("a note on the kiln, $n")
+        }
+        waitFor("the last words", hasText("a note on the kiln, 20"))
+
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info", hasText("Room info"))
+        app.onNodeWithTag("polls-row").performScrollTo().performClick()
+        waitFor("the open poll", hasTestTag("room-poll") and hasText("Which glazes?"))
+        waitFor("the ended poll", hasTestTag("room-poll") and hasText("Which day?"))
+        waitFor("the header over the open one", hasText("Ongoing (1)"))
+        waitFor("the header over the ended one", hasText("Ended (1)"))
+        val rows = app.onAllNodes(hasTestTag("room-poll")).fetchSemanticsNodes()
+        assertTrue("two polls, the open one first", rows.size == 2 && rows[0].boundsInWindow.top < rows[1].boundsInWindow.top)
+        assertTrue("no way further back at the room's beginning", app.onAllNodes(hasTestTag("polls-further")).fetchSemanticsNodes().isEmpty())
+        shot("room-polls")
+        // To the ended one, in the conversation.
+        app.onNode(hasTestTag("room-poll") and hasText("Which day?")).performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        waitFor("the ended poll in it", hasText("The poll has ended.", substring = true))
+        bens.close()
+    }
+
+    /**
+     * Who asks to join, from the room's info: the row is there where anyone may ask, its list
+     * says when nobody does, and how many ask stands at its end; one is let in from there. The
+     * address and the room's ID are copied with a touch; a long topic is folded, and unfolded
+     * with "Show more"; marked as unread, the room is left for the list, with its dot.
+     */
+    @Test
+    fun theRowsOfItsOwn() {
+        val ann = register("ann$run", "ann-secret-1")
+        val benId = register("ben$run", "ben-secret-1")
+        val ben = peer("ben$run", "ben-secret-1")
+        signIn("ann$run", "ann-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val server = ann.substringAfter(':')
+        val address = "#slip$run:$server"
+        val topic = (1..8).joinToString("\n") { "Week $it: throwing, trimming and glazing." }
+        val room = runBlocking {
+            val client = account.everyone().single()
+            client.createRoom("Slip course", emptyList(), false, null, false, "slip$run").also {
+                client.setJoining(it, Joining.ASKING)
+                client.setRoomTopic(it, topic)
+            }
+        }
+        waitFor("her room", hasText("Slip course"))
+        app.onNodeWithText("Slip course").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info", hasText("Room info"))
+
+        // The topic: its first lines, and the way to the rest and back.
+        waitFor("the way to the rest of the topic", hasTestTag("topic-fold") and hasText("Show more"))
+        fun topicHigh() = app.onNodeWithTag("info-topic", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
+        val folded = topicHigh()
+        shot("room-info-topic-folded")
+        app.onNodeWithTag("topic-fold").performClick()
+        waitFor("the way back", hasTestTag("topic-fold") and hasText("Show less"))
+        waitUntil("all of the topic") { topicHigh() > folded * 2 }
+        app.onNodeWithTag("topic-fold").performClick()
+        waitFor("folded again", hasTestTag("topic-fold") and hasText("Show more"))
+
+        // The address under the name, copied with a touch; the room's ID at the end the same way.
+        waitFor("the address", hasTestTag("info-address") and hasText(address))
+        app.onNodeWithTag("info-address").performClick()
+        waitFor("word that it was copied", hasText("Address copied.") and hasAnyAncestor(hasTestTag("toast")))
+        assertEquals(address, copied())
+        // (The word goes first: it lies over the foot of the page, where the ID comes to.)
+        waitUntil("the word gone") { app.onAllNodes(hasTestTag("toast")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("room-id").performScrollTo()
+        waitFor("the header over it", hasTestTag("advanced-head"))
+        waitFor("the room's ID", hasTestTag("room-id") and hasText(room))
+        app.onNodeWithTag("room-id").performClick()
+        waitFor("word that the ID was copied", hasText("Room ID copied.") and hasAnyAncestor(hasTestTag("toast")))
+        assertEquals(room, copied())
+
+        // Nobody asks yet: the row is there all the same, and its list says so.
+        app.onNodeWithTag("join-requests-row").performScrollTo().performClick()
+        waitFor("word that nobody asks", hasTestTag("join-requests-none"))
+        back()
+        waitUntil("the list gone") { app.onAllNodes(hasTestTag("join-requests-none")).fetchSemanticsNodes().isEmpty() }
+        // Ben asks: one, at the row's end; let in from its list, which stays, saying nobody asks now.
+        runBlocking { ben.knock(address, "may I?") }
+        waitFor("one who asks, at the row's end", hasTestTag("join-requests-row") and hasText("1"))
+        shot("room-info-join-requests")
+        app.onNodeWithTag("join-requests-row").performScrollTo().performClick()
+        waitFor("why he asks", hasText("“may I?”"))
+        app.onNodeWithTag("let-in").performClick()
+        waitFor("word that nobody asks now", hasTestTag("join-requests-none"))
+        waitUntil("ben invited") { runCatching { runBlocking { ben.standing(room, benId) }.membership }.getOrNull() == Membership.INVITED }
+        back()
+        waitUntil("the list gone again") { app.onAllNodes(hasTestTag("join-requests-none")).fetchSemanticsNodes().isEmpty() }
+
+        // Marked as unread from the info: the room is left for the list, where it has its dot.
+        waitFor("the way to mark it unread", hasTestTag("mark-unread") and hasText("Mark as unread"))
+        app.onNodeWithTag("mark-unread").performScrollTo().performClick()
+        waitFor("the list", hasContentDescription("New chat, room or space"))
+        val its = hasText("Slip course") and hasClickAction()
+        waitFor("the dot in its row", its and hasContentDescription("Marked as unread"))
+        // Opened again, it is read, and the info offers to mark it unread again.
+        app.onNode(its).performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the info again", hasTestTag("mark-unread") and hasText("Mark as unread"))
+        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitUntil("the dot gone") { app.onAllNodes(its and hasContentDescription("Marked as unread")).fetchSemanticsNodes().isEmpty() }
+    }
+}

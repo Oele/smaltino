@@ -163,8 +163,8 @@ class StatesLookTest : AppTest() {
         for (name in listOf(shelf, bare)) {
             waitFor("the invitation to $name", hasText(name))
             app.onNodeWithText(name).performClick()
-            waitFor("the offer to join", hasText("Accept"))
-            app.onNodeWithText("Accept").performClick()
+            waitFor("the offer to join", hasTestTag("accept"))
+            app.onNodeWithTag("accept").performClick()
             waitFor("the conversation", hasTestTag("composer"))
             app.onNodeWithContentDescription("Back to rooms").performClick()
             waitFor("the list", hasText(bare))
@@ -271,8 +271,8 @@ class StatesLookTest : AppTest() {
         // The server refuses every page of older messages from here on.
         val older = refuse("/messages", 403, "M_FORBIDDEN", "Not now.")
         app.onNodeWithText(room).performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the latest", hasText("entry 60 of the log"))
 
         // Up at the top of what came: older messages could not be loaded, said there, with

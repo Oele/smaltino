@@ -386,12 +386,15 @@ class RoomsLookTest : AppTest() {
         // Compose reports the bounds of a row half out of its list.)
         waitFor("what waits in the favourite", hasText("Kiln club") and hasContentDescription("2 unread"))
         waitFor("her own last word", hasText("You: Buy more clay"))
-        waitFor("where she was named", hasText("Wheel room") and hasContentDescription("1 unread"))
+        // (Named there: an "@" before the count, said so to a screen reader.)
+        waitFor("where she was named", hasText("Wheel room") and hasText("@1") and hasContentDescription("1 unread, with a mention of you"))
         waitFor("the conversation with ada", hasText("Ada Vermeer"))
         hopeFor(hasText("Ada Vermeer: See you at the wheel?"))
         waitFor("the space above the list", hasText("Pottery club"))
         still("list")
-        row("an invitation", hasText("Glaze swap"), 72)
+        // (Who sent it by their Matrix ID as well, a third line: 84, as ListRow has three lines;
+        // its answers under it.)
+        row("an invitation", hasText("Glaze swap"), 84)
         row("a favourite with something to read", hasText("Kiln club"), 72)
         row("a room of her own, read", hasText("Notes"), 72)
         // The pictures 16 from the edge, the words 16 after them; the headers' folds in line

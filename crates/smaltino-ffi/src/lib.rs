@@ -17,11 +17,11 @@ use smaltino_core::{
     AccountState, Announcement, App, Attachment, CallHandle, CallSfu, CallUpdate, Commanded,
     Device, EmojiZipPreview, EventSource, Gif, Hearing, History, IdentityChange, IdentityReset,
     ImagePack, JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention, MessageVersion,
-    Notifying, PackImage, PackUse, Parental, Person, Pins, Presence, Privacy, PublicRoom, QrStep,
-    Ring, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPreview, RoomSettings,
-    RoomSources, RoomThread, SearchAbilities, SearchFilter, SearchResults, Security, Session,
-    SessionKeeper, SignInWays, SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending,
-    TimelineChange, TimelineHandle, TimelineItem, Verification,
+    Notifying, OutgoingPreview, PackImage, PackUse, Parental, Person, Pins, Presence, Privacy,
+    PublicRoom, QrStep, Ring, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPolls,
+    RoomPreview, RoomSettings, RoomSources, RoomThread, SearchAbilities, SearchFilter,
+    SearchResults, Security, Session, SessionKeeper, SignInWays, SignOutRisk, Standing, Status,
+    StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::runtime::Runtime;
 
@@ -413,6 +413,14 @@ pub fn voice_message(recording: Vec<u8>) -> Result<VoiceMessage, ClientError> {
 #[uniffi::export]
 pub fn room_address_part(typed: String) -> String {
     smaltino_core::room_address_part(&typed)
+}
+
+/// The first link in `text` that a preview could be of, as a preview names it: see
+/// `smaltino_core::first_link`. What a box being written in keys its preview by.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn first_link(text: String) -> Option<String> {
+    smaltino_core::first_link(&text)
 }
 
 /// The address proposed for a new public room of this name, the part before the colon:
@@ -1435,6 +1443,16 @@ impl Client {
         in_runtime(async { Ok(self.app.room_files(&room_id, more.as_deref()).await?) }).await
     }
 
+    /// The polls asked in a room, latest first: some of them, and `more` to hand back for
+    /// older ones.
+    pub async fn room_polls(
+        &self,
+        room_id: String,
+        more: Option<String>,
+    ) -> Result<RoomPolls, ClientError> {
+        in_runtime(async { Ok(self.app.room_polls(&room_id, more.as_deref()).await?) }).await
+    }
+
     /// Creates a room, invites the given people, and returns its ID. Inside the space
     /// given, if one is: its members may join it. A `public_room` anyone may join, and the
     /// server lists; by the `address` given, if one is, the part before the colon (an address
@@ -1589,6 +1607,24 @@ impl Client {
             Ok(self
                 .app
                 .link_preview(&room_id, &text, html.as_deref(), sealed_too)
+                .await?)
+        })
+        .await
+    }
+
+    /// As `link_preview`, but the homeserver is asked anew, whatever it answered before:
+    /// for the user who tries again where it gave none.
+    pub async fn link_preview_again(
+        &self,
+        room_id: String,
+        text: String,
+        html: Option<String>,
+        sealed_too: bool,
+    ) -> Result<Option<LinkPreview>, ClientError> {
+        in_runtime(async {
+            Ok(self
+                .app
+                .link_preview_again(&room_id, &text, html.as_deref(), sealed_too)
                 .await?)
         })
         .await
@@ -2009,6 +2045,12 @@ impl Client {
         in_runtime(async { Ok(self.app.set_notifying(&room_id, how).await?) }).await
     }
 
+    /// Hears of a muted room again, as the user's general settings have it (or every
+    /// message); returns how much is heard of it now. See `App::unmute_room`.
+    pub async fn unmute_room(&self, room_id: String) -> Result<Notifying, ClientError> {
+        in_runtime(async { Ok(self.app.unmute_room(&room_id).await?) }).await
+    }
+
     /// Slaps someone in a room around a bit with a large trout: see `App::slap`.
     pub async fn slap(&self, room_id: String, user_id: String) -> Result<(), ClientError> {
         in_runtime(async { Ok(self.app.slap(&room_id, &user_id).await?) }).await
@@ -2092,6 +2134,11 @@ impl Client {
         in_runtime(async { Ok(self.app.set_ignored(&user_id, ignored).await?) }).await
     }
 
+    /// The people the user ignores, by name; to be asked again after `set_ignored`.
+    pub async fn ignored_people(&self) -> Result<Vec<Person>, ClientError> {
+        in_runtime(async { Ok(self.app.ignored_people().await?) }).await
+    }
+
     /// Where a link leads, if it is a link to a person, a room or a message in Matrix.
     pub async fn link_target(&self, link: String) -> Result<Option<LinkTarget>, ClientError> {
         in_runtime(async { Ok(self.app.link_target(&link).await?) }).await
@@ -2160,6 +2207,12 @@ impl Client {
                 .await?)
         })
         .await
+    }
+
+    /// The packs a room holds itself, each with all its pictures (emoji and stickers
+    /// alike), for its info. See `App::room_packs`.
+    pub async fn room_packs(&self, room_id: String) -> Result<Vec<ImagePack>, ClientError> {
+        in_runtime(async { Ok(self.app.room_packs(&room_id).await?) }).await
     }
 
     /// Uploads a picture into a pack of a room; resolves to the name it got there.
@@ -2505,23 +2558,41 @@ impl Timeline {
         in_runtime(async { Ok(self.handle.send_text(&text).await?) }).await
     }
 
-    /// Sends a text message that points at people.
+    /// Sends a text message that points at people; with `preview`, what the sender chose
+    /// for the preview of its link (one sent along, or none wanted).
+    #[uniffi::method(default(preview = None))]
     pub async fn send_message(
         &self,
         text: String,
         mentions: Vec<Mention>,
+        preview: Option<OutgoingPreview>,
     ) -> Result<(), ClientError> {
-        in_runtime(async { Ok(self.handle.send_message(&text, &mentions).await?) }).await
+        in_runtime(async {
+            Ok(self
+                .handle
+                .send_message_with_preview(&text, &mentions, preview.as_ref())
+                .await?)
+        })
+        .await
     }
 
-    /// Sends a text answer to the message with the given item `id`.
+    /// Sends a text answer to the message with the given item `id`; `preview` as in
+    /// `send_message`.
+    #[uniffi::method(default(preview = None))]
     pub async fn send_reply(
         &self,
         to: String,
         text: String,
         mentions: Vec<Mention>,
+        preview: Option<OutgoingPreview>,
     ) -> Result<(), ClientError> {
-        in_runtime(async { Ok(self.handle.send_reply(&to, &text, &mentions).await?) }).await
+        in_runtime(async {
+            Ok(self
+                .handle
+                .send_reply_with_preview(&to, &text, &mentions, preview.as_ref())
+                .await?)
+        })
+        .await
     }
 
     /// A `matrix.to` link to a message, to give to others.
@@ -2639,9 +2710,23 @@ impl Timeline {
         in_runtime(async { Ok(self.handle.end_poll(&id).await?) }).await
     }
 
-    /// Replaces the text of one of the user's own messages, or the caption of a file.
-    pub async fn edit(&self, id: String, text: String) -> Result<(), ClientError> {
-        in_runtime(async { Ok(self.handle.edit(&id, &text).await?) }).await
+    /// Replaces the text of one of the user's own messages, or the caption of a file;
+    /// `preview` as in `send_message` (without one, a preview the message had stays where
+    /// its link does).
+    #[uniffi::method(default(preview = None))]
+    pub async fn edit(
+        &self,
+        id: String,
+        text: String,
+        preview: Option<OutgoingPreview>,
+    ) -> Result<(), ClientError> {
+        in_runtime(async {
+            Ok(self
+                .handle
+                .edit_with_preview(&id, &text, preview.as_ref())
+                .await?)
+        })
+        .await
     }
 
     /// Adds the user's reaction to a message, or takes it back if it is there.

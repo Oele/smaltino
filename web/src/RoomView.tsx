@@ -16,12 +16,13 @@ import { clockTime, dayAndTime, dayLabel, fullTime, inCallLine, isVisible, local
 import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
 import { codeBlocksIn, MatrixLinks, MessageText, type Named, People, URL_IN_TEXT, withScheme } from "./MessageText";
 import { draftOf, keepDraft, keepLaidReady, keepMentions, keepSelection, type LaidReady, laidReadyIn, mentionsOf, restoredIn, selectionOf } from "./drafts";
-import { LinkCard, RoomContext } from "./LinkCard";
+import { LinkCard, OutgoingCard, RoomContext, outgoingChoice, outgoingFrom, useOutgoing, type Outgoing } from "./LinkCard";
 import { LiveLocationCard, LocationDialog, PlaceCard, SharingHere, placeTitle } from "./Places";
 import { marked } from "./formatting";
 import { PictureRulesContext, useMediaHidden } from "./pictures";
 import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
 import { AskedToJoin, JoinRequests } from "./Knocking";
+import { Invitation } from "./Invitation";
 import { Continues, Replaced } from "./Upgrades";
 import { attending, onAttention } from "./notify";
 import { effectsWanted, playEffect, stopEffect } from "./effects";
@@ -576,6 +577,16 @@ export function RoomView({
             start={infoAt}
             onClose={() => setSide(undefined)}
             onInvite={() => setAsking("invite")}
+            // The room's call, from the head of its info, as from its button over the
+            // conversation: the info makes way for it. Not offered while in it.
+            onCall={
+              joined && calls.state?.roomId !== room.id
+                ? () => {
+                    setSide(undefined);
+                    calls.join(room);
+                  }
+                : undefined
+            }
             onLeave={() => setAsking("leave")}
             onSaid={say}
             // Someone in its people, looked at closely, takes the info's place beside the conversation.
@@ -587,6 +598,8 @@ export function RoomView({
             // What is pinned takes the info's place, as the pin over the conversation shows it.
             pinned={pins?.messages.length}
             onPinned={() => setSide("pinned")}
+            // Marked as unread, the room is left for the list, where it stays so.
+            onMarkedUnread={() => onBack()}
           />
         ) : side === "pinned" ? (
           // What the room keeps pinned: a click leads to the message, wherever it is.
@@ -721,6 +734,15 @@ function shieldText(shield: Shield): string {
   }
 }
 
+/**
+ * Why a message the user could read was sent before they were in the room: who shared it
+ * with them, by their name and Matrix ID, as Element X says it.
+ */
+function sharedText(by: Person): string {
+  const who = by.display_name ? `${by.display_name} (${by.user_id})` : by.user_id;
+  return t("{who} shared this message since you were not in the room when it was sent.", { who });
+}
+
 /** What it means for whoever reads the message. */
 function shieldMeaning(shield: Shield): string {
   switch (shield) {
@@ -806,75 +828,6 @@ function InviteForm({ client, roomId, onInvited }: { client: Client; roomId: str
           );
         }}
       />
-    </div>
-  );
-}
-
-function Invitation({ client, room, onDeclined }: { client: Client; room: RoomSummary; onDeclined: () => void }) {
-  const [busy, setBusy] = useState<"join" | "decline">();
-  // Suspended: accepting is joining, which is refused; declining still works.
-  const suspended = useSuspended();
-  const [ignoring, setIgnoring] = useState(false);
-  const [problem, setProblem] = useState<string>();
-  const inviter = room.inviter ? (room.inviter.display_name ?? localpart(room.inviter.user_id)) : undefined;
-  const fail = (e: unknown) => {
-    setProblem(e instanceof Error ? e.message : String(e));
-    setBusy(undefined);
-  };
-  return (
-    <div className="invitation">
-      <p>
-        {room.is_direct
-          ? inviter
-            ? t("{inviter} invited you to talk.", { inviter })
-            : t("You are invited to talk.")
-          : inviter
-            ? t("{inviter} invited you to {room}.", { inviter, room: room.name || t("this room") })
-            : t("You are invited to {room}.", { room: room.name || t("this room") })}
-      </p>
-      {room.inviter && <p className="muted small">{room.inviter.user_id}</p>}
-      {/* (Suspended: that, in place of the refusal itself, which says the same.) */}
-      {suspended ? <ErrorText text={suspendedWords()} /> : problem && <ErrorText text={problem} assertive />}
-      {/* An invitation is a question, answered "Decline" or "Accept", as on Android and iOS:
-          the way out first and the main answer last, as a dialog's answers are. */}
-      <span className="actions">
-        <Button
-          kind="text"
-          disabled={busy !== undefined}
-          onClick={() => {
-            setBusy("decline");
-            client.leaveRoom(room.id).then(onDeclined, fail);
-          }}
-        >
-          {busy === "decline" ? t("Declining…") : t("Decline")}
-        </Button>
-        <Button
-          kind="filled"
-          disabled={busy !== undefined || suspended}
-          onClick={() => {
-            setBusy("join");
-            client.joinRoom(room.id).catch(fail);
-          }}
-        >
-          {busy === "join" ? t("Joining…") : t("Accept")}
-        </Button>
-      </span>
-      {/* As Element's "decline and block": declined, and who sent it ignored from then on;
-          under the answers, as on Android. */}
-      {inviter && (
-        <Button kind="text" danger disabled={busy !== undefined} onClick={() => setIgnoring(true)}>
-          {t("Decline and ignore")}
-        </Button>
-      )}
-      {ignoring && inviter && (
-        <ConfirmDialog
-          title={t("Decline and ignore {name}?", { name: inviter })}
-          text={t("Nothing they write is shown to you any more, in any room, and they cannot invite you again. They are not told.")}
-          action={t("Decline and ignore")}
-          onConfirm={() => client.declineAndIgnore(room.id).then(onDeclined)}
-          onCancel={() => setIgnoring(false)}
-        />
-      )}
     </div>
   );
 }
@@ -1002,8 +955,20 @@ function Conversation({
   /** Opens another room: the one that replaced this, for one. */
   onOpenRoom?: (roomId: string) => void;
 }) {
-  const [items, setItems] = useState<TimelineItem[]>([]);
-  const [timeline, setTimeline] = useState<Timeline>();
+  // A message that was asked for and is not among those at hand: the room is opened at
+  // it, by its event ID, with what was said around it, until the reader is back at the
+  // latest. Nothing is written or marked as read from there.
+  const [at, setAt] = useState<string>();
+  // The room as it goes on, open for as long as the conversation is: also while a part of it
+  // around an older message is looked at (`at`), so that the way back to the latest is there
+  // at once, with what was loaded and what came meanwhile.
+  const [liveItems, setLiveItems] = useState<TimelineItem[]>([]);
+  const [live, setLive] = useState<Timeline>();
+  // That part, while it is looked at.
+  const [aroundItems, setAroundItems] = useState<TimelineItem[]>([]);
+  const [around, setAround] = useState<Timeline>();
+  const items = at === undefined ? liveItems : aroundItems;
+  const timeline = at === undefined ? live : around;
   const reading = useContext(Reading);
   // The room that replaced this one, if one did.
   const replacedBy = useContext(KnownRooms).find((r) => r.id === roomId)?.replaced_by ?? undefined;
@@ -1106,10 +1071,6 @@ function Conversation({
       (e) => heard(run.rooms, { room_id: room.id, sent: false, why: "other", detail: e instanceof Error ? e.message : String(e), waiting: outcome?.waiting ?? [] }),
     );
   };
-  // A message that was asked for and is not among those at hand: the room is opened at
-  // it, by its event ID, with what was said around it, until the reader is back at the
-  // latest. Nothing is written or marked as read from there.
-  const [at, setAt] = useState<string>();
   // Where the reader left the room the last time, by event ID, and the going there that
   // the button above the messages asks for: it goes before what was asked for from outside.
   const [leftAt, setLeftAt] = useState<string>();
@@ -1149,16 +1110,19 @@ function Conversation({
 
   // How many times it was asked to open again, after it could not be ("Try again").
   const [attempts, setAttempts] = useState(0);
+  // Of those, the ones that open the room as it goes on anew: not where only the part around
+  // an older message could not be opened, and the room as it goes on is open.
+  const [liveAttempts, setLiveAttempts] = useState(0);
   useEffect(() => {
     let closed = false;
     let opened: Timeline | undefined;
-    setTimeline(undefined);
-    setItems([]);
+    setLive(undefined);
+    setLiveItems([]);
     setProblem(undefined);
-    client.openTimeline(roomId, (next) => !closed && setItems(next), thread, at).then(
+    client.openTimeline(roomId, (next) => !closed && setLiveItems(next), thread).then(
       (t) => {
         if (closed) return t.close();
-        setTimeline((opened = t));
+        setLive((opened = t));
         t.leftAt().then(
           (left) => !closed && setLeftAt(left),
           () => undefined,
@@ -1172,29 +1136,57 @@ function Conversation({
       // then it is closed. A thread has no such place of its own.
       const leaving = opened;
       const last = lastSeen.current;
+      // (Closed once what was sent through it has reached the core, sendOrder.ts.)
+      const close = () => void inOrder(roomId, async () => leaving?.close());
+      if (leaving && last && !thread && attending()) leaving.markLeftAt(last).then(close, close);
+      else close();
+    };
+  }, [client, roomId, thread, liveAttempts]);
+  // The part around an older message, for as long as it is looked at. Going there is not
+  // leaving the room: the line above what is new stands where it stood, back at the latest
+  // (as on Android and iOS).
+  useEffect(() => {
+    // Drop this view on the way back too. Otherwise the next jump can briefly render
+    // the previous messages and ask their closed timeline to load another page.
+    setAround(undefined);
+    setAroundItems((previous) => previous.length ? [] : previous);
+    if (at === undefined) return;
+    let closed = false;
+    let opened: Timeline | undefined;
+    setProblem(undefined);
+    client.openTimeline(roomId, (next) => !closed && setAroundItems(next), thread, at).then(
+      (t) => {
+        if (closed) return t.close();
+        setAround((opened = t));
+      },
+      (e) => !closed && setProblem(e instanceof Error ? e.message : String(e)),
+    );
+    return () => {
+      closed = true;
       // (Closed once what was sent through it has reached the core, sendOrder.ts: an answer
       // sent from an older part of the room goes out through that part, which is left for
       // the latest as it is sent.)
-      const close = () => void inOrder(roomId, async () => leaving?.close());
-      if (leaving && last && !thread && !at && attending()) leaving.markLeftAt(last).then(close, close);
-      else close();
+      const leaving = opened;
+      void inOrder(roomId, async () => leaving?.close());
     };
   }, [client, roomId, thread, at, attempts]);
 
   // The last message that was there while the user was looking, by its event ID: where
   // their reading stops when they leave.
   const lastSeen = useRef<string>(undefined);
-  const latestItem = items.findLast((i) => i.kind === "event" && i.event_id);
+  // (Of the latest only, and only while that is what is looked at: not an older message, nor
+  // one that came while an older part was.)
+  const latestItem = liveItems.findLast((i) => i.kind === "event" && i.event_id);
   const latestEvent = (latestItem?.kind === "event" && latestItem.event_id) || undefined;
   useEffect(() => {
     if (latestEvent && !at && attending()) lastSeen.current = latestEvent;
   }, [latestEvent, at]);
   useEffect(() => {
-    if (!latestEvent) return;
+    if (!latestEvent || at) return;
     return onAttention(() => {
       if (attending()) lastSeen.current = latestEvent;
     });
-  }, [latestEvent]);
+  }, [latestEvent, at]);
 
   // Tell the server what has been read: when something new is there while the user is
   // looking, and when they come back to the page.
@@ -1211,21 +1203,21 @@ function Conversation({
   // Looking away from the page is leaving the conversation too, as far as reading goes:
   // the tab may be closed without another word.
   useEffect(() => {
-    if (!timeline || thread) return;
+    if (!live || thread) return;
     const away = () => {
       const last = lastSeen.current;
       // Back, what is new begins where it was left now, and the way to it leads there: the
       // core moves the line of the open conversation, and says so here.
       if (document.visibilityState === "hidden" && last) {
-        timeline
+        live
           .markLeftAt(last)
-          .then(() => timeline.leftAt())
+          .then(() => live.leftAt())
           .then(setLeftAt, () => {});
       }
     };
     document.addEventListener("visibilitychange", away);
     return () => document.removeEventListener("visibilitychange", away);
-  }, [timeline, thread]);
+  }, [live, thread]);
 
   const [typing, setTyping] = useState<Person[]>([]);
   useEffect(() => client.onTyping(roomId, setTyping), [client, roomId]);
@@ -1257,6 +1249,7 @@ function Conversation({
         onRetry={() => {
           setProblem(undefined);
           setAttempts((n) => n + 1);
+          if (!live) setLiveAttempts((n) => n + 1);
         }}
       />
     );
@@ -2864,7 +2857,7 @@ const EventRow = memo(function EventRow({
   const forwardTo = useContext(ForwardTo);
   const isChoosing = choosing.chosen !== undefined;
   const isChosen = choosing.chosen?.has(item.id) ?? false;
-  const [asking, setAsking] = useState<"reaction" | "delete" | "forward" | "report" | "shield" | "versions" | "details" | "source">();
+  const [asking, setAsking] = useState<"reaction" | "delete" | "forward" | "report" | "shield" | "shared" | "versions" | "details" | "source">();
   // Suspended: what others would see (an answer, a reaction, an edit, a pin, a forward) is
   // not offered; the rest is (account.tsx).
   const suspended = useSuspended();
@@ -3007,6 +3000,14 @@ const EventRow = memo(function EventRow({
           <Icon name="unverified" />
         </button>
       )}
+      {/* Read because whoever invited the user handed them its key, as they were not in the
+          room yet when it was sent (MSC4268): marked beside the time, as Element X has it,
+          with by whom under the pointer and in full at a touch. */}
+      {item.shared_by && (
+        <button type="button" className="shared-mark" aria-label={sharedText(item.shared_by)} title={sharedText(item.shared_by)} onClick={() => setAsking("shared")}>
+          <Icon name="history" />
+        </button>
+      )}
       {item.edited && <span className="edited">{t("(edited)")}</span>}
       <time className="stamp" dateTime={new Date(item.timestamp).toISOString()} title={fullTime(item.timestamp)}>
         {clockTime(item.timestamp)}
@@ -3014,7 +3015,7 @@ const EventRow = memo(function EventRow({
     </span>
   );
   // (A shield takes the room of three characters.)
-  const tailText = `${item.shield ? "   " : ""}${item.edited ? `${t("(edited)")} ` : ""}${clockTime(item.timestamp)}`;
+  const tailText = `${item.shield ? "   " : ""}${item.shared_by ? "   " : ""}${item.edited ? `${t("(edited)")} ` : ""}${clockTime(item.timestamp)}`;
   // A picture or a video by itself stands without a ground, as wide as a ground may be and
   // where one would be. A panorama's time sits below it so the short image is fully visible.
   // With words, as an answer or a forward, or marked, it is on the ground. One
@@ -3232,7 +3233,9 @@ const EventRow = memo(function EventRow({
           ) : (
             words
           ))}
-        {text && item.body.type !== "media" && <LinkCard client={client} text={text} html={"html" in item.body ? item.body.html : null} />}
+        {text && item.body.type !== "media" && (
+          <LinkCard client={client} text={text} html={"html" in item.body ? item.body.html : null} bundled={item.link_preview} own={item.is_own} />
+        )}
         {failed && (
           // It is tried again by itself, after a while; the user need not wait for that,
           // and need not keep what they no longer want sent.
@@ -3395,6 +3398,16 @@ const EventRow = memo(function EventRow({
           from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }}
           onClose={() => setAsking(undefined)}
         />
+      )}
+      {asking === "shared" && item.shared_by && (
+        <Dialog title={t("Shared history")} onClose={() => setAsking(undefined)}>
+          <p>{sharedText(item.shared_by)}</p>
+          <span className="dialog-actions">
+            <Button kind="text" onClick={() => setAsking(undefined)}>
+              {t("OK")}
+            </Button>
+          </span>
+        </Dialog>
       )}
       {asking === "shield" && item.shield && (
         <Dialog title={t("Who sent this")} onClose={() => setAsking(undefined)}>
@@ -4196,6 +4209,11 @@ function Composer({
   // A thread keeps what was written in it apart from what was written in its room.
   const kept = thread ? `${roomId} ${thread}` : roomId;
   const [text, setText] = useState(() => draftOf(client.userId, kept));
+  // The preview that goes with what is written, kept by its first link (LinkCard.tsx). A room
+  // not known yet is taken to be encrypted: its preview is offered, not fetched.
+  const [outgoing, setOutgoing] = useState<Outgoing>({});
+  const encrypted = useContext(KnownRooms).find((room) => room.id === roomId)?.is_encrypted ?? true;
+  useOutgoing(client, roomId, text, encrypted, outgoing, setOutgoing);
   const [restoredSelection, setRestoredSelection] = useState(() => selectionOf(client.userId, kept, text.length));
   const [caret, setCaret] = useState(restoredSelection[0]);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -4552,6 +4570,25 @@ function Composer({
     // Only when the message being answered or changed is another one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.kind, subject?.id]);
+  // A message being changed comes with the preview it had, or the word that it wanted none;
+  // its link is not fetched or offered anew by itself. What was being written before it has
+  // none of that.
+  useEffect(() => {
+    if (draft.kind !== "edit") {
+      setOutgoing((was) => (was.original === undefined ? was : { link: was.link }));
+      return;
+    }
+    const item = draft.item;
+    let current = true;
+    void client.firstLink(messageText(item.body).text).then((link) => {
+      if (current) setOutgoing((was) => ({ ...outgoingFrom(item.link_preview, link), link: was.link }));
+    });
+    return () => {
+      current = false;
+    };
+    // (As above.)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.kind, subject?.id]);
 
   function restoreDraft() {
     const words = draftOf(client.userId, kept);
@@ -4653,6 +4690,9 @@ function Composer({
     }
     // Only the people still written in the message are pointed at.
     const pointedAt = mentions.filter((m) => message.includes(m.text));
+    // With the preview the box shows, or none where its card was taken away.
+    const preview = outgoingChoice(outgoing);
+    setOutgoing({});
     // After a change, what was being written before it is back, with the people named in it.
     if (draft.kind === "edit") restoreDraft();
     else {
@@ -4669,10 +4709,10 @@ function Composer({
     const writing = draft;
     const sending = inOrder(roomId, () =>
       writing.kind === "edit"
-        ? timeline.edit(writing.item.id, message)
+        ? timeline.edit(writing.item.id, message, preview)
         : client.runCommand(roomId, message).then((outcome) => {
             if (outcome.done) return onCommanded(outcome);
-            return writing.kind === "reply" ? timeline.sendReply(writing.to.id, message, pointedAt) : timeline.sendText(message, pointedAt);
+            return writing.kind === "reply" ? timeline.sendReply(writing.to.id, message, pointedAt, preview) : timeline.sendText(message, pointedAt, preview);
           }),
     );
     if (writing.kind !== "reply") onDone(writing);
@@ -4814,6 +4854,7 @@ function Composer({
           ))}
         </ul>
       )}
+      {!hasFiles && !recording && <OutgoingCard client={client} encrypted={encrypted} outgoing={outgoing} setOutgoing={setOutgoing} />}
       {pickerAt && timeline && (
         <Picker
           client={client}

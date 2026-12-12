@@ -403,7 +403,7 @@ async function screens(browser: Browser, large: boolean) {
   await g.getByTitle("Show Invites").click();
   await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
   await g.screenshot({ path: `${SHOTS}/invite-phone-dark.png` });
-  await g.getByRole("button", { name: "Accept" }).click();
+  await g.getByRole("button", { name: "Accept", exact: true }).click();
   await g.getByRole("textbox", { name: "Message" }).waitFor();
   await a.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
 
@@ -751,10 +751,14 @@ async function screens(browser: Browser, large: boolean) {
   await threads.getByRole("list", { name: "Threads" }).getByRole("button").waitFor();
   await a.screenshot({ path: `${SHOTS}/threads-desktop.png` });
   await a.getByRole("button", { name: "Back to the room info" }).click();
-  await a.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^Settings/ }).click();
-  await a.getByRole("complementary", { name: "Room settings" }).waitFor();
+  await a.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^Security & privacy/ }).click();
+  await a.getByRole("complementary", { name: "Security & privacy" }).waitFor();
   await a.screenshot({ path: `${SHOTS}/room-settings-desktop.png` });
-  await a.getByRole("complementary", { name: "Room settings" }).getByRole("button", { name: "Close" }).click();
+  await a.getByRole("button", { name: "Back to the room info" }).click();
+  await a.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^Roles & permissions/ }).click();
+  await a.getByRole("complementary", { name: "Roles & permissions" }).waitFor();
+  await a.screenshot({ path: `${SHOTS}/room-roles-desktop.png` });
+  await a.getByRole("complementary", { name: "Roles & permissions" }).getByRole("button", { name: "Close" }).click();
 
   // The picture, the search and someone's details, at both sizes.
   await both(async (page, name) => {
@@ -851,7 +855,7 @@ async function screens(browser: Browser, large: boolean) {
   await a.screenshot({ path: `${SHOTS}/verify-banner.png` });
   await respond.click();
   await a.screenshot({ path: `${SHOTS}/verify-request.png` });
-  await a.getByRole("button", { name: "Accept" }).click();
+  await a.getByRole("button", { name: "Accept", exact: true }).click();
   await a.getByRole("list", { name: "Emoji to compare" }).waitFor();
   await a2.getByRole("list", { name: "Emoji to compare" }).waitFor();
   await a.screenshot({ path: `${SHOTS}/verify-emoji.png` });
@@ -936,7 +940,7 @@ test("themes", async ({ browser }) => {
   await signIn(g, grace.name, grace.password);
   await g.getByTitle("Show Invites").click();
   await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
-  await g.getByRole("button", { name: "Accept" }).click();
+  await g.getByRole("button", { name: "Accept", exact: true }).click();
   await g.getByRole("textbox", { name: "Message" }).waitFor();
   await a.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
   const say = async (page: Page, text: string, seen: string) => {

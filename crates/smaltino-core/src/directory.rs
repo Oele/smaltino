@@ -132,15 +132,25 @@ impl App {
     /// topic, picture, how many are in it and who may join. Asked of the server's room
     /// summary (MSC3266, in the specification since v1.15), else of its directory, else of
     /// the room's state where that is readable to anyone; through the servers a link to it
-    /// named, if one did (`link_target`).
+    /// named, if one did (`link_target`), or for a room one is invited to, through the server
+    /// of who invited (its invitation is shown with what the summary tells: how many are in
+    /// it, what it is about).
     pub async fn room_preview(&self, address: &str) -> Result<RoomPreview> {
         let address = address.trim();
         let target = <&RoomOrAliasId>::try_from(address)
             .map_err(|_| Error::NotARoomAddress(address.to_owned()))?;
-        let via = <&RoomId>::try_from(address)
+        let mut via = <&RoomId>::try_from(address)
             .ok()
             .and_then(|id| self.ways_in.lock().unwrap().get(id).cloned())
             .unwrap_or_default();
+        if via.is_empty()
+            && let Ok(id) = <&RoomId>::try_from(address)
+            && let Some(room) = self.client.get_room(id)
+            && room.state() == RoomState::Invited
+            && let Ok(invite) = room.invite_details().await
+        {
+            via.push(invite.inviter_id.server_name().to_owned());
+        }
         let seen = self.client.get_room_preview(target, via).await?;
         Ok(RoomPreview {
             id: seen.room_id.to_string(),

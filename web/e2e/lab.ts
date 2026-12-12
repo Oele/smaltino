@@ -40,37 +40,18 @@ async function call<T>(method: string, path: string, body?: unknown, token?: str
 }
 
 /**
- * Makes an account. It has agreed to the community rules (as the apps keep that, in the
- * account's data), so that the app shows its rooms at once, as for anyone who agreed before;
- * with `agreed: false`, the app asks first (CommunityRules.tsx). Agreeing takes a sign-in of
- * its own, ended at once: the account has no device left of it.
+ * Makes an account, with no device. (It has not agreed to the community rules, which the web
+ * app does not ask for: only the store builds do.)
  */
-export async function register(name: string, { agreed = true }: { agreed?: boolean } = {}): Promise<User> {
+export async function register(name: string): Promise<User> {
   const password = `${name}-secret`;
-  const { user_id, access_token } = await call<{ user_id: string; access_token?: string }>("POST", "/register", {
+  const { user_id } = await call<{ user_id: string }>("POST", "/register", {
     username: name,
     password,
-    inhibit_login: !agreed,
+    inhibit_login: true,
     auth: { type: "m.login.dummy" },
   });
-  if (agreed && access_token) await agreeToRules(LAB, user_id, access_token);
   return { name, password, userId: user_id };
-}
-
-/** The account data the apps keep the agreement to the community rules in (the core's rules.rs). */
-export const RULES_TYPE = "net.oele.smaltino.rules";
-
-/** Has the account agree to the community rules, as the app does, and signs that device out. */
-async function agreeToRules(server: string, userId: string, token: string) {
-  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
-  const put = await fetch(`${server}/_matrix/client/v3/user/${encodeURIComponent(userId)}/account_data/${RULES_TYPE}`, {
-    method: "PUT",
-    headers,
-    body: JSON.stringify({ version: 1 }),
-  });
-  if (!put.ok) throw new Error(`agreeing to the rules: ${put.status} ${await put.text()}`);
-  const out = await fetch(`${server}/_matrix/client/v3/logout`, { method: "POST", headers, body: "{}" });
-  if (!out.ok) throw new Error(`signing out after agreeing: ${out.status} ${await out.text()}`);
 }
 
 /** Signs in over the API as a separate, keyless device and returns its access token. */
@@ -86,11 +67,10 @@ export async function registerOnOauthLab(name: string): Promise<User> {
   const response = await fetch(`${OAUTH_LAB}/_matrix/client/v3/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: name, password, auth: { type: "m.login.dummy" } }),
+    body: JSON.stringify({ username: name, password, inhibit_login: true, auth: { type: "m.login.dummy" } }),
   });
   if (!response.ok) throw new Error(`register on the OAuth lab: ${response.status} ${await response.text()}`);
-  const { user_id, access_token } = (await response.json()) as { user_id: string; access_token?: string };
-  if (access_token) await agreeToRules(OAUTH_LAB!, user_id, access_token);
+  const { user_id } = (await response.json()) as { user_id: string };
   return { name, password, userId: user_id };
 }
 
@@ -348,13 +328,14 @@ export async function signOut(page: Page): Promise<void> {
  * rest are; and one of the pages behind it if `part` names one. Resolves to the panel as it
  * is then called. (It must not be open yet: the room's name, the way to it, opens and closes it.)
  */
-export async function roomInfo(page: Page, part?: "People" | "Files" | "Settings" | "Threads"): Promise<Locator> {
+export async function roomInfo(page: Page, part?: "People" | "Files" | "Polls" | "Settings" | "Roles" | "Threads"): Promise<Locator> {
   await page.locator(".room > header .title-button").click();
   const info = page.getByRole("complementary", { name: "Room info" });
   if (!part) return info;
-  await info.getByRole("button", { name: new RegExp(`^${part}`) }).click();
-  // (The settings' page is called by what they are of, as on Android.)
-  return page.getByRole("complementary", { name: part === "Settings" ? "Room settings" : part });
+  // (The settings are on two pages, as Element X has them, each called by what it is of.)
+  const called = part === "Settings" ? "Security & privacy" : part === "Roles" ? "Roles & permissions" : part;
+  await info.getByRole("button", { name: new RegExp(`^${called}`) }).click();
+  return page.getByRole("complementary", { name: called });
 }
 
 /**

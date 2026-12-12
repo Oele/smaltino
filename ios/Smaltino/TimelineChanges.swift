@@ -106,7 +106,7 @@ private func showsAlike(_ old: TimelineItem, _ new: TimelineItem) -> Bool {
 /// Whether an event is shown at all (`shown`). (By its body alone: not all it holds made into
 /// a `Message` for it.)
 private func isShown(_ item: TimelineItem) -> Bool {
-    guard case let .event(_, _, _, _, _, _, _, _, body, _, _, _, _, _, _, _, _, _, _, _, _, _) = item else { return false }
+    guard case let .event(_, _, _, _, _, _, _, _, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item else { return false }
     return isVisible(body)
 }
 

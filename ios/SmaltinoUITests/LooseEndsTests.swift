@@ -309,8 +309,8 @@ final class LooseEndsTests: FurnitureTest {
 
     /// Asking to join a room that lets in those who ask: from "Join a room", with why; it
     /// stands as asked for, in the list and opened, and is withdrawn from there. Asked again
-    /// from a link, and let in: the invitation stands in its place, and accepted, the room
-    /// opens.
+    /// from a link, and let in: the invitation stands in its place (opened, as from the
+    /// list), and accepted, the room opens.
     func testAskingToJoinStandsAsAskedForAndIsWithdrawnOrLetIn() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -375,8 +375,10 @@ final class LooseEndsTests: FurnitureTest {
             try await ole.membership(of: myId, in: roomId) == ("knock", "Tuesdays, still")
         }
         try await ole.invite(myId, to: roomId)
-        let taken = app.buttons["accept \(room)"]
+        // (The invitation opened, as one from the list is: what the room is, who invited.)
+        let taken = app.buttons["invitation-accept"]
         XCTAssertTrue(taken.waitForExistence(timeout: 60), "let in: the invitation, in its place")
+        XCTAssertTrue(element("invitation-view").exists, "the invitation, opened in its place")
         shot("let-in")
         taken.tap()
         XCTAssertTrue(message("welcome, those let in").waitForExistence(timeout: 60), "the room, joined")

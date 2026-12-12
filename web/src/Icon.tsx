@@ -83,6 +83,22 @@ const DRAWINGS = {
   forward: <path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0-6 6v4" />,
   thread: <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2ZM8 8h8M8 12h5" />,
   report: <path d="M5 22V4M5 4h13l-2.5 4L18 12H5" />,
+  // A bell, and the same struck through: how much is heard of a room, at the head of its info.
+  bell: <path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9M10 21h4" />,
+  "bell-off": <path d="M8.5 4.1A6 6 0 0 1 18 9c0 2.6.5 4.5 1 5.8M17 17H3.5S6 15 6 9c0-.8.1-1.5.4-2.2M10 21h4M3 3l18 18" />,
+  // A clock with the hand turned back: what was said before, shared with whoever is asked
+  // in (MSC4268), on a room's info and on such a message.
+  history: <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8M3 3v5h5M12 7v5l3 2" />,
+  // Handed to others, through what the browser or the device offers for it: a node that
+  // branches to two.
+  share: (
+    <>
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4" />
+    </>
+  ),
   link: <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />,
   open: <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3" />,
   person: <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z" />,
@@ -138,6 +154,10 @@ const DRAWINGS = {
   play: <path d="M7 4v16l13-8Z" />,
   pause: <path d="M8 5v14M16 5v14" />,
   speaker: <path d="M11 5 6 9H2v6h4l5 4ZM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />,
+  // A bell struck through: a room the user muted, on its row in the list (as Element X marks one).
+  muted: <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 0 0 4 0M3 3l18 18" />,
+  // A filter that leaves nothing (the room list's empty page): lines shorter one under another.
+  filter: <path d="M4 7h16M7 12h10M10 17h4" />,
   "speaker-off": <path d="M11 5 6 9H2v6h4l5 4ZM22 9l-6 6M16 9l6 6" />,
   // A shield: the account vouches for it, or does not.
   verified: (
@@ -152,6 +172,10 @@ const DRAWINGS = {
       <path d="M12 8v4M12 16h.01" />
     </>
   ),
+  // The same shield bare, for who may do what in a room ("Roles & permissions"); and a
+  // number sign, for what a room is called by the server (its ID).
+  shield: <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />,
+  hash: <path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18" />,
   // What can be started from the list's "+": a room, a space (rooms
   // side by side), and joining one.
   minus: <path d="M5 12h14" />,
@@ -195,6 +219,14 @@ const DRAWINGS = {
   // What a row of the settings does, as Android draws them: a key, for a password or a
   // recovery key; a device of one's own, to verify with; once more from the start, for a new
   // identity; up, to a newer version of a room; and the keys of a keyboard, for its shortcuts.
+  // What a hidden field holds, shown or hidden again (TextInput.tsx): an eye, and the eye struck through.
+  eye: (
+    <>
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  "eye-off": <path d="M9.9 5.2A9.6 9.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.4 3.3M14.1 14.1a3 3 0 0 1-4.2-4.2M17.5 17.5A10 10 0 0 1 12 19c-6.4 0-10-7-10-7a17 17 0 0 1 4.5-5.5M2 2l20 20" />,
   key: (
     <>
       <circle cx="7.5" cy="15.5" r="4.5" />

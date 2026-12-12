@@ -82,6 +82,10 @@ mapfile -t programs < <({ cargo test -p smaltino-core --no-run 2>&1
 [ "${#programs[@]}" -gt 0 ] && [[ "${programs[*]}" == *smaltino_notify* ]] \
     || { cat "$logs/build-tests.log" >&2; exit 1; }
 core_tests() {
+    # Each test opens several clients, with their own databases and sockets. A user
+    # service's default of 1024 descriptors can run out partway through the suite.
+    # Only the background process running these tests needs the higher limit.
+    ulimit -Sn "$(ulimit -Hn)" || return 1
     cd crates/smaltino-core # where cargo runs them from
     # The lab's Synapse kept its data in SQLite once, which takes one writer at a time: a
     # room creation took 5 to 30 seconds with every test creating its rooms in the same
@@ -111,7 +115,7 @@ cargo clippy -p smaltino-web --target wasm32-unknown-unknown -- -D warnings
 scripts/build-web.sh
 git diff --exit-code --stat -- web/src/core/generated \
     || { echo "generated TypeScript definitions were out of date; commit the update" >&2; exit 1; }
-(cd web && pnpm install --frozen-lockfile && pnpm typecheck)
+(cd web && pnpm typecheck)
 
 # The Kotlin bindings must generate; no Android app is built from them yet.
 scripts/build-bindings.sh

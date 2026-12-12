@@ -55,8 +55,8 @@ class QuickReactionsTest : AppTest() {
         )
         waitFor("the invitation in the list", hasText("Invitation from sol$run"))
         app.onNodeWithText("Glazes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("the message", hasText("the celadon came out well"))
 
@@ -211,8 +211,8 @@ class QuickReactionsTest : AppTest() {
     private fun join() {
         waitFor("the invitation in the list", hasText("Glazes"))
         app.onNodeWithText("Glazes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("the message", hasText("the celadon came out well"))
     }

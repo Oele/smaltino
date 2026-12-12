@@ -49,8 +49,13 @@ impl App {
     }
 
     /// A small square version of an unencrypted picture, such as an avatar: at most `size`
-    /// pixels wide and high, scaled by the homeserver.
+    /// pixels wide and high, scaled by the homeserver. Also the picture of a link's preview
+    /// that was sent along encrypted (`LinkPreview::image`, then a handle as for `media`):
+    /// no server can make that smaller, so it comes whole, decrypted.
     pub async fn avatar(&self, mxc_uri: &str, size: u32) -> Result<Vec<u8>> {
+        if mxc_uri.starts_with('{') {
+            return self.media(mxc_uri).await;
+        }
         let size = UInt::from(size);
         let request = MediaRequestParameters {
             source: MediaSource::Plain(OwnedMxcUri::from(mxc_uri)),

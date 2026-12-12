@@ -1,14 +1,15 @@
 import { t } from "./i18n";
 import { useSuspended } from "./account";
 import { RoomSettingsSection } from "./RoomSettings";
+import { JoinRequestsDialog } from "./Knocking";
 import { type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { ExportDialog } from "./Export";
 import { OwnPicture } from "./OwnPicture";
-import type { Banned, Client, EventBody, Member, Notifying, RoomDetails, RoomFile, RoomSummary, RoomThread } from "./core";
+import type { Banned, Client, EventBody, JoinRequest, Member, Notifying, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
 import { dayLabel, localpart } from "./format";
 import { copyWhenReady } from "./clipboard";
-import { Icon, IconButton } from "./Icon";
+import { Icon, IconButton, type IconName } from "./Icon";
 import { ListRow } from "./ListRow";
 import { download, fileSize, readFile, useMedia } from "./media";
 import { SectionHeader } from "./SectionHeader";
@@ -17,9 +18,10 @@ import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
 import { LoadingInline, LoadingRows } from "./Loading";
-import { HEARING, hear, onHeard } from "./RoomMenu";
+import { HEARING, hear, onHeard, unmute } from "./RoomMenu";
 import { SearchField, TextInput } from "./TextInput";
 import { DeveloperPage } from "./Sources";
+import { PacksPage, useRoomPacks } from "./RoomPacks";
 import { useDeveloperMode } from "./developer";
 
 /** How many placeholder rows stand for a list while it comes (the people: by the room's count). */
@@ -69,7 +71,7 @@ function groupsOf(members: Member[], banned: Banned[], sought: string): [string,
   return groups.filter(([, inIt]) => inIt.length > 0);
 }
 
-type Page = "info" | "people" | "files" | "settings" | "threads" | "developer";
+type Page = "info" | "people" | "files" | "polls" | "settings" | "roles" | "threads" | "developer" | "packs";
 /** A page the info can open on, rather than on the info itself: where the lock's panel leads (RoomLock.tsx). */
 export type InfoStart = "people" | "settings";
 
@@ -84,6 +86,7 @@ export function RoomInfoPanel({
   room,
   onClose,
   onInvite,
+  onCall,
   onLeave,
   onJump,
   onPerson,
@@ -93,6 +96,7 @@ export function RoomInfoPanel({
   start,
   pinned,
   onPinned,
+  onMarkedUnread,
 }: {
   client: Client;
   room: RoomSummary;
@@ -102,6 +106,8 @@ export function RoomInfoPanel({
   onSaid: (text: string) => void;
   onClose: () => void;
   onInvite: () => void;
+  /** Begins the room's call, or joins the one going on, as the conversation's call button does; none while in it. */
+  onCall?: () => void;
   onLeave: () => void;
   /** Called to look at someone of the room closely, where what can be done about them is. */
   onPerson: (userId: string) => void;
@@ -115,6 +121,11 @@ export function RoomInfoPanel({
   pinned?: number;
   /** Shows them, in the info's place beside the conversation. */
   onPinned?: () => void;
+  /**
+   * Called once the room was marked as unread from here: the conversation is left, as a mail
+   * app leaves a mail marked so, where it would be read again as it is looked at.
+   */
+  onMarkedUnread?: () => void;
 }) {
   // Suspended: what changes the room for others (its name, an invitation) is not offered.
   const suspended = useSuspended();
@@ -136,12 +147,27 @@ export function RoomInfoPanel({
   const [exporting, setExporting] = useState(false);
   const [why, setWhy] = useState("");
   const [problem, setProblem] = useState<string>();
+  // Whether the other person of a conversation of two is being asked to verify.
+  const [verifying, setVerifying] = useState(false);
   const hearing = useHearing(client, room.id);
   const hearingHead = useId();
   const developer = useDeveloperMode();
   const name = room.name || t("Unnamed room");
   const topic = details ? details.topic : room.topic;
-  const titles: Record<Page, string> = { info: t("Room info"), people: t("People"), files: t("Files"), settings: t("Room settings"), threads: t("Threads"), developer: t("Developer tools") };
+  const titles: Record<Page, string> = {
+    info: t("Room info"),
+    people: t("People"),
+    files: t("Files"),
+    polls: t("Polls"),
+    settings: t("Security & privacy"),
+    roles: t("Roles & permissions"),
+    threads: t("Threads"),
+    developer: t("Developer tools"),
+    packs: t("Emoji and stickers"),
+  };
+  // The packs of pictures the room holds, for the row that leads to them: only where it
+  // holds any. (Asked again whenever the info is back from a page.)
+  const { packs } = useRoomPacks(client, room.id, page === "info" ? 1 : 0);
   // As on Android: everyone in it and invited, once all are known.
   const people = !details ? t("People") : !details.members_complete ? t("People (loading…)") : t("People ({size})", { size: details.members.length });
   // A conversation of two is about the other person, as Element X has it: their Matrix ID
@@ -163,6 +189,36 @@ export function RoomInfoPanel({
     });
   }
 
+  // Who asks to join, where anyone may ask: for those who may let them in, a row with how
+  // many, which opens them as the bar over the conversation does (Knocking.tsx).
+  const [requests, setRequests] = useState<JoinRequest[]>([]);
+  const [requestsOpen, setRequestsOpen] = useState(false);
+  useEffect(() => {
+    setRequests([]);
+    setRequestsOpen(false);
+    return client.onJoinRequests(room.id, setRequests);
+  }, [client, room.id]);
+  const mayLetIn = details?.joining === "asking" && details.can_invite && !suspended;
+  // Marked as unread, to come back to; or read, where something waits in it: as the room's
+  // menu in the list has it, in the same words.
+  const unread = room.marked_unread || room.unread_messages > 0 || room.unread_notifications > 0;
+  function markUnread() {
+    setProblem(undefined);
+    client.markRoomUnread(room.id, !unread).then(
+      () => !unread && onMarkedUnread?.(),
+      (e) => setProblem(e instanceof Error ? e.message : String(e)),
+    );
+  }
+
+  /** Copies words as they are (the room's address, its ID), and says so. */
+  function copy(words: string, said: string) {
+    setProblem(undefined);
+    copyWhenReady(Promise.resolve(words)).then(
+      () => onSaid(said),
+      (e) => setProblem(e instanceof Error ? e.message : t("The text could not be copied.")),
+    );
+  }
+
   function copyLink() {
     setProblem(undefined);
     // (Handed to the clipboard while the click is still being answered, for Safari.)
@@ -172,11 +228,46 @@ export function RoomInfoPanel({
       );
   }
 
+  // The link to the room, made as the info opens: the browser's sharing must be asked while
+  // the click is answered, not once the core's worker has made it (Safari).
+  const [link, setLink] = useState<string>();
+  useEffect(() => {
+    let current = true;
+    setLink(undefined);
+    client.roomLink(room.id).then((made) => current && setLink(made), () => undefined);
+    return () => {
+      current = false;
+    };
+  }, [client, room.id]);
+  // Shared as Element X's "Share" does: through what the browser or the device offers for it,
+  // where it offers something; else copied, as there is nowhere else to hand it.
+  function share() {
+    setProblem(undefined);
+    if (link && typeof navigator.share === "function") {
+      navigator.share({ title: name, url: link }).catch((e: unknown) => {
+        // (Put away again by the user: nothing to say.)
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        copyLink();
+      });
+      return;
+    }
+    copyLink();
+  }
+
   return (
     <aside className={`side room-info ${page}`} aria-label={titles[page]}>
       <div className="side-head">
         {page !== "info" && <IconButton icon="back" label={t("Back to the room info")} onClick={() => setPage("info")} />}
         <h3>{titles[page]}</h3>
+        {/* Changing its name and topic, and copying a link to it, at the header's end, as Element
+            X has editing in the bar over its room details: the row of round buttons under the
+            room's name is for what Element X has there. */}
+        {page === "info" && (
+          <span className="side-head-tools">
+            {(details?.can_rename || details?.can_change_topic) && !suspended && <IconButton icon="edit" label={t("Edit")} onClick={() => setEditing(true)} />}
+            <IconButton icon="link" label={t("Copy link")} onClick={copyLink} />
+          </span>
+        )}
       </div>
       <IconButton icon="close" label={t("Close")} className="side-close" onClick={onClose} />
       {/* Each page slides in from the side when it is gone to, as on Android; back slides
@@ -191,11 +282,19 @@ export function RoomInfoPanel({
             {details?.can_set_picture && <ChangePicture client={client} roomId={room.id} />}
             <h4>{name}</h4>
             {/* The address the room goes by, under its name, as Element X has it (in a
-                conversation of two, the other person's): to be selected and copied, as
-                someone's Matrix ID is under theirs (PersonPanel.tsx). A room without one has
-                no line. */}
-            {under && <p className="muted small room-info-address">{under}</p>}
-            {topic && <p className="muted room-info-topic">{topic}</p>}
+                conversation of two, the other person's Matrix ID): a click copies it, and
+                says so. A room without one has no line. */}
+            {under && (
+              <button
+                type="button"
+                className="muted small room-info-address"
+                title={t("Copy")}
+                onClick={() => copy(under, other ? t("Matrix ID copied.") : t("Address copied."))}
+              >
+                {under}
+              </button>
+            )}
+            {topic && <FoldedTopic topic={topic} />}
             {/* What kind of room it is, in small marks as Element X's: encrypted or not, and
                 whether anyone may join. */}
             <span className="room-info-marks">
@@ -213,22 +312,36 @@ export function RoomInfoPanel({
                   <Icon name="public" /> {t("Public room")}
                 </span>
               )}
+              {/* Encrypted, and its members read all that was said in it: whoever invites
+                  someone hands them the keys to it as well (MSC4268), as Element X says
+                  under the name. */}
+              {room.is_encrypted && (details?.history === "everything" || details?.history === "anyone") && (
+                <span className="mark" title={t("Whoever invites someone shares the earlier messages with them.")}>
+                  <Icon name="history" /> {t("New members see history")}
+                </span>
+              )}
+              {/* In a conversation of two, whether the other person is verified, as Element X's
+                  profile has it under their name. */}
+              {otherMember?.verified && (
+                <span className="mark good">
+                  <Icon name="verified" /> {t("Verified")}
+                </span>
+              )}
             </span>
           </div>
-          <div className="room-info-actions">
-            {(details?.can_rename || details?.can_change_topic) && !suspended && (
-              <button type="button" className="outlined" onClick={() => setEditing(true)}>
-                {t("Edit")}
-              </button>
+          {/* What Element X has at once under the room's name, in a row of round buttons with
+              their names under them, in its order: how much is heard of it, its call, inviting,
+              and sharing it. (Round as the attach panel's are.) */}
+          <div className="room-info-actions" role="group" aria-label={t("Room actions")}>
+            {hearing.now === "mute" ? (
+              <HeadAction icon="bell-off" label={t("Unmute")} disabled={hearing.unmuting} onClick={hearing.unmute} />
+            ) : (
+              <HeadAction icon="bell" label={t("Mute")} onClick={() => hearing.choose("mute")} />
             )}
-            {details?.can_invite && !suspended && (
-              <button type="button" className="outlined" onClick={onInvite}>
-                {t("Invite")}
-              </button>
-            )}
-            <button type="button" className="outlined" onClick={copyLink}>
-              {t("Copy link")}
-            </button>
+            {/* (Joined where a call is going on already, as the conversation's button does.) */}
+            {onCall && <HeadAction icon="call" label={room.in_call.length > 0 ? t("Join") : t("Call")} title={room.in_call.length > 0 ? t("Join the call") : t("Start a call")} onClick={onCall} />}
+            {details?.can_invite && !suspended && <HeadAction icon="invite" label={t("Invite")} onClick={onInvite} />}
+            <HeadAction icon="share" label={t("Share")} onClick={share} />
           </div>
           {problem && <ErrorText text={problem} assertive />}
           {/* The pages behind it, each a row with its drawing that ends in a chevron (the
@@ -245,6 +358,24 @@ export function RoomInfoPanel({
                 onClick={() => onPerson(other)}
               />
             )}
+            {/* And, where they are not verified yet (their keys known, and this device able to
+                vouch for them), the way to verify them, as Element X's profile has it: asked
+                here, compared in a dialog of its own (Security.tsx), as from their page. */}
+            {other && otherMember?.verified === false && otherMember.membership === "joined" && (
+              <ListRow
+                headline={verifying ? t("Asking…") : t("Verify {name}", { name: otherMember.display_name ?? localpart(other) })}
+                leading={{ icon: "unverified" }}
+                disabled={verifying}
+                onClick={() => {
+                  setProblem(undefined);
+                  setVerifying(true);
+                  client
+                    .requestVerificationOfPerson(other)
+                    .catch((e) => setProblem(e instanceof Error ? e.message : String(e)))
+                    .finally(() => setVerifying(false));
+                }}
+              />
+            )}
             <ListRow
               title={t("Show the people")}
               headline={people}
@@ -252,18 +383,45 @@ export function RoomInfoPanel({
               trailing={details && details.banned.length > 0 ? { chevron: t("{n} banned", { n: details.banned.length }) } : "chevron"}
               onClick={() => setPage("people")}
             />
+            {/* Who asks to join, where anyone may ask, for those who may let them in: how many
+                at the row's end, as Element X has it. */}
+            {mayLetIn && (
+              <ListRow
+                title={t("Show who asks to join")}
+                headline={t("Requests to join")}
+                leading={{ icon: "invite" }}
+                trailing={requests.length > 0 ? { chevron: String(requests.length) } : "chevron"}
+                onClick={() => setRequestsOpen(true)}
+              />
+            )}
             {/* What the room keeps pinned, how many at the row's end, as in Element X: the list
                 the conversation's pin opens. Only where something is. */}
             {onPinned && pinned !== undefined && pinned > 0 && (
               <ListRow title={t("Show the pinned messages")} headline={t("Pinned messages")} leading={{ icon: "pin" }} trailing={{ chevron: String(pinned) }} onClick={onPinned} />
             )}
+            {/* The polls asked here, ongoing and ended, as Element X lists them. */}
+            <ListRow title={t("Show the polls")} headline={t("Polls")} leading={{ icon: "poll" }} trailing="chevron" onClick={() => setPage("polls")} />
             <ListRow title={t("Show the files")} headline={t("Files")} leading={{ icon: "file" }} trailing="chevron" onClick={() => setPage("files")} />
             {onThread && (
               <ListRow title={t("Show the threads")} headline={t("Threads")} leading={{ icon: "thread" }} trailing="chevron" onClick={() => setPage("threads")} />
             )}
+            {/* The room's own emoji and stickers (MSC2545), how many packs at the row's end:
+                only where it holds any (RoomPacks.tsx). */}
+            {packs && packs.length > 0 && (
+              <ListRow
+                title={t("Show the emoji and stickers")}
+                headline={t("Emoji and stickers")}
+                leading={{ icon: "sticker" }}
+                trailing={{ chevron: String(packs.length) }}
+                onClick={() => setPage("packs")}
+              />
+            )}
             {/* A conversation between two goes by the other person's name, and is not run. */}
             {!room.is_direct && (
-              <ListRow title={t("Show the settings")} headline={t("Settings")} leading={{ icon: "settings" }} trailing="chevron" onClick={() => setPage("settings")} />
+              <>
+                <ListRow title={t("Show who may join and read")} headline={t("Security & privacy")} leading={{ icon: "lock" }} trailing="chevron" onClick={() => setPage("settings")} />
+                <ListRow title={t("Show who may do what")} headline={t("Roles & permissions")} leading={{ icon: "shield" }} trailing="chevron" onClick={() => setPage("roles")} />
+              </>
             )}
             {/* With developer mode on: what the room is made of, read-only (Sources.tsx). */}
             {developer && <ListRow title={t("Show the developer tools")} headline={t("Developer tools")} leading={{ icon: "code" }} trailing="chevron" onClick={() => setPage("developer")} />}
@@ -294,11 +452,19 @@ export function RoomInfoPanel({
                 the list an entry. */}
             <ListRow headline={t("Favourite")} leading={{ icon: "favourite" }} trailing={{ switch: { on: favourite, onChange: chooseFavourite } }} />
             {favouriteProblem && <ErrorText className="inset" text={favouriteProblem} assertive />}
+            <ListRow headline={unread ? t("Mark as read") : t("Mark as unread")} leading={{ icon: unread ? "read" : "unread" }} onClick={markUnread} />
             <ListRow headline={t("Export conversation")} leading={{ icon: "download" }} onClick={() => setExporting(true)} />
             {/* To those who run the server, as Element X has it; nobody in it is told. */}
             <ListRow headline={t("Report room")} leading={{ icon: "report" }} danger onClick={() => setReporting(true)} />
             <ListRow headline={t("Leave room")} leading={{ icon: "leave" }} danger onClick={onLeave} />
           </div>
+          {/* What the room is to the server, for those who need it (a bug report, a bot): its
+              ID, which a click copies, as Element's advanced settings have it. */}
+          <div className="room-info-rows">
+            <SectionHeader title={t("Advanced")} level={4} />
+            <ListRow title={t("Copy")} headline={t("Room ID")} supporting={room.id} leading={{ icon: "hash" }} onClick={() => copy(room.id, t("Room ID copied."))} />
+          </div>
+          {requestsOpen && mayLetIn && <JoinRequestsDialog client={client} roomId={room.id} requests={requests} keptWhenEmpty onClose={() => setRequestsOpen(false)} />}
           {exporting && <ExportDialog client={client} roomId={room.id} roomName={room.name || t("Unnamed room")} onClose={() => setExporting(false)} />}
           {reporting && (
             <ConfirmDialog
@@ -326,10 +492,13 @@ export function RoomInfoPanel({
       )}
       {page === "people" && details && <PeoplePage client={client} details={details} onPerson={onPerson} />}
       {page === "files" && <FilesPage client={client} room={room} onJump={onJump} />}
+      {page === "polls" && <PollsPage client={client} room={room} onJump={onJump} />}
       {page === "threads" && onThread && <ThreadsPage client={client} roomId={room.id} onThread={onThread} />}
       {/* How the room is run: the name, topic and picture are changed on its info, as on Android. */}
       {page === "settings" && <RoomSettingsSection client={client} roomId={room.id} onOpenRoom={onOpenRoom} />}
+      {page === "roles" && <RoomSettingsSection client={client} roomId={room.id} part="roles" />}
       {page === "developer" && <DeveloperPage client={client} roomId={room.id} />}
+      {page === "packs" && <PacksPage client={client} roomId={room.id} />}
       </div>
     </aside>
   );
@@ -400,7 +569,42 @@ function useHearing(client: Client, roomId: string) {
       })
       .finally(() => choosing.current--);
   };
-  return { now, problem, choose };
+  // Heard of again ("Unmute"): as the user's general settings have it, which only the server's
+  // answer says, so shown once it has come; the button waits meanwhile.
+  const [unmuting, setUnmuting] = useState(false);
+  const unmuteNow = () => {
+    if (now !== "mute") return;
+    asked.current++;
+    choosing.current++;
+    setProblem(undefined);
+    setUnmuting(true);
+    unmute(client, roomId)
+      .then(
+        (after) => about.current === roomId && setNow(after),
+        (e) => about.current === roomId && setProblem({ text: e instanceof Error ? e.message : String(e) }),
+      )
+      .finally(() => {
+        choosing.current--;
+        setUnmuting(false);
+      });
+  };
+  return { now, problem, choose, unmute: unmuteNow, unmuting };
+}
+
+/**
+ * One of the round buttons at the head of a room's info, as Element X has them: its drawing on
+ * a tonal circle, its name under it, the two one button (the attach panel's, AttachPanel.tsx).
+ * `title` says more of what it does where its name is short ("Call": "Join the call").
+ */
+function HeadAction({ icon, label, title, disabled, onClick }: { icon: IconName; label: string; title?: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="attach-button head-action" title={title} disabled={disabled} onClick={onClick}>
+      <span className="attach-round">
+        <Icon name={icon} />
+      </span>
+      <span className="attach-label">{label}</span>
+    </button>
+  );
 }
 
 /**
@@ -503,6 +707,136 @@ function PeoplePage({ client, details, onPerson }: { client: Client; details: Ro
       {!details.members_complete && <LoadingInline className="outset" words={t("Fetching the full list…")} />}
       {sought.trim() && groups.length === 0 && <EmptyState className="outset" text={t("Nobody here by that name.")} />}
     </section>
+  );
+}
+
+/**
+ * The room's topic under its name: a long one folded to its first lines (three, styles.css),
+ * with the way to the rest and back under it, as Element X has it. One that fits shows whole,
+ * with no way.
+ */
+function FoldedTopic({ topic }: { topic: string }) {
+  const [unfolded, setUnfolded] = useState(false);
+  // Whether it is longer than the lines it is folded to: measured as it is laid out folded,
+  // and again as the panel's width changes.
+  const [long, setLong] = useState(false);
+  const shown = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    setUnfolded(false);
+  }, [topic]);
+  useEffect(() => {
+    const element = shown.current;
+    if (!element || unfolded) return;
+    const measure = () => setLong(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const watching = new ResizeObserver(measure);
+    watching.observe(element);
+    return () => watching.disconnect();
+  }, [topic, unfolded]);
+  return (
+    <>
+      <p ref={shown} className={unfolded ? "muted room-info-topic" : "muted room-info-topic folded"}>
+        {topic}
+      </p>
+      {long && (
+        <button type="button" className="link room-info-topic-fold" aria-expanded={unfolded} onClick={() => setUnfolded((now) => !now)}>
+          {unfolded ? t("Show less") : t("Show more")}
+        </button>
+      )}
+    </>
+  );
+}
+
+/**
+ * The polls asked in the room, as Element X lists them: those still open, then those that have
+ * ended, each the latest first, with who asked and when; a click goes to the poll in the
+ * conversation. As the files are found: a page of history at a time, and further back when
+ * asked, with a way to that at the end while there is more.
+ */
+function PollsPage({ client, room, onJump }: { client: Client; room: RoomSummary; onJump: (eventId: string) => void }) {
+  const [polls, setPolls] = useState<RoomPoll[]>();
+  const [more, setMore] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  // An answer about a room that is no longer the one shown is dropped.
+  const asking = useRef(room.id);
+  asking.current = room.id;
+  const load = useCallback(
+    (from?: string) => {
+      const about = room.id;
+      setBusy(true);
+      setProblem(undefined);
+      client
+        .roomPolls(about, from)
+        .then(
+          (found) => {
+            if (asking.current !== about) return;
+            setPolls((now) => (from ? [...(now ?? []), ...found.polls] : found.polls));
+            setMore(found.more);
+          },
+          (e) => asking.current === about && setProblem(e instanceof Error ? e.message : String(e)),
+        )
+        .finally(() => asking.current === about && setBusy(false));
+    },
+    [client, room.id],
+  );
+  useEffect(() => {
+    setPolls(undefined);
+    setMore(null);
+    load();
+  }, [load]);
+  // What is found further back comes in under what was there (motion.ts).
+  const listed = useRef<HTMLUListElement>(null);
+  useListMotion(listed);
+  const groups: [string, RoomPoll[]][] = [
+    [t("Ongoing"), (polls ?? []).filter((poll) => !poll.ended)],
+    [t("Ended"), (polls ?? []).filter((poll) => poll.ended)],
+  ];
+  return (
+    <>
+      {/* (What could not be had at first is asked for again; further back, from where it was.) */}
+      {problem && <ErrorText text={problem} assertive onRetry={!busy && (!polls || more) ? () => load(polls ? (more ?? undefined) : undefined) : undefined} />}
+      {!polls && !problem && <LoadingRows className="outset" count={LIST_WAITING} words={t("Looking for polls…")} />}
+      {polls && polls.length === 0 && (
+        <EmptyState
+          size="page"
+          icon="poll"
+          text={more ? t("No polls among the latest messages.") : t("No polls in this room yet.")}
+          action={more ? { label: busy ? t("Looking…") : t("Look further back"), disabled: busy, onClick: () => load(more) } : undefined}
+        />
+      )}
+      {polls && polls.length > 0 && (
+        // (Reaching over the panel's padding, as the people's list does.)
+        <ul className="room-polls outset" aria-label={t("Polls")} ref={listed}>
+          {groups.map(
+            ([group, inIt]) =>
+              inIt.length > 0 && (
+                <Fragment key={group}>
+                  <li data-flip={`group ${group}`}>
+                    <SectionHeader title={group} count={inIt.length} level={4} />
+                  </li>
+                  {inIt.map((poll) => (
+                    <li key={poll.event_id} data-flip={poll.event_id}>
+                      <ListRow
+                        title={t("Show in conversation")}
+                        headline={poll.question}
+                        supporting={`${poll.sender.display_name ?? localpart(poll.sender.user_id)} · ${dayLabel(poll.timestamp)}`}
+                        leading={{ icon: "poll" }}
+                        onClick={() => onJump(poll.event_id)}
+                      />
+                    </li>
+                  ))}
+                </Fragment>
+              ),
+          )}
+        </ul>
+      )}
+      {polls && polls.length > 0 && more && (
+        <button type="button" className="link" disabled={busy} onClick={() => load(more)}>
+          {busy ? t("Looking…") : t("Look further back")}
+        </button>
+      )}
+    </>
   );
 }
 

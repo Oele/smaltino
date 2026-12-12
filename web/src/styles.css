@@ -114,12 +114,6 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 .account-locked h1 { font-size: 1.5rem; letter-spacing: 0; color: var(--md-sys-color-on-surface); }
 .account-locked .empty-state-icon { margin-bottom: 0; }
 .locked-reason { color: var(--md-sys-color-on-surface-variant); }
-/* The community rules before the rooms (CommunityRules.tsx): the sign-in's column, its title
-   in the text's colour, what holds said in a few lines, the link to all of it, then the answers. */
-.rules h1 { font-size: 1.75rem; letter-spacing: 0; color: var(--md-sys-color-on-surface); }
-.rules h2 { font-size: 1.25rem; font-weight: 500; color: var(--accent); }
-.rules-points { display: grid; gap: var(--space-m); padding-inline-start: var(--space-l); }
-.rules-link { color: var(--accent); }
 
 /* Shell: room list beside the open room; one pane at a time on narrow screens. */
 /* The list is as wide as the user made it (Chat.tsx, --list-width), or as wide as suits the window.
@@ -196,12 +190,15 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 }
 /* The shield beside a message's time: red as a warning, grey as a doubt. As big as a finger
    needs, and no taller than the time's line. */
-.shield-mark {
+.shield-mark, .shared-mark {
   display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
   margin: -4px -4px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--danger); cursor: pointer;
 }
 .shield-mark.doubt { color: var(--muted); }
-.shield-mark .icon { width: 14px; height: 14px; }
+.shield-mark .icon, .shared-mark .icon { width: 14px; height: 14px; }
+/* A message read because whoever invited the user shared the room's history (MSC4268): no
+   warning, in the time's colour. */
+.shared-mark { color: var(--muted); }
 /* An effect a message asked for (effects.ts): over the messages, for the eye only. */
 .effect { position: fixed; z-index: 4; pointer-events: none; }
 /* While a message that was asked for is looked for: said in the same place, with a wheel
@@ -381,7 +378,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   margin: 0; border-radius: var(--ground-corner); width: min(var(--widest), 400px, calc(360px * var(--ratio)));
 }
 .bubble.bare > .tail { right: var(--pill-inset); bottom: var(--pill-inset); padding: 2px 8px; border-radius: var(--radius-full); background: rgb(0 0 0 / 55%); }
-.bubble.bare:where(:not(:has(> .picture.panoramic))) > .tail :is(.stamp, .edited, .shield-mark) { color: #fff; }
+.bubble.bare:where(:not(:has(> .picture.panoramic))) > .tail :is(.stamp, .edited, .shield-mark, .shared-mark) { color: #fff; }
 /* On a shallow screenshot the time can cover words along its edge. Give it its
    own line beneath the picture, with the conversation's colours even on wallpaper. */
 .bubble.bare > .picture.panoramic ~ .tail {
@@ -808,6 +805,19 @@ dialog:has(.source) { width: min(48rem, calc(100vw - 2rem)); }
 .link-card-words .muted { font: var(--md-sys-typescale-label-small); }
 .link-card-words strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; }
 .link-card-about { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font: var(--md-sys-typescale-body-small); }
+/* A picture sent along with a preview by someone else, waiting where the account hides
+   pictures: its place, with the way to show it; the words beside it lead to the page. */
+.link-card-waiting { display: grid; place-items: center; padding: 0; border: 0; color: var(--muted); cursor: pointer; }
+.link-card-waiting .icon { width: 1.5rem; height: 1.5rem; }
+.link-card-link { flex: 1; min-width: 0; color: inherit; text-decoration: none; }
+.link-card-link:hover strong { text-decoration: underline; }
+/* The preview that goes with what is written, above the box: the card a message gets, edged
+   as a file laid ready is, with the way to take it away at its end. */
+.composer .link-card.outgoing { flex-basis: 100%; max-width: none; margin: 0; align-items: center; border: 1px solid var(--md-sys-color-outline-variant); background: none; }
+.composer .link-card.outgoing .link-card-words { flex: 1; }
+/* In an encrypted room it is offered, with what fetching it tells the homeserver. */
+.composer .preview-offer { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-s); }
+.composer .preview-offer .muted { font: var(--md-sys-typescale-body-small); }
 /* One's own picture, and beside it the name over the Matrix ID and the ways to change them, as on Android. */
 .profile { display: flex; align-items: center; gap: var(--space-l); }
 .profile .avatar { width: 3.5rem; height: 3.5rem; font-size: 1.4rem; }
@@ -979,19 +989,38 @@ audio.player { width: min(100%, 320px); }
 .room-seen h3 { margin: var(--space-xs) 0 0; font: var(--md-sys-typescale-title-medium); overflow-wrap: anywhere; }
 .room-seen p { margin: 0; overflow-wrap: anywhere; }
 .room-seen-topic { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+/* An invitation opened: the room as a room looked at before it is joined, its name the view's
+   heading; then who invited, a row of their picture, name and Matrix ID, under its label. */
+.invitation > .room-seen { max-width: 28rem; }
+.invitation .room-seen h2 { margin: var(--space-xs) 0 0; font: var(--md-sys-typescale-title-large); overflow-wrap: anywhere; }
+.invited-by { display: grid; gap: var(--space-xs); width: min(100%, 22rem); }
+.invited-by h3 { margin: 0; font: var(--md-sys-typescale-title-small); color: var(--md-sys-color-on-surface-variant); }
+.invited-by .list-row { width: 100%; margin: 0; }
 .room-info-head .avatar { width: 6rem; height: 6rem; font-size: 2.5rem; }
 .room-info-head h4 { margin: var(--space-xs) 0 0; font-size: 1.125rem; line-height: 1.5rem; overflow-wrap: anywhere; }
 .room-info-topic { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* A long topic: its first three lines, until "Show more" under it unfolds the rest. */
+.room-info-topic.folded { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .room-info-head .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
 .room-info-head .mark .icon { width: 0.875rem; height: 0.875rem; }
-/* Its address under its name, in the size of someone's Matrix ID under theirs. */
+/* Its address under its name, in the size of someone's Matrix ID under theirs: a click copies
+   it, so it is lit under the pointer as a row is. */
 .room-info-address { margin: 0; overflow-wrap: anywhere; }
+button.room-info-address {
+  background: none; color: var(--muted); padding: var(--space-xxs) var(--space-xs); border-radius: var(--radius-xs);
+  font: inherit; font-size: 0.875rem; letter-spacing: normal;
+}
+button.room-info-address:hover { background: var(--md-sys-color-surface-container-high); }
 /* Encrypted or not, and open to anyone: side by side, centred; a mark that is not good news
    on a ground of its own, in the muted words that hold on it. */
 .room-info-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
 .room-info-head .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
-.room-info-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-s); margin: var(--space-s) 0; }
-/* Edit, Invite, Copy link: Material's outlined buttons, as on Android. */
+/* What is done at once, under the name, as Element X has it: round buttons with their names
+   under them, the attach panel's (below), side by side in equal shares of the panel's width, as
+   many as there are, centred. Editing and copying the link are at the header's end. */
+.room-info-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-xs); margin: var(--space-xs) 0; }
+.room-info-actions:empty { display: none; }
+.side-head-tools { display: flex; margin-left: auto; }
 /* The ways to the pages behind it, and what is done from here: rows of one line (ListRow.tsx),
    each part under a line across the whole panel; the rows stand where the people's list has
    them, their drawings in line with the panel's words. */
@@ -1006,6 +1035,8 @@ audio.player { width: min(100%, 320px); }
 .room-info-choices { display: grid; }
 /* The room's threads: each a row of three lines (ListRow.tsx). */
 .room-threads { list-style: none; padding: 0; display: grid; }
+/* The room's polls: rows of two lines, under a header for those still open and one for those ended. */
+.room-polls { list-style: none; padding: 0; display: grid; }
 /* The versions of a corrected message, oldest first. */
 .versions { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-m); }
 .versions li { display: grid; gap: var(--space-xxs); }
@@ -1167,6 +1198,18 @@ button.icon-button.back { display: none; }
 .sticker-pack { display: flex; justify-content: space-between; align-items: center; gap: var(--space-s); }
 .sticker-pack button { font-size: 0.75rem; font-weight: 400; }
 .sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: var(--space-xs); }
+/* A room's packs, on a page of its info (RoomPacks.tsx): each picture over its name, as it is
+   written (`:name:`), in a grid as the picker has them. */
+.room-pack + .room-pack { margin-top: var(--space-l); }
+.room-pack-about { margin: 0 0 var(--space-xs); }
+.room-pack-pictures {
+  list-style: none; margin: var(--space-s) 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: var(--space-xs);
+}
+.room-pack-pictures > li { display: grid; justify-items: center; gap: var(--space-xxs); min-width: 0; }
+.room-pack-pictures img { width: 3.5rem; height: 3.5rem; object-fit: contain; }
+.room-pack-pictures .sticker-waiting { width: 3.5rem; height: 3.5rem; }
+.room-pack-name { font-size: 0.75rem; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sticker-cell { position: relative; display: grid; }
 .sticker-cell > button:first-child, .sticker-add { height: 4.5rem; padding: var(--space-xs); border-radius: var(--radius-s); background: none; display: grid; place-items: center; }
 .sticker-cell > button:first-child:hover, .sticker-cell > button:first-child:focus-visible, .sticker-add:hover { background: var(--hover); }
@@ -1228,6 +1271,9 @@ a.button-link { display: inline-block; padding: var(--button-block) var(--space-
    below.) */
 .in-call { display: inline-flex; color: var(--accent); }
 .in-call svg { width: 1rem; height: 1rem; }
+/* A room the user muted: a bell struck through, in the colour of the time over it. */
+.muted-mark { display: inline-flex; color: var(--md-sys-color-on-surface-variant); }
+.muted-mark svg { width: 1rem; height: 1rem; }
 
 /* ───────────────────────── Material 3 components ─────────────────────────
    What each kind of thing looks like in Material 3: after the rules above on purpose.
@@ -1487,6 +1533,16 @@ input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface
 .text-input.invalid > .text-input-box:focus-within { box-shadow: inset 0 0 0 1px var(--md-sys-color-error); }
 .text-input.invalid > .text-input-box > input { caret-color: var(--md-sys-color-error); }
 .text-input.disabled > .text-input-box { border-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent); color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); }
+/* A secret's eye at the field's end, as Material's trailing icon: 12px from the edge, in the
+   supporting words' colour, a press of 40. A secret of several lines (a recovery key) has its
+   lines beside it, the eye by the first. */
+.text-input-box:has(> .text-input-eye) { padding-inline-end: var(--space-xs); gap: var(--space-xs); }
+.text-input-box:has(> textarea) { align-items: flex-start; }
+.text-input .text-input-box > textarea, .text-input .text-input-box > textarea:is(:hover, :focus) {
+  display: block; flex: 1 1 4ch; width: auto; min-height: calc(var(--field-height) - 2px); max-height: calc(var(--lines) * 1.5rem + 2 * var(--field-block)); padding-inline: 0; border: none; box-shadow: none; overflow-y: auto; resize: none;
+}
+.text-input-box:has(> textarea) > button.icon-button.text-input-eye { margin-top: var(--space-s); }
+.text-input.monospace .text-input-box > :is(input, textarea) { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 /* Under it: help or the error, and the count at its end, in line with the words above. */
 .text-input-under { display: flex; align-items: baseline; gap: var(--space-l); padding: var(--space-xs) var(--space-l) 0; }
 .text-input .text-input-supporting { flex: 1; margin: 0; font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
@@ -1820,6 +1876,15 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-row-under.thumbnail { --row-picture: 3.5rem; }
 /* The rooms left: each one's answers side by side at the end, the main one last. */
 .left-rooms .list-row-under { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); }
+/* An invitation's answers under its row in the list, as on iOS: declining with who sent it
+   ignored at the start, in line with the words; declining and accepting at the end, the main
+   one last. */
+/* (Lines laid from the bottom up: where the three do not fit, declining with ignoring keeps the
+   first, which stands under the answers.) */
+.invitation-answers > .actions { display: flex; flex-wrap: wrap-reverse; }
+.invitation-answers .answers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); margin-inline-start: auto; }
+/* (Its words, not its padding, in line with the row's, as the way to a file's message is.) */
+.invitation-answers .ignore { margin-inline-start: calc(-1 * var(--space-m)); }
 /* A list or a header in something with padding of its own (a dialog, a panel, a card) reaches
    out over that padding by 16px on either side: its pictures and words then line up with the
    title and the fields there, and its highlight lies around them as in a list (Android's
@@ -2154,12 +2219,12 @@ body { font: var(--md-sys-typescale-body-large); }
    screen, is left at its size, as it would take the sticker's own touches. */
 @media (pointer: coarse) {
   :where(button.icon-button:not(.sticker-remove), button.link, button.filled, button.outlined, .voice-play, button.voice-speed, button.readers,
-    .avatar-button, .day-line, .shield-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
+    .avatar-button, .day-line, .shield-mark, .shared-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
     .emoji-groups button, .jump-unread button) {
     position: relative;
   }
   :where(button.icon-button:not(.sticker-remove), button.link, button.filled, button.outlined, .voice-play, button.voice-speed, button.readers,
-    .avatar-button, .day-line, .shield-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
+    .avatar-button, .day-line, .shield-mark, .shared-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
     .emoji-groups button, .jump-unread button, .room-more, .choose-mark, .room-lock)::before {
     content: ""; position: absolute; inset: min(0px, calc(50% - 24px));
   }
@@ -2593,23 +2658,26 @@ body { letter-spacing: var(--interface-spacing, normal); }
    words, as wide as their longest word (`min-content`, of words in a column: a grid of words
    that are cut short has none), and it do not fit side by side; it then stands the room of what
    is at the row's start further in (`--lead-room`), which the words give back on their own
-   line, so that beside each other nothing moves.) */
+   line, so that beside each other nothing moves. A chevron so moved stays at the row's end, in
+   line with the chevrons of the rows around it: "Roles & permissions" left "permissions" broken
+   beside it.) */
 :root[data-large-text] .list-row { --lead-room: 0px; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) { flex-wrap: wrap; row-gap: var(--space-s); align-content: center; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) { flex-wrap: wrap; row-gap: var(--space-s); align-content: center; }
 :root[data-large-text] .list-row:has(> :is(.avatar, .list-row-emoji)) { --lead-room: calc(var(--row-picture) + var(--space-l)); }
 :root[data-large-text] .list-row:has(> :is(.icon, .list-row-box, .list-row-radio), > .list-row-hit > :is(.icon, .list-row-box)) { --lead-room: calc(1.5rem + var(--space-l)); }
 :root[data-large-text] .list-row:has(> .list-row-thumbnail) { --lead-room: calc(3.5rem + var(--space-l)); }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) > :is(.list-row-text, .list-row-hit) {
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) > :is(.list-row-text, .list-row-hit) {
   flex: 1 1 auto; width: min-content; max-width: calc(100% - var(--lead-room)); margin-inline-end: calc(-1 * var(--lead-room));
 }
 /* (A box at the start and the words are one label, which holds the room of what is at the start
    itself.) */
 :root[data-large-text] .list-row.stretched:has(> .list-row-control) > .list-row-hit { max-width: 100%; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) .list-row-text { display: flex; flex-direction: column; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) :is(.list-row-headline, .list-row-supporting, .list-row-mark > span) {
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) .list-row-text { display: flex; flex-direction: column; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) :is(.list-row-headline, .list-row-supporting, .list-row-mark > span) {
   overflow-wrap: break-word;
 }
 :root[data-large-text] .list-row > :is(.list-row-control, .list-row-switch, .list-row-meta) { margin-inline-start: var(--lead-room); }
+:root[data-large-text] .list-row > .list-row-chevron { margin-inline-start: auto; }
 /* (A setting's switch stands under its words always, where they begin, its words the whole width,
    whether or not their longest word would fit beside it (the owner's choice, 2026-12-11; as
    Android and iOS have it): beside it, words that did fit stood in a narrow column ("Link",
@@ -2632,6 +2700,9 @@ body { letter-spacing: var(--interface-spacing, normal); }
 :root[data-large-text] .attach-buttons { display: flex; flex-wrap: wrap; justify-content: center; }
 :root[data-large-text] button.attach-button { flex: 1 0 auto; max-width: calc(50% - var(--space-xs)); }
 :root[data-large-text] .attach-label { overflow-wrap: break-word; }
+/* (So too the round buttons at the head of a room's info.) */
+:root[data-large-text] .room-info-actions { display: flex; flex-wrap: wrap; justify-content: center; }
+:root[data-large-text] .room-info-actions > button.attach-button { flex: 1 0 auto; max-width: calc(50% - var(--space-xs)); }
 /* (The card of what is answered keeps three lines of it, as the quote in a message does, and its
    words whole: its × goes under them, where they begin, where beside them the longest would
    break, as a row's control does.) */

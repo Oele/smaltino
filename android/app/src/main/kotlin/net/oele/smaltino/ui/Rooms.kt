@@ -1,8 +1,15 @@
 package net.oele.smaltino.ui
 
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.layout.Layout
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CoroutineScope
 import androidx.compose.material3.Icon
 import androidx.compose.material3.FloatingActionButton
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Calls
 import net.oele.smaltino.backOnMain
 import net.oele.smaltino.t
@@ -412,8 +419,14 @@ fun RoomsScreen(
                     shown == null -> LoadingRows(RowShape.TwoLine, ROOMS_WAITING, t("Loading your conversations…"))
                     // (Nothing is said to be empty before the chosen space's rooms are known: where
                     // they could not be had, what went wrong is said in their place, in the list.)
-                    listed.isEmpty() && filter != RoomListFilter.ALL && !spaceUnknown ->
-                        EmptyState(t("No conversations match this filter."))
+                    // A filter that leaves nothing: said, with the way back to the whole list (the
+                    // space stays chosen), as Element X suggests deselecting.
+                    listed.isEmpty() && filter != RoomListFilter.ALL && !spaceUnknown -> EmptyState(
+                        t("No conversations match this filter."),
+                        size = EmptySize.Page,
+                        icon = Drawing.Filter,
+                        action = t("Show all") to { rooms.selectedFilter = RoomListFilter.ALL },
+                    )
                     listed.isEmpty() && sought.isNotBlank() && !spaceUnknown -> EmptyState(t("No room with that name."))
                     listed.isEmpty() && more.isEmpty() && space != null && !spaceUnknown -> Column {
                         EmptyState(t("You are in none of this space's rooms yet."))
@@ -470,14 +483,43 @@ fun RoomsScreen(
                             }
                             if (!closed) {
                                 items(section, key = { it.id }) { room ->
-                                    RoomRow(
-                                        client,
-                                        room,
-                                        moving(settled),
-                                        onMore = { tended = room }.takeIf { room.membership != Membership.INVITED },
-                                        selected = room.id == selected,
-                                    ) {
-                                        onOpen(room.id)
+                                    if (room.membership == Membership.INVITED) {
+                                        // Answered in its row, or opened to see more of it first.
+                                        InvitationEntry(
+                                            client,
+                                            room,
+                                            moving(settled),
+                                            scope,
+                                            selected = room.id == selected,
+                                            onOpen = { onOpen(room.id) },
+                                            onJoined = {
+                                                // A space is no conversation to open: it is chosen
+                                                // above the list, once the list has it as joined
+                                                // (before that, a space not listed is let go of).
+                                                if (room.isSpace) {
+                                                    scope.launch {
+                                                        withTimeoutOrNull(SPACE_WAIT) {
+                                                            rooms.list.first { now ->
+                                                                now?.rooms.orEmpty().any { it.id == room.id && it.membership == Membership.JOINED }
+                                                            }
+                                                        }
+                                                        onSpace(room.id)
+                                                    }
+                                                } else {
+                                                    onOpen(room.id)
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        RoomRow(
+                                            client,
+                                            room,
+                                            moving(settled),
+                                            onMore = { tended = room },
+                                            selected = room.id == selected,
+                                        ) {
+                                            onOpen(room.id)
+                                        }
                                     }
                                 }
                             }
@@ -518,7 +560,7 @@ fun RoomsScreen(
                                         Button(enabled = !LocalSuspended.current, onClick = {
                                             scope.launch {
                                                 try {
-                                                    onOpen(client.join(room.alias ?: room.id))
+                                                    onOpen(carriedThrough { client.join(room.alias ?: room.id) })
                                                 } catch (e: ClientException) {
                                                     spaceProblem = e.message
                                                 }
@@ -575,7 +617,8 @@ private fun LeftRoomsSheet(
         problem = null
         scope.launch {
             try {
-                what()
+                // To its end even when the sheet is sent away meanwhile.
+                carriedThrough { what() }
                 then()
             } catch (e: ClientException) {
                 problem = e.message
@@ -715,17 +758,26 @@ private sealed interface Connection {
     data class Failed(val message: String) : Connection
 }
 
+/**
+ * How long a space joined from its invitation's row is waited for to be listed as joined,
+ * before it is chosen above the list, in milliseconds.
+ */
+private const val SPACE_WAIT = 10_000L
+
 /** How many placeholder rows stand for the room list while it comes: what a screen holds. */
 private const val ROOMS_WAITING = 8
 
 /**
- * How much waits to be read: a number in a small round badge, red when someone was named.
- * 20 high (a line of 16 and 2 over and under it), 8 at either side, as on iOS and the web.
+ * How much waits to be read: a number in a small round badge; red, and with an "@" before the
+ * number, when someone named the user (as Element X marks it), so that it reads as more than a
+ * count also without its colour. 20 high (a line of 16 and 2 over and under it), 8 at either
+ * side, as on iOS and the web.
  */
 @Composable
 internal fun UnreadBadge(unread: Long, mention: Boolean) {
+    val count = if (unread > 99) "99+" else unread.toString()
     Text(
-        if (unread > 99) "99+" else unread.toString(),
+        if (mention) "@$count" else count,
         // (Figures of one width: the badge keeps its size as the count changes.)
         style = MaterialTheme.typography.labelSmall.tabular(),
         fontWeight = FontWeight.SemiBold,
@@ -734,7 +786,13 @@ internal fun UnreadBadge(unread: Long, mention: Boolean) {
             .clip(CircleShape)
             .background(if (mention) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             .padding(horizontal = Space.s, vertical = Space.xxs)
-            .semantics { contentDescription = t("{unread} unread", "unread" to unread) },
+            .semantics {
+                contentDescription = if (mention) {
+                    t("{unread} unread, with a mention of you", "unread" to unread)
+                } else {
+                    t("{unread} unread", "unread" to unread)
+                }
+            },
     )
 }
 
@@ -766,9 +824,11 @@ private val UNDER_FAB = 56.dp + Space.l * 2
 /**
  * A room, in the list and wherever else conversations are listed (the search's): a row of
  * two lines ([ListRow]) with its picture, its name, and what was said in it last or why it is
- * there; at its end when that was, a call going on in it, and how much waits to be read, or
- * a dot where it was marked as unread with nothing new in it. A long press ([onMore]) leads
- * to what can be done about it.
+ * there (an invitation: who sent it, and their Matrix ID as a third line, which a look-alike
+ * name cannot borrow, as iOS has it); at its end when that was, and under it whether the user
+ * muted it (a bell struck through, as Element X has it), a call going on in it, and how much
+ * waits to be read, or a dot where it was marked as unread with nothing new in it. A long
+ * press ([onMore]) leads to what can be done about it.
  */
 @Composable
 internal fun RoomRow(
@@ -794,23 +854,34 @@ internal fun RoomRow(
         else -> ""
     }
     val calling = room.inCall.isNotEmpty()
+    val muted = room.isMuted
     // Marked as unread, with nothing new in it to count: a dot where the count would be.
     val dotted = unread == 0L && room.markedUnread
     // An invitation's picture is someone else's choice: shown as the user wants (PictureRules.kt).
     val picture = if (invited && !LocalPictureRules.current.invitePictures) null else room.avatarUrl
+    val marked = muted || calling || unread > 0 || dotted
     ListRow(
         name,
         modifier,
         supporting = preview.ifEmpty { null },
+        thirdLine = room.inviter?.userId?.takeIf { invited },
         leading = Leading.Picture(client, room.id, picture, name),
-        trailing = if (latest == null && !calling && unread == 0L && !dotted) Trailing.None else Trailing.Meta(
+        trailing = if (latest == null && !marked) Trailing.None else Trailing.Meta(
             latest?.let { recency(context, it.timestamp.toLong()) },
-            // A call going on in it, and how much waits to be read (a count, or the dot of a
-            // room marked as unread), side by side under the time: the row stays two lines
-            // high with both.
-            badge = if (!calling && unread == 0L && !dotted) null else {
+            // Muted, a call going on in it, and how much waits to be read (a count, or the
+            // dot of a room marked as unread), side by side under the time: the row stays two
+            // lines high with all of them.
+            badge = if (!marked) null else {
                 {
                     Row(horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalAlignment = Alignment.CenterVertically) {
+                        if (muted) {
+                            Icon(
+                                Drawing.Muted.image,
+                                contentDescription = t("Muted"),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp).testTag("muted"),
+                            )
+                        }
                         if (calling) {
                             Icon(
                                 Drawing.Call.image,
@@ -837,6 +908,164 @@ internal fun RoomRow(
         onLongClickLabel = t("More about {name}", "name" to name),
         onClick = onOpen,
     )
+}
+
+/**
+ * An invitation in the list: its row ([RoomRow]: the room, who sent it and their Matrix ID),
+ * which opens it at a touch to see more of it, and under the row's words, where they begin,
+ * the answers, as iOS's list and Element X's have them: "Decline" and "Accept" together at the
+ * end, the main answer last, and "Decline and ignore" (where who sent it is known; asked once
+ * more) at the start of their line where it fits there, else on a line of its own under them
+ * ([AnswersWithAside], as the web has it). Each says which room to a screen reader. At the
+ * accessibility sizes of text "Decline" and "Accept" go one under the other where they do not
+ * fit side by side. Accepted, [onJoined]; declined, the row goes with the list. Suspended,
+ * accepting is joining, which is refused: said under them, declining still works.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InvitationEntry(
+    client: Client,
+    room: RoomSummary,
+    modifier: Modifier,
+    /**
+     * The list's: what was answered goes on after the row is gone (an invitation accepted
+     * leaves the invitations as it is joined, often before the answer to joining is in, and
+     * the room is still to be opened then).
+     */
+    scope: CoroutineScope,
+    selected: Boolean,
+    onOpen: () -> Unit,
+    onJoined: () -> Unit,
+) {
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var ignoring by remember { mutableStateOf(false) }
+    val name = room.name.ifEmpty { t("Unnamed room") }
+    val inviter = room.inviter?.let { it.displayName ?: localpart(it.userId) }
+    val suspended = LocalSuspended.current
+    fun answer(how: suspend () -> Unit, then: () -> Unit = {}) {
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                how()
+                backOnMain {
+                    busy = false
+                    then()
+                }
+            } catch (e: ClientException) {
+                backOnMain {
+                    problem = e.message
+                    busy = false
+                }
+            }
+        }
+    }
+    Column(modifier.fillMaxWidth().testTag("invitation ${room.id}")) {
+        RoomRow(client, room, selected = selected, onOpen = onOpen)
+        Column(
+            Modifier.padding(start = Space.l + RowDensity.TwoLine.words, end = Space.l, bottom = Space.s),
+            verticalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            AnswersWithAside(
+                Modifier.fillMaxWidth(),
+                // As Element's "decline and block", and as in the invitation opened: declined,
+                // and who sent it ignored from then on; asked once more.
+                aside = if (inviter == null) {
+                    null
+                } else {
+                    {
+                        DangerTextButton(
+                            enabled = !busy,
+                            onClick = { ignoring = true },
+                            modifier = Modifier.testTag("row-decline-ignore").semantics { contentDescription = t("Decline and ignore: {name}", "name" to name) },
+                        ) { Text(t("Decline and ignore")) }
+                    }
+                },
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(Space.xs, Alignment.CenterVertically),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // (Not danger: the room can invite again. The way out before the answer.)
+                    TextButton(
+                        enabled = !busy,
+                        onClick = { answer({ client.leaveRoom(room.id) }) },
+                        modifier = Modifier.testTag("row-decline").semantics { contentDescription = t("Decline: {name}", "name" to name) },
+                    ) { Text(t("Decline")) }
+                    Button(
+                        enabled = !busy && !suspended,
+                        onClick = { answer({ client.joinRoom(room.id) }, onJoined) },
+                        modifier = Modifier.testTag("row-accept").semantics { contentDescription = t("Accept: {name}", "name" to name) },
+                    ) { Text(t("Accept")) }
+                }
+            }
+            if (suspended) {
+                ErrorText(suspendedWords(), Modifier.testTag("row-invitation-suspended"))
+            } else {
+                problem?.let { ErrorText(it, urgent = true) }
+            }
+        }
+    }
+    if (ignoring && inviter != null) {
+        AlertDialog(
+            onDismissRequest = { ignoring = false },
+            title = { Text(t("Decline and ignore {name}?", "name" to inviter)) },
+            text = { Text(t("Nothing they write is shown to you any more, in any room, and they cannot invite you again. They are not told.")) },
+            confirmButton = {
+                DangerTextButton(
+                    onClick = {
+                        ignoring = false
+                        answer({ client.declineAndIgnore(room.id) })
+                    },
+                    modifier = Modifier.testTag("decline-ignore-confirm"),
+                ) { Text(t("Decline and ignore")) }
+            },
+            dismissButton = { TextButton(onClick = { ignoring = false }) { Text(t("Cancel")) } },
+        )
+    }
+}
+
+/**
+ * Answers in one line: [main] at the end, and [aside] (a lesser answer) at the start of the
+ * same line where both fit side by side, else on a line of its own under [main], at the start
+ * (as the web's wrap-reverse has it): the main answers stay together and in their place.
+ */
+@Composable
+private fun AnswersWithAside(
+    modifier: Modifier,
+    aside: (@Composable () -> Unit)?,
+    main: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            aside?.invoke()
+            main()
+        },
+        modifier = modifier,
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val mains = children.last().measure(loose)
+        val asides = children.dropLast(1).firstOrNull()?.measure(loose)
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else (asides?.width ?: 0) + mains.width
+        val gap = Space.s.roundToPx()
+        val beside = asides == null || asides.width + gap + mains.width <= width
+        val height = when {
+            asides == null -> mains.height
+            beside -> maxOf(asides.height, mains.height)
+            else -> mains.height + Space.xs.roundToPx() + asides.height
+        }.coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            if (beside) {
+                mains.placeRelative(width - mains.width, (height - mains.height) / 2)
+                asides?.placeRelative(0, (height - asides.height) / 2)
+            } else {
+                mains.placeRelative(width - mains.width, 0)
+                asides?.placeRelative(0, mains.height + Space.xs.roundToPx())
+            }
+        }
+    }
 }
 
 /** Keeps a [Rooms] for as long as the caller is on screen. */
@@ -1002,9 +1231,12 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
                 DangerTextButton(onClick = {
                     leaving = false
                     act {
-                        client.leaveRoom(room.id)
-                        // What lay ready to be sent there is no longer kept.
-                        Drafts.left(context, client.userId(), room.id)
+                        // (To its end: the room leaves the list, and this menu with it.)
+                        carriedThrough {
+                            client.leaveRoom(room.id)
+                            // What lay ready to be sent there is no longer kept.
+                            Drafts.left(context, client.userId(), room.id)
+                        }
                     }
                 }) { Text(t("Leave")) }
             },

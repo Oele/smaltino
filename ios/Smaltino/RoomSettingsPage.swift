@@ -34,17 +34,25 @@ private func levelChoices() -> [(String, String, WritableKeyPath<Levels, Role>)]
     ]
 }
 
+/// The two pages a room's settings are on, as Element X has them: who may come in and read,
+/// its address, encryption and version (`security`); and what it takes to do each thing (`roles`).
+enum SettingsPart {
+    case security, roles
+}
+
 /// How a room is run: who may come in, who may read what was said before, its address and
-/// whether the server lists it, encryption, and what it takes to do each thing. Each choice
-/// is made at once, and the settings are read again after it; what the user may not change
-/// is shown and cannot be touched. A page behind the room's info, as its people and files
-/// are; with the room's version, and for those who may the way to a newer one: a new room
-/// in its place. As on Android (ui/RoomSettings.kt): the choices rows with their mark where
-/// the rows' drawings stand, being listed a setting (a row with its switch), switching
-/// encryption on and upgrading rows with their drawings, under headers in the primary colour.
+/// whether the server lists it, encryption ("Security & privacy"); or what it takes to do each
+/// thing ("Roles & permissions"), as `part` says. Each choice is made at once, and the
+/// settings are read again after it; what the user may not change is shown and cannot be
+/// touched. A page behind the room's info, as its people and files are; with the room's
+/// version, and for those who may the way to a newer one: a new room in its place. As on
+/// Android (ui/RoomSettings.kt): the choices rows with their mark where the rows' drawings
+/// stand, being listed a setting (a row with its switch), switching encryption on and
+/// upgrading rows with their drawings, under headers in the primary colour.
 struct RoomSettingsPage: View {
     let session: Session
     let roomId: String
+    var part: SettingsPart = .security
 
     @State private var settings: RoomSettings?
     @State private var problem: String?
@@ -72,7 +80,9 @@ struct RoomSettingsPage: View {
                     .id(Self.problemRow)
                     .raised()
             }
-            if let now = settings {
+            if let now = settings, part == .roles {
+                levels(now)
+            } else if let now = settings {
                 Section {
                     ForEach(joiningChoices(), id: \.1) { joining, name, words in
                         ChoiceRow(label: words, chosen: now.joining == joining, id: "joining-\(name)") {
@@ -152,31 +162,35 @@ struct RoomSettingsPage: View {
                     }
                 }
                 .raised()
-                Section {
-                    ForEach(levelChoices(), id: \.1) { label, name, level in
-                        Picker(label, selection: Binding(
-                            get: { now.levels[keyPath: level] },
-                            set: { role in
-                                var levels = now.levels
-                                levels[keyPath: level] = role
-                                change { try await client.setLevels(roomId: roomId, levels: levels) }
-                            })) {
-                            Text(t("Everyone")).tag(Role.member)
-                            Text(t("Moderators and admins")).tag(Role.moderator)
-                            Text(t("Admins only")).tag(Role.admin)
-                        }
-                        .accessibilityIdentifier("level-\(name)")
-                    }
-                } header: {
-                    SettingsHeader(t("Who may…"), id: "levels-head")
-                }
-                .disabled(busy || !now.maySetLevels)
-                .raised()
             }
         }
         .surfaces()
         // While the settings come: a spinner over the page.
         .overlay { if settings == nil && problem == nil { LoadingView() } }
+    }
+
+    /// What it takes to do each thing: the page "Roles & permissions".
+    private func levels(_ now: RoomSettings) -> some View {
+        Section {
+            ForEach(levelChoices(), id: \.1) { label, name, level in
+                Picker(label, selection: Binding(
+                    get: { now.levels[keyPath: level] },
+                    set: { role in
+                        var levels = now.levels
+                        levels[keyPath: level] = role
+                        change { try await client.setLevels(roomId: roomId, levels: levels) }
+                    })) {
+                    Text(t("Everyone")).tag(Role.member)
+                    Text(t("Moderators and admins")).tag(Role.moderator)
+                    Text(t("Admins only")).tag(Role.admin)
+                }
+                .accessibilityIdentifier("level-\(name)")
+            }
+        } header: {
+            SettingsHeader(t("Who may…"), id: "levels-head")
+        }
+        .disabled(busy || !now.maySetLevels)
+        .raised()
     }
 
     /// The name of the line that says what went wrong, to go to it.
@@ -190,7 +204,7 @@ struct RoomSettingsPage: View {
                 if now != nil { withAnimation(reduced ? nil : .default) { reader.scrollTo(Self.problemRow, anchor: .top) } }
             }
         }
-        .navigationTitle(t("Room settings"))
+        .navigationTitle(part == .roles ? t("Roles & permissions") : t("Security & privacy"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             do {

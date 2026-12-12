@@ -91,7 +91,14 @@ enum class Drawing(private val lines: String) {
     Chat("M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2ZM8 8h8M8 12h5"),
     Open("M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3"),
     Arrange("M4 6h16M7 12h10M10 18h4"),
-    // Over a picture or video by itself (the web client has none of these yet).
+    // A bell, and the same struck through: how much is heard of a room, at the head of its info
+    // (as the web's "bell" and "bell-off").
+    Bell("M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9M10 21h4"),
+    BellOff("M8.5 4.1A6 6 0 0 1 18 9c0 2.6.5 4.5 1 5.8M17 17H3.5S6 15 6 9c0-.8.1-1.5.4-2.2M10 21h4M3 3l18 18"),
+    // A clock with the hand turned back: what was said before, shared with whoever is asked
+    // in (MSC4268), on a room's info and on such a message (as the web's "history").
+    History("M3 12a9 9 0 1 0 2.6-6.4L3 8M3 3v5h5M12 7v5l3 2"),
+    // Over a picture or video by itself, and at the head of a room's info.
     Share(circle(18f, 5f, 3f) + circle(6f, 12f, 3f) + circle(18f, 19f, 3f) + "M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"),
     // As the web's "info": the details of a picture or video by itself.
     Info("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM12 16v-5M12 8h.01"),
@@ -118,6 +125,10 @@ enum class Drawing(private val lines: String) {
     // A shield: the account vouches for a device, or does not.
     Verified("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM9 12l2 2 4-4"),
     Unverified("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM12 8v4M12 16h.01"),
+    // The same shield bare, for who may do what in a room ("Roles & permissions"); and a
+    // number sign, for what a room is called by the server (its ID).
+    Shield("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"),
+    Hash("M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"),
     // What can be done with a message, as the web's menu of it draws them: answered, copied
     // (also by the button in a block of code, Formatted.kt), sent on, deleted.
     Reply("m9 14-5-5 5-5M4 9h10a6 6 0 0 1 6 6v4"),
@@ -131,10 +142,18 @@ enum class Drawing(private val lines: String) {
     LowPriority("M4 6h9M4 12h6M4 18h6M18 5v14M14.5 15.5 18 19l3.5-3.5"),
     Read("M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2ZM8.5 10l2.5 2.5 4.5-4.5"),
     Unread("M13 3H5a2 2 0 0 0-2 2v16l4-4h12a2 2 0 0 0 2-2v-5" + circle(19f, 5f, 2.5f)),
+    // A room the user muted, in its row of the list: a bell struck through (the web's "bell-off").
+    Muted("M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 0 0 4 0M3 3l18 18"),
+    // A filter that leaves nothing (the room list's empty page): lines shorter one under another.
+    Filter("M4 7h16M7 12h10M10 17h4"),
     // What a row of the settings does (not on the web yet): a key, for a password or a
     // recovery key; a device of one's own, to verify with; once more from the start, for a new
     // identity; and up, to a newer version of a room.
     Key(circle(7.5f, 15.5f, 4.5f) + "M10.7 12.3 21 2M17 6l3 3M14.5 8.5l2 2"),
+    // What a hidden field holds, shown or hidden again (Fields.kt): an eye, and the eye struck
+    // through, as the web's.
+    Eye("M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" + circle(12f, 12f, 3f)),
+    EyeOff("M9.9 5.2A9.6 9.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.4 3.3M14.1 14.1a3 3 0 0 1-4.2-4.2M17.5 17.5A10 10 0 0 1 12 19c-6.4 0-10-7-10-7a17 17 0 0 1 4.5-5.5M2 2l20 20"),
     Device("M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2"),
     Again("M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"),
     Upgrade("M12 19V5M5 12l7-7 7 7"),

@@ -16,8 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
  *   the device's recent photos in the attach panel with Android's permission to read them;
  * - `play`, the app in Google Play (scripts/publish-play.sh), does as Play's rules have it:
  *   Play brings its newer versions, its devices have Google's push, photos are picked in
- *   Android's own picker (which needs no permission), and one's place is sent once through
- *   Android's location button.
+ *   Android's own picker (which needs no permission), one's place is sent once through
+ *   Android's location button, and the community rules are agreed to once per account.
  *
  * Each flavor's folder (src/website, src/play) has the one object `Built` that says which,
  * and the rest of the app asks it rather than knowing which build it is in.
@@ -37,6 +37,15 @@ interface Distribution {
 
     /** The button that sends one's place once, where the place is not known yet: null for the app's own. */
     val placeButton: PlaceButton?
+
+    /**
+     * Whether the community rules are asked once per account, before the rooms
+     * (ui/CommunityRules.kt): in a store's build alone. The rules are the server's and its
+     * community's; the stores ask an app where people write to each other to have them
+     * agreed to in the app, and so the store builds ask (Google Play's here, and iOS), and
+     * neither the website build nor the web app does. Every build links them under About.
+     */
+    val asksRules: Boolean
 }
 
 /** Newer versions, looked for while the app runs and offered over every screen (website). */

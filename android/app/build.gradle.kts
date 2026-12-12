@@ -139,6 +139,8 @@ android {
         getByName("main") {
             kotlin.directories += "generated/kotlin"
             jniLibs.directories += "generated/jniLibs"
+            // What the app holds that others made, with their licences (scripts/licences.py).
+            assets.directories += "generated/assets"
             // What comes with both apps, kept once, with the web client: the stickers.
             assets.directories += "../../web/public/bundled"
             // And the words of the other languages: nl.json, es.json.

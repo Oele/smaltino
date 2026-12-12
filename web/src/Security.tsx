@@ -21,7 +21,9 @@ import { Icon, type IconName } from "./Icon";
 import { Banner } from "./Banner";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
-import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./CommunityRules";
+import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./projectSite";
+import { IgnoredPeopleRow } from "./IgnoredPeople";
+import { LicencesRow, PRIVACY_PAGE } from "./Licences";
 import { canOpenMatrixLinks, openMatrixLinksHere } from "./outsideLink";
 import { SectionHeader } from "./SectionHeader";
 import { chooseSendSmaller, readFile, sendSmaller } from "./media";
@@ -869,6 +871,8 @@ export function SecurityDialog({
             <LinkRow icon="mail" label={t("Contact")} value={CONTACT_ADDRESS} href={`mailto:${CONTACT_ADDRESS}`} />
             <LinkRow icon="help" label={t("Help")} value={<>smaltino.org/<wbr />help</>} href={HELP_PAGE} />
             <LinkRow icon="book" label={t("Community rules")} value={<>smaltino.org/<wbr />terms</>} href={RULES_PAGE} />
+            <LinkRow icon="lock" label={t("Privacy policy")} value={<>smaltino.org/<wbr />privacy</>} href={PRIVACY_PAGE} />
+            <LicencesRow />
           </Part>
           {/* Signing out at the foot of who one is, as on Android; the account itself under it. */}
           <button type="button" className="outlined sign-out" onClick={() => void askToSignOut()} disabled={weighing}>
@@ -1272,6 +1276,15 @@ function PrivacySwitches({ client }: { client: Client }) {
         on={privacy.presence}
         onChange={(on) => change({ ...privacy, presence: on })}
       />
+      <SettingSwitch
+        className="typing-notices"
+        title={t("Send typing notifications")}
+        means={privacy.typing_notices ? t("On: others in a room see when you are typing.") : t("Off: others do not see when you are typing. You still see when they are.")}
+        on={privacy.typing_notices}
+        onChange={(on) => change({ ...privacy, typing_notices: on })}
+      />
+      {/* Who is kept out, with the rest of what is shared with whom, as Element has it. */}
+      <IgnoredPeopleRow client={client} />
       {problem && <ErrorText text={problem} assertive />}
     </div>
   );
@@ -1426,7 +1439,7 @@ function PreviewSwitch() {
       means={
         on
           ? t("On: your homeserver fetches the page of every link, also from encrypted rooms, and so learns those links.")
-          : t("Off: links in encrypted rooms are shown without a preview, and your homeserver does not learn them. Other rooms always have previews.")
+          : t("Off: your homeserver is not asked about links in encrypted rooms, and does not learn them; a preview their sender sent along still shows. Other rooms always have previews.")
       }
       on={on}
       onChange={(now) => {
@@ -1850,9 +1863,11 @@ function Recover({ client }: { client: Client }) {
       <p>
         {t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it.")}
       </p>
+      {/* Hidden as a password is, until its eye shows it, over three lines as it was written down. */}
       <TextInput
-        kind="multiline"
-        lines={3}
+        kind="password"
+        shownLines={3}
+        reveal={{ show: t("Show recovery key"), hide: t("Hide recovery key") }}
         monospace
         label={t("Recovery key")}
         value={key}

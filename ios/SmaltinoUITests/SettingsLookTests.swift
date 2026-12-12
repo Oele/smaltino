@@ -1124,10 +1124,15 @@ final class SettingsLookTests: RoomTest {
             header("Address", "address-head", at: field)
             actionRow("encrypt-room", drawingAt: field)
         }
-        reach(element("level-settings"), "what it takes to do each thing")
+        // (Where the fields begin on a page of settings, for the roles' page, which has no address.)
+        let fieldAt = address.exists ? address.frame.minX : nil
+        back()
+        // What it takes to do each thing: a page of its own, as Element X has it.
+        reach(element("room-roles"), "the way to its roles")
+        touch(element("room-roles"), until: element("level-settings"), "what it takes to do each thing")
         settle()
         shot("settings-room-levels")
-        header("Who may…", "levels-head", at: element("room-address").exists ? element("room-address").frame.minX : nil)
+        header("Who may…", "levels-head", at: fieldAt)
         back()
 
         // Exporting it: as what, and of when.

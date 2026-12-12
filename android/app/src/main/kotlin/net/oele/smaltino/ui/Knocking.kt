@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.launch
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.JoinRequestsListener
@@ -65,7 +66,8 @@ fun AskedToJoin(client: Client, room: RoomSummary, onWithdrawn: () -> Unit) {
                 busy = true
                 scope.launch {
                     try {
-                        client.leaveRoom(room.id)
+                        // (To its end: the room is no longer asked for, and this page goes.)
+                        carriedThrough { client.leaveRoom(room.id) }
                         onWithdrawn()
                     } catch (e: ClientException) {
                         problem = e.message
@@ -127,11 +129,22 @@ fun JoinRequestsBar(client: Client, roomId: String) {
             actions = listOf(BannerAction(t("View"), { open = true }, main = true, tag = "join-requests-view")),
         )
     }
-    if (open && mayInvite && requests.isNotEmpty()) RequestsDialog(client, roomId, requests) { open = false }
+    if (open && mayInvite && requests.isNotEmpty()) JoinRequestsDialog(client, roomId, requests) { open = false }
 }
 
+/**
+ * Who asks to join, each with why, to let in or refuse: from the bar over the conversation,
+ * which closes it as the last is answered; and from the room's info, which keeps it open
+ * ([keptWhenEmpty]) and says when nobody asks.
+ */
 @Composable
-private fun RequestsDialog(client: Client, roomId: String, requests: List<JoinRequest>, onDismiss: () -> Unit) {
+internal fun JoinRequestsDialog(
+    client: Client,
+    roomId: String,
+    requests: List<JoinRequest>,
+    keptWhenEmpty: Boolean = false,
+    onDismiss: () -> Unit,
+) {
     var busy by remember { mutableStateOf<String?>(null) }
     var refusing by remember { mutableStateOf<String?>(null) }
     var why by remember { mutableStateOf("") }
@@ -157,6 +170,9 @@ private fun RequestsDialog(client: Client, roomId: String, requests: List<JoinRe
         title = { Text(t("Asking to join")) },
         text = {
             Column {
+            if (keptWhenEmpty && requests.isEmpty()) {
+                EmptyState(t("Nobody is asking to join right now."), Modifier.testTag("join-requests-none"))
+            }
             // One that is let in or refused goes, and the others close up, in sight; another
             // asking comes in among them.
             val settled = filled(requests.isNotEmpty())

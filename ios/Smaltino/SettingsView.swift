@@ -70,6 +70,8 @@ struct SettingsView: View {
     @State private var word = ""
     @State private var privacy: Privacy?
     @State private var privacyProblem: String?
+    /// Whether the page of the people the user ignores is open (IgnoredPeople.swift).
+    @State private var ignoring = false
     @State private var picturesProblem: String?
     /// Whether the room directory shows rooms marked as for adults, kept with the account.
     @State private var adultRooms: Bool?
@@ -171,6 +173,7 @@ struct SettingsView: View {
         }
         .navigationTitle(t("Settings"))
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $ignoring) { IgnoredPeopleView(session: session) }
         .task { await hearing.open(client) }
         .task { privacy = await client.privacy() }
         .task { adultRooms = await client.adultRoomsShown() }
@@ -331,24 +334,34 @@ struct SettingsView: View {
     }
 
     /// What the user tells others, on every smaltino device of the account: how far they
-    /// have read (else only to their own devices), and whether they are online.
+    /// have read (else only to their own devices), whether they are online, and whether they
+    /// are typing; and the way to the people they ignore.
     @ViewBuilder private var told: some View {
-        if let now = privacy {
-            Section {
+        Section {
+            if let now = privacy {
                 Setting(t("Read receipts"),
                         now.readReceipts ? t("On: others in a room see how far you have read.")
                             : t("Off: others do not see how far you have read. You still see how far they have, and your other devices still know."),
                         on: now.readReceipts, id: "read-receipts") { on in
-                    tell(Privacy(readReceipts: on, presence: now.presence), was: now)
+                    tell(Privacy(readReceipts: on, presence: now.presence, typingNotices: now.typingNotices), was: now)
                 }
                 Setting(t("Online status"),
                         now.presence ? t("On: people you share a room with see when you are online, and when you were last active.")
                             : t("Off: you appear offline to others."),
                         on: now.presence, id: "online-status") { on in
-                    tell(Privacy(readReceipts: now.readReceipts, presence: on), was: now)
+                    tell(Privacy(readReceipts: now.readReceipts, presence: on, typingNotices: now.typingNotices), was: now)
+                }
+                Setting(t("Send typing notifications"),
+                        now.typingNotices ? t("On: others in a room see when you are typing.")
+                            : t("Off: others do not see when you are typing. You still see when they are."),
+                        on: now.typingNotices, id: "typing-notices") { on in
+                    tell(Privacy(readReceipts: now.readReceipts, presence: now.presence, typingNotices: on), was: now)
                 }
                 if let privacyProblem { ErrorText(privacyProblem, id: "privacy-problem") }
             }
+            ListRow(t("Ignored people"), leading: .icon("person.crop.circle.badge.xmark"), trailing: .chevron(),
+                    density: .oneLine, highlight: .card) { ignoring = true }
+                .accessibilityIdentifier("ignored-people")
         }
     }
 

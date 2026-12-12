@@ -28,6 +28,9 @@ struct Message {
     let highlighted: Bool
     /// Whether it is nothing but emoji, one or many: shown larger than words are.
     let emojiOnly: Bool
+    /// The preview of a link its sender sent along, or what they said of previews
+    /// (MSC4095): the card under its words (LinkCard.swift).
+    var linkPreview: BundledPreview = .absent
 
     /// Who sent it, by their name; with their Matrix ID after it where someone else in the
     /// room goes by the same name, so that one cannot pass for the other. As on Android and
@@ -46,7 +49,7 @@ extension Message: Equatable {}
 extension TimelineItem: Identifiable {
     public var id: String {
         switch self {
-        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
+        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
         case let .dateDivider(id, _): id
         case let .readMarker(id): id
         case let .timelineStart(id): id
@@ -56,12 +59,12 @@ extension TimelineItem: Identifiable {
     var message: Message? {
         guard case let .event(id, eventId, sender, senderName, senderNameAmbiguous, senderAvatar, timestamp, isOwn, body, edited,
                               sendState, reactions, replyTo, forwardedFrom, _, editable, actionable, _, highlighted, _, emojiOnly,
-                              _) = self else { return nil }
+                              _, _, linkPreview) = self else { return nil }
         return Message(id: id, eventId: eventId, sender: sender, senderName: senderName,
                        senderNameAmbiguous: senderNameAmbiguous, senderAvatar: senderAvatar,
                        timestamp: timestamp, isOwn: isOwn, body: body, edited: edited, sendState: sendState,
                        reactions: reactions, replyTo: replyTo, forwardedFrom: forwardedFrom, editable: editable,
-                       actionable: actionable, highlighted: highlighted, emojiOnly: emojiOnly)
+                       actionable: actionable, highlighted: highlighted, emojiOnly: emojiOnly, linkPreview: linkPreview)
     }
 }
 
@@ -105,7 +108,7 @@ final class Conversation {
     private(set) var members: [Member] = []
     /// The people typing in the room now, the user aside.
     private(set) var typists: [Person] = []
-    @ObservationIgnored private(set) var timeline: Timeline?
+    private(set) var timeline: Timeline?
     /// All that the core told of the timeline, in its order, what is not shown too: `items`
     /// is made from it (`shown`). The core tells what changed (TimelineChanges.swift); what it
     /// does not name stays as it was, the very same values.
@@ -131,7 +134,7 @@ final class Conversation {
 
     #if DEBUG
     /// For the tests: started with `--timeline-late`, a room's timeline is at hand only a
-    /// while after its first items are shown, as on a busy server (`markAsRead`).
+    /// while after its first items are shown, as on a busy server (`ReadAlong`).
     private static let late = ProcessInfo.processInfo.arguments.contains("--timeline-late")
     #endif
 
@@ -231,11 +234,6 @@ final class Conversation {
             }
             // (Changes that did not fit before the timeline was at hand to ask for it whole.)
             if lost { timeline?.resend() }
-            // (Read before it was at hand: told now, without holding up the older messages.)
-            if readWanted {
-                readWanted = false
-                Task { await markAsRead() }
-            }
             opening = false
             await older()
         } catch {
@@ -373,19 +371,19 @@ final class Conversation {
     }
 
     /// Sends what was written: a new message, an answer, or the new words of one; pointing at
-    /// the people it names.
-    func send(_ text: String, as draft: Draft, naming mentions: [Mention] = []) async {
+    /// the people it names; with the preview of its link that was chosen (BoxPreview.swift).
+    func send(_ text: String, as draft: Draft, naming mentions: [Mention] = [], preview: OutgoingPreview? = nil) async {
         let named = mentions.filter { text.contains($0.text) }
         await doing {
             switch draft {
             case .new:
-                if named.isEmpty {
+                if named.isEmpty && preview == nil {
                     try await $0.sendText(text: text)
                 } else {
-                    try await $0.sendMessage(text: text, mentions: named)
+                    try await $0.sendMessage(text: text, mentions: named, preview: preview)
                 }
-            case let .reply(to): try await $0.sendReply(to: to.id, text: text, mentions: named)
-            case let .edit(message): try await $0.edit(id: message.id, text: text)
+            case let .reply(to): try await $0.sendReply(to: to.id, text: text, mentions: named, preview: preview)
+            case let .edit(message): try await $0.edit(id: message.id, text: text, preview: preview)
             }
         }
     }
@@ -441,23 +439,6 @@ final class Conversation {
             return nil
         }
     }
-
-    /// Tells the server how far the room is read: up to its latest event. Asked before the
-    /// timeline is at hand, it is done as soon as that is (`openTimeline`): the first items
-    /// come before it, and the conversation asks as they come. A conversation whose items
-    /// were all there at once asked only then, and never told the server anything: the room
-    /// stayed unread, and its read receipt never went (SettingsTests, on a busy lab server,
-    /// 12 December 2026). Android and the web ask again once the timeline is there.
-    func markAsRead() async {
-        guard let timeline else {
-            readWanted = true
-            return
-        }
-        try? await timeline.markAsRead()
-    }
-
-    /// Whether the room was to be read before its timeline was at hand (`markAsRead`).
-    @ObservationIgnored private var readWanted = false
 }
 
 /// A conversation: its messages, newest at the bottom, and a box to write in.
@@ -470,7 +451,9 @@ struct RoomView: View {
     /// the bar, where they wrap (LargeText.swift): the bar keeps its height.
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    @State private var conversation = Conversation()
+    /// The open room: of this view's own, or the room as it goes on that the conversation around
+    /// it keeps open (Found.swift, `live`).
+    @State private var conversation: Conversation
     /// What marks this view among the conversations on screen (`Push.showing`).
     @State private var onScreen = UUID()
     /// The words in the box.
@@ -494,6 +477,8 @@ struct RoomView: View {
     /// as its words are: a name chosen is still a pill, and still a mention when it goes,
     /// after the conversation was left and opened again, or the app started anew.
     @State private var mentions: [Mention] = []
+    /// The preview of the link in the box, to go along with the message (BoxPreview.swift).
+    @State private var boxPreview = BoxPreview()
     /// The files to go with the next message.
     @State private var picked: [Picked] = []
     /// How many chosen files are being read.
@@ -576,9 +561,11 @@ struct RoomView: View {
     @State private var typingHigh: CGFloat = 16
 
     init(session: Session, roomId: String, sought: String? = nil, marking: Bool = true, at: String? = nil, thread: String? = nil,
+         conversation: Conversation? = nil,
          close: @escaping () -> Void = {}, pages: ((RoomPage) -> Void)? = nil, onPlace: ((String) -> Void)? = nil,
          onAt: @escaping (String?) -> Void = { _ in }) {
         self.session = session
+        _conversation = State(initialValue: conversation ?? Conversation())
         self.roomId = roomId
         self.close = close
         self.pages = pages
@@ -925,11 +912,18 @@ struct RoomView: View {
     /// Sets the box to answer or correct a message, or back to a new one.
     private func write(_ next: Draft) {
         if case .edit = draft {
-            words = aside
+            boxPreview.start()
+            let before = aside
+            words = before
+            // Its link anew, also where those are the very words the box had (which then
+            // do not change, and so are not followed by themselves).
+            followLink(before)
             // With the people named in them, as they were kept.
             mentions = Drafts.mentions(of: draftPlace(roomId, thread: thread), for: session.userId)
         }
         if case let .edit(message) = next {
+            // The preview the message went with, before its words are in the box.
+            boxPreview.start(for: message)
             aside = words
             words = messageText(message.body).text
         }
@@ -949,6 +943,8 @@ struct RoomView: View {
         guard !text.isEmpty || !files.isEmpty || !stickers.isEmpty else { return }
         let what = draft
         let named = mentions
+        // The preview of its link goes with words alone, not with a file's caption.
+        let preview = files.isEmpty && stickers.isEmpty ? boxPreview.choice : nil
         let replyFiles = what.replyId != nil && !files.isEmpty
         // (This conversation, held for the send: from an older part of the room the view is
         // made anew at the latest, with a conversation of its own.)
@@ -961,6 +957,9 @@ struct RoomView: View {
             mentions = []
             if !files.isEmpty { picked = [] }
             if !stickers.isEmpty { pickedStickers = [] }
+            // (Before the box is set back: after a correction it has what was written before
+            // it again, whose link it follows.)
+            boxPreview.start()
             write(.new)
         }
         // Not for the new words of a message: those stand where the message does. (After its
@@ -986,7 +985,7 @@ struct RoomView: View {
                         return
                     }
                 }
-                await conversation.send(text, as: what, naming: named)
+                await conversation.send(text, as: what, naming: named, preview: preview)
                 return
             }
             // The words go under the first file; the others follow it.
@@ -1181,6 +1180,19 @@ struct RoomView: View {
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pickerRoom.below = $0 }
     }
 
+    /// Whether the preview of a link written in the box comes by itself: where the server
+    /// can read the room anyway, or where the user let it learn links from encrypted rooms.
+    /// Elsewhere it is offered (BoxPreview.swift).
+    private var previewsByThemselves: Bool {
+        !(room?.isEncrypted ?? true) || ConversationChoices.shared.previewsSealed
+    }
+
+    /// (`written`: the words the box is being given, where they are not in it yet.)
+    private func followLink(_ written: String? = nil) {
+        boxPreview.follow(written ?? words, session: session, roomId: roomId, automatic: previewsByThemselves,
+                          sealedToo: ConversationChoices.shared.previewsSealed)
+    }
+
     private var composer: some View {
         VStack(spacing: 0) {
             if !fitting.isEmpty {
@@ -1208,6 +1220,11 @@ struct RoomView: View {
                           removeSticker: { gone in
                               if let at = pickedStickers.firstIndex(of: gone) { pickedStickers.remove(at: at) }
                           })
+            } else if recording == nil {
+                // The preview of the link written, to go along with the words (BoxPreview.swift).
+                BoxPreviewCard(session: session, box: boxPreview, automatic: previewsByThemselves) {
+                    boxPreview.ask(session: session, roomId: roomId)
+                }
             }
             if let recording {
                 recorder(recording)
@@ -1237,6 +1254,10 @@ struct RoomView: View {
         }
         // How high the keyboard stands when it comes up for the box, for the picker to open as tall.
         .keepsKeyboardHeight()
+        // The preview of the link written follows the words (BoxPreview.swift).
+        .onChange(of: words, initial: true) { followLink() }
+        .onChange(of: previewsByThemselves) { followLink() }
+        .motion(Motion.standard(), value: boxPreview.showing(automatic: previewsByThemselves))
         // Like the words, what lies ready waits with its conversation, also over a new start of
         // the app (LaidReady.swift): what was kept comes back in its own time, before anything
         // laid ready since.
@@ -1529,6 +1550,8 @@ private struct ConversationRows: View {
         }
         // Who sent a message is in doubt, or someone's identity changed (Shields.swift).
         .environment(\.messageShields, shields(in: items))
+        // Who shared a message sent before the user came (SharedHistory.swift).
+        .environment(\.messageSharers, sharers(in: items))
     }
 
     /// For the reading view: what was said before each message, lines of narration aside.
@@ -1546,7 +1569,7 @@ private struct ConversationRows: View {
     /// that says so (MessageLook.swift, `SentMark`), as on Android.
     private func latestWithServer(_ items: [TimelineItem]) -> String? {
         items.last {
-            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
+            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
             switch sendState {
             case .sending, .failed: return false
             default: return true
@@ -1555,15 +1578,20 @@ private struct ConversationRows: View {
     }
 }
 
-/// Has the conversation read up to its last item each time that changes. (A modifier of its
-/// own: the page it is on does not read the last item, and is not evaluated again for it.)
+/// Mark a live conversation read while it is on screen. The first items may arrive
+/// before the timeline can send receipts. If the app leaves the screen in between
+/// (or keeps syncing during a call), wait until it comes back. Observe the last ID
+/// here so the page around the conversation need not update on every message.
 private struct ReadAlong: ViewModifier {
     let conversation: Conversation
     let enabled: Bool
+    @Environment(\.scenePhase) private var phase
 
     func body(content: Content) -> some View {
-        content.onChange(of: conversation.lastId) {
-            if enabled { Task { await conversation.markAsRead() } }
+        let reading = enabled && phase == .active && conversation.timeline != nil
+        content.onChange(of: reading ? conversation.lastId : nil, initial: true) { _, last in
+            guard last != nil, let timeline = conversation.timeline else { return }
+            Task { try? await timeline.markAsRead() }
         }
     }
 }
@@ -1636,6 +1664,7 @@ struct MessageView: View {
     @Environment(\.openThread) private var openThread
     @Environment(\.showInConversation) private var showInConversation
     @Environment(\.messageShields) private var shields
+    @Environment(\.messageSharers) private var sharers
     @Environment(\.roomIsPublic) private var roomIsPublic
     /// Whether a link, a search or what is pinned led to it (Found.swift): its ground is
     /// marked then, and it says so.
@@ -1835,7 +1864,8 @@ struct MessageView: View {
     @ViewBuilder private var content: some View {
         let (text, standIn) = messageText(message.body)
         // Where it ends in words, room for its time beside the last of them (`grounded`).
-        let room = threadOpen == nil ? MessageStamp.room(for: message, shielded: shields[message.id] != nil) : Text("")
+        let room = threadOpen == nil
+            ? MessageStamp.room(for: message, shielded: shields[message.id] != nil, shared: sharers[message.id] != nil) : Text("")
         VStack(alignment: .leading, spacing: Space.xs) {
             if let from = message.forwardedFrom {
                 // Its place: the line itself is laid over it, outside what the message is
@@ -1879,7 +1909,8 @@ struct MessageView: View {
                 })
                 // Under them, what the page of a link in them says of itself (LinkCard.swift),
                 // with room under it for the time, which is then under all.
-                .modifier(LinkCarded(session: session, of: message.body, under: threadOpen == nil ? 16 : 0))
+                .modifier(LinkCarded(session: session, of: message.body, bundled: message.linkPreview, own: message.isOwn,
+                                     under: threadOpen == nil ? 16 : 0))
             }
         }
     }

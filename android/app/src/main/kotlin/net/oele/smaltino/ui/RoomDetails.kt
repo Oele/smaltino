@@ -1,9 +1,17 @@
 package net.oele.smaltino.ui
 
 import androidx.compose.animation.AnimatedContent
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.t
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import net.oele.smaltino.Calls
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -20,6 +28,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -79,16 +88,21 @@ import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.HearingListener
 import net.oele.smaltino.InternalException
+import net.oele.smaltino.JoinRequestsListener
 import net.oele.smaltino.Subscription
 import net.oele.smaltino.backOnMain
 import net.oele.smaltino.core.Hearing
+import net.oele.smaltino.core.History
 import net.oele.smaltino.core.Notifying
 import net.oele.smaltino.RoomDetailsListener
 import net.oele.smaltino.core.Member
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.Role
+import net.oele.smaltino.core.Joining
+import net.oele.smaltino.core.JoinRequest
 import net.oele.smaltino.core.RoomDetails
+import net.oele.smaltino.core.RoomPoll
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.Standing
 import net.oele.smaltino.onMain
@@ -134,6 +148,11 @@ fun RoomDetailsScreen(
     startAt: String = "info",
     /** Shows what the room keeps pinned, over the conversation, as its pin does (Room.kt). */
     onPinned: (() -> Unit)? = null,
+    /**
+     * Called once the room was marked as unread from here: the conversation is left for the
+     * list, as a mail app leaves a mail marked so, where it would be read again at once.
+     */
+    onMarkedUnread: () -> Unit = onBack,
 ) {
     val arriving = remember(client, room.id) { MutableStateFlow<RoomDetails?>(null) }
     val details by arriving.collectAsStateWithLifecycle()
@@ -153,6 +172,25 @@ fun RoomDetailsScreen(
         onDispose { subscription?.cancel() }
     }
 
+    // Who asks to join, where anyone may ask: for those who may let them in, a row with how
+    // many, which opens them as the bar over the conversation does (Knocking.kt).
+    val asked = remember(client, room.id) { mutableStateOf<List<JoinRequest>>(emptyList()) }
+    val requests by asked
+    var requestsOpen by rememberSaveable(room.id) { mutableStateOf(false) }
+    DisposableEffect(client, room.id) {
+        val listening = try {
+            client.subscribeJoinRequests(
+                room.id,
+                object : JoinRequestsListener {
+                    override fun onUpdate(requests: List<JoinRequest>) = onMain { asked.value = requests }
+                },
+            )
+        } catch (_: ClientException) {
+            null
+        }
+        onDispose { listening?.cancel() }
+    }
+
     // How many messages the room keeps pinned, as the conversation's pin counts them: asked
     // again when something happens in the room.
     val pinned by produceState<Int?>(null, client, room.id, room.latest?.timestamp) {
@@ -166,6 +204,12 @@ fun RoomDetailsScreen(
     // A conversation of two is about the other person, as Element X has it: their Matrix ID
     // under the name, where a room has its address, and a row to them.
     val other = room.directWith?.takeIf { room.isDirect }
+    // How much is heard of it: chosen at the head of the info (Mute, Unmute) and in its rows.
+    val heard = rememberHeardOfRoom(client, room.id)
+    // The call this app is in, if any, and the way into this room's, as over the conversation.
+    val anyCall by Calls.state.collectAsStateWithLifecycle()
+    val call = anyCall?.takeIf { it.account == client.userId() }
+    val joinCall = rememberCallJoining(client)
     // Whether it is among the favourites: as chosen here, until the list says the same.
     var favouriteNow by remember(room.id, room.isFavourite) { mutableStateOf<Boolean?>(null) }
     var favouriteProblem by remember(room.id) { mutableStateOf<String?>(null) }
@@ -208,6 +252,11 @@ fun RoomDetailsScreen(
     // What was done here ("Link copied.", "Reported."), said for a moment at the foot of the
     // page, over what is there (Toast.kt).
     val told = remember { mutableStateOf<Told?>(null) }
+    // Words copied as they are (the room's address, its ID), and that they were.
+    fun copy(words: String, said: String) {
+        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(said, words))
+        told.value = Told(said)
+    }
     // A link to the room, copied; and that it was.
     fun copyLink() {
         attempt {
@@ -217,6 +266,18 @@ fun RoomDetailsScreen(
             told.value = Told(t("Link copied."))
         }
     }
+    // A link to the room, handed to whatever the device offers for it (which can copy it too),
+    // as Element X's "Share" does.
+    fun share() {
+        attempt {
+            val link = client.roomLink(room.id)
+            val send = Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, link)
+                .putExtra(Intent.EXTRA_TITLE, name)
+            context.startActivity(Intent.createChooser(send, null))
+        }
+    }
     // (Not while parental control holds.)
     val locked = LocalParentalLock.current
     // The people of the room have a page of their own behind the info, as in Element X:
@@ -224,6 +285,9 @@ fun RoomDetailsScreen(
     // settings ("info", "people", "files", "settings"), each sliding in from the side.
     var page by rememberSaveable { mutableStateOf(startAt) }
     var sought by rememberSaveable { mutableStateOf("") }
+    // The packs of pictures the room holds, for the row that leads to them: only where it
+    // holds any. (Asked again whenever the info is back from a page.)
+    val packs = rememberRoomPacks(client, room.id, if (page == "info") 1 else 0)
     val back = when (page) {
         "info" -> onBack
         else -> ({
@@ -242,11 +306,26 @@ fun RoomDetailsScreen(
                             "people" -> t("People")
                             "files" -> t("Files")
                             "threads" -> t("Threads")
+                            "polls" -> t("Polls")
                             "developer" -> t("Developer tools")
-                            "settings" -> t("Room settings")
+                            "settings" -> t("Security & privacy")
+                            "roles" -> t("Roles & permissions")
+                            "packs" -> t("Emoji and stickers")
                             else -> t("Room info")
                         },
                     )
+                },
+                // Changing its name and topic, and copying a link to it, in the bar, as Element X
+                // has editing over its room details: the round buttons under the room's name are
+                // for what Element X has there. (Suspended: what changes the room for others is
+                // not offered.)
+                actions = {
+                    if (page == "info") {
+                        if ((details?.canRename == true || details?.canChangeTopic == true) && !LocalSuspended.current) {
+                            DrawnButton(Drawing.Edit, t("Edit"), onClick = { asking = "edit" }, modifier = Modifier.testTag("edit-room"))
+                        }
+                        DrawnButton(Drawing.Link, t("Copy link"), onClick = ::copyLink, modifier = Modifier.testTag("copy-link"))
+                    }
                 },
             )
         },
@@ -263,8 +342,18 @@ fun RoomDetailsScreen(
             RoomFiles(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump)
             return@AnimatedContent
         }
-        if (shown == "settings") {
-            RoomSettingsPage(client, room.id, Modifier.padding(inner).consumeWindowInsets(inner), onOpenRoom = onOpenRoom)
+        if (shown == "settings" || shown == "roles") {
+            RoomSettingsPage(
+                client,
+                room.id,
+                Modifier.padding(inner).consumeWindowInsets(inner),
+                part = if (shown == "roles") SettingsPart.ROLES else SettingsPart.SECURITY,
+                onOpenRoom = onOpenRoom,
+            )
+            return@AnimatedContent
+        }
+        if (shown == "polls") {
+            RoomPolls(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump)
             return@AnimatedContent
         }
         if (shown == "threads") {
@@ -273,6 +362,10 @@ fun RoomDetailsScreen(
         }
         if (shown == "developer") {
             RoomDeveloperTools(client, room.id, Modifier.padding(inner).consumeWindowInsets(inner))
+            return@AnimatedContent
+        }
+        if (shown == "packs") {
+            RoomPacks(client, room.id, Modifier.padding(inner).consumeWindowInsets(inner))
             return@AnimatedContent
         }
         // Once the people are there, those who come, go, or move to another group (a
@@ -350,23 +443,23 @@ fun RoomDetailsScreen(
                     }
                     Text(name, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                     // The address the room goes by, under its name, as Element X has it (in a
-                    // conversation of two, the other person's): a long press selects it to copy,
-                    // as someone's Matrix ID under theirs (PersonDialog). A room without one has
-                    // no line.
+                    // conversation of two, the other person's Matrix ID): a touch copies it, and
+                    // says so. A room without one has no line.
                     (other ?: details?.address)?.let { address ->
-                        SelectionContainer {
-                            Text(
-                                address,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.testTag("info-address"),
-                            )
-                        }
+                        val copied = if (other != null) t("Matrix ID copied.") else t("Address copied.")
+                        Text(
+                            address,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Radius.s))
+                                .clickable(onClickLabel = t("Copy")) { copy(address, copied) }
+                                .padding(horizontal = Space.xs, vertical = Space.xxs)
+                                .testTag("info-address"),
+                        )
                     }
-                    details?.topic?.takeIf(String::isNotBlank)?.let {
-                        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                    }
+                    details?.topic?.takeIf(String::isNotBlank)?.let { FoldedTopic(it) }
                     // What kind of room it is, in small marks as Element X's and the web's:
                     // whether what is said here is end-to-end encrypted, and whether anyone may join.
                     FlowRow(
@@ -379,19 +472,42 @@ fun RoomDetailsScreen(
                             RoomMark(Drawing.LockOpen, t("Not encrypted"), "mark-not-encrypted")
                         }
                         if (room.isPublic) RoomMark(Drawing.Public, t("Public room"), "mark-public")
+                        // Encrypted, and its members read all that was said in it: whoever
+                        // invites someone hands them the keys to it as well (MSC4268), as
+                        // Element X says under the name.
+                        if (room.isEncrypted && (details?.history == History.EVERYTHING || details?.history == History.ANYONE)) {
+                            RoomMark(Drawing.History, t("New members see history"), "mark-history")
+                        }
+                        // In a conversation of two, whether the other person is verified, as
+                        // Element X's profile has it under their name.
+                        if (other != null && details?.members?.find { it.userId == other }?.verified == true) {
+                            RoomMark(Drawing.Verified, t("Verified"), "mark-verified", good = true)
+                        }
                     }
                     problem?.let { ErrorText(it, urgent = true, textAlign = TextAlign.Center) }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally)) {
-                        // (Suspended: what changes the room for others is not offered.)
-                        if ((details?.canRename == true || details?.canChangeTopic == true) && !LocalSuspended.current) {
-                            OutlinedButton(onClick = { asking = "edit" }) { Text(t("Edit")) }
-                        }
-                        if (details?.canInvite == true && !locked && !LocalSuspended.current) {
-                            OutlinedButton(onClick = { asking = "invite" }) { Text(t("Invite")) }
-                        }
-                        OutlinedButton(onClick = ::copyLink, modifier = Modifier.testTag("copy-link")) { Text(t("Copy link")) }
-                    }
                 }
+                // What Element X has at once under the room's name, in a row of round buttons
+                // with their names under them (the attach panel's), in its order: how much is
+                // heard of it, its call, inviting, and sharing it.
+                val suspended = LocalSuspended.current
+                HeadActions(
+                    buildList {
+                        if (heard.now == Notifying.MUTE) {
+                            add(HeadAction(Drawing.BellOff, t("Unmute"), "head-unmute", enabled = !heard.unmuting) { heard.unmute() })
+                        } else {
+                            add(HeadAction(Drawing.Bell, t("Mute"), "head-mute") { heard.choose(Notifying.MUTE) })
+                        }
+                        // A call: begun if there is none, joined if there is (as over the
+                        // conversation, where the call shows). Not offered while in it.
+                        if (room.membership == Membership.JOINED && call?.roomId != room.id) {
+                            add(HeadAction(Drawing.Call, if (room.inCall.isNotEmpty()) t("Join") else t("Call"), "head-call") { joinCall(room) })
+                        }
+                        if (details?.canInvite == true && !locked && !suspended) {
+                            add(HeadAction(Drawing.Invite, t("Invite"), "head-invite") { asking = "invite" })
+                        }
+                        add(HeadAction(Drawing.Share, t("Share"), "head-share") { share() })
+                    },
+                )
                 HorizontalDivider()
             }
             val members = details?.members.orEmpty()
@@ -408,6 +524,16 @@ fun RoomDetailsScreen(
                         "direct-person",
                         aside = t("Verified").takeIf { member?.verified == true },
                     ) { looking = them }
+                    // And, where they are not verified yet (their keys known, and this device
+                    // able to vouch for them), the way to verify them, as Element X's profile
+                    // has it: asked here, compared on the account's screen, as from their page.
+                    if (member?.verified == false && member.membership == Membership.JOINED) {
+                        Action(
+                            Drawing.Unverified,
+                            t("Verify {name}", "name" to (member.displayName ?: localpart(them))),
+                            modifier = Modifier.testTag("verify-direct"),
+                        ) { attempt(then = onVerifying) { client.requestVerificationOfPerson(them) } }
+                    }
                 }
                 PageRow(
                     Drawing.People,
@@ -420,24 +546,45 @@ fun RoomDetailsScreen(
                     "people-row",
                     aside = if (banned.isNotEmpty()) t("{n} banned", "n" to banned.size) else null,
                 ) { page = "people" }
+                // Who asks to join, where anyone may ask, for those who may let them in: how
+                // many at the row's end, as Element X has it.
+                if (details?.joining == Joining.ASKING && details?.canInvite == true && !locked && !LocalSuspended.current) {
+                    PageRow(
+                        Drawing.Invite,
+                        t("Requests to join"),
+                        t("Show who asks to join"),
+                        "join-requests-row",
+                        aside = requests.size.takeIf { it > 0 }?.toString(),
+                    ) { requestsOpen = true }
+                }
                 // What the room keeps pinned, how many at the row's end, as in Element X: the
                 // list the conversation's pin opens. Only where something is.
                 val kept = pinned ?: 0
                 if (onPinned != null && kept > 0) {
                     PageRow(Drawing.Pin, t("Pinned messages"), t("Show the pinned messages"), "pinned-row", aside = "$kept", onClick = onPinned)
                 }
+                // The polls asked here, ongoing and ended, as Element X lists them.
+                PageRow(Drawing.Poll, t("Polls"), t("Show the polls"), "polls-row") { page = "polls" }
                 PageRow(Drawing.File, t("Files"), t("Show the files"), "files-row") { page = "files" }
                 PageRow(Drawing.Chat, t("Threads"), t("Show the threads"), "threads-row") { page = "threads" }
+                // The room's own emoji and stickers (MSC2545), how many packs at the row's end:
+                // only where it holds any (RoomPacks.kt).
+                if (!packs.isNullOrEmpty()) {
+                    PageRow(Drawing.Sticker, t("Emoji and stickers"), t("Show the emoji and stickers"), "packs-row", aside = "${packs.size}") {
+                        page = "packs"
+                    }
+                }
                 // How the room is run, for a room of more than two.
                 if (!room.isDirect && !locked) {
-                    PageRow(Drawing.Settings, t("Settings"), t("Show the settings"), "room-settings") { page = "settings" }
+                    PageRow(Drawing.Lock, t("Security & privacy"), t("Show who may join and read"), "room-settings") { page = "settings" }
+                    PageRow(Drawing.Shield, t("Roles & permissions"), t("Show who may do what"), "room-roles") { page = "roles" }
                 }
                 // With developer mode on: what the room is made of, read-only (Sources.kt).
                 if (Developer.on) {
                     PageRow(Drawing.Code, t("Developer tools"), t("Show the developer tools"), "developer-row") { page = "developer" }
                 }
                 HorizontalDivider()
-                RoomHearing(client, room.id)
+                RoomHearing(heard)
                 HorizontalDivider()
                 // Kept among the favourites, as in Element X: a switch, as in the room's sheet in
                 // the list an entry.
@@ -459,6 +606,16 @@ fun RoomDetailsScreen(
                     },
                 )
                 favouriteProblem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
+                // Marked as unread, to come back to; or read, where something waits in it. As
+                // the room's sheet in the list has it, in the same words.
+                val unread = room.markedUnread || room.unreadMessages > 0u || room.unreadNotifications > 0u
+                Action(
+                    if (unread) Drawing.Read else Drawing.Unread,
+                    if (unread) t("Mark as read") else t("Mark as unread"),
+                    modifier = Modifier.testTag("mark-unread"),
+                ) {
+                    attempt(then = { if (!unread) onMarkedUnread() }) { client.markRoomUnread(room.id, !unread) }
+                }
                 if (!locked) {
                     // What can be done with the room itself: rows as those above, with no
                     // chevron, as none of them leads to a page.
@@ -468,11 +625,27 @@ fun RoomDetailsScreen(
                     Action(Drawing.Report, t("Report room"), danger = true, modifier = Modifier.testTag("report-room")) { asking = "report" }
                     Action(Drawing.Leave, t("Leave room"), danger = true, modifier = Modifier.testTag("leave-room")) { asking = "leave" }
                 }
+                // What the room is to the server, for those who need it (a bug report, a bot):
+                // its ID, which a touch copies, as Element's advanced settings have it.
+                HorizontalDivider()
+                SectionHeader(t("Advanced"), Modifier.testTag("advanced-head"))
+                ListRow(
+                    t("Room ID"),
+                    Modifier.testTag("room-id"),
+                    supporting = room.id,
+                    leading = Leading.Icon(Drawing.Hash),
+                    onClickLabel = t("Copy"),
+                    onClick = { copy(room.id, t("Room ID copied.")) },
+                )
             }
         }
       }
       Toast(told, Modifier.align(Alignment.BottomCenter).padding(bottom = inner.calculateBottomPadding()))
      }
+    }
+
+    if (requestsOpen && details?.canInvite == true) {
+        JoinRequestsDialog(client, room.id, requests, keptWhenEmpty = true) { requestsOpen = false }
     }
 
     val shown = details
@@ -546,9 +719,12 @@ fun RoomDetailsScreen(
                 DangerTextButton(onClick = {
                     asking = null
                     attempt(then = onLeft) {
-                        client.leaveRoom(room.id)
-                        // What lay ready to be sent there is no longer kept.
-                        Drafts.left(context, client.userId(), room.id)
+                        // (To its end: the room closes as it is left.)
+                        carriedThrough {
+                            client.leaveRoom(room.id)
+                            // What lay ready to be sent there is no longer kept.
+                            Drafts.left(context, client.userId(), room.id)
+                        }
                     }
                 }) { Text(t("Leave")) }
             },
@@ -577,7 +753,7 @@ fun RoomDetailsScreen(
             },
             onMessage = {
                 looking = null
-                attempt { onOpenRoom(client.startDirectChat(member.userId)) }
+                attempt { onOpenRoom(carriedThrough { client.startDirectChat(member.userId) }) }
             },
             onVerify = {
                 looking = null
@@ -672,7 +848,7 @@ fun PersonOverlay(
         onDismiss = onDismiss,
         onBan = { reason -> attempt { client.banMember(room.id, userId, reason) } },
         onUnban = { attempt { client.unbanMember(room.id, userId) } },
-        onMessage = { attempt { onOpenRoom(client.startDirectChat(userId)) } },
+        onMessage = { attempt { onOpenRoom(carriedThrough { client.startDirectChat(userId) }) } },
         onVerify = { attempt(then = onVerifying) { client.requestVerificationOfPerson(userId) } },
         onRemove = { attempt { client.removeMember(room.id, userId) } },
         onReported = { taken ->
@@ -1007,6 +1183,48 @@ private fun RoomMark(drawing: Drawing, words: String, tag: String, good: Boolean
     }
 }
 
+/** One of the round buttons at the head of a room's info: see [HeadActions]. */
+private class HeadAction(val drawing: Drawing, val label: String, val tag: String, val enabled: Boolean = true, val act: () -> Unit)
+
+/**
+ * The round buttons at the head of a room's info, as Element X has them: side by side in equal
+ * shares of the width, as many as there are. At an accessibility size of text (LargeText.kt)
+ * as many to a row as fit with their names whole, and at least two, as the attach panel has
+ * its own ([RoundButtons]).
+ */
+@Composable
+private fun HeadActions(all: List<HeadAction>) {
+    @Composable
+    fun rows(perRow: Int) {
+        for (row in all.chunked(perRow)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xs), horizontalArrangement = Arrangement.Center) {
+                for (one in row) {
+                    val tagged = Modifier.weight(1f).testTag(one.tag)
+                    // (Out of reach for a moment, while what it began is under way: faded, as
+                    // Material has what is disabled, and said so.)
+                    val reach = if (one.enabled) tagged else tagged.alpha(0.38f).semantics { disabled() }
+                    RoundButton(one.drawing, one.label, null, reach) { if (one.enabled) one.act() }
+                }
+            }
+        }
+    }
+    if (!largeText) {
+        rows(all.size.coerceAtLeast(1))
+        return
+    }
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelMedium
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val perRow = with(density) {
+            val line = constraints.maxWidth - (Space.s * 2).roundToPx()
+            val widest = all.maxOf { measurer.measure(it.label, style, maxLines = 1).size.width } + (Space.xs * 2).roundToPx()
+            (line / maxOf(widest, 56.dp.roundToPx())).coerceIn(2, all.size.coerceAtLeast(2))
+        }
+        Column { rows(perRow) }
+    }
+}
+
 /**
  * A way to a page behind the room's info: a row of one line with its drawing, what it is,
  * and a chevron where it leads, after what is known of that page ([aside]).
@@ -1024,10 +1242,9 @@ private fun PageRow(drawing: Drawing, label: String, clickLabel: String?, tag: S
 }
 
 /**
- * How much is heard of the room, in its info: one of three, each a row with its choice where
- * the drawings of the rows above stand, under a header, as the room's sheet in the list has
- * them, and as the web's and iOS's room info do: three rows show at a glance what holds and
- * take one touch, where a row that opened the three would hide them behind a second.
+ * How much is heard of the room, in its info: what holds, once the core has said, and the ways
+ * to change it. The rows that choose one of three ([RoomHearing]) and the Mute or Unmute at the
+ * head of the info both show it, and both change it.
  *
  * A choice shows at once and is kept by the server; the room's sheet in the list asks the
  * core as it opens, and so shows the same. What holds is asked as the info opens (again
@@ -1037,40 +1254,50 @@ private fun PageRow(drawing: Drawing, label: String, clickLabel: String?, tag: S
  * had is said, with "Try again" where the asking failed; a choice the server refused, at once,
  * and what held before shows again.
  */
-@Composable
-private fun RoomHearing(client: Client, roomId: String) {
-    val scope = rememberCoroutineScope()
-    var now by remember(roomId) { mutableStateOf<Notifying?>(null) }
-    var problem by remember(roomId) { mutableStateOf<String?>(null) }
-    // Whether the problem is a question that failed, asked again by "Try again".
-    var retry by remember(roomId) { mutableStateOf(false) }
-    var retried by remember(roomId) { mutableIntStateOf(0) }
-    // Which question was asked last: only its answer is taken, and a choice made since makes
-    // every answer still on its way an old one.
-    val asked = remember(roomId) { intArrayOf(0) }
-    // How many choices made here are on their way to the server. Meanwhile what sync brings is
-    // not asked about: a choice can take the rules through a step between the two (mute, say,
-    // is taken away before mentions are put in), which would show for a moment.
-    val choosing = remember(roomId) { intArrayOf(0) }
+@Stable
+private class HeardOfRoom {
+    var now by mutableStateOf<Notifying?>(null)
+    var problem by mutableStateOf<String?>(null)
+    /** Whether the problem is a question that failed, asked again by "Try again". */
+    var retry by mutableStateOf(false)
+    var retried by mutableIntStateOf(0)
+    /** Whether the room is being heard of again ("Unmute"): its button waits meanwhile. */
+    var unmuting by mutableStateOf(false)
+    /** Which question was asked last: only its answer is taken, and a choice made since makes
+     *  every answer still on its way an old one. */
+    var asked = 0
+    /** How many choices made here are on their way to the server. Meanwhile what sync brings is
+     *  not asked about: a choice can take the rules through a step between the two (mute, say,
+     *  is taken away before mentions are put in), which would show for a moment. */
+    var choosing = 0
+    var choose: (Notifying) -> Unit = {}
+    var unmute: () -> Unit = {}
+
     /** Says what could not be had; [again] where asking once more may help. */
     fun failed(said: String, again: Boolean) {
         problem = said
         retry = again
     }
+}
+
+@Composable
+private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
+    val scope = rememberCoroutineScope()
+    val heard = remember(roomId) { HeardOfRoom() }
     // Asked as it opens, and again while no answer has come and while the core does not know
     // (as the room's sheet does); an answer that knows is taken while nothing is marked. Each
     // answer is put on the screen from the main thread (backOnMain), as the sheet's are.
-    LaunchedEffect(client, roomId, retried) {
-        while (now == null && problem == null) {
+    LaunchedEffect(client, roomId, heard.retried) {
+        while (heard.now == null && heard.problem == null) {
             launch {
                 try {
                     val tending = client.tending(roomId)
-                    backOnMain { if (now == null && choosing[0] == 0) now = tending.notifying }
+                    backOnMain { if (heard.now == null && heard.choosing == 0) heard.now = tending.notifying }
                 } catch (e: ClientException) {
-                    backOnMain { if (now == null) failed(e.message.orEmpty(), again = true) }
+                    backOnMain { if (heard.now == null) heard.failed(e.message.orEmpty(), again = true) }
                 } catch (e: InternalException) {
                     // The core gave up on the question itself: said, not waited for.
-                    backOnMain { if (now == null) failed(t("smaltino could not look that up: {message}", "message" to e.message), again = true) }
+                    backOnMain { if (heard.now == null) heard.failed(t("smaltino could not look that up: {message}", "message" to e.message), again = true) }
                 }
             }
             delay(1_500)
@@ -1085,15 +1312,15 @@ private fun RoomHearing(client: Client, roomId: String) {
             val following = client.subscribeHearing(
                 object : HearingListener {
                     override fun onUpdate(hearing: Hearing) = onMain {
-                        if (gone || choosing[0] > 0) return@onMain
-                        val question = ++asked[0]
+                        if (gone || heard.choosing > 0) return@onMain
+                        val question = ++heard.asked
                         scope.launch {
                             try {
                                 val tending = client.tending(roomId)
                                 backOnMain {
-                                    if (!gone && question == asked[0] && choosing[0] == 0 && tending.notifying != null) {
-                                        now = tending.notifying
-                                        if (retry) problem = null
+                                    if (!gone && question == heard.asked && heard.choosing == 0 && tending.notifying != null) {
+                                        heard.now = tending.notifying
+                                        if (heard.retry) heard.problem = null
                                     }
                                 }
                             } catch (_: ClientException) {
@@ -1111,40 +1338,73 @@ private fun RoomHearing(client: Client, roomId: String) {
             subscription?.cancel()
         }
     }
-    fun choose(how: Notifying) {
-        if (how == now) return
-        val before = now
-        asked[0]++
-        choosing[0]++
-        now = how
-        problem = null
+    heard.choose = choose@{ how ->
+        if (how == heard.now) return@choose
+        val before = heard.now
+        heard.asked++
+        heard.choosing++
+        heard.now = how
+        heard.problem = null
         scope.launch {
             try {
                 client.setNotifying(roomId, how)
             } catch (e: ClientException) {
                 backOnMain {
-                    now = before
-                    failed(e.message.orEmpty(), again = false)
+                    heard.now = before
+                    heard.failed(e.message.orEmpty(), again = false)
                 }
             } finally {
-                backOnMain { choosing[0]-- }
+                backOnMain { heard.choosing-- }
             }
         }
     }
+    // Heard of again, as the user's general settings have it: only the server's answer says how
+    // much that is, so it shows once it has come.
+    heard.unmute = unmute@{
+        if (heard.now != Notifying.MUTE || heard.unmuting) return@unmute
+        heard.asked++
+        heard.choosing++
+        heard.unmuting = true
+        heard.problem = null
+        scope.launch {
+            try {
+                val after = client.unmuteRoom(roomId)
+                backOnMain { heard.now = after }
+            } catch (e: ClientException) {
+                backOnMain { heard.failed(e.message.orEmpty(), again = false) }
+            } finally {
+                backOnMain {
+                    heard.choosing--
+                    heard.unmuting = false
+                }
+            }
+        }
+    }
+    return heard
+}
+
+/**
+ * How much is heard of the room, in its info: one of three, each a row with its choice where
+ * the drawings of the rows above stand, under a header, as the room's sheet in the list has
+ * them, and as the web's and iOS's room info do: three rows show at a glance what holds and
+ * take one touch, where a row that opened the three would hide them behind a second.
+ */
+@Composable
+private fun RoomHearing(heard: HeardOfRoom) {
     SectionHeader(t("Notifications"), Modifier.testTag("notifications-head"))
     Column(Modifier.selectableGroup()) {
         for ((how, says) in hearingChoices()) {
-            ListRow(says, Modifier.testTag("hear-${how.name.lowercase()}"), leading = Leading.Radio(now == how) { choose(how) })
+            ListRow(says, Modifier.testTag("hear-${how.name.lowercase()}"), leading = Leading.Radio(heard.now == how) { heard.choose(how) })
         }
     }
-    problem?.let {
+    heard.problem?.let {
         ErrorText(
             it,
             Modifier.padding(horizontal = Space.l),
-            urgent = !retry,
-            onRetry = if (retry) ({
-                problem = null
-                retried++
+            urgent = !heard.retry,
+            onRetry = if (heard.retry) ({
+                heard.problem = null
+                heard.retried++
             }) else null,
         )
     }
@@ -1295,6 +1555,117 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
             VideoViewer(client, viewed, backTo, onShare = { share(media) }, onSave = { save(media) }, onClose = { viewing = null })
         } else {
             PictureViewer(client, viewed, backTo, onShare = { share(media) }, onSave = { save(media) }, onClose = { viewing = null })
+        }
+    }
+}
+
+/** How many lines of a long topic the room's info shows until "Show more" is touched. */
+private const val TOPIC_LINES = 3
+
+/**
+ * The room's topic under its name: a long one folded to its first lines, with the way to the
+ * rest and back under it, as Element X has it. One that fits shows whole, with no way.
+ */
+@Composable
+private fun FoldedTopic(topic: String) {
+    var unfolded by rememberSaveable(topic) { mutableStateOf(false) }
+    // Whether it is longer than the lines it is folded to: known once it was laid out folded.
+    var long by remember(topic) { mutableStateOf(false) }
+    Text(
+        topic,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        maxLines = if (unfolded) Int.MAX_VALUE else TOPIC_LINES,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (!unfolded) long = it.hasVisualOverflow },
+        modifier = Modifier.testTag("info-topic"),
+    )
+    if (long) {
+        TextButton(onClick = { unfolded = !unfolded }, modifier = Modifier.testTag("topic-fold")) {
+            Text(if (unfolded) t("Show less") else t("Show more"))
+        }
+    }
+}
+
+/**
+ * The polls asked in the room, as Element X lists them: those still open, then those that have
+ * ended, each the latest first, with who asked and when; a touch goes to the poll in the
+ * conversation. As the files are found: a page of history at a time, and further back when
+ * asked, with a way to that at the end while there is more.
+ */
+@Composable
+private fun RoomPolls(client: Client, room: RoomSummary, modifier: Modifier, onJump: (String) -> Unit) {
+    var polls by remember(client, room.id) { mutableStateOf<List<RoomPoll>?>(null) }
+    var more by remember(client, room.id) { mutableStateOf<String?>(null) }
+    var busy by remember(client, room.id) { mutableStateOf(false) }
+    var problem by remember(client, room.id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun load(from: String?) {
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                val found = client.roomPolls(room.id, from)
+                polls = if (from == null) found.polls else polls.orEmpty() + found.polls
+                more = found.more
+            } catch (e: ClientException) {
+                problem = e.message
+            }
+            busy = false
+        }
+    }
+    LaunchedEffect(client, room.id) { load(null) }
+    val context = LocalContext.current
+    val shown = polls
+    // Once the first polls are there, those from further back come in sight.
+    val settled = filled(!shown.isNullOrEmpty())
+    val (ended, ongoing) = shown.orEmpty().partition { it.ended }
+    LazyColumn(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentPadding = PaddingValues(top = Space.xs, bottom = Space.xl)) {
+        problem?.let {
+            item {
+                // (What could not be fetched at first is fetched again; further back, from where it was.)
+                ErrorText(
+                    it,
+                    Modifier.padding(start = Space.l, end = Space.s, top = Space.s, bottom = Space.s),
+                    urgent = true,
+                    onRetry = { load(if (shown == null) null else more) }.takeIf { !busy && (shown == null || more != null) },
+                )
+            }
+        }
+        if (shown == null && problem == null) {
+            item { LoadingRows(RowShape.TwoLine, LIST_WAITING, t("Looking for polls…")) }
+        }
+        if (shown != null && shown.isEmpty()) {
+            item {
+                EmptyState(
+                    if (more != null) t("No polls among the latest messages.") else t("No polls in this room yet."),
+                    size = EmptySize.Page,
+                    icon = Drawing.Poll,
+                    action = more?.let { from -> (if (busy) t("Looking…") else t("Look further back")) to { if (!busy) load(from) } },
+                )
+            }
+        }
+        for ((group, inIt) in listOf(t("Ongoing") to ongoing, t("Ended") to ended)) {
+            if (inIt.isEmpty()) continue
+            item(key = "group $group") { SectionHeader(group, moving(settled), count = inIt.size) }
+            items(inIt, key = { it.eventId }) { poll ->
+                val sender = poll.sender.displayName ?: localpart(poll.sender.userId)
+                ListRow(
+                    poll.question,
+                    moving(settled).testTag("room-poll"),
+                    supporting = "$sender · ${dayLabel(context, poll.timestamp.toLong())}",
+                    leading = Leading.Icon(Drawing.Poll),
+                    onClickLabel = t("Show in conversation"),
+                    onClick = { onJump(poll.eventId) },
+                )
+            }
+        }
+        if (!shown.isNullOrEmpty() && more != null) {
+            item {
+                TextButton(onClick = { load(more) }, enabled = !busy, modifier = Modifier.padding(horizontal = Space.m).testTag("polls-further")) {
+                    Text(if (busy) t("Looking…") else t("Look further back"))
+                }
+            }
         }
     }
 }

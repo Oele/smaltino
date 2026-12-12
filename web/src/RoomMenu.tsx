@@ -29,6 +29,17 @@ export async function hear(client: Client, roomId: string, how: Notifying): Prom
   heard.dispatchEvent(new CustomEvent<string>("heard", { detail: roomId }));
 }
 
+/**
+ * Hears of a muted room again, from the "Unmute" at the head of its info, as Element X's: as
+ * the user's general settings have a room of its kind, or every message. Resolves to how much
+ * is heard of it now, and tells whatever shows that, as `hear` does.
+ */
+export async function unmute(client: Client, roomId: string): Promise<Notifying> {
+  const now = await client.unmuteRoom(roomId);
+  heard.dispatchEvent(new CustomEvent<string>("heard", { detail: roomId }));
+  return now;
+}
+
 /** Calls `changed` whenever how much is heard of the room is chosen on this page; returns the way to stop. */
 export function onHeard(roomId: string, changed: () => void): () => void {
   const listener = (e: Event) => (e as CustomEvent<string>).detail === roomId && changed();

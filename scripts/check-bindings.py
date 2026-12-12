@@ -22,6 +22,9 @@ ONLY_WEB = {
     ("Timeline", "close"): "UniFFI gives every object a close() of its own",
     ("Call", "close"): "UniFFI gives every object a close() of its own",
     ("Client", "set_web_pusher"): "Web Push, for a browser; the app is woken through Firebase or UnifiedPush",
+    # The page reaches the core only through the client, in its worker; the app calls the
+    # plain function `first_link` of its bindings.
+    ("Client", "first_link"): "the first link in what is written, a plain function in the app's bindings",
 }
 ONLY_MOBILE = {
     ("Client", "store_dir"): "the directory of the device's databases; a browser has names",
@@ -52,6 +55,10 @@ ONLY_MOBILE = {
     # What another app shared, sent to the conversations chosen; a browser receives nothing
     # from "Share" (forwarding, which the web has, is Timeline::forward_to_rooms).
     ("Client", "send_to_rooms"): "what another app shares, sent to several conversations",
+    # The community rules agreed to in the app: the stores require it of a chat app, so only
+    # the store builds ask (iOS, Android's Google Play build); the web app links the rules.
+    ("Client", "rules_agreed"): "the community rules, asked in the store builds only",
+    ("Client", "agree_to_rules"): "the community rules, asked in the store builds only",
 }
 
 # The clients a row of the feature table answers for, in the order of its columns.
