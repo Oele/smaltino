@@ -24,15 +24,29 @@ struct Lab {
         String(UInt64(Date().timeIntervalSince1970 * 1000) % 2_000_000_000_000, radix: 36)
     }
 
-    /// Makes an account. With `signedIn`, also signs it in and gives its access token.
+    /// Makes an account. With `signedIn`, also signs it in and gives its access token. It has
+    /// agreed to the community rules (as the app keeps that, in the account's data), so that the
+    /// app shows its rooms at once, as for anyone who agreed before; with `agreed: false`, the
+    /// app asks first (CommunityRules.swift). Agreeing takes a sign-in, ended at once unless
+    /// `signedIn`.
     @discardableResult
-    func register(_ name: String, _ password: String, signedIn: Bool = false) async throws -> Someone {
+    func register(_ name: String, _ password: String, signedIn: Bool = false, agreed: Bool = true) async throws -> Someone {
         let answer = try await call("POST", "/_matrix/client/v3/register", [
-            "username": name, "password": password, "inhibit_login": !signedIn,
+            "username": name, "password": password, "inhibit_login": !(signedIn || agreed),
             "auth": ["type": "m.login.dummy"],
         ])
-        return Someone(lab: self, userId: answer["user_id"] as! String, token: answer["access_token"] as? String)
+        let userId = answer["user_id"] as! String
+        let token = answer["access_token"] as? String
+        if agreed, let token {
+            let user = userId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
+            _ = try await call("PUT", "/_matrix/client/v3/user/\(user)/account_data/\(Lab.rulesType)", ["version": 1], token: token)
+            if !signedIn { _ = try await call("POST", "/_matrix/client/v3/logout", [:], token: token) }
+        }
+        return Someone(lab: self, userId: userId, token: signedIn ? token : nil)
     }
+
+    /// The account data the agreement to the community rules is kept in (the core's rules.rs).
+    static let rulesType = "net.oele.smaltino.rules"
 
     /// Asks the server for something that is not JSON, or hands it such a thing: the bytes
     /// that came back.

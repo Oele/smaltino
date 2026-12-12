@@ -49,11 +49,15 @@ struct RootView: View {
             if case let .locked(reason) = session.account {
                 AccountLockedView(session: session, reason: reason)
             } else {
-                RoomsView(session: session)
-                    // A new session is a new screen: nothing of the one before carries over.
-                    .id(ObjectIdentifier(session))
-                    // Suspended: what others would see is not offered (Restricted.swift).
-                    .environment(\.suspended, session.account == .suspended)
+                // The community rules first, where the account has not agreed to them
+                // (CommunityRules.swift).
+                AgreedToRules(session: session) {
+                    RoomsView(session: session)
+                        // Suspended: what others would see is not offered (Restricted.swift).
+                        .environment(\.suspended, session.account == .suspended)
+                }
+                // A new session is a new screen: nothing of the one before carries over.
+                .id(ObjectIdentifier(session))
             }
         }
     }

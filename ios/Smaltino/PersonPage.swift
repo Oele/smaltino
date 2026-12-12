@@ -56,6 +56,8 @@ struct PersonPage: View {
     @State private var asking: Asking?
     @State private var reason = ""
     @State private var reported = false
+    /// Reported to a server that takes no reports of people (older than Matrix 1.14).
+    @State private var notTaken = false
     @State private var problem: String?
     /// Whether they were asked to verify from here, and the comparing is followed.
     @State private var verifying = false
@@ -210,7 +212,10 @@ struct PersonPage: View {
                     .accessibilityIdentifier("report-person")
                 }
             } footer: {
-                if reported { Text(t("Reported.")).formNote().accessibilityIdentifier("person-reported") }
+                if reported {
+                    Text(notTaken ? t("Your server does not take reports of people. Report one of their messages instead.") : t("Reported."))
+                        .formNote().accessibilityIdentifier("person-reported")
+                }
             }
             .raised()
         }
@@ -281,7 +286,10 @@ struct PersonPage: View {
             TextField(t("Reason (optional)"), text: $reason)
             Button(t("Report"), role: .destructive) {
                 let why = String(reason.trimmed.prefix(300))
-                attempt(then: { reported = true }) { try await client.reportPerson(userId: userId, reason: why) }
+                attempt(then: { reported = true }) {
+                    // A server older than Matrix 1.14 takes no reports of people: one of their messages then.
+                    notTaken = !(try await client.reportPerson(userId: userId, reason: why))
+                }
             }
             Button(t("Cancel"), role: .cancel) {}
         } message: {

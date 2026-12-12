@@ -593,7 +593,7 @@ final class LookTests: RoomTest {
         XCTAssertEqual(shown.buttons.count, 3, "three segments for pictures")
         XCTAssertTrue(shown.buttons["Always"].exists && shown.buttons["In private rooms"].exists && shown.buttons["Never"].exists,
                       "Always, In private rooms, Never")
-        XCTAssertTrue(shown.buttons["Always"].isSelected, "always, as an account comes")
+        XCTAssertTrue(shown.buttons["In private rooms"].isSelected, "in private rooms, as an account comes")
 
         // From the top again.
         closeAccount()
@@ -614,6 +614,7 @@ final class LookTests: RoomTest {
             (app.switches["maps"], "Maps in encrypted rooms"),
             (app.segmentedControls["show-media"], ""),
             (app.switches["invite-pictures"], "Pictures in invitations"),
+            (app.switches["adult-rooms"], "Show rooms marked as adult in the directory"),
             (app.switches["send-smaller"], "Send pictures smaller"),
             (app.buttons["language-device"], "As the device has it"),
             (app.buttons["language-nl"], "Nederlands"),

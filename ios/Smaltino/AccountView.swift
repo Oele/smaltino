@@ -61,6 +61,14 @@ struct AccountView: View {
                         Fact(t("Account"), session.userId).accessibilityIdentifier("about-account")
                         Fact(t("This device"), session.client.deviceId()).accessibilityIdentifier("about-device")
                         Fact(t("Version"), version).accessibilityIdentifier("about-version")
+                        // Where to turn, as both app stores ask an app to say in it; as on the web and Android.
+                        LinkFact(t("Contact"), ProjectSite.contact, symbol: "envelope",
+                                 to: URL(string: "mailto:\(ProjectSite.contact)")!)
+                            .accessibilityIdentifier("about-contact")
+                        LinkFact(t("Help"), "smaltino.org/help", symbol: "questionmark.circle", to: ProjectSite.help)
+                            .accessibilityIdentifier("about-help")
+                        LinkFact(t("Community rules"), "smaltino.org/terms", symbol: "book", to: ProjectSite.rules)
+                            .accessibilityIdentifier("about-rules")
                     } header: {
                         SectionHeader(t("About"), tone: .primary, inCards: true).accessibilityIdentifier("about-head")
                     }
@@ -247,6 +255,31 @@ struct Fact: View {
 
     var body: some View {
         ListRow(label, supporting: value, highlight: .card, wrap: true, selectable: true)
+    }
+}
+
+/// A row that leads out of the app, to a page of the project's site (in the browser) or a mail
+/// to it (in the mail app): what it is, and where.
+struct LinkFact: View {
+    @Environment(\.openURL) private var openURL
+    let label: String
+    let value: String
+    let symbol: String
+    let to: URL
+
+    init(_ label: String, _ value: String, symbol: String, to: URL) {
+        self.label = label
+        self.value = value
+        self.symbol = symbol
+        self.to = to
+    }
+
+    var body: some View {
+        ListRow(label, supporting: value, leading: .icon(symbol),
+                trailing: .control(AnyView(Image(systemName: "arrow.up.right").foregroundStyle(Theme.onSurfaceVariant)
+                    .accessibilityHidden(true))),
+                highlight: .card, wrap: true) { openURL(to) }
+            .accessibilityAddTraits(.isLink)
     }
 }
 

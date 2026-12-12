@@ -71,6 +71,9 @@ struct SettingsView: View {
     @State private var privacy: Privacy?
     @State private var privacyProblem: String?
     @State private var picturesProblem: String?
+    /// Whether the room directory shows rooms marked as for adults, kept with the account.
+    @State private var adultRooms: Bool?
+    @State private var adultRoomsProblem: String?
     @State private var themeProblem: String?
     /// How much a notification shows on this device (kept where the extension reads it).
     @State private var shows = NotificationShows.chosen
@@ -168,6 +171,7 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await hearing.open(client) }
         .task { privacy = await client.privacy() }
+        .task { adultRooms = await client.adultRoomsShown() }
         .onDisappear { hearing.close() }
     }
 
@@ -396,6 +400,27 @@ struct SettingsView: View {
                 act { try await client.setInvitePictures(shown: on) }
             }
             if let picturesProblem { ErrorText(picturesProblem, id: "pictures-problem") }
+            // Rooms marked as for adults (NSFW, 18+ and the like in their name, topic or address:
+            // the core's directory.rs) left out of the server's room directory unless chosen, as
+            // on Android and the web.
+            if let shown = adultRooms {
+                Setting(t("Show rooms marked as adult in the directory"),
+                        shown ? t("On: the server's room directory also shows rooms marked as for adults.")
+                            : t("Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory."),
+                        on: shown, id: "adult-rooms") { on in
+                    adultRooms = on
+                    adultRoomsProblem = nil
+                    Task {
+                        do {
+                            try await client.setAdultRoomsShown(shown: on)
+                        } catch {
+                            adultRooms = shown
+                            adultRoomsProblem = said(error)
+                        }
+                    }
+                }
+            }
+            if let adultRoomsProblem { ErrorText(adultRoomsProblem, id: "adult-rooms-problem") }
             // (Videos too: one larger than 720p goes as 720p while this is on, Attachments.swift,
             // as on Android and the web.)
             Setting(t("Send pictures smaller"),

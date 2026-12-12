@@ -231,7 +231,7 @@ final class SettingsTests: AppTest {
         try await vera.sendPicture(plain(.systemOrange), named: "stall.png", to: fairId)
 
         signIn(lab, me, "uli-secret-1")
-        // As an account comes: shown by itself.
+        // As an account comes (in private rooms only): shown by itself in the private room.
         let studioRow = app.buttons["room \(studio)"]
         XCTAssertTrue(studioRow.waitForExistence(timeout: 60), "the room, in the list")
         tap(studioRow, until: element("media"), "Vera's picture, shown by itself")
@@ -244,7 +244,7 @@ final class SettingsTests: AppTest {
         let shown = app.segmentedControls["show-media"]
         let never = shown.buttons["Never"]
         reach(shown, "when pictures show")
-        XCTAssertTrue(shown.buttons["Always"].isSelected, "always, as an account comes")
+        XCTAssertTrue(shown.buttons["In private rooms"].isSelected, "in private rooms, as an account comes")
         never.tap()
         try await eventually("never by themselves") { never.isSelected }
         shot("pictures-never")
