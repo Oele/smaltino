@@ -22,7 +22,7 @@ scripts/build-web.sh
 # With a key for Giphy at hand (~/.config/smaltino/giphy.key, not in git), it offers a search
 # for GIFs; without one it does not. With the push gateway's address (~/.config/smaltino/push-url,
 # as for the Android app), a browser is woken with no tab open (Web Push); without, not.
-(cd web && pnpm install --frozen-lockfile \
+(cd web \
     && VITE_SMALTINO_SERVER=cluephone.org VITE_SMALTINO_VERSION=$(git rev-parse --short HEAD) \
         VITE_GIPHY_KEY=$(cat ~/.config/smaltino/giphy.key 2>/dev/null || true) \
         VITE_SMALTINO_PUSH=$(tr -d '[:space:]' < ~/.config/smaltino/push-url 2>/dev/null || true) pnpm build)

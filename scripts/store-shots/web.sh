@@ -19,8 +19,11 @@ if [ "${1:-}" = --locked ]; then
     exit "$status"
 fi
 
-[ -n "${STORE_SHOTS_NO_BUILD:-}" ] || scripts/build-web.sh --dev
-(cd web && pnpm install --frozen-lockfile > /dev/null)
+if [ -n "${STORE_SHOTS_NO_BUILD:-}" ]; then
+    (cd web && pnpm install --frozen-lockfile > /dev/null)
+else
+    scripts/build-web.sh --dev
+fi
 make_assets
 
 # The app, served from this checkout on a port of its own (another checkout's on the usual one

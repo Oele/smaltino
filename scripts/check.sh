@@ -111,7 +111,7 @@ cargo clippy -p smaltino-web --target wasm32-unknown-unknown -- -D warnings
 scripts/build-web.sh
 git diff --exit-code --stat -- web/src/core/generated \
     || { echo "generated TypeScript definitions were out of date; commit the update" >&2; exit 1; }
-(cd web && pnpm install --frozen-lockfile && pnpm typecheck)
+(cd web && pnpm typecheck)
 
 # The Kotlin bindings must generate; no Android app is built from them yet.
 scripts/build-bindings.sh

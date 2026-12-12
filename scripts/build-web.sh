@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds what the web app needs from the Rust side:
+# Installs the web packages and builds what the web app needs from the Rust side:
 #   web/src/core/generated/  TypeScript definitions of the core's view models
 #   web/src/wasm/            the core compiled to WebAssembly, with its JavaScript glue
 #   web/public/core/         the same for the service worker (public/sw.js), as a plain script;
@@ -54,6 +54,8 @@ find web/public/core -name 'smaltino_web_bg-*.wasm' ! -name "$wasm" -delete
 
 # What the client holds that others made, from the lists the build itself goes by (the core's
 # crates for WebAssembly, the packages of package.json), for the client's "Open-source licences".
+# Install here so a new checkout has the packages and existing checkouts have the right versions.
+(cd web && pnpm install --frozen-lockfile)
 python3 scripts/licences.py web web/public/core/licences.json
 
 ls -l web/src/wasm/smaltino_web_bg.wasm | awk '{printf "wasm: %.1f MB\n", $5/1048576}'
