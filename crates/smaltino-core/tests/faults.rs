@@ -3036,7 +3036,8 @@ fn members(all: &[CallUpdate]) -> Option<Vec<String>> {
 /// hour on. So the room of a call is delivered in full (`full_rooms.rs`). Seen with the
 /// membership that a call sends again for someone who joins after it, beside that one's
 /// ring (2026-12-01); here the room list waits at the proxy until the server hands out both
-/// ([`settled`]: with the machine busy they came in two answers otherwise, 2026-12-08).
+/// (`common::Handout`: with the machine busy they came in two answers otherwise, 2026-12-08,
+/// and also after [`settled`] had seen both, 2026-12-12).
 #[tokio::test(flavor = "multi_thread")]
 async fn who_joins_a_call_beside_more_in_one_answer_is_in_it() {
     use futures_util::StreamExt;
@@ -3064,6 +3065,7 @@ async fn who_joins_a_call_beside_more_in_one_answer_is_in_it() {
         return;
     };
     let waiting = one_answer_for(&proxy, &yuri, &room, invite_elsewhere(&xena, &yuri)).await;
+    let mut handout = common::Handout::open(&lab, &token(&yuri), &room).await;
 
     // Xena joins in a sticky event, and then says something.
     let id = matrix_sdk::ruma::RoomId::parse(&room).expect("a room ID");
@@ -3096,7 +3098,7 @@ async fn who_joins_a_call_beside_more_in_one_answer_is_in_it() {
     let said = say(&xena, &room, "there you are").await;
 
     // The two come to yuri in one answer, and his call has her in it.
-    settled(&lab, &yuri, &room, &[&membership, &said]).await;
+    handout.events(&[&membership, &said]).await;
     proxy.remove(waiting).await;
     let answer = proxy
         .wait_for(
