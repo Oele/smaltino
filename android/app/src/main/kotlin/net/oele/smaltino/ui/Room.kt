@@ -733,7 +733,7 @@ fun RoomScreen(
             onOpenRoom = onOpenRoom,
             onVerifying = onVerifying,
             onProblem = { failed(it) },
-            onReported = { told.value = Told(t("Reported.")) },
+            onReported = { taken -> told.value = Told(reportedWords(taken)) },
         )
     }
 }

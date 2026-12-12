@@ -25,15 +25,15 @@ import net.oele.smaltino.onMain
 /** Whether the room being shown is one anyone may join (as one is taken to be until known otherwise). */
 val LocalRoomPublic = compositionLocalOf { true }
 
-/** Nothing kept: everything shown. */
-val SHOW_EVERYTHING = PictureRules(ShowMedia.ALWAYS, invitePictures = true)
+/** Nothing kept (and until the account's rules are known): pictures shown by themselves in private rooms only, as the core has it (pictures.rs). */
+val NOTHING_CHOSEN = PictureRules(ShowMedia.PRIVATE_ROOMS, invitePictures = true)
 
-val LocalPictureRules = compositionLocalOf { SHOW_EVERYTHING }
+val LocalPictureRules = compositionLocalOf { NOTHING_CHOSEN }
 
 /** How `client`'s account wants pictures, kept up to date. */
 @Composable
 fun pictureRulesOf(client: Client): PictureRules {
-    var kept by remember(client) { mutableStateOf(SHOW_EVERYTHING) }
+    var kept by remember(client) { mutableStateOf(NOTHING_CHOSEN) }
     DisposableEffect(client) {
         var subscription: Subscription? = null
         var gone = false

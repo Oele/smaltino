@@ -95,6 +95,8 @@ enum class Drawing(private val lines: String) {
     Share(circle(18f, 5f, 3f) + circle(6f, 12f, 3f) + circle(18f, 19f, 3f) + "M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"),
     // As the web's "info": the details of a picture or video by itself.
     Info("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM12 16v-5M12 8h.01"),
+    Help("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"),
+    Mail("M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1ZM3.5 6.5 12 13l8.5-6.5"),
     Download("M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"),
     // The formatting bar's: a letter T, then each mark as it shows (as on the web).
     Format("M5 6h14M12 6v13M8 19h8"),

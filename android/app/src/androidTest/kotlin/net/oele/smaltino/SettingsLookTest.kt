@@ -417,11 +417,11 @@ class SettingsLookTest : AppTest() {
         app.onNodeWithTag("text-size").performScrollTo()
         still("appearance")
         checks {
-            switchRow("send-smaller", "send-smaller", inCard)
+            for (tag in listOf("adult-rooms", "send-smaller")) switchRow(tag, tag, inCard)
             for (title in listOf("Language", "Appearance", "Text size")) header(title, inCard)
             segments("appearance", listOf("system", "light", "dark", "black"), "system")
             segments("text-size", listOf("normal", "larger", "largest"), "normal")
-            segments("show-media", listOf("always", "private_rooms", "never"), null)
+            segments("show-media", listOf("always", "private_rooms", "never"), "private_rooms")
             chips("language", listOf("As the device has it", "English", "Nederlands"), inCard, chosen = "As the device has it")
             for (tag in listOf("font-interface", "font-chat")) select(tag, inCard)
         }

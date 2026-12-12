@@ -1127,6 +1127,7 @@ class FilesTest : AppTest() {
         app.onNode(hasContentDescription("Account")).performClick()
         accountTab("settings")
         waitFor("the choice", hasTestTag("show-media-never"))
+        waitFor("in private rooms, as an account comes", hasTestTag("show-media-private_rooms") and isSelected())
         app.onNodeWithTag("show-media-never").performScrollTo().performClick()
         waitFor("never chosen", hasTestTag("show-media-never") and isSelected())
         shot("show-media")

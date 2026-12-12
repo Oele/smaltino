@@ -448,13 +448,26 @@ abstract class AppTest {
      * app's network settings say it should, and the lab server has none. (The core's
      * requests do not go through Android's HTTP, which is how the app itself reaches it.)
      */
-    protected fun register(name: String, password: String, server: String = lab): String {
+    protected fun register(name: String, password: String, server: String = lab, agreed: Boolean = true): String {
         val body = JSONObject()
             .put("username", name)
             .put("password", password)
-            .put("inhibit_login", true)
+            .put("inhibit_login", !agreed)
             .put("auth", JSONObject().put("type", "m.login.dummy"))
-        return JSONObject(send("POST", "/_matrix/client/v3/register", body, null, server)).getString("user_id")
+        val made = JSONObject(send("POST", "/_matrix/client/v3/register", body, null, server))
+        val userId = made.getString("user_id")
+        // Agreed to the community rules, as the app keeps that (in the account's data): the app
+        // shows the rooms at once, as for anyone who agreed before. Without, it asks first
+        // (ui/CommunityRules.kt). Agreeing takes a sign-in of its own, ended at once.
+        // (A server whose sign-ins are an authentication service's gives no token here: its
+        // accounts are asked, as one made there is.)
+        val token = made.optString("access_token")
+        if (agreed && token.isNotEmpty()) {
+            val path = "/_matrix/client/v3/user/${java.net.URLEncoder.encode(userId, "UTF-8")}/account_data/$RULES_TYPE"
+            send("PUT", path, JSONObject().put("version", 1), token, server)
+            send("POST", "/_matrix/client/v3/logout", JSONObject(), token, server)
+        }
+        return userId
     }
 
     /** Sends `body` to `path` on the lab server, over a plain socket, and returns the answer's body. */
@@ -485,6 +498,9 @@ abstract class AppTest {
     protected companion object {
         /** A sign-in and a first sync on an emulator take their time. */
         const val TIMEOUT = 60_000L
+
+        /** The account data the agreement to the community rules is kept in (the core's rules.rs). */
+        const val RULES_TYPE = "net.oele.smaltino.rules"
     }
 }
 

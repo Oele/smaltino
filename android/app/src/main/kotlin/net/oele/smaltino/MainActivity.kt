@@ -75,6 +75,7 @@ import net.oele.smaltino.ui.RoomDetailsScreen
 import net.oele.smaltino.ui.RoomScreen
 import net.oele.smaltino.ui.ErrorText
 import net.oele.smaltino.ui.OpeningScreen
+import net.oele.smaltino.ui.AgreedToRules
 import net.oele.smaltino.ui.RoomsScreen
 import net.oele.smaltino.ui.screenChange
 import net.oele.smaltino.ui.Search
@@ -156,7 +157,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 is Stage.SignedOut -> key(now.again, now.unread) { SignInScreen(account, now.notice, now.back, now.again, now.unread) }
                                 // Another account is another app as far as the screens go: nothing
                                 // that was remembered for the one holds for the other.
-                                is Stage.SignedIn -> key(now.client) { Chat(account, now.client) }
+                                // The community rules first, where the account has not agreed to them (ui/CommunityRules.kt).
+                                is Stage.SignedIn -> key(now.client) {
+                                    AgreedToRules(now.client, onSignOut = account::signOut) { Chat(account, now.client) }
+                                }
                             }
                             // Over whatever screen is open.
                             Built.updates?.Offer(Modifier.align(Alignment.TopCenter))

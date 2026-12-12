@@ -587,9 +587,9 @@ fun RoomDetailsScreen(
                 looking = null
                 attempt { client.removeMember(room.id, member.userId) }
             },
-            onReported = {
+            onReported = { taken ->
                 looking = null
-                told.value = Told(t("Reported."))
+                told.value = Told(reportedWords(taken))
             },
         )
     }
@@ -609,8 +609,11 @@ fun PersonOverlay(
     onOpenRoom: (String) -> Unit,
     onVerifying: () -> Unit,
     onProblem: (String) -> Unit,
-    /** Called once they were reported, as the closer look closes: said where it was opened. */
-    onReported: () -> Unit,
+    /**
+     * Called once they were reported, as the closer look closes, with whether the server took
+     * it: said where it was opened ([reportedWords]).
+     */
+    onReported: (Boolean) -> Unit,
     /** What is asked about them at once, from their menu (PersonMenu.kt): "remove", "ban" or "report". */
     ask: String? = null,
 ) {
@@ -672,9 +675,9 @@ fun PersonOverlay(
         onMessage = { attempt { onOpenRoom(client.startDirectChat(userId)) } },
         onVerify = { attempt(then = onVerifying) { client.requestVerificationOfPerson(userId) } },
         onRemove = { attempt { client.removeMember(room.id, userId) } },
-        onReported = {
+        onReported = { taken ->
             onDismiss()
-            onReported()
+            onReported(taken)
         },
     )
 }
@@ -730,7 +733,7 @@ private fun PersonDialog(
     onBan: (String?) -> Unit,
     onUnban: () -> Unit,
     /** Called once they were reported: the closer look closes, and it is said where it was opened. */
-    onReported: () -> Unit,
+    onReported: (Boolean) -> Unit,
 ) {
     // How they stand to the room, in it or not: someone who left can still be banned
     // from it, and a ban lifted. Someone who left may be known to the room only, as
@@ -757,6 +760,8 @@ private fun PersonDialog(
     val banned = standing?.membership == Membership.BANNED
     var confirming by remember { mutableStateOf(ask) }
     var reason by rememberSaveable { mutableStateOf("") }
+    // Why reporting them failed, said under the question, which stays.
+    var reportProblem by remember { mutableStateOf<String?>(null) }
     val removal = if (invited) t("Take back invitation") else t("Remove from room")
     // Whether the user ignores them, as last heard or as just chosen here.
     var ignoredNow by remember(standing) { mutableStateOf(standing?.ignored) }
@@ -905,19 +910,22 @@ private fun PersonDialog(
                             style = MaterialTheme.typography.bodySmall,
                         )
                         TextInput(reason, { reason = it }, Modifier.fillMaxWidth().testTag("report-reason"), label = t("Reason (optional)"), limit = 300)
+                        reportProblem?.let { ErrorText(it, urgent = true) }
                         Answers {
                             TextButton(onClick = { confirming = null }) { Text(t("Cancel")) }
                             DangerTextButton(
                                 onClick = {
                                     val why = reason.trim()
+                                    reportProblem = null
                                     scope.launch {
                                         try {
-                                            client.reportPerson(member.userId, why)
+                                            val taken = client.reportPerson(member.userId, why)
                                             reason = ""
                                             confirming = null
-                                            onReported()
-                                        } catch (_: ClientException) {
-                                            // Not reported: the question stays, to try again.
+                                            onReported(taken)
+                                        } catch (e: ClientException) {
+                                            // Not reported: the question stays, to try again, with why.
+                                            reportProblem = e.message
                                         }
                                     }
                                 },
@@ -1347,3 +1355,10 @@ private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, onOpen: 
         }
     }
 }
+
+/**
+ * What is said once someone was reported: done, or that the server takes no reports of people
+ * (older than Matrix 1.14), with what to do instead. As on the web and iOS.
+ */
+fun reportedWords(taken: Boolean): String =
+    if (taken) t("Reported.") else t("Your server does not take reports of people. Report one of their messages instead.")

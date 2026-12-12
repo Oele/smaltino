@@ -259,6 +259,10 @@ fun AccountScreen(
                         Fact(t("Account"), client.userId())
                         Fact(t("This device"), client.deviceId())
                         Fact(t("Version"), BuildConfig.VERSION_NAME)
+                        // Where to turn, as both app stores ask an app to say in it; as on the web and iOS.
+                        LinkFact(Drawing.Mail, t("Contact"), CONTACT_ADDRESS, "mailto:$CONTACT_ADDRESS", "about-contact")
+                        LinkFact(Drawing.Help, t("Help"), "smaltino.org/help", HELP_PAGE, "about-help")
+                        LinkFact(Drawing.Book, t("Community rules"), "smaltino.org/terms", RULES_PAGE, "about-rules")
                     }
                     OutlinedButton(
                         enabled = !leaving && !weighing,
@@ -304,6 +308,7 @@ fun AccountScreen(
                         LinkPreviews()
                         MapsInEncrypted()
                         PictureChoices(client)
+                        AdultRoomsSetting(client)
                         SmallerSetting()
                         Divider()
                         LanguageChoice()
@@ -840,6 +845,25 @@ private fun Fact(label: String, value: String) {
     SelectionContainer {
         ListRow(label, Modifier.outset(), supporting = value, wrap = true)
     }
+}
+
+/**
+ * A row that leads out of the app, to a page of the project's site (in the browser) or a mail
+ * to it (in the mail app): what it is, and where.
+ */
+@Composable
+private fun LinkFact(drawing: Drawing, label: String, value: String, uri: String, tag: String) {
+    val opener = LocalUriHandler.current
+    ListRow(
+        label,
+        Modifier.outset().testTag(tag),
+        supporting = value,
+        leading = Leading.Icon(drawing),
+        trailing = Trailing.Control {
+            Icon(Drawing.Open.image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+        },
+        wrap = true,
+    ) { runCatching { opener.openUri(uri) } }
 }
 
 /** The user's own name and picture, as the server has them. */
@@ -1862,6 +1886,42 @@ private fun PictureChoices(client: Client) {
         rules.invitePictures,
         "invite-pictures",
     ) { on -> act { client.setInvitePictures(on) } }
+    problem?.let { ErrorText(it) }
+}
+
+/**
+ * Whether the server's room directory shows rooms marked as for adults (NSFW, 18+ and the
+ * like in their name, topic or address: the core's directory.rs): off unless chosen, kept
+ * with the account. As on the web.
+ */
+@Composable
+private fun AdultRoomsSetting(client: Client) {
+    var shown by remember(client) { mutableStateOf<Boolean?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(client) { shown = client.adultRoomsShown() }
+    val now = shown ?: return
+    Setting(
+        t("Show rooms marked as adult in the directory"),
+        if (now) {
+            t("On: the server's room directory also shows rooms marked as for adults.")
+        } else {
+            t("Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory.")
+        },
+        now,
+        "adult-rooms",
+    ) { on ->
+        shown = on
+        problem = null
+        scope.launch {
+            try {
+                client.setAdultRoomsShown(on)
+            } catch (e: ClientException) {
+                shown = now
+                problem = e.message
+            }
+        }
+    }
     problem?.let { ErrorText(it) }
 }
 
