@@ -839,6 +839,19 @@ async fn rooms_and_people() {
     )
     .await;
     jack.join_room(&dm).await.unwrap();
+    // A conversation of two for him too, with her, once joined: listed among his account's,
+    // whether the SDK's join did that or the core had to.
+    wait_for(
+        &mut jack_rooms,
+        "the direct chat, at jack, with ivy",
+        |rooms| {
+            find(rooms, &dm)
+                .filter(|r| r.membership == Membership::Joined && r.is_direct)
+                .filter(|r| r.direct_with.as_deref() == Some(ivy_id.as_str()))
+                .map(|_| ())
+        },
+    )
+    .await;
     wait_for(&mut ivy_rooms, "the direct chat with both in it", |rooms| {
         find(rooms, &dm)
             .filter(|r| r.is_direct && r.is_encrypted && r.member_count == 2)
