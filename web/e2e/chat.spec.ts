@@ -7027,6 +7027,63 @@ test("the box only grows taller as lines are added, its plus and emoji inside it
   await themedShots(n, `composer-reply-${tag}`);
 });
 
+// The line being written stays in view once the box stops growing and its words scroll, as on
+// Android and iOS: after each new line, as a long line wraps on, and after many lines come at
+// once. (On iOS it was out of view from the seventh line on: a report from a tester, December
+// 2026.)
+test("the line being written stays in view once the box scrolls", async ({ browser }) => {
+  const run = runId();
+  const rae = await register(`rae${run}`);
+  const r = await openPage(browser, undefined, { hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  await signIn(r, rae);
+  await startNew(r, "New room");
+  await r.getByLabel("Room name").fill(`Long notes ${run}`);
+  await r.getByRole("button", { name: "Create room" }).click();
+  await expect(composer(r)).toBeEnabled();
+  // The cursor at the end, and the words of the last line, which it is on, whole in what the
+  // box shows: down to the foot of its letters (the line less the room a line keeps under
+  // them, half of what it has over the size of its letters).
+  const inView = async (what: string) => {
+    const seen = await composer(r).evaluate((el) => {
+      const box = el as HTMLTextAreaElement;
+      const style = getComputedStyle(box);
+      const under = (parseFloat(style.lineHeight) - parseFloat(style.fontSize)) / 2;
+      const lettersEnd = box.scrollHeight - parseFloat(style.paddingBottom) - under;
+      return { scrolled: box.scrollTop, shown: box.clientHeight, lettersEnd, at: box.selectionStart, length: box.value.length };
+    });
+    expect(seen.at, `${what}: the cursor at the end`).toBe(seen.length);
+    expect(seen.lettersEnd - seen.scrolled - seen.shown, `${what}: the last line in view, ${JSON.stringify(seen)}`).toBeLessThanOrEqual(0.5);
+  };
+  const scrolls = () => composer(r).evaluate((el) => getComputedStyle(el).overflowY === "auto");
+
+  // A return at a time: from where the box stops growing, the new line in view.
+  await composer(r).click();
+  await r.keyboard.type("top");
+  for (let line = 2; line <= 12; line++) {
+    await r.keyboard.press("Shift+Enter");
+    if (await scrolls()) await inView(`line ${line}`);
+  }
+  await r.keyboard.type("end");
+  expect(await scrolls(), "twelve lines: the box scrolls").toBe(true);
+  await inView("end");
+
+  // A long line that wraps on.
+  await composer(r).fill("");
+  const sentence = "The kiln went up to cone 6 overnight and the cobalt came out a deep even blue, with none of the crawling we had on the last batch. ";
+  for (let round = 1; round <= 4; round++) {
+    await r.keyboard.type(sentence);
+    if (await scrolls()) await inView(`wrapped ${round}`);
+  }
+  expect(await scrolls(), "the long line: the box scrolls").toBe(true);
+  await inView("the long line");
+
+  // Twelve lines at once, as a paste brings them.
+  await composer(r).fill("");
+  await r.keyboard.insertText(Array.from({ length: 12 }, (_, i) => `pasted line ${i + 1}`).join("\n"));
+  await expect(composer(r)).toHaveValue(/pasted line 12$/);
+  await inView("pasted");
+});
+
 // Hiding pictures from strangers, from the settings, kept with the account: never shown by
 // themselves, a picture waits to be asked for (one's own does not); in private rooms only, a
 // picture in a private conversation shows by itself. An invitation shows initials then.
