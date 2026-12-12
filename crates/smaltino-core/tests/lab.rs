@@ -9828,6 +9828,320 @@ async fn a_room_is_opened_at_a_message_from_long_ago() {
     assert_eq!(words, wanted);
 }
 
+/// How many messages the room of the tests of going far back holds (`JUMP_SAID` changes it:
+/// 2000 for a measurement); the one gone to is half way back, out of reach of the two pages
+/// looked through first.
+fn jump_said() -> usize {
+    std::env::var("JUMP_SAID")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(300)
+}
+
+/// How long going to a message far back may take in the lab: the room opened around it, the
+/// message among what it shows. About half a second as a rule; seconds on a busy machine.
+const JUMP_WITHIN: Duration = Duration::from_secs(3);
+
+/// How long the way back to the latest may take from there: the room as it goes on stayed
+/// open meanwhile, and nothing is asked of the server.
+const BACK_WITHIN: Duration = Duration::from_millis(500);
+
+/// Sends `text` over the plain API and gives its event ID.
+async fn api_say_id(
+    http: &reqwest::Client,
+    lab: &str,
+    token: &str,
+    room_id: &str,
+    text: &str,
+) -> String {
+    let txn = format!(
+        "jump-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let answer: serde_json::Value = http
+        .put(format!(
+            "{lab}/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"
+        ))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "msgtype": "m.text", "body": text }))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON answer");
+    answer["event_id"].as_str().expect("an event ID").to_owned()
+}
+
+/// The requests that passed the proxy after the one numbered `since` (the sync's left out),
+/// one per line with when it came, in milliseconds after the proxy started, and how long the
+/// server took: what is the client's time and what the server's. And the number of the last.
+async fn requests_since(proxy: &Proxy, since: u64) -> (u64, String) {
+    let passed = proxy.log(&serde_json::json!({ "since": since })).await;
+    let last = passed.last().map_or(since, |p| p.id);
+    let lines = passed
+        .iter()
+        .filter(|p| !p.path.contains("/sync"))
+        .map(|p| {
+            format!(
+                "    {:>7} ms  {:>5} ms  {} {} -> {:?}",
+                p.at,
+                p.ms.unwrap_or(0),
+                p.method,
+                p.path.split('?').next().unwrap_or(&p.path),
+                p.status
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (last, lines)
+}
+
+/// Going to a message far back in a long room, as a link to it takes the apps there, and back
+/// to the latest: timed, with every request of the reader's (`requests_since`). As the apps
+/// do it: two pages further back are looked through first; the message not there, the room is
+/// opened around it (`/context`) beside the room as it goes on, which stays open, and is the
+/// way back. Each took some twelve seconds in the web app before (December 2026), where the
+/// room as it goes on was closed for the part around the message and opened anew after it.
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn going_far_back_and_back(encrypted: bool) {
+    let said = jump_said();
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let kind = if encrypted { "e" } else { "p" };
+    let (wim_name, xia_name) = (format!("jumpwim{kind}{run}"), format!("jumpxia{kind}{run}"));
+    register(&lab, &wim_name, "wim-secret-1").await;
+    let xia_id = register(&lab, &xia_name, "xia-secret-1").await;
+    // Xia reads through the proxy, which times every request of hers.
+    let (xia, _xia_sub, mut xia_rooms) =
+        syncing(&store, proxy.url(), &xia_name, "xia-secret-1").await;
+    let started = std::time::Instant::now();
+    let http = reqwest::Client::new();
+    let wim_token = api_login(&lab, &wim_name, "wim-secret-1").await;
+    // (Wim's own app, for an encrypted room: what he says there is encrypted for xia.)
+    let mut wim = None;
+    let (room, target, latest) = if encrypted {
+        let (app, sub, _rooms) = syncing(&store, &lab, &wim_name, "wim-secret-1").await;
+        let room = app
+            .create_room(Some("Long and secret"), &[xia_id.to_string()], true, None)
+            .await
+            .unwrap();
+        wait_for(&mut xia_rooms, "xia's invitation", |rooms| {
+            find(rooms, &room).map(|_| ())
+        })
+        .await;
+        xia.join_room(&room).await.unwrap();
+        wait_until_known(&app, &xia).await;
+        let (on_wim, mut wim_items) = channel::<Vec<TimelineItem>>();
+        let timeline = app.open_timeline(&room, on_wim).await.unwrap();
+        for n in 1..=said {
+            timeline.send_text(&format!("line {n}")).await.unwrap();
+        }
+        let target_text = format!("line {}", said / 2);
+        let (target, latest) = wait_while_sending(&mut wim_items, "all of it sent", |items| {
+            is_sent(items, &format!("line {said}"))?;
+            Some((
+                event_id_of(items, &target_text)?,
+                event_id_of(items, &format!("line {said}"))?,
+            ))
+        })
+        .await;
+        wim = Some((app, sub, timeline, wim_items));
+        (room, target, latest)
+    } else {
+        let xia_token = api_login(&lab, &xia_name, "xia-secret-1").await;
+        let created: serde_json::Value = http
+            .post(format!("{lab}/_matrix/client/v3/createRoom"))
+            .bearer_auth(&wim_token)
+            .json(&serde_json::json!({
+                "name": "Long and open", "preset": "private_chat", "invite": [xia_id],
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let room = created["room_id"].as_str().unwrap().to_owned();
+        api_join(&lab, &xia_token, &room).await;
+        let (mut target, mut latest) = (String::new(), String::new());
+        for n in 1..=said {
+            let id = api_say_id(&http, &lab, &wim_token, &room, &format!("line {n}")).await;
+            if n == said / 2 {
+                target = id;
+            } else if n == said {
+                latest = id;
+            }
+        }
+        (room, target, latest)
+    };
+    eprintln!(
+        "{:>6} ms  {said} messages said",
+        started.elapsed().as_millis()
+    );
+
+    // Xia has the room open at its latest.
+    let last_line = format!("line {said}");
+    let target_line = format!("line {}", said / 2);
+    let (on_live, mut live_items) = channel::<Vec<TimelineItem>>();
+    let live = xia.open_timeline(&room, on_live).await.unwrap();
+    wait_for(&mut live_items, "the latest, at xia", |items| {
+        has_text(items, &last_line)
+    })
+    .await;
+    // (What opening brought settles first.)
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (mut since, _) = requests_since(&proxy, 0).await;
+
+    // The apps look among what is at hand first: two pages further back.
+    let began = std::time::Instant::now();
+    for page in 1..=2 {
+        let step = std::time::Instant::now();
+        live.paginate_backwards(30).await.unwrap();
+        eprintln!(
+            "AT HAND {kind}: page {page} back in {} ms",
+            step.elapsed().as_millis()
+        );
+    }
+    let (now, requests) = requests_since(&proxy, since).await;
+    since = now;
+    eprintln!(
+        "AT HAND {kind}: two pages in {} ms\n{requests}",
+        began.elapsed().as_millis()
+    );
+    assert_eq!(has_text(&live_items.borrow(), &target_line), None);
+
+    // Not there: the room is opened around the message, the room as it goes on still open.
+    let began = std::time::Instant::now();
+    let (on_at, mut at_items) = channel::<Vec<TimelineItem>>();
+    let at = xia.open_timeline_at(&room, &target, on_at).await.unwrap();
+    let opened = began.elapsed();
+    let target_item = wait_within(TIMEOUT, &mut at_items, "the message far back", |items| {
+        sent_message(items, &target_line)
+    })
+    .await;
+    let there = began.elapsed();
+    let (now, requests) = requests_since(&proxy, since).await;
+    since = now;
+    eprintln!(
+        "JUMP {kind}: opened around the message in {} ms, shown in {} ms\n{requests}",
+        opened.as_millis(),
+        there.as_millis()
+    );
+    assert_eq!(
+        event_id_of(&at_items.borrow(), &target_line),
+        Some(target.clone())
+    );
+    assert!(
+        there < JUMP_WITHIN,
+        "going to the message far back took {there:?}"
+    );
+
+    // Something new is said meanwhile: the room as it goes on has it, the part around the old
+    // message does not (it comes there as the reader moves down to it).
+    let new_line = format!("line {}", said + 1);
+    match &wim {
+        Some((_, _, timeline, _)) => timeline.send_text(&new_line).await.unwrap(),
+        None => {
+            api_say_id(&http, &lab, &wim_token, &room, &new_line).await;
+        }
+    }
+    wait_for(&mut live_items, "the new line, at the latest", |items| {
+        has_text(items, &new_line)
+    })
+    .await;
+    assert_eq!(has_text(&at_items.borrow(), &new_line), None);
+
+    // Xia answers the old message from there. The room as it goes on has the answer with what
+    // it answers, which it does not hold: loaded for it (in the app the reader is taken to the
+    // latest as she sends, where the answer must not stand as one to "an earlier message").
+    let step = std::time::Instant::now();
+    at.send_reply(&target_item, "an answer far back", &[])
+        .await
+        .unwrap();
+    wait_for(
+        &mut live_items,
+        "the answer at the latest, with what it answers",
+        |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    reply_to: Some(quoted),
+                    ..
+                } if text_of(item) == Some("an answer far back")
+                    && quoted.text.as_deref() == Some(target_line.as_str()) =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+        },
+    )
+    .await;
+    eprintln!(
+        "ANSWER {kind}: at the latest with what it answers in {} ms",
+        step.elapsed().as_millis()
+    );
+
+    // Back to the latest: there as it was, with what came meanwhile and what was loaded.
+    let began = std::time::Instant::now();
+    drop(at);
+    let shown = live_items.borrow_and_update().clone();
+    let back = began.elapsed();
+    assert_eq!(event_id_of(&shown, &last_line), Some(latest));
+    assert!(has_text(&shown, &new_line).is_some());
+    assert!(has_text(&shown, &format!("line {}", said - 40)).is_some());
+    let step = std::time::Instant::now();
+    live.paginate_backwards(30).await.unwrap();
+    let (now, requests) = requests_since(&proxy, since).await;
+    since = now;
+    eprintln!(
+        "BACK {kind}: the latest in {} µs, {} items; a page further back in {} ms\n{requests}",
+        back.as_micros(),
+        shown.len(),
+        step.elapsed().as_millis()
+    );
+    assert!(back < BACK_WITHIN, "going back to the latest took {back:?}");
+
+    // For comparison, what the apps did before: the room as it goes on opened anew.
+    let began = std::time::Instant::now();
+    let (on_anew, mut anew_items) = channel::<Vec<TimelineItem>>();
+    let anew = xia.open_timeline(&room, on_anew).await.unwrap();
+    let opened = began.elapsed();
+    wait_for(&mut anew_items, "the latest, opened anew", |items| {
+        has_text(items, &new_line)
+    })
+    .await;
+    let (_, requests) = requests_since(&proxy, since).await;
+    eprintln!(
+        "ANEW {kind}: opened in {} ms, the latest shown in {} ms\n{requests}",
+        opened.as_millis(),
+        began.elapsed().as_millis()
+    );
+    drop((anew, live));
+}
+
+/// A message far back in a long room is gone to quickly, as a link to it takes the reader
+/// there, and the latest is back at once: in a room that is not encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_far_back_is_gone_to_quickly() {
+    Box::pin(going_far_back_and_back(false)).await;
+}
+
+/// As above, in an encrypted room, whose messages are decrypted as they come.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_far_back_is_gone_to_quickly_encrypted() {
+    Box::pin(going_far_back_and_back(true)).await;
+}
+
 /// The list that `batches` of changes make, from nothing (`App::open_timeline_changes`).
 fn made_by(batches: &[Vec<TimelineChange>]) -> Vec<TimelineItem> {
     let mut list = Vec::new();

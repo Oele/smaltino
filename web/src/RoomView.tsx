@@ -955,8 +955,20 @@ function Conversation({
   /** Opens another room: the one that replaced this, for one. */
   onOpenRoom?: (roomId: string) => void;
 }) {
-  const [items, setItems] = useState<TimelineItem[]>([]);
-  const [timeline, setTimeline] = useState<Timeline>();
+  // A message that was asked for and is not among those at hand: the room is opened at
+  // it, by its event ID, with what was said around it, until the reader is back at the
+  // latest. Nothing is written or marked as read from there.
+  const [at, setAt] = useState<string>();
+  // The room as it goes on, open for as long as the conversation is: also while a part of it
+  // around an older message is looked at (`at`), so that the way back to the latest is there
+  // at once, with what was loaded and what came meanwhile.
+  const [liveItems, setLiveItems] = useState<TimelineItem[]>([]);
+  const [live, setLive] = useState<Timeline>();
+  // That part, while it is looked at.
+  const [aroundItems, setAroundItems] = useState<TimelineItem[]>([]);
+  const [around, setAround] = useState<Timeline>();
+  const items = at === undefined ? liveItems : aroundItems;
+  const timeline = at === undefined ? live : around;
   const reading = useContext(Reading);
   // The room that replaced this one, if one did.
   const replacedBy = useContext(KnownRooms).find((r) => r.id === roomId)?.replaced_by ?? undefined;
@@ -1059,10 +1071,6 @@ function Conversation({
       (e) => heard(run.rooms, { room_id: room.id, sent: false, why: "other", detail: e instanceof Error ? e.message : String(e), waiting: outcome?.waiting ?? [] }),
     );
   };
-  // A message that was asked for and is not among those at hand: the room is opened at
-  // it, by its event ID, with what was said around it, until the reader is back at the
-  // latest. Nothing is written or marked as read from there.
-  const [at, setAt] = useState<string>();
   // Where the reader left the room the last time, by event ID, and the going there that
   // the button above the messages asks for: it goes before what was asked for from outside.
   const [leftAt, setLeftAt] = useState<string>();
@@ -1102,16 +1110,19 @@ function Conversation({
 
   // How many times it was asked to open again, after it could not be ("Try again").
   const [attempts, setAttempts] = useState(0);
+  // Of those, the ones that open the room as it goes on anew: not where only the part around
+  // an older message could not be opened, and the room as it goes on is open.
+  const [liveAttempts, setLiveAttempts] = useState(0);
   useEffect(() => {
     let closed = false;
     let opened: Timeline | undefined;
-    setTimeline(undefined);
-    setItems([]);
+    setLive(undefined);
+    setLiveItems([]);
     setProblem(undefined);
-    client.openTimeline(roomId, (next) => !closed && setItems(next), thread, at).then(
+    client.openTimeline(roomId, (next) => !closed && setLiveItems(next), thread).then(
       (t) => {
         if (closed) return t.close();
-        setTimeline((opened = t));
+        setLive((opened = t));
         t.leftAt().then(
           (left) => !closed && setLeftAt(left),
           () => undefined,
@@ -1125,29 +1136,57 @@ function Conversation({
       // then it is closed. A thread has no such place of its own.
       const leaving = opened;
       const last = lastSeen.current;
+      // (Closed once what was sent through it has reached the core, sendOrder.ts.)
+      const close = () => void inOrder(roomId, async () => leaving?.close());
+      if (leaving && last && !thread && attending()) leaving.markLeftAt(last).then(close, close);
+      else close();
+    };
+  }, [client, roomId, thread, liveAttempts]);
+  // The part around an older message, for as long as it is looked at. Going there is not
+  // leaving the room: the line above what is new stands where it stood, back at the latest
+  // (as on Android and iOS).
+  useEffect(() => {
+    // Drop this view on the way back too. Otherwise the next jump can briefly render
+    // the previous messages and ask their closed timeline to load another page.
+    setAround(undefined);
+    setAroundItems((previous) => previous.length ? [] : previous);
+    if (at === undefined) return;
+    let closed = false;
+    let opened: Timeline | undefined;
+    setProblem(undefined);
+    client.openTimeline(roomId, (next) => !closed && setAroundItems(next), thread, at).then(
+      (t) => {
+        if (closed) return t.close();
+        setAround((opened = t));
+      },
+      (e) => !closed && setProblem(e instanceof Error ? e.message : String(e)),
+    );
+    return () => {
+      closed = true;
       // (Closed once what was sent through it has reached the core, sendOrder.ts: an answer
       // sent from an older part of the room goes out through that part, which is left for
       // the latest as it is sent.)
-      const close = () => void inOrder(roomId, async () => leaving?.close());
-      if (leaving && last && !thread && !at && attending()) leaving.markLeftAt(last).then(close, close);
-      else close();
+      const leaving = opened;
+      void inOrder(roomId, async () => leaving?.close());
     };
   }, [client, roomId, thread, at, attempts]);
 
   // The last message that was there while the user was looking, by its event ID: where
   // their reading stops when they leave.
   const lastSeen = useRef<string>(undefined);
-  const latestItem = items.findLast((i) => i.kind === "event" && i.event_id);
+  // (Of the latest only, and only while that is what is looked at: not an older message, nor
+  // one that came while an older part was.)
+  const latestItem = liveItems.findLast((i) => i.kind === "event" && i.event_id);
   const latestEvent = (latestItem?.kind === "event" && latestItem.event_id) || undefined;
   useEffect(() => {
     if (latestEvent && !at && attending()) lastSeen.current = latestEvent;
   }, [latestEvent, at]);
   useEffect(() => {
-    if (!latestEvent) return;
+    if (!latestEvent || at) return;
     return onAttention(() => {
       if (attending()) lastSeen.current = latestEvent;
     });
-  }, [latestEvent]);
+  }, [latestEvent, at]);
 
   // Tell the server what has been read: when something new is there while the user is
   // looking, and when they come back to the page.
@@ -1164,21 +1203,21 @@ function Conversation({
   // Looking away from the page is leaving the conversation too, as far as reading goes:
   // the tab may be closed without another word.
   useEffect(() => {
-    if (!timeline || thread) return;
+    if (!live || thread) return;
     const away = () => {
       const last = lastSeen.current;
       // Back, what is new begins where it was left now, and the way to it leads there: the
       // core moves the line of the open conversation, and says so here.
       if (document.visibilityState === "hidden" && last) {
-        timeline
+        live
           .markLeftAt(last)
-          .then(() => timeline.leftAt())
+          .then(() => live.leftAt())
           .then(setLeftAt, () => {});
       }
     };
     document.addEventListener("visibilitychange", away);
     return () => document.removeEventListener("visibilitychange", away);
-  }, [timeline, thread]);
+  }, [live, thread]);
 
   const [typing, setTyping] = useState<Person[]>([]);
   useEffect(() => client.onTyping(roomId, setTyping), [client, roomId]);
@@ -1210,6 +1249,7 @@ function Conversation({
         onRetry={() => {
           setProblem(undefined);
           setAttempts((n) => n + 1);
+          if (!live) setLiveAttempts((n) => n + 1);
         }}
       />
     );
