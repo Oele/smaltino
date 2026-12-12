@@ -1,5 +1,6 @@
 package net.oele.smaltino
 
+import android.content.Context
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasAnyAncestor
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -40,9 +42,11 @@ class StoreShotsTest : AppTest() {
     private val password = arguments.getString("storeShotsPassword").orEmpty()
     private val key = arguments.getString("storeShotsKey").orEmpty()
 
+    /** As it was: the look, and notifications not yet asked about (kept for the app, not the account). */
     @After
     fun asItWas() {
         instrumentation.runOnMainSync { Appearance.choose(instrumentation.targetContext, Brightness.SYSTEM) }
+        instrumentation.targetContext.getSharedPreferences("smaltino", Context.MODE_PRIVATE).edit().remove("notify").apply()
     }
 
     /** Runs `command` as the shell of the device, and gives what it said. */
@@ -112,8 +116,12 @@ class StoreShotsTest : AppTest() {
 
         // Everything said (the script leaves a file on the device), and come.
         waitLong("the world to be said", 20) { shell("ls /data/local/tmp/store-shots-said 2>/dev/null").isNotBlank() }
+        // (The list keeps the row that was at its top in view as rooms move up above it: scrolled
+        // back to the top. And notifications not asked about: the question would stand above it.)
         waitLong("the voice message in the list", 5) {
-            shown(hasText("Voice message", substring = true))
+            if (shown(hasTestTag("notify-offer"))) app.onNodeWithText("Not now").performClick()
+            app.onNodeWithTag("conversation-list").performScrollToIndex(0)
+            shown(hasText("Voice message", substring = true)) && !shown(hasTestTag("notify-offer"))
         }
         Thread.sleep(6000)
         app.waitForIdle()

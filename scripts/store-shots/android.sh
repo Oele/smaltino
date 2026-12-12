@@ -79,6 +79,10 @@ if [ "${1:-}" = --on-emulator ]; then
     rm -rf "$OUT/play/phone"
     mkdir -p "$OUT/play"
     "$adb" pull "$shots" "$OUT/play/phone" > /dev/null || true
+    # (Google Play takes PNGs of 24 bits: the screen's alpha channel, all opaque, taken off.)
+    for shot in "$OUT"/play/phone/*.png; do
+        [ -e "$shot" ] && magick "$shot" -background white -alpha remove -alpha off "$shot"
+    done
     grep -q '^OK (1 test)' "$OUT/android-instrument.txt" || { echo "the test did not pass: $OUT/android-instrument.txt" >&2; exit 1; }
     exit 0
 fi
