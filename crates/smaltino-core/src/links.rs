@@ -1,6 +1,8 @@
-//! Links that lead to something in Matrix rather than to a page: `https://matrix.to/#/…`
-//! and `matrix:…` addresses of people, rooms and messages. An interface follows these
-//! itself, to the room or the message, instead of handing them to a browser.
+//! Links that lead to something in Matrix rather than to a page: `https://matrix.to/#/…`,
+//! the project's own `https://links.smaltino.org/#/…` (the same, on a page that offers the
+//! apps: deploy/sign-in-links) and `matrix:…` addresses of people, rooms and messages.
+//! An interface follows these itself, to the room or the message, instead of handing them
+//! to a browser; the apps also take them from outside (another app, a web page).
 
 use matrix_sdk::{
     RoomState,
@@ -32,15 +34,55 @@ pub struct LinkTarget {
     pub joined: bool,
 }
 
+/// Where matrix.to's links begin.
+const MATRIX_TO: &str = "https://matrix.to/#/";
+
+/// The beginnings of the project's own links to the same, which lead to its page when no
+/// app takes them (`/#/` and what follows as in matrix.to's).
+const OWN_LINKS: [&str; 2] = [
+    "https://links.smaltino.org/#/",
+    "https://links.smaltino.org#/",
+];
+
 /// What a link names in Matrix and the servers it says to go through, if it is such a link.
 fn parse(link: &str) -> Option<(MatrixId, Vec<OwnedServerName>)> {
     let link = link.trim();
-    if let Ok(uri) = MatrixToUri::parse(link) {
-        return Some((uri.id().clone(), uri.via().to_vec()));
+    let link = match OWN_LINKS.iter().find_map(|own| link.strip_prefix(own)) {
+        Some(rest) => format!("{MATRIX_TO}{rest}"),
+        None => link.to_owned(),
+    };
+    // As written; else without what the link says besides the servers (and, for `matrix:`,
+    // the action), which the parsers refuse: another app's additions are not a reason to
+    // leave a link to a room to a browser.
+    [link.clone(), known_query_only(&link)]
+        .into_iter()
+        .find_map(|link| {
+            if let Ok(uri) = MatrixToUri::parse(&link) {
+                return Some((uri.id().clone(), uri.via().to_vec()));
+            }
+            MatrixUri::parse(&link)
+                .ok()
+                .map(|uri| (uri.id().clone(), uri.via().to_vec()))
+        })
+}
+
+/// `link` with only the query items a Matrix link is read for: `via`, and `action`.
+fn known_query_only(link: &str) -> String {
+    let Some((before, query)) = link.split_once('?') else {
+        return link.to_owned();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|item| {
+            let key = item.split('=').next().unwrap_or_default();
+            key == "via" || (key == "action" && link.starts_with("matrix:"))
+        })
+        .collect();
+    if kept.is_empty() {
+        before.to_owned()
+    } else {
+        format!("{before}?{}", kept.join("&"))
     }
-    MatrixUri::parse(link)
-        .ok()
-        .map(|uri| (uri.id().clone(), uri.via().to_vec()))
 }
 
 impl App {
@@ -91,11 +133,16 @@ impl App {
                 },
             }
         };
-        let joined = room_id.as_ref().is_some_and(|id| {
-            self.client
-                .get_room(id)
-                .is_some_and(|known| known.state() == RoomState::Joined)
-        });
+        let joined = match &room_id {
+            Some(id) => match self.client.get_room(id) {
+                Some(known) => known.state() == RoomState::Joined,
+                // Not known here: a room the user is not in, or one they are in that has not
+                // come yet, right after signing in (a link that opened the app has the sign-in
+                // in between). The server knows.
+                None => self.joined_on_server(id).await,
+            },
+            None => false,
+        };
         if let Some(id) = &room_id
             && !via.is_empty()
         {
@@ -110,6 +157,18 @@ impl App {
             event_id,
             joined,
         }))
+    }
+}
+
+impl App {
+    /// Whether the server has the user in that room; not as far as can be told when it does
+    /// not answer.
+    async fn joined_on_server(&self, room: &matrix_sdk::ruma::RoomId) -> bool {
+        use matrix_sdk::ruma::api::client::membership::joined_rooms;
+        self.client
+            .send(joined_rooms::v3::Request::new())
+            .await
+            .is_ok_and(|answer| answer.joined_rooms.iter().any(|id| id == room))
     }
 }
 
@@ -136,5 +195,50 @@ mod tests {
         assert!(matches!(id, MatrixId::User(user) if user == "@ada:example.org"));
         let (id, _) = parse("matrix:r/pottery:example.org").unwrap();
         assert!(matches!(id, MatrixId::RoomAlias(_)));
+    }
+
+    #[test]
+    fn the_projects_own_links_are_read_as_matrix_to_links() {
+        let (id, via) =
+            parse("https://links.smaltino.org/#/%23pottery:example.org?via=example.org").unwrap();
+        assert!(matches!(id, MatrixId::RoomAlias(alias) if alias == "#pottery:example.org"));
+        assert_eq!(via.len(), 1);
+        let (id, _) = parse("https://links.smaltino.org/#/#pottery:example.org").unwrap();
+        assert!(matches!(id, MatrixId::RoomAlias(alias) if alias == "#pottery:example.org"));
+        let (id, _) = parse("https://links.smaltino.org#/@ada:example.org").unwrap();
+        assert!(matches!(id, MatrixId::User(user) if user == "@ada:example.org"));
+        let (id, _) = parse("https://links.smaltino.org/#/!kiln:example.org/$fired").unwrap();
+        assert!(
+            matches!(id, MatrixId::Event(room, event) if room == "!kiln:example.org" && event == "$fired")
+        );
+        // Only that host, and only with what matrix.to's have after it.
+        assert!(parse("https://links.smaltino.org/oauth?code=x").is_none());
+        assert!(parse("https://links.smaltino.org/").is_none());
+        assert!(parse("https://links.smaltino.org.example/#/@ada:example.org").is_none());
+        assert!(parse("http://links.smaltino.org/#/@ada:example.org").is_none());
+    }
+
+    #[test]
+    fn matrix_uris_as_the_spec_has_them() {
+        let (id, via) =
+            parse("matrix:roomid/kiln:example.org/e/fired?via=example.org&action=join").unwrap();
+        assert!(
+            matches!(id, MatrixId::Event(room, event) if room == "!kiln:example.org" && event == "$fired")
+        );
+        assert_eq!(via.len(), 1);
+        let (id, _) = parse("matrix:roomid/kiln:example.org?action=join").unwrap();
+        assert!(matches!(id, MatrixId::Room(room) if room == "!kiln:example.org"));
+        let (id, _) = parse("matrix:u/ada:example.org?action=chat").unwrap();
+        assert!(matches!(id, MatrixId::User(user) if user == "@ada:example.org"));
+        // What another app adds is passed over, the servers kept.
+        let (id, via) =
+            parse("matrix:r/pottery:example.org?via=example.org&utm_source=site").unwrap();
+        assert!(matches!(id, MatrixId::RoomAlias(alias) if alias == "#pottery:example.org"));
+        assert_eq!(via.len(), 1);
+        let (_, via) =
+            parse("https://matrix.to/#/%23pottery:example.org?via=example.org&ref=site").unwrap();
+        assert_eq!(via.len(), 1);
+        assert!(parse("matrix:").is_none());
+        assert!(parse("matrix:x/pottery:example.org").is_none());
     }
 }

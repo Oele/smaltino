@@ -19816,3 +19816,110 @@ async fn an_invitation_rings_only_while_its_slot_is_open() {
     }
     out_of_call_by_state(&room, writer.id.as_str()).await;
 }
+
+/// A link that opened the app from outside (`matrix:`, matrix.to or the project's own
+/// links.smaltino.org) leads where one in a message does: to a room the user is in, at the
+/// message it names; to the question whether to join one they are not in; to a person. Also
+/// right after signing in, before the first sync has brought the user's rooms (the sign-in
+/// comes between the link and its following): the server says which rooms they are in.
+#[tokio::test(flavor = "multi_thread")]
+async fn links_from_outside_lead_where_they_name_also_before_the_first_sync() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ada, bea) = (format!("ada{run}"), format!("bea{run}"));
+    let ada_id = register(&lab, &ada, "ada-secret-1").await;
+    let bea_id = register(&lab, &bea, "bea-secret-1").await;
+    let server = ada_id.server_name().to_owned();
+    let ada_token = api_login(&lab, &ada, "ada-secret-1").await;
+    let bea_token = api_login(&lab, &bea, "bea-secret-1").await;
+    let wheel = api_create_public_room(&lab, &ada_token, "Wheel", &format!("wheel-o-{run}")).await;
+    api_say(&lab, &ada_token, &wheel, "the wheel turns").await;
+    let glaze = api_create_public_room(&lab, &bea_token, "Glaze", &format!("glaze-o-{run}")).await;
+
+    // Signed in, not synced: nothing of her rooms is here yet.
+    let app = App::login(&store, &lab, &ada, "ada-secret-1", "core test")
+        .await
+        .unwrap();
+    assert!(
+        app.client()
+            .get_room(<&matrix_sdk::ruma::RoomId>::try_from(wheel.as_str()).unwrap())
+            .is_none()
+    );
+
+    let to_wheel = app
+        .link_target(&format!("matrix:r/wheel-o-{run}:{server}"))
+        .await
+        .unwrap()
+        .expect("a matrix: URI of a room is a link into Matrix");
+    assert_eq!(to_wheel.room_id.as_deref(), Some(wheel.as_str()));
+    assert!(
+        to_wheel.joined,
+        "she is in the wheel room, as the server says"
+    );
+    assert_eq!(to_wheel.address, None);
+
+    let event = "$some-message";
+    let local = wheel.trim_start_matches('!');
+    let to_message = app
+        .link_target(&format!(
+            "matrix:roomid/{local}/e/{}?via={server}&action=join",
+            event.trim_start_matches('$')
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(to_message.room_id.as_deref(), Some(wheel.as_str()));
+    assert_eq!(to_message.event_id.as_deref(), Some(event));
+    assert!(to_message.joined);
+
+    let to_glaze = app
+        .link_target(&format!(
+            "https://links.smaltino.org/#/%23glaze-o-{run}:{server}"
+        ))
+        .await
+        .unwrap()
+        .expect("the project's own link is a link into Matrix");
+    assert_eq!(to_glaze.room_id.as_deref(), Some(glaze.as_str()));
+    assert!(!to_glaze.joined, "she is not in the glaze room");
+    assert_eq!(
+        to_glaze.address.as_deref(),
+        Some(format!("#glaze-o-{run}:{server}").as_str())
+    );
+
+    let to_bea = app
+        .link_target(&format!("matrix:u/{}?action=chat", &bea_id.as_str()[1..]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(to_bea.user_id.as_deref(), Some(bea_id.as_str()));
+    assert_eq!(to_bea.room_id, None);
+
+    // Once synced, the same, from what is here.
+    let (on_rooms, mut rooms) = channel::<Vec<RoomSummary>>();
+    let _rooms = app.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    app.start_sync().await;
+    wait_for(&mut rooms, "the wheel room listed", |list| {
+        find(list, &wheel).map(|_| ())
+    })
+    .await;
+    let again = app
+        .link_target(&format!("https://matrix.to/#/%23wheel-o-{run}:{server}"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(again.joined);
+    assert_eq!(again.room_id.as_deref(), Some(wheel.as_str()));
+    // Not a link into Matrix: for a browser.
+    assert!(
+        app.link_target("https://links.smaltino.org/oauth")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    app.stop_sync().await;
+}
