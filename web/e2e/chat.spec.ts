@@ -11161,6 +11161,180 @@ test("a link gets a preview, in an encrypted room only once that is switched on"
   expect(asked[0]).toContain(encodeURIComponent("https://glass.example.org/smaltino"));
 });
 
+// A link's preview goes along with its message (MSC4095): the box shows it before it goes,
+// and it can be taken away there; the sender's homeserver is asked once, the reader's not at
+// all, and the reader's card names where the link really leads. A card taken away says that
+// none is wanted.
+test("a link's preview is shown in the box, goes along, and needs no reader's server", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`ann${run}`);
+  const bo = await register(`bo${run}`);
+  const annToken = await apiToken(ann);
+  const boToken = await apiToken(bo);
+  const roomId = await createPlainRoom(boToken, `Sent along ${run}`, [ann]);
+  await joinRoom(annToken, roomId);
+  // The page's picture, as Ann's homeserver keeps it once it fetched the page.
+  const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload`, {
+    method: "POST",
+    headers: { "Content-Type": "image/png", Authorization: `Bearer ${annToken}` },
+    body: new Uint8Array(readFileSync(PICTURE)),
+  });
+  const kept = ((await uploaded.json()) as { content_uri: string }).content_uri;
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  const asked = { ann: [] as string[], bo: [] as string[] };
+  await a.context().route(/\/media\/preview_url/, (route) => {
+    asked.ann.push(route.request().url());
+    return route.fulfill({
+      json: { "og:title": "Smaltino, sent along", "og:description": "Potash glass coloured with cobalt oxide.", "og:site_name": "Glass Notes", "og:image": kept },
+    });
+  });
+  await b.context().route(/\/media\/preview_url/, (route) => {
+    asked.bo.push(route.request().url());
+    return route.fulfill({ json: { "og:title": "Asked of Bo's server" } });
+  });
+  await signIn(a, ann);
+  await signIn(b, bo);
+  await row(a, `Sent along ${run}`).click();
+  await expect(composer(a)).toBeEnabled();
+
+  // Written, the link gets its card above the box, from Ann's server, once.
+  const page = `https://glass.example.org/sent${run}`;
+  await composer(a).fill(`the pigment: ${page} (all of it)`);
+  const outgoing = a.getByTestId("outgoing-preview");
+  await expect(outgoing).toBeVisible();
+  await expect(outgoing).toContainText("Glass Notes · glass.example.org");
+  await expect(outgoing).toContainText("Smaltino, sent along");
+  await expect(outgoing.locator(".link-card-picture img")).toBeVisible();
+  expect(asked.ann).toHaveLength(1);
+  await composer(a).press("Enter");
+  await expect(outgoing).toHaveCount(0);
+
+  // Bo sees it, with its picture and where it leads, and his server is asked nothing.
+  await row(b, `Sent along ${run}`).click();
+  const card = messages(b).getByRole("link", { name: "Preview: Smaltino, sent along" });
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("href", page);
+  await expect(card).toContainText("Glass Notes · glass.example.org");
+  await expect(card.locator(".link-card-picture img")).toBeVisible();
+  // Under the proposal's name and Beeper's, its picture uploaded anew for the message.
+  const sent = (await rawEvents(boToken, roomId)).find((e) => e.type === "m.room.message" && String(e.content.body).includes(page))!;
+  const along = (sent.content["m.url_previews"] as Record<string, unknown>[])[0]!;
+  expect(along["matrix:matched_url"]).toBe(page);
+  expect(along["og:title"]).toBe("Smaltino, sent along");
+  expect(String(along["og:image"])).toMatch(/^mxc:\/\//);
+  expect(along["og:image"]).not.toBe(kept);
+  expect((sent.content["com.beeper.linkpreviews"] as Record<string, unknown>[])[0]!["matched_url"]).toBe(page);
+
+  // A card taken away: none goes, and the message says that none is wanted.
+  const bare = `${page}/bare`;
+  await composer(a).fill(`no card for ${bare}`);
+  await expect(outgoing).toBeVisible();
+  await outgoing.getByRole("button", { name: "Remove the preview" }).click();
+  await expect(outgoing).toHaveCount(0);
+  await composer(a).press("Enter");
+  await expect(messages(b).getByText(`no card for ${bare}`)).toBeVisible();
+  await expect.poll(async () => (await rawEvents(boToken, roomId)).find((e) => String(e.content.body).includes(bare))?.content["m.url_previews"]).toEqual([]);
+  await b.waitForTimeout(1500);
+  await expect(messages(b).getByRole("link", { name: /^Preview:/ })).toHaveCount(1);
+  expect(asked.bo).toHaveLength(0);
+});
+
+// A preview another app sent along shows the host its link leads to beside whatever it calls
+// itself; one of a link the message does not hold is not shown. Neither asks the server. Its
+// picture, from someone else, waits as other pictures do where the account hides them.
+test("a preview sent along names the link's host, is only of a link in the message, and its picture waits", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`ann${run}`);
+  const bo = await register(`bo${run}`);
+  const annToken = await apiToken(ann);
+  const boToken = await apiToken(bo);
+  const roomId = await createPlainRoom(boToken, `False cards ${run}`, [ann]);
+  await joinRoom(annToken, roomId);
+  const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload`, {
+    method: "POST",
+    headers: { "Content-Type": "image/png", Authorization: `Bearer ${boToken}` },
+    body: new Uint8Array(readFileSync(PICTURE)),
+  });
+  const picture = ((await uploaded.json()) as { content_uri: string }).content_uri;
+  await sendRaw(boToken, roomId, {
+    msgtype: "m.text",
+    body: `log in at https://glass.example.org/login${run}`,
+    "m.url_previews": [
+      { "matrix:matched_url": `https://glass.example.org/login${run}`, "og:title": "Your bank", "og:site_name": "bank.example.org", "og:image": picture },
+    ],
+  });
+  await sendRaw(boToken, roomId, {
+    msgtype: "m.text",
+    body: `nothing but words, and https://kiln.example.net/real${run}`,
+    "m.url_previews": [{ "matrix:matched_url": "https://bank.example.org", "og:title": "Not in the message" }],
+  });
+  const a = await openPage(browser);
+  const asked: string[] = [];
+  await a.context().route(/\/media\/preview_url/, (route) => {
+    asked.push(route.request().url());
+    return route.fulfill({ json: { "og:title": "Asked of the server" } });
+  });
+  await signIn(a, ann);
+  await a.getByTitle("Account", { exact: true }).click();
+  await a.getByRole("tab", { name: "Settings" }).click();
+  await a.getByRole("radiogroup", { name: "Show pictures and videos" }).getByRole("radio", { name: "Never" }).click();
+  await a.getByRole("button", { name: "Close" }).click();
+  await row(a, `False cards ${run}`).click();
+
+  const card = messages(a).getByRole("link", { name: "Preview: Your bank" });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("bank.example.org · glass.example.org");
+  await expect(card).toHaveAttribute("href", `https://glass.example.org/login${run}`);
+  // The picture waits, and shows when asked for.
+  const waiting = messages(a).getByRole("button", { name: "Show the picture" });
+  await expect(waiting).toBeVisible();
+  await expect(messages(a).locator(".link-card-picture img")).toHaveCount(0);
+  await waiting.click();
+  await expect(messages(a).locator(".link-card-picture img")).toBeVisible();
+
+  await expect(messages(a).getByText(`nothing but words, and https://kiln.example.net/real${run}`)).toBeVisible();
+  await a.waitForTimeout(1500);
+  await expect(messages(a).getByRole("link", { name: /^Preview:/ })).toHaveCount(1);
+  expect(asked).toHaveLength(0);
+});
+
+// In an encrypted room the box offers the preview and fetches it only when asked: fetching
+// shows the link to the homeserver. What it fetched goes along, its picture encrypted.
+test("in an encrypted room a link's preview is offered, and fetched only when asked for", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`ann${run}`);
+  const a = await openPage(browser);
+  const asked: string[] = [];
+  await a.context().route(/\/media\/preview_url/, (route) => {
+    asked.push(route.request().url());
+    return route.fulfill({ json: { "og:title": "Sealed glass", "og:site_name": "Glass Notes" } });
+  });
+  await signIn(a, ann);
+  await startNew(a, "New room");
+  await a.getByLabel("Room name").fill(`Sealed ${run}`);
+  await a.getByRole("button", { name: "Create room" }).click();
+  await expect(composer(a)).toBeEnabled();
+
+  const page = `https://glass.example.org/sealed${run}`;
+  await composer(a).fill(`see ${page}`);
+  const offer = a.getByTestId("add-preview");
+  await expect(offer).toBeVisible();
+  await expect(a.getByText("Your homeserver fetches it, and so learns this link.")).toBeVisible();
+  await a.waitForTimeout(1500);
+  expect(asked).toHaveLength(0);
+  await offer.click();
+  const outgoing = a.getByTestId("outgoing-preview");
+  await expect(outgoing).toContainText("Sealed glass");
+  expect(asked).toHaveLength(1);
+  await composer(a).press("Enter");
+  // The message has it, as sent along: the server is not asked again.
+  const card = messages(a).getByRole("link", { name: "Preview: Sealed glass" });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("Glass Notes · glass.example.org");
+  expect(asked).toHaveLength(1);
+});
+
 // What comes and goes around a conversation does not move it: who is typing has a place of
 // its own under it, a word on what was done lies over its foot, and a link's preview that
 // comes later leaves the message's time where it was, with a place for its picture from the
