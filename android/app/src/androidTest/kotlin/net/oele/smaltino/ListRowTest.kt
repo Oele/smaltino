@@ -522,6 +522,53 @@ class ListRowTest {
         assertTrue("the time beside Kiln club", words("12:45").left >= words("Kiln club").right)
     }
 
+    /**
+     * At an accessibility size of text, a setting's switch stands under its words, where they
+     * begin, its words the whole width: also where they would fit beside it ("Effects"), and
+     * after a drawing at the row's start ("Favourite"). At the usual size it stands beside them,
+     * at the row's end. (The owner's choice, 2026-12-11, the same on the web and iOS:
+     * docs/STYLE.md, "Large text".)
+     */
+    @Test
+    fun atAnAccessibilitySizeASettingsSwitchStandsUnderItsWords() {
+        var scale by mutableStateOf(1f)
+        val means = "Others see whether you are online, and when you were last."
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        Column(Modifier.widthIn(max = 360.dp)) {
+                            ListRow("Effects", Modifier.testTag("effects"), trailing = Trailing.Switch(true) {}, wrap = true)
+                            ListRow("Online status", Modifier.testTag("online"), supporting = means, trailing = Trailing.Switch(false) {}, wrap = true)
+                            ListRow("Favourite", Modifier.testTag("favourite"), leading = Leading.Icon(Drawing.Favourite), trailing = Trailing.Switch(false) {})
+                        }
+                    }
+                }
+            }
+        }
+        fun switchOf(row: String) =
+            compose.onNode(hasTestTag("row-switch") and hasAnyAncestor(hasTestTag(row)), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        fun words(text: String) = compose.onNode(hasText(text), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        // (Each row: its headline, and the last of its words.)
+        val rows = listOf(Triple("effects", "Effects", "Effects"), Triple("online", "Online status", means), Triple("favourite", "Favourite", "Favourite"))
+        for ((tag, headline, _) in rows) {
+            assertTrue("$headline: its switch beside its words at the usual size", switchOf(tag).left >= words(headline).right)
+            assertTrue("$headline: its switch level with its words at the usual size", switchOf(tag).top < words(headline).bottom)
+        }
+        shot("row-switches-usual")
+        scale = 2f
+        compose.waitForIdle()
+        shot("row-switches-large")
+        for ((tag, headline, last) in rows) {
+            val drawn = switchOf(tag)
+            assertTrue("$headline: its switch under its words: $drawn, ${words(last)}", drawn.top >= words(last).bottom)
+            near(words(headline).left, drawn.left, "$headline: its switch, where its words begin")
+            assertTrue("$headline: no word broken", wholeWords(headline))
+        }
+        // (Where the words begin: after the star, as at the usual size.)
+        assertTrue("Favourite's switch after its star", switchOf("favourite").left > words("Effects").left)
+    }
+
     /** A picture of the screen, when asked for (`-e smaltinoShots 1`): as StatesTest's, through the shell. */
     private fun shot(name: String) {
         if (InstrumentationRegistry.getArguments().getString("smaltinoShots") == null) return

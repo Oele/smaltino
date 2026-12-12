@@ -36,6 +36,7 @@ import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -70,8 +71,9 @@ import net.oele.smaltino.Client
  * need, rather than being cut short; the lines under the headline of a row whose words are a
  * preview of what was said ([preview]: a room's last message, a thread) keep three lines each
  * there; a control at its end (a button), or what is known of it there (a time and a badge, a
- * role), that would leave its words too little room stands under them. Below those sizes its
- * lines are as said above.
+ * role), that would leave its words too little room stands under them; and a setting's switch
+ * stands under them always, its words the whole width. Below those sizes its lines are as said
+ * above.
  *
  * Its own Row rather than Material's ListItem: ListItem holds a one-line row to 56 dp and
  * so has no compact row of 48, paints a ground of its own that is the wrong one inside a
@@ -330,11 +332,20 @@ fun ListRow(
                 }
             }
         }
-        if (large && (trailing is Trailing.Control || trailing is Trailing.Meta)) {
+        if (large && (trailing is Trailing.Control || trailing is Trailing.Meta || trailing is Trailing.Switch)) {
             // At an accessibility size of text, a control at its end, or what is known of it
             // there (a time and a badge, a role), that would leave its words too little room
-            // stands under them (see [BesideOrUnder]).
-            BesideOrUnder(Modifier.weight(1f), top = tall, words = { words(Modifier) }, control = { Box { End(trailing, enabled) } })
+            // stands under them (see [BesideOrUnder]); a setting's switch always does, its words
+            // the whole width (the owner's choice, 2026-12-11, as the web and iOS have it): beside
+            // it, words that fitted stood in a narrow column, and one row's switch beside its
+            // words where the next one's stood under them.
+            BesideOrUnder(
+                Modifier.weight(1f),
+                top = tall,
+                words = { words(Modifier) },
+                control = { Box { End(trailing, enabled) } },
+                under = trailing is Trailing.Switch,
+            )
         } else {
             words(Modifier.weight(1f))
             End(trailing, enabled)
@@ -350,8 +361,9 @@ fun ListRow(
  * its words: beside a row's, it left them a letter or two to a line ("2 device s select ed",
  * beside "Sign out 2 devices"); a room's time grows with the text too. A drawing or a small
  * button stays beside them. [top]: the two at the top of the row, as in a row of three lines,
- * rather than in the middle of each other. (Also a ring's two answers, beside or under who is
- * calling: Calls.kt.)
+ * rather than in the middle of each other. [under]: the control under the words always, the
+ * words the whole width (a setting's switch). (Also a ring's two answers, beside or under who
+ * is calling: Calls.kt.)
  */
 @Composable
 internal fun BesideOrUnder(
@@ -361,6 +373,7 @@ internal fun BesideOrUnder(
     control: @Composable () -> Unit,
     /** Between the words and the control beside them: a row's [Space.l]. */
     gap: Dp = Space.l,
+    under: Boolean = false,
 ) {
     Layout(contents = listOf(words, control), modifier = modifier) { (said, done), constraints ->
         val text = said.single()
@@ -369,7 +382,7 @@ internal fun BesideOrUnder(
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else text.maxIntrinsicWidth(Constraints.Infinity) + gap + button.maxIntrinsicWidth(Constraints.Infinity)
         val end = button.measure(Constraints(maxWidth = width))
         val room = width - end.width - gap
-        if (room >= text.minIntrinsicWidth(Constraints.Infinity)) {
+        if (!under && room >= text.minIntrinsicWidth(Constraints.Infinity)) {
             val beside = text.measure(Constraints(minWidth = room, maxWidth = room))
             val height = maxOf(beside.height, end.height).coerceIn(constraints.minHeight, constraints.maxHeight)
             layout(width, height) {
@@ -378,11 +391,11 @@ internal fun BesideOrUnder(
             }
         } else {
             val over = text.measure(Constraints(minWidth = width, maxWidth = width))
-            val under = Space.s.roundToPx()
-            val height = (over.height + under + end.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+            val between = Space.s.roundToPx()
+            val height = (over.height + between + end.height).coerceIn(constraints.minHeight, constraints.maxHeight)
             layout(width, height) {
                 over.placeRelative(0, 0)
-                end.placeRelative(0, over.height + under)
+                end.placeRelative(0, over.height + between)
             }
         }
     }
@@ -420,7 +433,7 @@ private fun End(trailing: Trailing, enabled: Boolean) {
         }
         is Trailing.Control -> trailing.content()
         // (Drawn only, as a box at the start is: the row is what is turned or ticked.)
-        is Trailing.Switch -> Switch(trailing.on, onCheckedChange = null, enabled = enabled)
+        is Trailing.Switch -> Switch(trailing.on, onCheckedChange = null, enabled = enabled, modifier = Modifier.testTag("row-switch"))
         is Trailing.Check -> Checkbox(trailing.checked, onCheckedChange = null, enabled = enabled)
         is Trailing.Chevron -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             trailing.aside?.let {

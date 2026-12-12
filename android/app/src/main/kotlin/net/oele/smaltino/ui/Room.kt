@@ -387,21 +387,26 @@ fun RoomScreen(
     val context = LocalContext.current
     var readingChosen by remember(room.id) { mutableStateOf(Reading.isOn(context, room.id)) }
     val reading = readingChosen && thread == null
-    // At an accessibility size of text the room's name and the line under it stand in a band
-    // of their own under the bar, where they wrap (LargeText.kt): the bar keeps its height.
-    // (As on iOS; on the web they take a line of their own in the bar.)
+    // At an accessibility size of text (LargeText.kt) the bar is one row, as at the usual sizes
+    // (the owner's choice, 2026-12-11; as the web and iOS have it): the way back, the room's
+    // picture, its name on one line, cut short where it is long, and "More", a menu of the bar's
+    // buttons and the room's info (RoomBar.kt); the line under the name left out. (Its name and
+    // the line under it stood in a band of their own under the bar, where they wrapped: bar and
+    // band took a third of the screen.)
     val large = largeText
     val title: @Composable () -> Unit = {
         if (thread != null) {
             Column {
-                Text(t("Thread"), style = MaterialTheme.typography.titleMedium)
-                Text(
-                    name,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = lines(1),
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(t("Thread"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!large) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         } else Row(
             // The name, the picture and the line under them are one button to the
@@ -431,7 +436,7 @@ fun RoomScreen(
                     Text(
                         name,
                         style = MaterialTheme.typography.titleMedium,
-                        maxLines = lines(1),
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false).then(
                             if (joined) Modifier.besideTheLock().padding(start = Space.xs) else Modifier,
@@ -441,8 +446,9 @@ fun RoomScreen(
                 // "Not encrypted" first, where that is worth a word, as "Not secure"
                 // in an address bar.
                 val warning = t("Not encrypted").takeIf { warnsUnencrypted(room) }
-                // In a conversation with one other person: whether they are online.
-                if (joined && room.isDirect) {
+                // In a conversation with one other person: whether they are online. (Not at an
+                // accessibility size of text, where the bar is one row.)
+                if (joined && room.isDirect && !large) {
                     // Their status first, then whether they are online.
                     val status = statusLine(statusOf(client, room.directWith))
                     val presence = presenceLine(LocalContext.current, presenceOf(client, room.directWith))
@@ -451,18 +457,18 @@ fun RoomScreen(
                             it,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = lines(1),
+                            maxLines = 1,
                             modifier = Modifier.besideTheLock().semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     }
                 }
-                if (joined && !room.isDirect) {
+                if (joined && !room.isDirect && !large) {
                     val people = if (room.memberCount == 1uL) t("Only you") else t("{n} people", "n" to room.memberCount)
                     Text(
                         listOfNotNull(warning, people, room.topic?.takeIf(String::isNotBlank)).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = lines(1),
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.besideTheLock(),
                     )
@@ -481,46 +487,38 @@ fun RoomScreen(
                             DrawnButton(Drawing.Back, t("Back to rooms"), onClick = onBack)
                         }
                     },
-                    title = { if (!large) title() },
+                    title = { title() },
                     actions = {
                         val kept = pins?.messages?.size ?: 0
-                        if (joined && thread == null && kept > 0) {
-                            DrawnButton(
-                                Drawing.Pin,
-                                if (kept == 1) t("1 pinned message") else t("{n} pinned messages", "n" to kept),
-                                onClick = { showPinned = true },
-                            )
-                        }
-                        // A call: begun here if there is none, joined if there is. Not offered while in it.
-                        if (joined && thread == null && call?.roomId != room.id) {
-                            DrawnButton(
-                                Drawing.Call,
-                                if (room.inCall.isNotEmpty()) t("Join the call") else t("Start a call"),
-                                onClick = { joinCall(room) },
-                                modifier = Modifier.testTag("call-start"),
-                            )
-                        }
-                        if (joined && thread == null) {
-                            DrawnButton(
-                                Drawing.Book,
-                                t("Reading view"),
-                                onClick = {
+                        val here = joined && thread == null
+                        val parental = LocalParentalLock.current
+                        RoomBarActions(
+                            listOfNotNull(
+                                BarAction(
+                                    Drawing.Pin,
+                                    if (kept == 1) t("1 pinned message") else t("{n} pinned messages", "n" to kept),
+                                    tag = "pins",
+                                    onClick = { showPinned = true },
+                                ).takeIf { here && kept > 0 },
+                                // A call: begun here if there is none, joined if there is. Not offered while in it.
+                                BarAction(
+                                    Drawing.Call,
+                                    if (room.inCall.isNotEmpty()) t("Join the call") else t("Start a call"),
+                                    tag = "call",
+                                    buttonTag = "call-start",
+                                    onClick = { joinCall(room) },
+                                ).takeIf { here && call?.roomId != room.id },
+                                BarAction(Drawing.Book, t("Reading view"), tag = "reading", buttonTag = "reading-view", selected = reading, onClick = {
                                     readingChosen = !readingChosen
                                     Reading.set(context, room.id, readingChosen)
-                                },
-                                selected = reading,
-                                modifier = Modifier.testTag("reading-view"),
-                            )
-                        }
-                        if (joined && thread == null && !LocalParentalLock.current) DrawnButton(Drawing.Search, t("Search"), onClick = onSearch)
+                                }).takeIf { here },
+                                BarAction(Drawing.Search, t("Search"), tag = "search", onClick = onSearch).takeIf { here && !parental },
+                            ),
+                            large = large,
+                            info = onDetails.takeIf { here },
+                        )
                     },
                 )
-                if (large) {
-                    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-                        Box(Modifier.padding(horizontal = Space.l, vertical = Space.s)) { title() }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    }
-                }
             }
         },
     ) { inner ->
