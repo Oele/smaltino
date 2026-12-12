@@ -101,9 +101,17 @@ final class RoomHeadTests: RoomTest {
         element("head-call").tap()
         let screen = element("call-screen")
         try await eventually("the call's own screen", seconds: 30) { screen.exists }
+        // In it, or told why not (an SFU not reached ends it at once): left, or put away.
         let out = element("call-leave")
-        XCTAssertTrue(out.waitForExistence(timeout: 30), "the way out of the call")
-        out.tap()
+        let ended = element("call-close")
+        try await eventually("the way out of the call", seconds: 30) { out.exists || ended.exists }
+        shot("room-head-call")
+        if out.exists {
+            still(out)
+            out.tap()
+        } else {
+            ended.tap()
+        }
         try await eventually("the call's screen gone", seconds: 30) { !screen.exists }
     }
 
