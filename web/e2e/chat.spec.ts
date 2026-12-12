@@ -10226,6 +10226,7 @@ test("room list: invitations answered in their row and opened with what the room
   await chooseFilter(b, "Favourites");
   const nav = b.getByRole("navigation", { name: "Rooms" });
   await expect(nav.getByText("No conversations match this filter.")).toBeVisible();
+  await expect(nav.locator(".empty-state.page .empty-state-icon")).toBeVisible();
   await expect(row(b, wheelName)).toHaveCount(0);
   await nav.getByRole("button", { name: "Show all", exact: true }).click();
   await expect(filterButton(b)).toHaveAccessibleName("All conversations");

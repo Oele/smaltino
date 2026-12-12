@@ -133,6 +133,8 @@ enum class Drawing(private val lines: String) {
     Unread("M13 3H5a2 2 0 0 0-2 2v16l4-4h12a2 2 0 0 0 2-2v-5" + circle(19f, 5f, 2.5f)),
     // A room the user muted, in its row of the list: a bell struck through (the web's "bell-off").
     Muted("M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 0 0 4 0M3 3l18 18"),
+    // A filter that leaves nothing (the room list's empty page): lines shorter one under another.
+    Filter("M4 7h16M7 12h10M10 17h4"),
     // What a row of the settings does (not on the web yet): a key, for a password or a
     // recovery key; a device of one's own, to verify with; once more from the start, for a new
     // identity; and up, to a newer version of a room.

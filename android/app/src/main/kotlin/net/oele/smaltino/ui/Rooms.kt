@@ -423,6 +423,7 @@ fun RoomsScreen(
                     listed.isEmpty() && filter != RoomListFilter.ALL && !spaceUnknown -> EmptyState(
                         t("No conversations match this filter."),
                         size = EmptySize.Page,
+                        icon = Drawing.Filter,
                         action = t("Show all") to { rooms.selectedFilter = RoomListFilter.ALL },
                     )
                     listed.isEmpty() && sought.isNotBlank() && !spaceUnknown -> EmptyState(t("No room with that name."))

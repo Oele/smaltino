@@ -691,7 +691,7 @@ export function Chat({
             !narrowed && viewFilter !== "all" ? (
               // A filter that leaves nothing: said so, with the way back to all of them (in the
               // space chosen, if one is), as Element X has it.
-              <EmptyState size="page" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: () => setFilter("all") }} />
+              <EmptyState size="page" icon="filter" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: () => setFilter("all") }} />
             ) : narrowed || space ? (
               <EmptyState text={narrowed ? t("No room with that name.") : t("You are in none of this space's rooms yet.")} />
             ) : (

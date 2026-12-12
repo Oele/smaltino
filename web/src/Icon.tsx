@@ -140,6 +140,8 @@ const DRAWINGS = {
   speaker: <path d="M11 5 6 9H2v6h4l5 4ZM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />,
   // A bell struck through: a room the user muted, on its row in the list (as Element X marks one).
   muted: <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 0 0 4 0M3 3l18 18" />,
+  // A filter that leaves nothing (the room list's empty page): lines shorter one under another.
+  filter: <path d="M4 7h16M7 12h10M10 17h4" />,
   "speaker-off": <path d="M11 5 6 9H2v6h4l5 4ZM22 9l-6 6M16 9l6 6" />,
   // A shield: the account vouches for it, or does not.
   verified: (
