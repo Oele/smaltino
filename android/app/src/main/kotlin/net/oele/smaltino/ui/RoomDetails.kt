@@ -540,6 +540,18 @@ fun RoomDetailsScreen(
                     Action(Drawing.Report, t("Report room"), danger = true, modifier = Modifier.testTag("report-room")) { asking = "report" }
                     Action(Drawing.Leave, t("Leave room"), danger = true, modifier = Modifier.testTag("leave-room")) { asking = "leave" }
                 }
+                // What the room is to the server, for those who need it (a bug report, a bot):
+                // its ID, which a touch copies, as Element's advanced settings have it.
+                HorizontalDivider()
+                SectionHeader(t("Advanced"), Modifier.testTag("advanced-head"))
+                ListRow(
+                    t("Room ID"),
+                    Modifier.testTag("room-id"),
+                    supporting = room.id,
+                    leading = Leading.Icon(Drawing.Hash),
+                    onClickLabel = t("Copy"),
+                    onClick = { copy(room.id, t("Room ID copied.")) },
+                )
             }
         }
       }

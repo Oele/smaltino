@@ -312,6 +312,20 @@ struct RoomInfoView: View {
             }
             .raised()
             .unlessParental()
+            // What the room is to the server, for those who need it (a bug report, a bot): its
+            // ID, which a touch copies, as Element's advanced settings have it.
+            Section {
+                ListRow(t("Room ID"), supporting: roomId, leading: .icon("number"), density: .twoLine, highlight: .card) {
+                    UIPasteboard.general.string = roomId
+                    tell(t("Room ID copied."))
+                }
+                .accessibilityHint(t("Copy"))
+                .accessibilityIdentifier("room-id")
+            } header: {
+                SectionHeader(t("Advanced"), inCards: true)
+                    .accessibilityIdentifier("advanced-head")
+            }
+            .raised()
         }
         // On pure black where black was chosen, as the rest of the app (Looks.swift).
         .surfaces()
