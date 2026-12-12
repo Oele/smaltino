@@ -900,7 +900,11 @@ struct RoomView: View {
     private func write(_ next: Draft) {
         if case .edit = draft {
             boxPreview.start()
-            words = aside
+            let before = aside
+            words = before
+            // Its link anew, also where those are the very words the box had (which then
+            // do not change, and so are not followed by themselves).
+            followLink(before)
             // With the people named in them, as they were kept.
             mentions = Drafts.mentions(of: draftPlace(roomId, thread: thread), for: session.userId)
         }
@@ -940,8 +944,10 @@ struct RoomView: View {
             mentions = []
             if !files.isEmpty { picked = [] }
             if !stickers.isEmpty { pickedStickers = [] }
-            write(.new)
+            // (Before the box is set back: after a correction it has what was written before
+            // it again, whose link it follows.)
             boxPreview.start()
+            write(.new)
         }
         // Not for the new words of a message: those stand where the message does. (After its
         // place among what is sent, below: from an older part of the room the latest is opened,
@@ -1168,8 +1174,9 @@ struct RoomView: View {
         !(room?.isEncrypted ?? true) || ConversationChoices.shared.previewsSealed
     }
 
-    private func followLink() {
-        boxPreview.follow(words, session: session, roomId: roomId, automatic: previewsByThemselves,
+    /// (`written`: the words the box is being given, where they are not in it yet.)
+    private func followLink(_ written: String? = nil) {
+        boxPreview.follow(written ?? words, session: session, roomId: roomId, automatic: previewsByThemselves,
                           sealedToo: ConversationChoices.shared.previewsSealed)
     }
 

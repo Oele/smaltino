@@ -18,6 +18,8 @@ final class BoxPreview {
         /// The way to ask for it, where it does not come by itself.
         case offer
         case card(LinkPreview)
+        /// None could be had: said so, with the way to try again.
+        case failed
     }
 
     /// The first link in the box, as a preview names it.
@@ -32,6 +34,9 @@ final class BoxPreview {
     /// by itself, nor offered, while the box keeps it (the proposal: no preview the user did
     /// not ask for by writing the link).
     private(set) var unasked: String?
+    /// The link whose preview could not be had (or of which the server had none): not asked
+    /// about again by itself, only when the user tries again.
+    private(set) var failed: String?
     @ObservationIgnored private var automatic = false
     @ObservationIgnored private var fetching: Task<Void, Never>?
 
@@ -43,6 +48,7 @@ final class BoxPreview {
     func showing(automatic: Bool) -> Showing {
         guard let link, removed != link else { return .nothing }
         if let preview, preview.url == link { return .card(preview) }
+        if failed == link { return .failed }
         if automatic || asked == link || unasked == link { return .nothing }
         return .offer
     }
@@ -51,7 +57,7 @@ final class BoxPreview {
     /// nil where the message says nothing of previews.
     var choice: OutgoingPreview? {
         guard let link else { return nil }
-        if removed == link { return .removed }
+        if removed == link { return .removed(url: link) }
         if let preview, preview.url == link { return .bundle(preview: preview) }
         return nil
     }
@@ -65,7 +71,7 @@ final class BoxPreview {
         link = now
         self.automatic = automatic
         fetching?.cancel()
-        guard let now, automatic, removed != now, unasked != now, preview?.url != now else { return }
+        guard let now, automatic, removed != now, unasked != now, failed != now, preview?.url != now else { return }
         fetching = Task { [weak self] in
             try? await Task.sleep(for: Self.settle)
             guard !Task.isCancelled else { return }
@@ -73,12 +79,18 @@ final class BoxPreview {
         }
     }
 
-    /// The user asked for the preview of the box's link, which shows it to their server.
+    /// The user asked for the preview of the box's link, which shows it to their server; or
+    /// asked again for one that could not be had (the server is then asked anew, whatever it
+    /// answered before).
     func ask(session: Session, roomId: String) {
         guard let link else { return }
+        let again = failed == link
         asked = link
+        failed = nil
         fetching?.cancel()
-        fetching = Task { [weak self] in await self?.fetch(link, session: session, roomId: roomId, sealedToo: true) }
+        fetching = Task { [weak self] in
+            await self?.fetch(link, session: session, roomId: roomId, sealedToo: true, again: again)
+        }
     }
 
     /// The card is taken away: the message goes without one, saying so.
@@ -96,6 +108,7 @@ final class BoxPreview {
         removed = nil
         asked = nil
         unasked = nil
+        failed = nil
         guard let message else { return }
         let first = firstLink(text: messageText(message.body).text)
         link = first
@@ -106,15 +119,25 @@ final class BoxPreview {
         }
     }
 
-    private func fetch(_ link: String, session: Session, roomId: String, sealedToo: Bool) async {
-        let found = try? await session.client.linkPreview(roomId: roomId, text: link, html: nil, sealedToo: sealedToo)
-        guard !Task.isCancelled, self.link == link, let found = found ?? nil else { return }
+    private func fetch(_ link: String, session: Session, roomId: String, sealedToo: Bool, again: Bool = false) async {
+        let found: LinkPreview?
+        if again {
+            found = try? await session.client.linkPreviewAgain(roomId: roomId, text: link, html: nil, sealedToo: sealedToo)
+        } else {
+            found = try? await session.client.linkPreview(roomId: roomId, text: link, html: nil, sealedToo: sealedToo)
+        }
+        guard !Task.isCancelled, self.link == link else { return }
+        // None to be had is said as a failure is: the user may try again.
+        guard let found else {
+            failed = link
+            return
+        }
         preview = found
     }
 }
 
 /// Above the box: the card of its link's preview, which can be taken away, or the way to ask
-/// for one.
+/// for one; where none could be had, that, with the way to try again.
 struct BoxPreviewCard: View {
     let session: Session
     let box: BoxPreview
@@ -125,6 +148,19 @@ struct BoxPreviewCard: View {
         switch box.showing(automatic: automatic) {
         case .nothing:
             EmptyView()
+        case .failed:
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                Text(t("Could not get a preview."))
+                    .font(.bodySmall).foregroundStyle(InChat.onSurfaceVariant)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: ask) { Text(t("Try again")).font(.labelLarge).touchArea() }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("try-preview-again")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("preview-failed")
+            .padding(.horizontal, Space.m)
+            .padding(.top, Space.s)
         case .offer:
             // Asked for here, it shows the link to the user's server, which they are told.
             Button(action: ask) {

@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// A link's preview goes along with its message (MSC4095): the sender's app asks its own
@@ -124,6 +125,185 @@ final class BundledPreviewTests: FurnitureTest {
         XCTAssertTrue(message("sealed https://glass.example.org/seal\(run)").waitForExistence(timeout: 30), "the sealed message sent")
         XCTAssertTrue(element("link-card").waitForExistence(timeout: 30), "its card, sent along")
         if let id = rule?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
+    }
+
+    /// An edit keeps the preview its message had where it keeps the link, without asking the
+    /// server again, and gets the new link's own where it changes it; given up, an edit leaves
+    /// the box its card, also where the words it had were the very same. A preview that could
+    /// not be had says so, and is had when tried again; a message that could not be sent shows
+    /// its own card; the picture of someone else's preview waits where the account hides
+    /// pictures. As the web's test of the same.
+    func testAnEditKeepsOrRenewsItsPreview() async throws {
+        let lab = try Lab()
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
+        let run = Lab.run
+        func page(_ name: String) -> String { "/media/preview_url.*glass\\.example\\.org(/|%2[Ff])\(name)\(run)(&|$)" }
+        var rules: [Any] = []
+        // The mended page: the server's answer is an error, to each of the three tries of the
+        // first asking (the core tries a preview three times), which the app keeps as "none";
+        // then the preview. Trying again gets past the kept answer.
+        rules.append(try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "answer", "path": page("mend"), "status": 500,
+            "json": ["errcode": "M_UNKNOWN", "error": "lab proxy"], "times": 3,
+        ]))
+        for (name, title) in [("first", "The first page"), ("second", "The second page"), ("mend", "The mended page")] {
+            rules.append(try await askProxy(proxy, "POST", "/_proxy/rules", [
+                "action": "answer", "path": page(name), "json": ["og:title": title],
+            ]))
+        }
+        func asked(_ name: String) async throws -> Int {
+            (try await askProxy(proxy, "POST", "/_proxy/log", ["path": page(name)]) as? [Any])?.count ?? -1
+        }
+        let me = "una\(run)"
+        let una = try await lab.register(me, "una-secret-1", signedIn: true)
+        // The account hides pictures (MSC4278): the picture of someone else's preview waits.
+        for type in ["m.media_preview_config", "io.element.msc4278.media_preview_config"] {
+            try await una.setAccountData(type, ["media_previews": "off", "invite_avatars": "on"])
+        }
+        let wim = try await lab.register("wim\(run)", "wim-secret-1", signedIn: true)
+        let room = "Edits along \(run)"
+        let roomId = try await wim.createRoom(named: room, invite: [una.userId])
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let picture = try await wim.uploadMedia(png, mime: "image/png", named: "glaze.png")
+        let ware = "https://ware\(run).example.org/glaze"
+        try await wim.sendEvent("m.room.message", [
+            "msgtype": "m.text", "body": "the glaze is on \(ware)",
+            "m.url_previews": [["matrix:matched_url": ware, "og:title": "The glaze", "og:image": picture]],
+        ], to: roomId)
+
+        signIn(Lab(through: proxy), me, "una-secret-1")
+        accept(room, saying: "the glaze is on")
+        let composer = element("composer")
+        XCTAssertTrue(composer.waitForExistence(timeout: 30), "the box to write in")
+        notNowToSavingThePassword(seconds: 0)
+        let waiting = element("link-picture-hidden")
+        XCTAssertTrue(waiting.waitForExistence(timeout: 30), "the picture of Wim's preview, waiting")
+        XCTAssertEqual(waiting.label, "Show the picture")
+        shot("preview-picture-waiting")
+        waiting.tap()
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 30), "the picture, asked for")
+
+        let card = element("outgoing-preview")
+        func boxCard(_ title: String) -> XCUIElement {
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'outgoing-preview' AND label CONTAINS %@", title)).firstMatch
+        }
+        let first = "https://glass.example.org/first\(run)"
+        composer.tap()
+        composer.typeText("the first: \(first)")
+        XCTAssertTrue(boxCard("The first page").waitForExistence(timeout: 30), "the card of the first link")
+        app.buttons["send"].tap()
+        XCTAssertTrue(message("the first: \(first)").waitForExistence(timeout: 30), "the message sent")
+        XCTAssertTrue(card.waitForNonExistence(timeout: 10), "the box without a card")
+
+        // Corrected with its link kept: the box has the message's card, and the correction too.
+        press(message("the first: \(first)"), until: element("action-edit"), "a correction offered")
+        element("action-edit").tap()
+        XCTAssertTrue(boxCard("The first page").waitForExistence(timeout: 10), "the message's card in the box")
+        writeAtTheEnd(of: composer, " again")
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(composer.value as? String, "the first: \(first) again", "the words corrected")
+        XCTAssertTrue(boxCard("The first page").exists, "the card kept")
+        app.buttons["send"].tap()
+        XCTAssertTrue(message("the first: \(first) again").waitForExistence(timeout: 30), "the correction")
+        let kept = try await corrected(by: wim, in: roomId, to: "the first: \(first) again")
+        XCTAssertEqual((kept["m.url_previews"] as? [[String: Any]])?.first?["og:title"] as? String, "The first page", "kept: \(kept)")
+        let firstAsked = try await asked("first")
+        XCTAssertEqual(firstAsked, 1, "the server not asked again")
+
+        // Corrected to another link: that one's card, fetched for it.
+        let second = "https://glass.example.org/second\(run)"
+        press(message("the first: \(first) again"), until: element("action-edit"), "a correction offered")
+        element("action-edit").tap()
+        XCTAssertTrue(boxCard("The first page").waitForExistence(timeout: 10), "the message's card in the box")
+        empty(composer)
+        composer.typeText("now the second: \(second)")
+        XCTAssertTrue(boxCard("The second page").waitForExistence(timeout: 30), "the second link's card")
+        app.buttons["send"].tap()
+        XCTAssertTrue(message("now the second: \(second)").waitForExistence(timeout: 30), "the second correction")
+        let renewed = try await corrected(by: wim, in: roomId, to: "now the second: \(second)")
+        XCTAssertEqual((renewed["m.url_previews"] as? [[String: Any]])?.first?["og:title"] as? String, "The second page",
+                       "renewed: \(renewed)")
+        let secondAsked = try await asked("second")
+        XCTAssertEqual(secondAsked, 1, "asked once, for the new link")
+
+        // A correction given up whose words were those the box had: the box's card is back.
+        composer.tap()
+        composer.typeText("now the second: \(second)")
+        XCTAssertTrue(boxCard("The second page").waitForExistence(timeout: 30), "the card of what is written")
+        press(message("now the second: \(second)"), until: element("action-edit"), "a correction offered")
+        element("action-edit").tap()
+        XCTAssertTrue(element("drafting").waitForExistence(timeout: 10), "the correction begun")
+        element("draft-cancel").tap()
+        XCTAssertTrue(element("drafting").waitForNonExistence(timeout: 10), "the correction given up")
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(composer.value as? String, "now the second: \(second)", "the words back")
+        XCTAssertTrue(boxCard("The second page").exists, "the box's card back")
+
+        // One that could not be had says so, and is had when tried again.
+        empty(composer)
+        let mended = "https://glass.example.org/mend\(run)"
+        composer.typeText("this one: \(mended)")
+        let failed = element("preview-failed")
+        XCTAssertTrue(failed.waitForExistence(timeout: 30), "none could be had")
+        XCTAssertTrue(showing("Could not get a preview.").exists, "said so")
+        shot("box-preview-failed")
+        element("try-preview-again").tap()
+        XCTAssertTrue(boxCard("The mended page").waitForExistence(timeout: 30), "had when tried again")
+        XCTAssertFalse(failed.exists, "no longer said to have failed")
+
+        // Sent while the server takes nothing: not sent, and with its own card.
+        rules.append(try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "fail", "method": "PUT", "path": "/send/m\\.room\\.message", "body": "this one", "status": 413, "times": 1,
+        ]))
+        app.buttons["send"].tap()
+        XCTAssertTrue(element("not-sent").waitForExistence(timeout: 60), "said not to be sent")
+        let own = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'link-card' AND label CONTAINS 'The mended page'")).firstMatch
+        XCTAssertTrue(own.waitForExistence(timeout: 30), "the card of the message not sent")
+        shot("unsent-with-preview")
+        for rule in rules {
+            if let id = (rule as? [String: Any])?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
+        }
+    }
+
+    /// What `who` reads the message whose words were corrected to `body` to be now: the
+    /// correction's new content.
+    private func corrected(by who: Someone, in roomId: String, to body: String) async throws -> [String: Any] {
+        for _ in 0..<60 {
+            let found = try await who.events(in: roomId)
+                .compactMap { ($0["content"] as? [String: Any])?["m.new_content"] as? [String: Any] }
+                .first { $0["body"] as? String == body }
+            if let found { return found }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTFail("the correction to \(body) never reached the server")
+        return [:]
+    }
+
+    /// Whether `field` has the keyboard: the cursor then stands after what the box was given.
+    private func focused(_ field: XCUIElement) -> Bool {
+        (field.value(forKey: "hasKeyboardFocus") as? Bool) ?? false
+    }
+
+    /// Types `text` into `field` after what it holds. Where it has the keyboard, without a
+    /// touch: one on a word iOS does not know (a link's last letters) selects that word, and
+    /// what is typed then takes its place. Else a touch at the foot of its far end.
+    private func writeAtTheEnd(of field: XCUIElement, _ text: String) {
+        if !focused(field) { field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.95)).tap() }
+        field.typeText(text)
+    }
+
+    /// Empties `field`, from its end (as `writeAtTheEnd` comes to it).
+    private func empty(_ field: XCUIElement) {
+        let typed = field.value as? String ?? ""
+        guard !typed.isEmpty else { return }
+        if !focused(field) { field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.95)).tap() }
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed.count + 2))
+        XCTAssertEqual(field.value as? String ?? "", "", "the box emptied")
     }
 
     /// The content of the latest message in `roomId` whose plain text is `body`, as `who`
