@@ -11335,6 +11335,114 @@ test("in an encrypted room a link's preview is offered, and fetched only when as
   expect(asked).toHaveLength(1);
 });
 
+// An edit keeps the preview its message had where it keeps the link, without asking the
+// server again, and gets the new link's own where it changes it. A preview that could not be
+// had can be tried again. The sender sees what went along at once, also on a message that
+// could not be sent.
+test("an edit keeps a link's preview or gets the new link's, a failed one is tried again, and an unsent message shows its own", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`ann${run}`);
+  const bo = await register(`bo${run}`);
+  const annToken = await apiToken(ann);
+  const boToken = await apiToken(bo);
+  const roomId = await createPlainRoom(boToken, `Edits along ${run}`, [ann]);
+  await joinRoom(annToken, roomId);
+  const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload`, {
+    method: "POST",
+    headers: { "Content-Type": "image/png", Authorization: `Bearer ${annToken}` },
+    body: new Uint8Array(readFileSync(PICTURE)),
+  });
+  const kept = ((await uploaded.json()) as { content_uri: string }).content_uri;
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  const asked = { ann: [] as string[], bo: [] as string[] };
+  let broken = true;
+  let refusing = false;
+  await a.context().route(/\/media\/preview_url/, (route) => {
+    const url = decodeURIComponent(route.request().url());
+    asked.ann.push(url);
+    if (url.includes("broken") && broken) return route.fulfill({ status: 500, json: { errcode: "M_UNKNOWN", error: "Internal server error" } });
+    const title = url.includes("second") ? "The second page" : url.includes("broken") ? "The mended page" : "The first page";
+    return route.fulfill({ json: { "og:title": title, "og:image": kept } });
+  });
+  await a.context().route(/\/send\//, (route) =>
+    refusing && route.request().method() === "PUT"
+      ? route.fulfill({ status: 500, json: { errcode: "M_UNKNOWN", error: "Internal server error" } })
+      : route.continue(),
+  );
+  await b.context().route(/\/media\/preview_url/, (route) => {
+    asked.bo.push(route.request().url());
+    return route.fulfill({ json: { "og:title": "Asked of Bo's server" } });
+  });
+  await signIn(a, ann);
+  await signIn(b, bo);
+  // Bo's account hides pictures: the picture of Ann's preview waits for him.
+  await b.getByTitle("Account", { exact: true }).click();
+  await b.getByRole("tab", { name: "Settings" }).click();
+  await b.getByRole("radiogroup", { name: "Show pictures and videos" }).getByRole("radio", { name: "Never" }).click();
+  await b.getByRole("button", { name: "Close" }).click();
+  await row(a, `Edits along ${run}`).click();
+  await row(b, `Edits along ${run}`).click();
+  await expect(composer(a)).toBeEnabled();
+  const message = (page: Page, text: string) => messages(page).getByRole("listitem").filter({ has: page.locator(".text", { hasText: text }) });
+  const outgoing = a.getByTestId("outgoing-preview");
+
+  const first = `https://glass.example.org/first${run}`;
+  await composer(a).fill(`the first: ${first}`);
+  await expect(outgoing).toContainText("The first page");
+  await composer(a).press("Enter");
+  await expect(message(b, "the first:").getByRole("link", { name: "Preview: The first page" })).toBeVisible();
+  const waiting = message(b, "the first:").getByRole("button", { name: "Show the picture" });
+  await expect(waiting).toBeVisible();
+  await waiting.click();
+  await expect(message(b, "the first:").locator(".link-card-picture img")).toBeVisible();
+  expect(asked.ann).toHaveLength(1);
+
+  // Changed, with the same link: the box has the message's card, and so does the message.
+  await message(a, "the first:").hover();
+  await message(a, "the first:").getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(composer(a)).toHaveValue(`the first: ${first}`);
+  await expect(outgoing).toContainText("The first page");
+  await composer(a).fill(`the first, again: ${first}`);
+  await a.waitForTimeout(1000);
+  await expect(outgoing).toContainText("The first page");
+  await a.getByRole("button", { name: "Save" }).click();
+  await expect(message(b, "the first, again:")).toContainText("edited");
+  await expect(message(b, "the first, again:").getByRole("link", { name: "Preview: The first page" })).toBeVisible();
+  expect(asked.ann).toHaveLength(1);
+
+  // Changed to another link: that one's own card, fetched for it.
+  const second = `https://glass.example.org/second${run}`;
+  await message(a, "the first, again:").hover();
+  await message(a, "the first, again:").getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(outgoing).toContainText("The first page");
+  await composer(a).fill(`now the second: ${second}`);
+  await expect(outgoing).toContainText("The second page");
+  await a.getByRole("button", { name: "Save" }).click();
+  await expect(message(b, "now the second:").getByRole("link", { name: "Preview: The second page" })).toBeVisible();
+  await expect(messages(b).getByRole("link", { name: "Preview: The first page" })).toHaveCount(0);
+  expect(asked.ann).toHaveLength(2);
+
+  // One that could not be had says so, and is had when tried again.
+  const mended = `https://glass.example.org/broken${run}`;
+  await composer(a).fill(`this one: ${mended}`);
+  const failed = a.getByTestId("preview-failed");
+  await expect(failed).toContainText("Could not get a preview.");
+  await expect(outgoing).toHaveCount(0);
+  broken = false;
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect(outgoing).toContainText("The mended page");
+  await expect(failed).toHaveCount(0);
+
+  // Sent while the server takes nothing: the message is not sent, and shows its card.
+  refusing = true;
+  await composer(a).press("Enter");
+  const unsent = messages(a).getByRole("group", { name: "This message was not sent" });
+  await expect(unsent).toBeVisible();
+  await expect(message(a, "this one:").getByRole("link", { name: "Preview: The mended page" })).toBeVisible();
+  expect(asked.bo).toHaveLength(0);
+});
+
 // What comes and goes around a conversation does not move it: who is typing has a place of
 // its own under it, a word on what was done lies over its foot, and a link's preview that
 // comes later leaves the message's time where it was, with a place for its picture from the

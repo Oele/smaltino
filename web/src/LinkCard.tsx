@@ -172,8 +172,12 @@ export type Outgoing = {
   preview?: { link: string; preview: LinkPreview };
   /** The link whose card was taken away: none goes with it. */
   removed?: string;
-  /** The link whose preview was asked for, in an encrypted room. */
+  /** The link whose preview was asked for, in an encrypted room, or asked for again. */
   asked?: string;
+  /** The link whose preview could not be had: not asked for again by itself. */
+  failed?: string;
+  /** The link whose preview the user asked for again: the homeserver is asked anew. */
+  again?: string;
   /** The link a message being changed had: it is not fetched or offered by itself (MSC4095 on edits). */
   original?: string;
 };
@@ -189,7 +193,7 @@ export function outgoingFrom(bundled: BundledPreview | undefined, link: string |
 export function outgoingChoice(outgoing: Outgoing): OutgoingPreview | undefined {
   const { link, preview, removed } = outgoing;
   if (!link) return undefined;
-  if (removed === link) return { type: "removed" };
+  if (removed === link) return { type: "removed", url: link };
   if (preview?.link === link) return { type: "bundle", preview: preview.preview };
   return undefined;
 }
@@ -209,7 +213,10 @@ export function useOutgoing(
   setOutgoing: (change: (was: Outgoing) => Outgoing) => void,
 ) {
   const sealedToo = useSealedPreviews();
-  const { link, preview, removed, asked, original } = outgoing;
+  const { link, preview, removed, asked, original, failed, again } = outgoing;
+  // Found anew also when the box was emptied of it while the words stayed the same (after an
+  // edit is sent, what was written before it is back, and may be the very same words).
+  const unknown = link === undefined;
   useEffect(() => {
     const settle = (found: string | undefined) => setOutgoing((was) => (was.link === found ? was : { ...was, link: found }));
     if (!hasAddress(text)) {
@@ -224,22 +231,33 @@ export function useOutgoing(
       current = false;
       window.clearTimeout(wait);
     };
-  }, [client, text, setOutgoing]);
-  const wanted = link !== undefined && removed !== link && preview?.link !== link && (asked === link || (link !== original && (!encrypted || sealedToo)));
+  }, [client, text, unknown, setOutgoing]);
+  const wanted =
+    link !== undefined &&
+    removed !== link &&
+    failed !== link &&
+    preview?.link !== link &&
+    (asked === link || (link !== original && (!encrypted || sealedToo)));
   useEffect(() => {
     if (!wanted || !link) return;
     let current = true;
-    client.linkPreview(roomId, link, null, asked === link || sealedToo).then(
-      (found) => current && found && setOutgoing((was) => (was.link === link ? { ...was, preview: { link, preview: found } } : was)),
-      () => {},
+    // None to be had is said as a failure is: the user may try again.
+    const fail = () => current && setOutgoing((was) => (was.link === link ? { ...was, failed: link } : was));
+    const ask = again === link ? client.linkPreviewAgain.bind(client) : client.linkPreview.bind(client);
+    ask(roomId, link, null, asked === link || sealedToo).then(
+      (found) => (found ? current && setOutgoing((was) => (was.link === link ? { ...was, preview: { link, preview: found } } : was)) : fail()),
+      fail,
     );
     return () => {
       current = false;
     };
-  }, [client, roomId, link, wanted, asked, sealedToo, setOutgoing]);
+  }, [client, roomId, link, wanted, asked, again, sealedToo, setOutgoing]);
 }
 
-/** Above the box: the preview that goes with what is written, or in an encrypted room the offer of one. */
+/**
+ * Above the box: the preview that goes with what is written, or in an encrypted room the
+ * offer of one; where none could be had, that, with the way to try again.
+ */
 export function OutgoingCard({
   client,
   encrypted,
@@ -252,10 +270,20 @@ export function OutgoingCard({
   setOutgoing: (change: (was: Outgoing) => Outgoing) => void;
 }) {
   const sealedToo = useSealedPreviews();
-  const { link, preview, removed, asked, original } = outgoing;
+  const { link, preview, removed, asked, original, failed } = outgoing;
   if (!link || removed === link) return null;
   if (preview?.link === link) {
     return <PreviewCard client={client} preview={preview.preview} onRemove={() => setOutgoing((was) => ({ ...was, removed: link }))} />;
+  }
+  if (failed === link) {
+    return (
+      <div className="preview-offer" data-testid="preview-failed">
+        <span className="muted">{t("Could not get a preview.")}</span>
+        <Button kind="text" onClick={() => setOutgoing((was) => ({ ...was, failed: undefined, asked: link, again: link }))}>
+          {t("Try again")}
+        </Button>
+      </div>
+    );
   }
   if (!encrypted || sealedToo || asked === link || link === original) return null;
   return (
