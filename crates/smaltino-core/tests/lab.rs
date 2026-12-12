@@ -10407,14 +10407,6 @@ async fn an_ignored_person_stays_out_of_the_timeline() {
     );
 }
 
-/// When the list of who is ignored changes, the SDK empties its cache of every room and
-/// fills it again: a message that comes in before a room is filled again is the latest,
-/// with all that came before it still to be fetched, not the whole conversation. For that
-/// the SDK needs the sync answer to say where to page back from (`prev_batch`), which
-/// asaroton's sliding sync left out of an answer that is not limited (2 December 2026):
-/// the new message was all there was, as in `an_ignored_person_stays_out_of_the_timeline`
-/// in the soak, once a late sync answer brought Rika's own message back after the cache
-/// was emptied.
 /// The people the user ignores, listed as the settings show them: by name where their
 /// server gives one, by Matrix ID where it does not (someone it does not know at all), in
 /// the order of their names; and each one let go again from the list.
@@ -10471,6 +10463,14 @@ async fn the_ignored_people_are_listed_and_let_go() {
     assert_eq!(tamar.ignored_people().await.unwrap(), vec![]);
 }
 
+/// When the list of who is ignored changes, the SDK empties its cache of every room and
+/// fills it again: a message that comes in before a room is filled again is the latest,
+/// with all that came before it still to be fetched, not the whole conversation. For that
+/// the SDK needs the sync answer to say where to page back from (`prev_batch`), which
+/// asaroton's sliding sync left out of an answer that is not limited (2 December 2026):
+/// the new message was all there was, as in `an_ignored_person_stays_out_of_the_timeline`
+/// in the soak, once a late sync answer brought Rika's own message back after the cache
+/// was emptied.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_after_the_ignore_list_changed_keeps_what_came_before() {
     let Some(lab) = lab_url() else { return };

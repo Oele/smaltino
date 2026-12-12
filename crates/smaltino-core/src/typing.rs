@@ -41,10 +41,11 @@ impl App {
     /// out before that was chosen still goes (the SDK sends a stop only after a start).
     pub async fn set_typing(&self, room_id: &str, typing: bool) -> Result<()> {
         let room = self.room(room_id)?;
-        if typing && !crate::privacy::kept(&self.client).await.typing_notices {
+        settle(&room).await;
+        // Privacy may have changed while the room settled.
+        if typing && !self.privacy().await.typing_notices {
             return Ok(());
         }
-        settle(&room).await;
         room.typing_notice(typing).await?;
         Ok(())
     }
