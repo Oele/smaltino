@@ -103,6 +103,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import android.content.pm.verify.domain.DomainVerificationManager
+import android.content.pm.verify.domain.DomainVerificationUserState
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -306,6 +310,7 @@ fun AccountScreen(
                         PrivacySettings(client)
                         Divider()
                         LinkPreviews()
+                        MatrixLinks()
                         MapsInEncrypted()
                         PictureChoices(client)
                         AdultRoomsSetting(client)
@@ -1770,6 +1775,61 @@ private fun LinkPreviews() {
         "previews",
         ::allow,
     )
+}
+
+/**
+ * Links to rooms, messages and people open in the app: `matrix:` ones and the project's own
+ * (OutsideLinks.kt). matrix.to's only where the user lets it: from Android 12 on, the browser
+ * keeps an address of a site that did not name the app, until the user adds it in Android's
+ * "Open by default" for the app; this says whether they did, and leads there. (Android 11 and
+ * before ask which app opens such a link: nothing to set, nothing said.) As the web's "Matrix
+ * links", which asks the browser for `matrix:` ones.
+ */
+@Composable
+private fun MatrixLinks() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val context = LocalContext.current
+    // Looked at again whenever smaltino comes back in front, from Android's settings say.
+    var looked by remember { mutableStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { looked++ }
+    val allowed = remember(looked) {
+        val state = try {
+            context.getSystemService(DomainVerificationManager::class.java)?.getDomainVerificationUserState(context.packageName)
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+            null
+        }
+        state?.isLinkHandlingAllowed == true &&
+            state.hostToStateMap["matrix.to"].let { it == DomainVerificationUserState.DOMAIN_STATE_SELECTED || it == DomainVerificationUserState.DOMAIN_STATE_VERIFIED }
+    }
+    ListRow(
+        t("Matrix links"),
+        Modifier.outset().testTag(if (allowed) "matrix-links-allowed" else "matrix-links"),
+        supporting = if (allowed) {
+            t("Links to rooms, messages and people open in smaltino, those from matrix.to too.")
+        } else {
+            t("Links to rooms, messages and people open in smaltino. Those from matrix.to open in the browser until you allow them: in Android's settings for smaltino, under “Open by default”, turn on “Open supported links” and add matrix.to.")
+        },
+        wrap = true,
+    )
+    if (!allowed) {
+        ListRow(
+            t("Open Android's settings"),
+            Modifier.outset().testTag("matrix-links-android"),
+            leading = Leading.Icon(Drawing.Open),
+            onClick = {
+                val intent = Intent(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, Uri.parse("package:${context.packageName}"))
+                try {
+                    context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    // A device without that page: the app's own page of settings, where it is a row.
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            },
+        )
+    }
 }
 
 /**

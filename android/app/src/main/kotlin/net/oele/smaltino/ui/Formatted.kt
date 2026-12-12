@@ -129,8 +129,11 @@ private val AFTER_AN_ADDRESS = charArrayOf('.', ',', ';', ':', '!', '?', ')', ']
  */
 val LocalMatrixLinks = compositionLocalOf<((String) -> Unit)?> { null }
 
+/** The beginnings of links into Matrix rather than to a page: matrix.to's, the project's own (the same), `matrix:`. */
+private val INTO_MATRIX = listOf("https://matrix.to/#/", "https://links.smaltino.org/#/", "https://links.smaltino.org#/", "matrix:")
+
 /** Whether a link leads into Matrix rather than to a page. */
-private fun intoMatrix(address: String) = address.startsWith("https://matrix.to/#/") || address.startsWith("matrix:")
+private fun intoMatrix(address: String) = INTO_MATRIX.any { address.startsWith(it) }
 
 /** A link in a message: one into Matrix is followed here, any other is the system's to open. */
 private fun linkTo(address: String, links: TextLinkStyles, follow: ((String) -> Unit)?): LinkAnnotation =

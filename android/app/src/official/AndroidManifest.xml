@@ -16,6 +16,17 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="links.smaltino.org" android:path="/oauth" />
             </intent-filter>
+            <!-- The project's own links to rooms, messages and people, as matrix.to's after the
+                 host (https://links.smaltino.org/#/%23pottery:example.org): the fragment is no
+                 part of the path, which is "/". Verified with the sign-in's, by the same
+                 association file (deploy/sign-in-links); without the app, its page offers the
+                 web app and the other apps (deploy/sign-in-links/index.html). OutsideLinks.kt. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="links.smaltino.org" android:path="/" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

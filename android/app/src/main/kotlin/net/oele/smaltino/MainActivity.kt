@@ -3,6 +3,7 @@ package net.oele.smaltino
 import androidx.core.content.IntentCompat
 import android.net.Uri
 import net.oele.smaltino.ui.RoomPreviewCard
+import net.oele.smaltino.ui.LinkedPerson
 import net.oele.smaltino.ui.ShareToRooms
 import net.oele.smaltino.ui.LocalMatrixLinks
 import net.oele.smaltino.ui.pictureRulesOf
@@ -253,14 +254,21 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     /**
      * A touched notification says which room it was about; "Share" in another app hands
-     * over words or a file, which then wait for a conversation (see [Sharing]).
+     * over words or a file, which then wait for a conversation (see [Sharing]); a link into
+     * Matrix from another app or a page waits to be followed (see [OutsideLinks]).
      */
     private fun asked(intent: Intent?) {
         // What another app put in that cannot be unpacked is let go of, before anything is read.
         intent?.extrasReadable()
-        // The browser, back from a server's sign-in page with what finishes the sign-in.
-        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
-            (application as SmaltinoApplication).account.cameBack(intent.data.toString())
+        val data = intent?.data
+        if (intent?.action == Intent.ACTION_VIEW && data != null) {
+            if (OutsideLinks.isOne(data)) {
+                OutsideLinks.waiting.value = data.toString()
+            } else {
+                // The browser, back from a server's sign-in page with what finishes the sign-in.
+                (application as SmaltinoApplication).account.cameBack(data.toString())
+            }
+            // Taken once: turning the screen must not bring it back.
             intent.action = Intent.ACTION_MAIN
             intent.data = null
             return
@@ -459,14 +467,18 @@ private fun Chat(signedIn: Account, client: Client) {
     // Screens slide, as in Element X: one that lies further in comes from the right over
     // the one before it, which gives way a little; the way back is the same in reverse.
     // A link to a room or a message leads there, in the app; to a room the user is not
-    // in, after asking. Anything else, or a link nothing can be told about, is for a browser.
+    // in, after asking; to a person, to who they are (ui/LinkedPerson.kt). Anything else, or
+    // a link nothing can be told about, is for a browser: but not one that came from outside
+    // (`fromOutside`), nor a `matrix:` one, which Android would hand back to this app.
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var joining by remember(client) { mutableStateOf<Joining?>(null) }
     // Whether the room a link leads to lets in only those who ask; and why the user asks.
     var askingToJoin by remember(client) { mutableStateOf(false) }
     var reasonToJoin by remember(client) { mutableStateOf("") }
-    val follow: (String) -> Unit = { link ->
+    var linkedPerson by remember(client) { mutableStateOf<String?>(null) }
+    var nowhere by remember(client) { mutableStateOf(false) }
+    fun followLink(link: String, fromOutside: Boolean) {
         scope.launch {
             val target = try {
                 client.linkTarget(link)
@@ -475,6 +487,7 @@ private fun Chat(signedIn: Account, client: Client) {
             }
             val room = target?.roomId
             val address = target?.address
+            val person = target?.userId
             when {
                 room != null && target.joined -> {
                     target.eventId?.let {
@@ -484,13 +497,40 @@ private fun Chat(signedIn: Account, client: Client) {
                     if (room != open) go(room)
                 }
                 address != null -> joining = Joining(address, target.eventId)
+                person != null -> linkedPerson = person
+                fromOutside || link.startsWith("matrix:") -> nowhere = true
                 else -> try {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
                 } catch (_: ActivityNotFoundException) {
-                    // Nothing on this phone opens links.
+                    // Nothing on this device opens links.
                 }
             }
         }
+    }
+    val follow: (String) -> Unit = { link -> followLink(link, fromOutside = false) }
+    // A link from another app or a page (OutsideLinks.kt): followed once, also where a sign-in
+    // came between; whatever lay over the conversations gives way to it. (A room the user is in
+    // that has not come yet, so soon after signing in, the core finds all the same.)
+    val outside by OutsideLinks.waiting.collectAsStateWithLifecycle()
+    LaunchedEffect(outside) {
+        val link = outside ?: return@LaunchedEffect
+        OutsideLinks.waiting.value = null
+        account = false
+        searching = false
+        starting = null
+        details = false
+        followLink(link, fromOutside = true)
+    }
+    linkedPerson?.let { person ->
+        LinkedPerson(client, person, onDismiss = { linkedPerson = null }, onOpenRoom = ::go)
+    }
+    if (nowhere) {
+        AlertDialog(
+            onDismissRequest = { nowhere = false },
+            title = { Text(t("Matrix links")) },
+            text = { Text(t("This link does not lead to a room, a message or a person.")) },
+            confirmButton = { TextButton(onClick = { nowhere = false }) { Text(t("Close")) } },
+        )
     }
     joining?.let { asked ->
         AlertDialog(

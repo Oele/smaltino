@@ -60,6 +60,24 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="${oauthScheme}" />
             </intent-filter>
+            <!-- A link into Matrix from another app or a page (OutsideLinks.kt): a `matrix:` URI,
+                 as the Matrix spec has them (matrix:r/pottery:example.org). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="matrix" />
+            </intent-filter>
+            <!-- And matrix.to's. Not verified (matrix.to is not ours): from Android 12 on, the
+                 browser keeps them until the user lets this app open them, in Android's settings
+                 under "Open by default" (the app's settings say so: ui/Account.kt, MatrixLinks);
+                 Android 11 and before ask which app opens one. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="matrix.to" />
+            </intent-filter>
         </activity>
 
         <!-- MainActivity as the app's own notifications open it. What a notification says
