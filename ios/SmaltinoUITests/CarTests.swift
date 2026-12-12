@@ -7,10 +7,34 @@ import XCTest
 /// the car.
 ///
 /// Neither the car's screen nor Siri can be had in the simulator here: the app, started with
-/// `--car-lab`, shows what the car's list would (as an element no one sees) and takes what
-/// Siri would be asked in a small field, which its handlers of Siri's intents answer step by
-/// step as Siri asks them (CarLab.swift). At the lab: the messages arrive, the room is read.
+/// `--car-lab`, shows what the car's list would (as elements no one sees: worked out, and as
+/// made of CarPlay's own items), how the car's scene is wired, and takes what Siri would be
+/// asked in a small field, which its handlers of Siri's intents answer step by step as Siri
+/// asks them (CarLab.swift). At the lab: the messages arrive, the room is read.
 final class CarTests: AppTest {
+    /// The car's scene, wired as CarPlay needs it (CarPlay.swift): declared in the app's
+    /// Info.plist with its delegate; UIKit makes that of the declaration; the delegate answers
+    /// what CarPlay calls on connecting and disconnecting; SwiftUI, whose delegate the app's is,
+    /// configures that same delegate for a session of the car's; and the app's own delegate
+    /// configures no scene. (Handed over by the app's delegate, the car's scene got no delegate
+    /// from SwiftUI, "swiftui: none none" here, and CarPlay stopped the app as it opened in a
+    /// car: 12 December 2026.) Signed out, the car's list says so.
+    func testTheCarSceneIsWired() async throws {
+        app.launchArguments += ["--car-lab"]
+        app.launch()
+        let scene = element("car-scene")
+        XCTAssertTrue(scene.waitForExistence(timeout: 60), "how the car's scene is wired")
+        XCTAssertEqual(scene.label, [
+            "declared: CPTemplateApplicationScene Smaltino.CarPlayScene",
+            "uikit: CPTemplateApplicationScene Smaltino.CarPlayScene",
+            "answers: delegate, connect, disconnect",
+            "swiftui: CPTemplateApplicationScene Smaltino.CarPlayScene",
+            "app delegate configures scenes: no",
+        ].joined(separator: " | "))
+        try await eventually("the car's list, signed out") { element("car-items").label == "empty: Not signed in." }
+    }
+
+
     /// Writes what Siri would be asked, and gives what the app's handlers answered, once they have.
     @discardableResult
     private func ask(_ request: String, timeout: TimeInterval = 60) async throws -> String {
@@ -97,6 +121,15 @@ final class CarTests: AppTest {
         XCTAssertEqual(place(him), 0, "\(carList())")
         XCTAssertEqual(place(group), 1, "\(carList())")
         XCTAssertEqual(place(quiet), 2, "\(carList())")
+        // The same, as made of CarPlay's own items for the car: none a favourite here; each
+        // hands Siri its room, which it reads out or answers in.
+        try await eventually("the car's items") {
+            let items = element("car-items").label.components(separatedBy: " ¶ ")
+            return items.count == carList().count && items.count >= 3
+                && items[0].hasPrefix("\(him) | unread | - | 1 unread | ") && items[0].hasSuffix(" | \(direct)")
+                && items[1].hasPrefix("\(group) | unread | - | 2 unread | ") && items[1].hasSuffix(" | \(groupId)")
+                && items[2].hasPrefix("\(quiet) | read | - | - | ")
+        }
         shot("car-list")
 
         // Read out: what is unread, with who wrote it and where (no group in a conversation

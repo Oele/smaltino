@@ -550,7 +550,7 @@
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To record a voice message, or to be heard in a call, when you ask for it.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "To show your recent photos and videos when you attach something to a message. Only what you choose is sent.";
 				INFOPLIST_KEY_NSSiriUsageDescription = "To read out new messages, and to send what you say, when you ask Siri, in the car too.";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -593,7 +593,7 @@
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To record a voice message, or to be heard in a call, when you ask for it.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "To show your recent photos and videos when you attach something to a message. Only what you choose is sent.";
 				INFOPLIST_KEY_NSSiriUsageDescription = "To read out new messages, and to send what you say, when you ask Siri, in the car too.";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";

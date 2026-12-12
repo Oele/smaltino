@@ -14,7 +14,15 @@
        the build has Apple's leave for it (com.apple.developer.siri in Smaltino.entitlements,
        with SmaltinoSiri here, by which the app knows it has it);
      - that iOS does not offer by itself to choose more photos where the user let the app see
-       some of them only: the panel behind the plus has its own way to (AttachPanel.swift). -->
+       some of them only: the panel behind the plus has its own way to (AttachPanel.swift);
+     - the app's scenes: the device's windows are SwiftUI's (SmaltinoApp.swift), which needs
+       nothing said of them here; the car's screen (CarPlay) is a scene of its own, which
+       CarPlay.swift fills, declared here, with its class and its delegate's, as Apple has it.
+       Not handed over by the app's delegate (application(_:configurationForConnecting:options:)):
+       SwiftUI, whose delegate the app's is, took a scene delegate given that way and configured
+       the car's scene with none, and CarPlay stopped the app at once on finding none to hand its
+       screen to (a car, 12 December 2026). Several scenes at a time, as SwiftUI had it before
+       (INFOPLIST_KEY_UIApplicationSceneManifest_Generation is off: this is the whole manifest). -->
 <plist version="1.0">
 <dict>
 	<key>INIntentsSupported</key>
@@ -31,6 +39,25 @@
 	<array>
 		<string>INSendMessageIntent</string>
 	</array>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>CPTemplateApplicationSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneClassName</key>
+					<string>CPTemplateApplicationScene</string>
+					<key>UISceneConfigurationName</key>
+					<string>CarPlay</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).CarPlayScene</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

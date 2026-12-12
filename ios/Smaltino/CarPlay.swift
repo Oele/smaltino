@@ -9,23 +9,40 @@ import UIKit
 /// read out by Siri. As Android Auto has it (Android's Notifier.kt), whose own screens list
 /// the conversations of the notifications.
 ///
-/// A scene of its own beside the device's windows (`AppDelegate`), which CarPlay connects
-/// only for an app with Apple's leave for it (the entitlement
-/// `com.apple.developer.carplay-communication`); its icon is on the car's home screen as soon
-/// as the app has that leave. The app may be started for the car alone: the accounts come
-/// back as at any start (SmaltinoApp.swift), and the list follows the account on screen.
-/// While the car shows the app, the app counts as on screen, and the core goes on syncing.
+/// A scene of its own beside the device's windows, which CarPlay connects only for an app with
+/// Apple's leave for it (the entitlement `com.apple.developer.carplay-communication`); its icon
+/// is on the car's home screen as soon as the app has that leave. The scene and this, its
+/// delegate, are declared in the app's Info.plist (Smaltino-Info.plist), as Apple has it. Given
+/// by the app's delegate instead (application(_:configurationForConnecting:options:)), it was
+/// taken by SwiftUI, whose delegate the app's is, and the car's scene was configured with no
+/// delegate at all; CarPlay found none to hand its screen to and stopped the app as it opened
+/// in a car ("does not implement CarPlay template application lifecycle methods", 12 December
+/// 2026). Should anything come between again, the car's scene is given one as it connects
+/// (`watchForTheCar`). CarTests checks all of this as far as it can be without a car: the
+/// declaration as UIKit and SwiftUI read it, that this answers what CarPlay calls, and the
+/// list and its items as made here.
+///
+/// The app may be started for the car alone: the accounts come back as at any start
+/// (SmaltinoApp.swift), and the list follows the account on screen. While the car shows the
+/// app, the app counts as on screen, and the core goes on syncing.
 final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
     private var list: CPListTemplate?
     private var watching: Task<Void, Never>?
     /// What the list shows now.
     private var shown: CarPlay.Shown?
 
+    /// The car's screen, connected: the list, filled from now on. (The selectors CarPlay calls,
+    /// spelled out, so that no renaming in Swift can take them from it.)
+    @objc(templateApplicationScene:didConnectInterfaceController:)
     func templateApplicationScene(_ scene: CPTemplateApplicationScene,
                                   didConnect interfaceController: CPInterfaceController) {
-        let list = CPListTemplate(title: t("Conversations"), sections: [])
+        let list = Self.newList()
         self.list = list
-        interfaceController.setRootTemplate(list, animated: false, completion: nil)
+        // (With a completion: a list CarPlay will not show is said, where without one it is an
+        // exception that stops the app.)
+        interfaceController.setRootTemplate(list, animated: false) { _, error in
+            if let error { NSLog("smaltino: CarPlay did not show the list: \(error.localizedDescription)") }
+        }
         watching = Task { [weak self] in
             // The list is drawn anew when what it shows changes; looked at every second.
             while !Task.isCancelled {
@@ -35,6 +52,7 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         }
     }
 
+    @objc(templateApplicationScene:didDisconnectInterfaceController:)
     func templateApplicationScene(_ scene: CPTemplateApplicationScene,
                                   didDisconnectInterfaceController interfaceController: CPInterfaceController) {
         watching?.cancel()
@@ -43,48 +61,82 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         shown = nil
     }
 
+    /// From the app's start (AppDelegate), before any scene connects: should a scene of the
+    /// car's come with another delegate than this, or none (as it did when SwiftUI was handed
+    /// this by the app's delegate), it gets one of these, on the notice on which CarPlay hands
+    /// over its screen too. Ours is listened for from the start, CarPlay's from when it makes
+    /// the scene: told in that order, as is usual, though not promised. CarPlay stops the app
+    /// where its scene's delegate does not answer it.
+    static func watchForTheCar() {
+        // (No queue: at once, as the notice is posted, on the main thread.)
+        _ = NotificationCenter.default.addObserver(forName: UIScene.willConnectNotification, object: nil,
+                                                   queue: nil) { notice in
+            MainActor.assumeIsolated {
+                guard let car = notice.object as? CPTemplateApplicationScene, !(car.delegate is CarPlayScene) else { return }
+                NSLog("smaltino: the car's scene came with \(car.delegate.map { String(describing: type(of: $0)) } ?? "no delegate"); given its own")
+                car.delegate = CarPlayScene()
+            }
+        }
+    }
+
+    /// The list, empty, as the car first shows it.
+    static func newList() -> CPListTemplate {
+        CPListTemplate(title: t("Conversations"), sections: [])
+    }
+
     private func draw() {
         guard let list else { return }
         let now = CarPlay.shown(limit: CPListTemplate.maximumItemCount)
         guard now != shown else { return }
         shown = now
-        switch now {
+        let made = Self.fill(list, with: now)
+        // With the rooms' pictures, as they come (from the cache, mostly).
+        guard case let .rooms(_, session) = now else { return }
+        let size = CPMaximumMessageItemImageSize
+        for (row, item) in made {
+            guard let mxc = row.avatar else { continue }
+            Task {
+                guard let picture = await session.avatar(mxc, size: max(size.width, size.height)) else { return }
+                item.leadingConfiguration = Self.leading(row, image: picture)
+            }
+        }
+    }
+
+    /// Fills `list` with what is to be shown: the conversations, as CarPlay's items for an app
+    /// people write each other in, or what is said where there are none (no section at all
+    /// then, so that the car shows it). Gives each row with its item.
+    @discardableResult
+    static func fill(_ list: CPListTemplate, with shown: CarPlay.Shown) -> [(CarPlay.Row, CPMessageListItem)] {
+        switch shown {
         case .starting:
             list.emptyViewTitleVariants = [t("Loading your conversations…")]
             list.updateSections([])
+            return []
         case .signedOut:
             list.emptyViewTitleVariants = [t("Not signed in.")]
             list.updateSections([])
-        case let .rooms(rows, session):
+            return []
+        case let .rooms(rows, _):
             list.emptyViewTitleVariants = [t("No conversations yet.")]
             let items = rows.map { row in
                 CPMessageListItem(conversationIdentifier: row.roomId, text: row.name,
-                                  leadingConfiguration: leading(row, image: nil),
-                                  trailingConfiguration: CPMessageListItemTrailingConfiguration(trailingItem: .none, trailingImage: nil),
+                                  leadingConfiguration: leading(row, image: nil), trailingConfiguration: nil,
                                   detailText: row.detail, trailingText: row.when)
             }
-            list.updateSections([CPListSection(items: items)])
-            // With the rooms' pictures, as they come (from the cache, mostly).
-            let size = CPMaximumMessageItemImageSize
-            for (row, item) in zip(rows, items) {
-                guard let mxc = row.avatar else { continue }
-                Task { [weak self] in
-                    guard let picture = await session.avatar(mxc, size: max(size.width, size.height)) else { return }
-                    item.leadingConfiguration = self?.leading(row, image: picture) ?? item.leadingConfiguration
-                }
-            }
+            list.updateSections(items.isEmpty ? [] : [CPListSection(items: items)])
+            return Array(zip(rows, items))
         }
     }
 
     /// What stands at the start of a row: a star for a favourite, the room's picture, and
     /// whether something waits in it (from which Siri knows to read it out).
-    private func leading(_ row: CarPlay.Row, image: UIImage?) -> CPMessageListItemLeadingConfiguration {
+    private static func leading(_ row: CarPlay.Row, image: UIImage?) -> CPMessageListItemLeadingConfiguration {
         CPMessageListItemLeadingConfiguration(leadingItem: row.favourite ? .star : .none, leadingImage: image, unread: row.unread)
     }
 }
 
-/// What the car's list shows, worked out apart from CarPlay's own types, which can be made
-/// only with Apple's leave: so that the tests can look at it (CarLab.swift).
+/// What the car's list shows, worked out apart from CarPlay's own types, so that the tests can
+/// look at it as well as at the list made of it (CarLab.swift).
 @MainActor
 enum CarPlay {
     /// The accounts signed in here, from the start of the app.

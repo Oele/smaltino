@@ -1,11 +1,13 @@
+import CarPlay
 import Intents
 import SwiftUI
 import UserNotifications
 
 /// For the tests (CarTests), started with `--car-lab` in a build for testing: what neither
 /// the car nor Siri can be had for in the simulator, at hand. What the car's list would show
-/// (CarPlay.swift), and what kind iOS was told a message's notification is, as elements no
-/// one sees; and a small field in which a test writes what Siri would have been asked, which
+/// (CarPlay.swift), worked out and as made of CarPlay's own types; how the car's scene is
+/// wired (`CarSceneCheck`); and what kind iOS was told a message's notification is, as elements
+/// no one sees; and a small field in which a test writes what Siri would have been asked, which
 /// the app's handlers of Siri's intents then answer step by step, as Siri would ask them
 /// (Siri.swift), with what they answered under it. Started otherwise, and in every build that
 /// is not for testing: nothing.
@@ -32,6 +34,8 @@ struct CarLabForTests: ViewModifier {
 #if DEBUG
 private struct CarLab: View {
     @State private var list = ""
+    @State private var items = ""
+    @State private var scene = ""
     @State private var kind = ""
     @State private var asked = ""
     @State private var said = "nothing asked"
@@ -40,6 +44,8 @@ private struct CarLab: View {
     var body: some View {
         VStack(spacing: Space.xxs) {
             told(list, "car-list")
+            told(items, "car-items")
+            told(scene, "car-scene")
             told(kind, "message-kind")
             told(said, "siri-said")
             TextField("Siri", text: $asked)
@@ -59,8 +65,11 @@ private struct CarLab: View {
         }
         .padding(.bottom, Space.xs)
         .task {
+            scene = CarSceneCheck.describe()
             while !Task.isCancelled {
-                list = describe(CarPlay.shown(limit: 12))
+                let shown = CarPlay.shown(limit: 12)
+                list = describe(shown)
+                items = CarSceneCheck.items(shown)
                 let kinds = await UNUserNotificationCenter.current().notificationCategories()
                 kind = kinds.first { $0.identifier == MessageNotification.category }.map { message in
                     "\(message.identifier): \(message.options.contains(.allowInCarPlay) ? "carplay" : "not in the car")"
@@ -188,6 +197,89 @@ private struct CarLab: View {
         case .failureRequiringAppLaunch: "failure, the app to be opened"
         default: "code \(code.rawValue)"
         }
+    }
+}
+
+/// What can be seen of the car's screen without a car (CarPlay.swift), for the tests: how its
+/// scene is wired, and its list as made of CarPlay's own types. The car's scene never connects
+/// in a test here: from iOS 27 on, Apple has CarPlay tried with a device on a cable, in its
+/// CarPlay Simulator (a Mac app with a window); no command opens a car's screen in the
+/// simulator, and asked for a scene of the car's (`activateSceneSession`), iOS answers there
+/// that the device does not support several scenes. So what UIKit, SwiftUI and CarPlay would
+/// do with one is asked of them as far as they answer without a car.
+@MainActor
+enum CarSceneCheck {
+    /// How the car's scene is wired, part after part:
+    /// - `declared`: the scene's and its delegate's classes, as the app's Info.plist declares them;
+    /// - `uikit`: those UIKit makes of that declaration;
+    /// - `answers`: whether that delegate is CarPlay's kind, and answers what CarPlay calls on
+    ///   connecting and disconnecting (where it does not, CarPlay stops the app);
+    /// - `swiftui`: the delegate the app's delegate, which is SwiftUI's, configures for a
+    ///   session of the car's, as one comes when a car connects;
+    /// - `app delegate configures scenes`: whether ours does (it must not: SwiftUI takes what
+    ///   it gives, and configured the car's scene with no delegate, "swiftui: none none").
+    static func describe() -> String {
+        let role = UISceneSession.Role.carTemplateApplication
+        let manifest = Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any]
+        let declarations = manifest?["UISceneConfigurations"] as? [String: Any]
+        let car = (declarations?[role.rawValue] as? [[String: Any]])?.first
+        let declared = [car?["UISceneClassName"], car?["UISceneDelegateClassName"]]
+            .map { $0 as? String ?? "none" }.joined(separator: " ")
+        let made = UISceneConfiguration(name: car?["UISceneConfigurationName"] as? String, sessionRole: role)
+        let uikit = "\(name(made.sceneClass)) \(name(made.delegateClass))"
+        let delegate = made.delegateClass as? NSObject.Type
+        var answers: [String] = []
+        if delegate?.conforms(to: CPTemplateApplicationSceneDelegate.self) == true { answers.append("delegate") }
+        for (call, selector) in [("connect", "templateApplicationScene:didConnectInterfaceController:"),
+                                 ("disconnect", "templateApplicationScene:didDisconnectInterfaceController:")]
+        where delegate?.instancesRespond(to: NSSelectorFromString(selector)) == true {
+            answers.append(call)
+        }
+        let app = UIApplication.shared
+        let swiftui = app.delegate?.application?(app, configurationForConnecting: carSession(), options: noOptions())
+        let ours = AppDelegate.instancesRespond(to: #selector(UIApplicationDelegate.application(_:configurationForConnecting:options:)))
+        return ["declared: \(declared)", "uikit: \(uikit)", "answers: \(answers.joined(separator: ", "))",
+                "swiftui: \(name(swiftui?.sceneClass)) \(name(swiftui?.delegateClass))",
+                "app delegate configures scenes: \(ours ? "yes" : "no")"].joined(separator: " | ")
+    }
+
+    /// The car's list as `CarPlayScene` makes it of `shown`, a row after another: name | unread
+    /// or read | star or - | below the name | at its end | the conversation Siri is handed;
+    /// or, without rows, what the empty list says.
+    static func items(_ shown: CarPlay.Shown) -> String {
+        let list = CarPlayScene.newList()
+        CarPlayScene.fill(list, with: shown)
+        let items = list.sections.flatMap(\.items).compactMap { $0 as? CPMessageListItem }
+        guard !items.isEmpty else { return "empty: " + list.emptyViewTitleVariants.joined(separator: " / ") }
+        return items.map { item in
+            [item.text ?? "-", item.leadingConfiguration.isUnread ? "unread" : "read",
+             item.leadingConfiguration.leadingItem == .star ? "star" : "-",
+             item.detailText ?? "-", item.trailingText ?? "-", item.conversationIdentifier ?? "-"]
+                .joined(separator: " | ")
+        }.joined(separator: " ¶ ")
+    }
+
+    private static func name(_ type: AnyClass?) -> String {
+        type.map(NSStringFromClass) ?? "none"
+    }
+
+    /// A session of the car's, as UIKit hands one to the app's delegate when a car connects:
+    /// made here without UIKit, which makes them only then.
+    private final class CarSession: UISceneSession {
+        override var role: UISceneSession.Role { .carTemplateApplication }
+        override var configuration: UISceneConfiguration {
+            UISceneConfiguration(name: "CarPlay", sessionRole: .carTemplateApplication)
+        }
+        override var persistentIdentifier: String { "car-lab" }
+    }
+
+    private static func carSession() -> UISceneSession {
+        class_createInstance(CarSession.self, 0) as! UISceneSession
+    }
+
+    /// Nothing more said of the connection: no address, activity or notification with it.
+    private static func noOptions() -> UIScene.ConnectionOptions {
+        class_createInstance(UIScene.ConnectionOptions.self, 0) as! UIScene.ConnectionOptions
     }
 }
 #endif

@@ -469,12 +469,20 @@ final class StandInSoon {
 #endif
 
 /// What iOS tells the app as a whole: the token Apple gave, and a notification touched. And
-/// what it asks of it: Siri's requests about messages (Siri.swift), and a screen in the car
-/// (CarPlay.swift).
+/// what it asks of it: Siri's requests about messages (Siri.swift).
+///
+/// Not the scenes: the car's screen is a scene of its own, declared in Smaltino-Info.plist
+/// with its delegate (CarPlay.swift), and the device's windows are SwiftUI's. A scene's
+/// delegate handed over here (application(_:configurationForConnecting:options:)) is taken by
+/// SwiftUI, which then configured the car's scene with no delegate at all, and CarPlay stopped
+/// the app at once in the car (12 December 2026). CarTests sees to it that this is not done
+/// here again.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        // Before any scene connects: the car's scene has its own delegate, whatever came between.
+        MainActor.assumeIsolated { CarPlayScene.watchForTheCar() }
         MainActor.assumeIsolated { NotificationActions.offer() }
         #if DEBUG
         // For the tests (CallNotificationTests): "Decline" on the notification of a ring, as
@@ -501,17 +509,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// Siri's requests to send, read out and mark messages, handled in the app (Siri.swift).
     func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
         MessageIntents.handles(intent) ? MessageIntents.shared : nil
-    }
-
-    /// The car's screen is a scene of its own, which CarPlay.swift fills; the device's
-    /// windows are SwiftUI's (SmaltinoApp.swift), as without this.
-    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
-                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
-        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
-        if session.role == .carTemplateApplication {
-            configuration.delegateClass = CarPlayScene.self
-        }
-        return configuration
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
