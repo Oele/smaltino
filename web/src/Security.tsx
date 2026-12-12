@@ -22,6 +22,7 @@ import { Banner } from "./Banner";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
 import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./CommunityRules";
+import { canOpenMatrixLinks, openMatrixLinksHere } from "./outsideLink";
 import { SectionHeader } from "./SectionHeader";
 import { chooseSendSmaller, readFile, sendSmaller } from "./media";
 import { canMakeVideosSmaller } from "./video";
@@ -903,6 +904,7 @@ export function SecurityDialog({
             <AdultRoomsSwitch client={client} />
             <SmallerSwitch />
           </div>
+          <MatrixLinksSetting />
           <div className="setting-part">
             <LanguageChoice />
           </div>
@@ -1432,6 +1434,41 @@ function PreviewSwitch() {
         setOn(now);
       }}
     />
+  );
+}
+
+/**
+ * Links to rooms, messages and people open in the app; `matrix:` links from other sites and
+ * apps too, once this browser may open them here (outsideLink.ts), which this asks it for. A
+ * browser does not say whether it was allowed. Where none can be asked (Safari), there is
+ * nothing to set. As Android's "Matrix links", which says how matrix.to's links come there.
+ */
+function MatrixLinksSetting() {
+  const title = useId();
+  // Whether the browser was asked, and whether it refused at once.
+  const [asked, setAsked] = useState<"asked" | "refused">();
+  if (!canOpenMatrixLinks()) return null;
+  return (
+    <div className="setting-part matrix-links" role="group" aria-labelledby={title}>
+      <ListRow
+        className="outset"
+        wrap
+        headline={<span id={title}>{t("Matrix links")}</span>}
+        supporting={t("Links to rooms, messages and people open in smaltino. Links from other sites and apps that begin with matrix: open here too once this browser lets smaltino open them.")}
+      />
+      <ListRow
+        className="outset"
+        leading={{ icon: "link" }}
+        headline={t("Open matrix: links in smaltino")}
+        onClick={() => setAsked(openMatrixLinksHere() ? "asked" : "refused")}
+      />
+      {asked === "asked" && (
+        <p className="muted push-test-result" role="status">
+          {t("If the browser asks whether smaltino may open matrix: links, allow it.")}
+        </p>
+      )}
+      {asked === "refused" && <ErrorText text={t("That did not work.")} />}
+    </div>
   );
 }
 

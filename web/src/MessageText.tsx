@@ -201,9 +201,12 @@ function copyInlineCode(code: Element, say: (text: string) => void) {
   );
 }
 
+/** The beginnings of links into Matrix rather than to a page: matrix.to's, the project's own (the same), `matrix:`. */
+const INTO_MATRIX = ["https://matrix.to/#/", "https://links.smaltino.org/#/", "https://links.smaltino.org#/", "matrix:"];
+
 /** Whether a link leads into Matrix rather than to a page. */
 function intoMatrix(href: string | null | undefined): href is string {
-  return Boolean(href) && (href!.startsWith("https://matrix.to/#/") || href!.startsWith("matrix:"));
+  return Boolean(href) && INTO_MATRIX.some((start) => href!.startsWith(start));
 }
 
 /** The person a link names, if it is the kind that stands for someone in a message. */

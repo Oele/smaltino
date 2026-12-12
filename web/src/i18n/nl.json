@@ -1341,5 +1341,12 @@
   "Show rooms marked as adult in the directory": "Kamers voor volwassenen tonen in de kamerlijst",
   "On: the server's room directory also shows rooms marked as for adults.": "Aan: de kamerlijst van de server toont ook kamers die voor volwassenen zijn gemarkeerd.",
   "Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory.": "Uit: kamers met NSFW, 18+ of iets dergelijks in hun naam, onderwerp of adres staan niet in de kamerlijst van de server.",
-  "Your server does not take reports of people. Report one of their messages instead.": "Je server neemt geen meldingen van personen aan. Meld in plaats daarvan een van hun berichten."
+  "Your server does not take reports of people. Report one of their messages instead.": "Je server neemt geen meldingen van personen aan. Meld in plaats daarvan een van hun berichten.",
+  "This link does not lead to a room, a message or a person.": "Deze link leidt niet naar een kamer, een bericht of een persoon.",
+  "Matrix links": "Matrix-links",
+  "Links to rooms, messages and people open in smaltino, those from matrix.to too.": "Links naar kamers, berichten en personen openen in smaltino, ook die van matrix.to.",
+  "Links to rooms, messages and people open in smaltino. Those from matrix.to open in the browser until you allow them: in Android's settings for smaltino, under “Open by default”, turn on “Open supported links” and add matrix.to.": "Links naar kamers, berichten en personen openen in smaltino. Die van matrix.to openen in de browser tot je ze toestaat: zet in de Android-instellingen van smaltino, onder “Standaard openen”, “Ondersteunde links openen” aan en voeg matrix.to toe.",
+  "Links to rooms, messages and people open in smaltino. Links from other sites and apps that begin with matrix: open here too once this browser lets smaltino open them.": "Links naar kamers, berichten en personen openen in smaltino. Links van andere sites en apps die met matrix: beginnen openen hier ook, zodra deze browser smaltino ze laat openen.",
+  "Open matrix: links in smaltino": "matrix:-links in smaltino openen",
+  "If the browser asks whether smaltino may open matrix: links, allow it.": "Als de browser vraagt of smaltino matrix:-links mag openen, sta het dan toe."
 }

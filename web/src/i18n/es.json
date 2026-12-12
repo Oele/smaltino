@@ -1341,5 +1341,12 @@
   "Show rooms marked as adult in the directory": "Mostrar en el directorio las salas para adultos",
   "On: the server's room directory also shows rooms marked as for adults.": "Activado: el directorio de salas del servidor también muestra las salas marcadas para adultos.",
   "Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory.": "Desactivado: las salas con NSFW, 18+ o algo parecido en su nombre, tema o dirección no aparecen en el directorio de salas del servidor.",
-  "Your server does not take reports of people. Report one of their messages instead.": "Tu servidor no acepta denuncias de personas. Denuncia uno de sus mensajes en su lugar."
+  "Your server does not take reports of people. Report one of their messages instead.": "Tu servidor no acepta denuncias de personas. Denuncia uno de sus mensajes en su lugar.",
+  "This link does not lead to a room, a message or a person.": "Este enlace no lleva a una sala, un mensaje ni una persona.",
+  "Matrix links": "Enlaces de Matrix",
+  "Links to rooms, messages and people open in smaltino, those from matrix.to too.": "Los enlaces a salas, mensajes y personas se abren en smaltino, también los de matrix.to.",
+  "Links to rooms, messages and people open in smaltino. Those from matrix.to open in the browser until you allow them: in Android's settings for smaltino, under “Open by default”, turn on “Open supported links” and add matrix.to.": "Los enlaces a salas, mensajes y personas se abren en smaltino. Los de matrix.to se abren en el navegador hasta que lo permitas: en los ajustes de Android para smaltino, en “Abrir de forma predeterminada”, activa “Abrir enlaces compatibles” y añade matrix.to.",
+  "Links to rooms, messages and people open in smaltino. Links from other sites and apps that begin with matrix: open here too once this browser lets smaltino open them.": "Los enlaces a salas, mensajes y personas se abren en smaltino. Los enlaces de otros sitios y apps que empiezan por matrix: también se abren aquí cuando este navegador deje que smaltino los abra.",
+  "Open matrix: links in smaltino": "Abrir los enlaces matrix: en smaltino",
+  "If the browser asks whether smaltino may open matrix: links, allow it.": "Si el navegador pregunta si smaltino puede abrir los enlaces matrix:, permítelo."
 }

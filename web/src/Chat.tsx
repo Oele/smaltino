@@ -24,6 +24,8 @@ import { SectionHeader } from "./SectionHeader";
 import { NewChat, STARTING, type Starting } from "./NewChat";
 import { announce, announceMissed, attending, notifyDecided, notifyNotNow, type NotifyState, notifyState, onAttention, onNotifyChange, seen, takeMissed, turnOnNotifications } from "./notify";
 import { onNotificationOpen, roomAsked, startWebPush, stopWebPush } from "./webPush";
+import { followed, onOutsideLink, waitingLink } from "./outsideLink";
+import { LinkedPerson } from "./LinkedPerson";
 import { RoomView } from "./RoomView";
 import { SearchPanel, type SearchState } from "./SearchPanel";
 import { showBadge } from "./badge";
@@ -335,17 +337,26 @@ export function Chat({
   // Whether the room a link leads to lets in only those who ask; and why the user asks.
   const [askingToJoin, setAskingToJoin] = useState(false);
   const [reasonToJoin, setReasonToJoin] = useState("");
-  // A link to a room or a message leads there, in this window; to anything else, or
-  // when nothing can be told about it, it is a link like any other.
+  // Someone a link leads to, outside a conversation of theirs (LinkedPerson.tsx); and a
+  // link from outside that leads nowhere in Matrix, which is said.
+  const [linkedPerson, setLinkedPerson] = useState<string>();
+  const [nowhere, setNowhere] = useState(false);
+  // A link to a room or a message leads there, in this window; to a person, to who they are.
+  // Anything else, or a link nothing can be told about, is a link like any other; except one
+  // that came from outside (`fromOutside`, below), or a `matrix:` one, which the browser
+  // could only hand back to this app: those are said to lead nowhere.
   const follow = useCallback(
-    (href: string) => {
-      const outside = () => window.open(href, "_blank", "noopener,noreferrer");
+    (href: string, fromOutside = false) => {
+      const outside = () =>
+        fromOutside || href.startsWith("matrix:") ? setNowhere(true) : window.open(href, "_blank", "noopener,noreferrer");
       client.linkTarget(href).then((target) => {
         if (target?.room_id && target.joined) {
           if (target.event_id) setFound({ roomId: target.room_id, eventId: target.event_id });
           setSelected(target.room_id);
         } else if (target?.address) {
           setJoining({ address: target.address, eventId: target.event_id ?? undefined });
+        } else if (target?.user_id) {
+          setLinkedPerson(target.user_id);
         } else {
           outside();
         }
@@ -362,6 +373,25 @@ export function Chat({
   const [starting, setStarting] = useState<Starting>();
   const [security, setSecurity] = useState<Security>();
   const [showingSecurity, setShowingSecurity] = useState(false);
+  // A link the page was opened with (or given since, in its address): a room, a message or a
+  // person, from another site or app (outsideLink.ts). Followed here, once, also where a
+  // sign-in came between; whatever lay over the conversations gives way to it. (A room the
+  // user is in that has not come yet, so soon after signing in, the core finds all the same.)
+  useEffect(() => {
+    const take = () => {
+      const link = waitingLink();
+      if (!link) return;
+      followed();
+      setSearch(undefined);
+      setStarting(undefined);
+      setShowingSecurity(false);
+      follow(link, true);
+    };
+    take();
+    return onOutsideLink(take);
+    // (The states set are React's own, the same from one drawing to the next.)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [follow]);
   const [verification, setVerification] = useState<Verification>({ stage: "idle" });
   // The person a verification is with, if it is not between two devices of the account.
   const [person, setPerson] = useState<PersonParty>();
@@ -888,6 +918,19 @@ export function Chat({
               }}
             >
               {askingToJoin ? t("Ask to join") : t("Join")}
+            </Button>
+          </span>
+        </Dialog>
+      )}
+      {linkedPerson && (
+        <LinkedPerson client={client} userId={linkedPerson} onClose={() => setLinkedPerson(undefined)} onOpenRoom={setSelected} />
+      )}
+      {nowhere && (
+        <Dialog title={t("Matrix links")} onClose={() => setNowhere(false)}>
+          <p>{t("This link does not lead to a room, a message or a person.")}</p>
+          <span className="dialog-actions">
+            <Button kind="text" onClick={() => setNowhere(false)}>
+              {t("Close")}
             </Button>
           </span>
         </Dialog>

@@ -8508,6 +8508,107 @@ test("a link to a room or a message is followed in the app, joining the room fir
   expect(z.context().pages()).toHaveLength(1);
 });
 
+// A link from outside the app (another site, another app, the project's links.smaltino.org
+// page): the web app's own address with matrix.to's fragment, or a `matrix:` URI the browser
+// hands over (outsideLink.ts). Opened before signing in, it is followed after; a room she is
+// in opens at once, also before the first sync has brought it; one she is not in is asked
+// about first; a person shows who they are; anything else is said to lead nowhere. As on
+// Android (OutsideLinkTest.kt) and iOS (OutsideLinkTests.swift).
+test("a link from outside opens its room, message or person, also through the sign-in", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const run = runId();
+  const vera = await register(`verao${run}`);
+  const wim = await register(`wimo${run}`);
+  const token = await apiToken(vera);
+  const server = vera.userId.split(":").slice(1).join(":");
+  const wheelId = await createPublicRoom(token, `Wheel ${run}`, `wheel-o-${run}`, "Throwing");
+  const word = await sendRaw(token, wheelId, { msgtype: "m.text", body: "the clay is ready" });
+  for (let n = 1; n <= 40; n++) await sendRaw(token, wheelId, { msgtype: "m.text", body: `pot ${n} is thrown` });
+  await createPublicRoom(await apiToken(wim), `Glaze ${run}`, `glaze-o-${run}`, "Dipping");
+  const v = await openPage(browser);
+  const heading = (name: string) => v.locator(".room > header").getByRole("heading", { name });
+  const asked = v.getByRole("dialog", { name: "Join this room?" });
+  /** The app at a link from outside: as the browser hands a `matrix:` URI to it, or matrix.to's form. */
+  const open = (link: string) => v.goto(link.startsWith("matrix:") ? `/#/${encodeURIComponent(link)}` : `/#/${link}`);
+
+  // Opened at the room's address before signing in: the address is the app's own again at
+  // once, and after the sign-in she is in the room, without being asked.
+  await open(`#wheel-o-${run}:${server}`);
+  await v.getByLabel("Server").waitFor({ timeout: 15_000 }).catch(() => v.reload());
+  await expect.poll(() => new URL(v.url()).hash).toBe("");
+  await v.getByLabel("Server").fill(LAB);
+  await v.getByLabel("Username").fill(vera.name);
+  await v.getByLabel("Password").fill(vera.password);
+  await v.getByRole("button", { name: "Sign in" }).click();
+  await expect(heading(`Wheel ${run}`)).toBeVisible();
+  await expect(asked).toHaveCount(0);
+  await expect(composer(v)).toBeVisible();
+
+  // A room she is not in, by a `matrix:` URI: what it is, and the way in.
+  await open(`matrix:r/glaze-o-${run}:${server}?action=join`);
+  await expect(asked.getByRole("group", { name: `Glaze ${run}` })).toContainText(`#glaze-o-${run}:${server}`);
+  await asked.getByRole("button", { name: "Join", exact: true }).click();
+  await expect(heading(`Glaze ${run}`)).toBeVisible();
+  await expect(row(v, `Glaze ${run}`)).toBeVisible();
+
+  // A message far back in a room she is in, by its ID: the room opens at it, marked.
+  await open(`${wheelId}/${word}?via=${server}`);
+  await expect(heading(`Wheel ${run}`)).toBeVisible();
+  const clay = messages(v).getByRole("listitem").filter({ hasText: "the clay is ready" });
+  await expect(clay).toBeInViewport();
+  await expect(clay).toHaveClass(/found/);
+  // The same by its `matrix:` URI, from the other room.
+  await row(v, `Glaze ${run}`).click();
+  await expect(heading(`Glaze ${run}`)).toBeVisible();
+  await open(`matrix:roomid/${wheelId.slice(1)}/e/${word.slice(1)}?via=${server}`);
+  await expect(heading(`Wheel ${run}`)).toBeVisible();
+  await expect(clay).toHaveClass(/found/);
+
+  // A person: who they are, and the way to write to them.
+  await open(`matrix:u/${wim.userId.slice(1)}?action=chat`);
+  const person = v.getByRole("dialog", { name: wim.name });
+  await expect(person.getByRole("group", { name: wim.name })).toContainText(wim.userId);
+  await v.screenshot({ path: test.info().outputPath("linked-person.png") });
+  await person.getByRole("button", { name: "Message" }).click();
+  await expect(person).toHaveCount(0);
+  await expect(heading(wim.name)).toBeVisible();
+  // Herself: nothing to write.
+  await open(`@${vera.userId.slice(1)}`);
+  const own = v.getByRole("dialog", { name: vera.name });
+  await expect(own.getByRole("group", { name: vera.name })).toContainText(vera.userId);
+  await expect(own.getByRole("button", { name: "Message" })).toHaveCount(0);
+  await own.getByRole("button", { name: "Close" }).click();
+  await expect(own).toHaveCount(0);
+  // Someone nobody has.
+  await open(`@nobody-${run}:${server}`);
+  await expect(v.getByRole("dialog", { name: `nobody-${run}` })).toContainText("Nobody has that address.");
+  await v.getByRole("dialog", { name: `nobody-${run}` }).getByRole("button", { name: "Close" }).click();
+
+  // A `matrix:` URI of a kind that leads nowhere: said, and nothing else opened.
+  await open("matrix:x/pottery:example.org");
+  const nowhere = v.getByRole("dialog", { name: "Matrix links" });
+  await expect(nowhere).toContainText("This link does not lead to a room, a message or a person.");
+  await nowhere.getByRole("button", { name: "Close" }).click();
+  expect(v.context().pages()).toHaveLength(1);
+
+  // The settings say what opens here, and ask the browser for `matrix:` links: the HTML
+  // standard lets a site ask for that scheme, at its own address with the link in the fragment.
+  await v.getByTitle("Account", { exact: true }).click();
+  await v.getByRole("tab", { name: "Settings" }).click();
+  const settings = v.getByRole("tabpanel", { name: "Settings" });
+  await expect(settings.getByText("Link previews in encrypted rooms").first()).toBeVisible();
+  const links = settings.getByRole("group", { name: "Matrix links" });
+  if (!(await v.evaluate(() => typeof navigator.registerProtocolHandler === "function"))) {
+    // A browser that cannot be asked (Safari): nothing to set there.
+    await expect(links).toHaveCount(0);
+    return;
+  }
+  await expect(links).toContainText("Links from other sites and apps that begin with matrix:");
+  await links.getByRole("button", { name: "Open matrix: links in smaltino" }).click();
+  await expect(links.getByRole("status")).toHaveText("If the browser asks whether smaltino may open matrix: links, allow it.");
+  await v.screenshot({ path: test.info().outputPath("matrix-links-setting.png") });
+});
+
 // A message the server would not take: marked, sent again when asked, or given up.
 test("a message that was not sent is tried again or deleted", async ({ browser }) => {
   const run = runId();
