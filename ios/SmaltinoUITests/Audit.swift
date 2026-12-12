@@ -52,9 +52,10 @@ import XCTest
 //   (`banner-words`). Those keep two lines below the accessibility sizes, as on Android and
 //   the web, and the audit tries a larger usual size too: there "Their messages carry a
 //   warning until you withdraw the verification or verify them again." needs three (it
-//   passed with a limit of three; at AX1 to AX5 the states lab shows all of it). The band
-//   under the bar over a conversation that holds the room's name at those sizes is a bar too:
-//   what scrolls under it is out of sight. And a line of who came and went in a conversation
+//   passed with a limit of three; at AX1 to AX5 the states lab shows all of it). The room's
+//   name in the bar over a conversation (or "Thread" over a thread): one line at every size,
+//   the bar one row at the accessibility sizes too (the owner's choice, 2026-12-11); held, it
+//   is shown large and whole. And a line of who came and went in a conversation
 //   (NarrationLine, MessageLook.swift; known by the small picture at its start, as an
 //   identifier on it made the app crash in a loop of layout under the tests' queries), whose
 //   words have no limit of lines at any size: at AX5 the audit finds such a line of two lines
@@ -260,9 +261,6 @@ final class AuditScene {
     private lazy var navigation: [CGRect] = app.navigationBars.allElementsBoundByIndex.map(\.frame)
     /// The box under a conversation, where there is one.
     private lazy var box: XCUIElement = app.descendants(matching: .any)["composer-box"]
-    /// The band under the bar over a conversation that holds the room's name at an
-    /// accessibility size of text (RoomView.swift), where there is one.
-    private lazy var band: XCUIElement = app.descendants(matching: .any)["title-band"]
     /// The card of a call that rings, laid over the page (Ringing.swift), where there is one.
     private lazy var ring: XCUIElement = app.descendants(matching: .any)["ring"]
     /// Where the small pictures that begin the lines of who came and went in a conversation
@@ -277,12 +275,11 @@ final class AuditScene {
     }
     /// Where what the navigation bars hold stands (rather than what scrolled under them).
     private lazy var heldInNavigation: [CGRect] = Self.frames(in: app.navigationBars.allElementsBoundByIndex)
-    /// Where what the bars hold stands: the navigation bars, the band under one, the box under
-    /// a conversation and the card of a call that rings.
+    /// Where what the bars hold stands: the navigation bars, the box under a conversation and
+    /// the card of a call that rings.
     private lazy var held: [CGRect] = heldInNavigation + (box.exists ? Self.frames(in: [box]) : [])
-        + (band.exists ? Self.frames(in: [band]) : []) + (ring.exists ? Self.frames(in: [ring]) : [])
-    /// The bars over the page (iOS's navigation bars, the band under one, the box under a
-    /// conversation, and the card of a call that rings, which at an accessibility size of text
+        + (ring.exists ? Self.frames(in: [ring]) : [])
+    /// The bars over the page (iOS's navigation bars, the box under a conversation, and the card of a call that rings, which at an accessibility size of text
     /// covers rows whole): what
     /// scrolls under one is cut off there; under a bar at the top, also all the way up to the
     /// screen's top, where iOS fades the page out.
@@ -290,7 +287,6 @@ final class AuditScene {
         let window = self.window
         var bars = self.navigation
         if self.box.exists { bars.append(CGRect(x: window.minX, y: self.box.frame.minY, width: window.width, height: self.box.frame.height)) }
-        if self.band.exists { bars.append(self.band.frame) }
         if self.ring.exists { bars.append(self.ring.frame) }
         return bars.map { bar in
             (bar, bar.minY < 120 ? CGRect(x: bar.minX, y: window.minY, width: bar.width, height: bar.maxY - window.minY) : bar)
@@ -362,6 +358,9 @@ final class AuditScene {
             }
             if isNarration(item.frame) {
                 return "a line of who came and went: no limit of lines at any size (MessageLook.swift), found cut off at AX5 where the pictures show it whole; its lines measured by ActionsLookTests"
+            }
+            if ["room-title", "thread-title"].contains(item.identifier), Self.matches(item.frame, heldInNavigation) {
+                return "the room's name in the bar over a conversation: one line at every size, the bar one row (RoomTitle.swift); held, it is shown large and whole"
             }
             if item.identifier == "banner-words" {
                 return "a banner's words: two lines below the accessibility sizes, as on Android and the web, which a long one fills at the larger usual size the audit also tries; whole at those sizes (LargeText.swift)"

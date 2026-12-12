@@ -501,7 +501,8 @@ struct DraftCard: View {
 /// How high the card of what is answered or corrected stands inside its edges at an
 /// accessibility size of text, at most, in points (`DraftCard`): at AX5 a line and a half of
 /// its words in sight, beside the cross or under it. With the keyboard up there is little
-/// room: under a room's name of three lines in the band under the bar, of each point the card
+/// room: under a room's name of three lines in the band that stood under the bar (until
+/// 2026-12-11; now the bar is one row), of each point the card
 /// gives up the box under it gains half, and at this height keeps some 54 points of its words
 /// in sight on an iPhone (43 at 126 points, 47 at 118).
 let draftMostAtLargeText: CGFloat = 104

@@ -83,15 +83,22 @@ struct LeadsToThreads: ViewModifier {
 /// Over a thread, in the bar: that it is one, and of which room.
 struct ThreadTitle: View {
     let room: String
+    /// At an accessibility size of text: "Thread" alone, the room's name under it left out (as
+    /// the room's own title then: RoomTitle.swift).
+    var oneLine = false
 
     var body: some View {
         // From the start of the bar, as the room's own title (RoomTitle.swift) and Android's.
         VStack(alignment: .leading, spacing: 0) {
-            Text(t("Thread")).font(.titleMedium).lines(1)
-            if !room.isEmpty {
-                Text(room).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lines(1)
+            Text(t("Thread")).font(.titleMedium).lineLimit(1)
+            if !room.isEmpty && !oneLine {
+                Text(room).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lineLimit(1)
             }
         }
+        // (In a bar, at most at its largest usual size, as iOS's own bars cap theirs; held, it is
+        // shown large.)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .accessibilityShowsLargeContentViewer()
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("thread-title")
         .frame(maxWidth: .infinity, alignment: .leading)

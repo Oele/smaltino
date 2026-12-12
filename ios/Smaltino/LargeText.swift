@@ -57,6 +57,8 @@ private struct LinesAtLargeText: ViewModifier {
 /// whether all of the words fit beside it unwrapped, each of their lines (a control at a
 /// row's end: ListRow.swift).
 ///
+/// With `always`, under them at every accessibility size, unmeasured: a setting's switch.
+///
 /// Below the accessibility sizes (`large` false), what stands at their end stays beside them,
 /// as an HStack would have it. A view that lays out its parts one way or the other by the size
 /// of text does it with this, at every size, or with an `AnyLayout` of this and a stack, and
@@ -80,6 +82,9 @@ struct BesideOrUnder: Layout {
     /// Whether the text is at an accessibility size, where what stands at the words' end may
     /// go under them; below those sizes it stays beside them.
     var large = true
+    /// At an accessibility size, what stands at the words' end under them always, the words the
+    /// whole width, whether or not they would fit beside it (a setting's switch: ListRow.swift).
+    var always = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let end = subviews[1].sizeThatFits(.unspecified)
@@ -120,6 +125,7 @@ struct BesideOrUnder: Layout {
     /// Whether what stands at the words' end stands beside them, in `width`.
     private func beside(_ width: CGFloat, _ end: CGSize, _ subviews: Subviews) -> Bool {
         guard large else { return true }
+        if always { return false }
         if subviews.count > 2 { return subviews[2].sizeThatFits(.unspecified).width <= width - from - gap - end.width }
         return subviews[0].sizeThatFits(.unspecified).width <= width - gap - end.width
     }

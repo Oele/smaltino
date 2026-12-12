@@ -79,18 +79,18 @@ final class RoomLockTests: RoomTest {
             still(lock)
             return "the room's info"
         }
-        func touchesAboutTheLock(_ size: String) {
+        func touchesAboutTheLock(_ size: String, lineUnder: Bool = true) {
             settle()
             // (Over the lock: over its drawing, and in the bar over the title too, near the top
             // of the bar's row. The line under the name, 8 points over the title's foot: at the
-            // usual size 17 under the lock's middle, within its 22.)
+            // usual size 17 under the lock's middle, within its 22. Where there is none, at an
+            // accessibility size, not touched.)
             let underIt = title.frame.maxY - 8 - lock.frame.midY
             for (what, by, opens) in [
                 ("20 points left of the lock", CGVector(dx: -20, dy: 0), "the lock's popover"),
                 ("over the lock", CGVector(dx: 0, dy: -12), "the lock's popover"),
                 ("on the name's first letters", CGVector(dx: 15, dy: 0), "the room's info"),
-                ("on the line under the name, under the lock", CGVector(dx: 0, dy: underIt), "the room's info"),
-            ] {
+            ] + (lineUnder ? [("on the line under the name, under the lock", CGVector(dx: 0, dy: underIt), "the room's info")] : []) {
                 XCTAssertEqual(touched(by), opens, "\(size): a touch \(what) (\(by.dx), \(by.dy) from \(lock.frame), in \(title.frame))")
             }
         }
@@ -181,9 +181,9 @@ final class RoomLockTests: RoomTest {
         back()
         XCTAssertTrue(title.waitForExistence(timeout: 30), "the conversation again")
 
-        // At an accessibility size of text, the name and the line under it stand in a band
-        // under the bar (RoomView.swift), the lock before the name: its touches by the same
-        // rule.
+        // At an accessibility size of text the bar is one row (RoomView.swift, the owner's
+        // choice 2026-12-11): the name in it on one line, the lock before it, no line under it
+        // and no band under the bar; the lock's touches by the same rule.
         app.terminate()
         app.launchArguments = ["--mute", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         app.launch()
@@ -194,9 +194,14 @@ final class RoomLockTests: RoomTest {
             _ = title.waitForNonExistence(timeout: 10)
         }
         open(kiln)
-        XCTAssertTrue(element("title-band").exists, "the name under the bar")
+        XCTAssertFalse(element("title-band").exists, "no band under the bar")
+        let bar = app.navigationBars.firstMatch.frame
+        XCTAssertTrue(bar.contains(CGPoint(x: lock.frame.midX, y: lock.frame.midY)), "the lock in the bar: \(lock.frame), \(bar)")
+        XCTAssertTrue(title.frame.minY >= bar.minY - 1 && title.frame.maxY <= bar.maxY + 1, "the name in the bar: \(title.frame), \(bar)")
+        XCTAssertFalse(title.label.contains("2 people"), "no line under the name: \(title.label)")
+        XCTAssertTrue(app.buttons["room-more"].exists, "\"More\" at the bar's end")
         shot("lock-touch-largest")
-        touchesAboutTheLock("at an accessibility size")
+        touchesAboutTheLock("at an accessibility size", lineUnder: false)
         _ = jons
     }
 }

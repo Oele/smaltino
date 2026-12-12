@@ -721,15 +721,14 @@ final class SettingsLookTests: RoomTest {
         }
     }
 
-    /// Presses the part of `target` that is in sight, between the bars over the conversation
+    /// Presses the part of `target` that is in sight, between the bar over the conversation
     /// and the box, long, until `then` appears: at AX5 a message is often taller than that,
     /// or above it, where the conversation is drawn down to it first.
     private func pressInSight(_ target: XCUIElement, until then: XCUIElement, _ what: String) {
         let window = app.windows.firstMatch
         func seen() -> CGRect {
             guard target.exists else { return .null }
-            let band = element("title-band")
-            let top = max(app.navigationBars.firstMatch.frame.maxY, band.exists ? band.frame.maxY : 0) + 8
+            let top = app.navigationBars.firstMatch.frame.maxY + 8
             let foot = element("composer").frame.minY - 8
             return target.frame.intersection(CGRect(x: 0, y: top, width: window.frame.width, height: max(0, foot - top)))
         }

@@ -547,7 +547,10 @@ final class CallTests: RoomTest {
         sizes.buttons["Largest"].tap()
         closeAccount()
 
-        let start = element("call-start")
+        // (At this size the bar over the conversation is one row, its buttons in "More"
+        // (RoomBarButtons.swift): the way into a call there.)
+        let more = app.buttons["room-more"]
+        let start = app.buttons["more-call"]
         let screen = element("call-screen")
         let out = element("call-leave")
         for language in ["nl", "es"] {
@@ -555,7 +558,8 @@ final class CallTests: RoomTest {
             reach(element("language-\(language)"), "the languages")
             element("language-\(language)").tap()
             closeAccount()
-            tap(app.buttons["room \(room)"], until: start, "the conversation, with the way into a call")
+            tap(app.buttons["room \(room)"], until: more, "the conversation, with \"More\" in its bar")
+            tap(more, until: start, "\"More\", with the way into a call")
             start.tap()
             try await eventually("the call's own screen", seconds: 30) { screen.exists && out.exists }
             // Each round, as large as the others, and on the screen.
@@ -581,14 +585,11 @@ final class CallTests: RoomTest {
             // it shows through. (It was a tint of the accent, and with text this large the
             // conversation's first lines stood in it.)
             let bar = element("in-call-bar").frame
-            // (From the foot of the band with the room's name, which stands over the bar at this
-            // size of text (RoomView.swift). The bar's frame reaches past that, up to the top of
-            // the screen: its ground goes on into the safe area over it, as SwiftUI's
-            // `background` of a colour does, under the band and the navigation bar; what is seen
-            // there is the band's ground, drawn over it. Where there is no band, the bar's own.)
-            let band = element("title-band")
-            let top = band.exists ? max(bar.minY, band.frame.maxY) : bar.minY
-            XCTAssertGreaterThanOrEqual(bar.maxY - top, 44, "the bar, under the band: \(bar), \(band.exists ? band.frame : .null)")
+            // (From the foot of the navigation bar, where the call's bar may reach up past it:
+            // its ground goes on into the safe area over it, as SwiftUI's `background` of a
+            // colour does; what is seen there is the navigation bar's, drawn over it.)
+            let top = max(bar.minY, app.navigationBars.firstMatch.frame.maxY)
+            XCTAssertGreaterThanOrEqual(bar.maxY - top, 44, "the bar, under the navigation bar: \(bar)")
             let seen = XCUIScreen.main.screenshot().image
             for y in stride(from: top + 2, through: bar.maxY - 2, by: 4) {
                 let ground = colour(at: CGPoint(x: bar.minX + 6, y: y), in: seen)

@@ -35,7 +35,9 @@ import SwiftUI
 // need, rather than being cut short; the lines under the headline of a row whose words are a
 // preview of what was said (`preview`: a room's last message, a thread) keep three lines each
 // there; a control at its end stands under its words unless they keep their lines beside it,
-// and what is known of it there in words (a time, a role) under them, where they begin; and
+// a setting's switch under them always, its words the whole width (the owner's choice,
+// 2026-12-11, as on Android and the web), and what is known of it there in words (a time, a
+// role) under them, where they begin; and
 // what is drawn at its start or end (a drawing, a box to tick, a choice), which grows with
 // the text, keeps a frame as large as it is, so that it stands clear of the words. Below those
 // sizes its lines are as said above.
@@ -230,7 +232,7 @@ struct ListRow: View {
             // of its own. To VoiceOver it is the one switch, its words saying what it is and
             // what that means.
             button({ change(!on) }) {
-                HStack(spacing: Space.l) {
+                switchLayout {
                     parts(end: false)
                     Toggle("", isOn: Binding(get: { on }, set: change))
                         .labelsHidden()
@@ -293,6 +295,16 @@ struct ListRow: View {
             words
             control
         }
+    }
+
+    /// A setting's words and its switch: beside each other at the usual sizes of text; at an
+    /// accessibility size the switch under the words always, where they begin, the words the
+    /// whole width, as on Android and the web: beside it, words that fitted stood in a narrow
+    /// column, and one row's switch beside its words where the next one's stood under them. One
+    /// layout or the other of the same two views, as `besideOrUnder` has them.
+    private var switchLayout: AnyLayout {
+        large ? AnyLayout(BesideOrUnder(gap: Space.l, from: sides + wordsFrom, after: wrap ? Space.m : Space.s, always: true))
+            : AnyLayout(HStackLayout(spacing: Space.l))
     }
 
     /// How far from its start (inside its sides) the row's words begin: after what stands at

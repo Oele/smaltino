@@ -7,9 +7,17 @@ import SwiftUI
 /// latter asked when it is shown and every minute while it is (sync does not bring it). Before
 /// the name, the lock that says whether the room is encrypted (RoomLock.swift). As on Android
 /// (ui/Room.kt).
+///
+/// At an accessibility size of text (`oneLine`) the bar over the conversation is one row, as at
+/// the usual sizes (the owner's choice, 2026-12-11; as Android and the web have it): the picture
+/// and the name on one line, cut short where it is long, the line under it left out; held, the
+/// name is shown large and whole. In the bar its text is at most at its largest usual size,
+/// as iOS's own bars cap theirs.
 struct RoomTitle: View {
     let session: Session
     let roomId: String
+    /// One line: at an accessibility size of text (see above).
+    var oneLine = false
     /// Shows the room's info; or a page behind it, where the lock's popover leads.
     let open: (InfoStart?) -> Void
     @State private var presence: Presence?
@@ -32,12 +40,12 @@ struct RoomTitle: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 0) {
-                Text(room?.name ?? "").font(.titleMedium).lines(1)
+                Text(room?.name ?? "").font(.titleMedium).lineLimit(1)
                     // (Room for the lock, laid before it below.)
                     .padding(.leading, joined ? RoomLock.before : 0)
                     .anchorPreference(key: WordsSpot.self, value: .bounds) { WordsSpot.Spots(name: $0) }
-                if let line = under(room) {
-                    Text(line).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lines(1)
+                if !oneLine, let line = under(room) {
+                    Text(line).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lineLimit(1)
                         .anchorPreference(key: WordsSpot.self, value: .bounds) { WordsSpot.Spots(under: $0) }
                 }
             }
@@ -51,8 +59,7 @@ struct RoomTitle: View {
         .accessibilityAction(.default) { if joined { open(nil) } }
         .accessibilityIdentifier("room-title")
         // The bar keeps its height at the larger sizes of text, and cuts the name and the
-        // line under it short: held, they are shown large and whole, as iOS's own bars do. (At
-        // an accessibility size they stand under the bar instead, and wrap: RoomView.swift.)
+        // line under it short: held, they are shown large and whole, as iOS's own bars do.
         .accessibilityShowsLargeContentViewer()
         // The lock before the name, as a browser's before an address: laid over the title once
         // that is one element, so that it stays a button of its own, the first of the two. It
@@ -82,6 +89,9 @@ struct RoomTitle: View {
         // (The bar gives it the room between the way back and the buttons; it takes it from
         // the start, as a title on Android does.)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // (Its text, and the lock's, at most at the largest usual size, as iOS's own bars cap
+        // theirs: at an accessibility size the name in the bar's height.)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     /// The line under the name: in a conversation of two, the other's status first, then

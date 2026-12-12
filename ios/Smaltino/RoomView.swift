@@ -576,19 +576,23 @@ struct RoomView: View {
     private var room: RoomSummary? { session.watch(roomId).room }
 
     /// Over the conversation: the room's name, its picture and the line under it, a button to
-    /// its info (RoomTitle.swift); or over a thread, that it is one and of which room.
-    @ViewBuilder private func title(_ room: RoomSummary?) -> some View {
+    /// its info (RoomTitle.swift); or over a thread, that it is one and of which room. On one
+    /// line, the line under it left out (`oneLine`), at an accessibility size of text.
+    @ViewBuilder private func title(_ room: RoomSummary?, oneLine: Bool = false) -> some View {
         if thread != nil {
-            ThreadTitle(room: room?.name ?? "")
+            ThreadTitle(room: room?.name ?? "", oneLine: oneLine)
         } else {
-            RoomTitle(session: session, roomId: roomId) { page in
-                if let pages {
-                    pages(.info(roomId: roomId, start: page, over: FromConversation(work: work, stay: stay, close: close)))
-                } else {
-                    infoAt = page
-                    showingInfo = true
-                }
-            }
+            RoomTitle(session: session, roomId: roomId, oneLine: oneLine) { openInfo($0) }
+        }
+    }
+
+    /// Shows the room's info; or a page behind it, where the lock's popover leads.
+    private func openInfo(_ page: InfoStart?) {
+        if let pages {
+            pages(.info(roomId: roomId, start: page, over: FromConversation(work: work, stay: stay, close: close)))
+        } else {
+            infoAt = page
+            showingInfo = true
         }
     }
 
@@ -757,47 +761,33 @@ struct RoomView: View {
         .navigationTitle(room?.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // The bar's height holds a line of the name and one under it, at a size of text it
+            // caps. At an accessibility size it is one row, as at the usual sizes (the owner's
+            // choice, 2026-12-11; as Android's and the web's): the way back, the room's picture,
+            // its name on one line, and "More" (RoomBarButtons.swift); the line under the name
+            // left out. Held, the name is shown large and whole. (The name and the line under it
+            // stood in a band of their own under the bar, and wrapped: bar and band took a third
+            // of the screen.)
             ToolbarItem(placement: .principal) {
-                if typeSize.isAccessibilitySize {
-                    // (Something in its place, so that iOS does not put the name there itself.)
-                    Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
-                } else {
-                    // (As high as the bar's row: iOS gives what stands in the bar only the
-                    // touches within its frame, and the lock before the room's name takes those
-                    // over it, RoomLock.swift. The name stays in the middle of it.)
-                    title(room).frame(minHeight: thread == nil ? Touch.least : nil)
-                }
+                // (As high as the bar's row: iOS gives what stands in the bar only the
+                // touches within its frame, and the lock before the room's name takes those
+                // over it, RoomLock.swift. The name stays in the middle of it.)
+                title(room, oneLine: typeSize.isAccessibilitySize).frame(minHeight: thread == nil ? Touch.least : nil)
             }
-            // The call, the reading view and the search, close together as on Android
-            // (RoomBarButtons.swift).
+            // The call, the reading view and the search, close together as on Android; at an
+            // accessibility size of text in "More", with the room's info (RoomBarButtons.swift).
             ToolbarItem(placement: .topBarTrailing) {
-                RoomBarButtons(session: session, room: room, reading: reading,
+                RoomBarButtons(session: session, room: room, reading: reading, large: typeSize.isAccessibilitySize,
                                toggleReading: {
                                    reading.toggle()
                                    Reading.set(roomId, reading)
                                },
                                search: {
                                    if let pages { pages(.search(roomId: roomId)) } else { searching = true }
-                               })
+                               },
+                               info: { openInfo(nil) })
             }
             .ofTheRoom(thread)
-        }
-        // The bar's height holds a line of the name and one under it, at a size of text it
-        // caps; at an accessibility size they stand in a band of their own under it, at their
-        // full size, and wrap. (As on Android; on the web they take a line of their own in
-        // the bar, which grows.)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if typeSize.isAccessibilitySize {
-                title(room)
-                    .padding(.horizontal, Space.l)
-                    .padding(.vertical, Space.s)
-                    .background(InChat.surface)
-                    .overlay(alignment: .bottom) { Divider() }
-                    // (Known to the accessibility audit as a bar: what scrolls under it is out
-                    // of sight. ios/SmaltinoUITests/Audit.swift.)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("title-band")
-            }
         }
         // (Where the conversation pushes them as values of its stack's path, `pages`, these
         // stay false: RoomsView.swift, `RoomPage`.)
