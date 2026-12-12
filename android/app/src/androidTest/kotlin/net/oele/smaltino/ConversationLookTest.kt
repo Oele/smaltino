@@ -166,8 +166,8 @@ class ConversationLookTest : AppTest() {
         for (each in tokens) send("POST", "/_matrix/client/v3/join/${path(room)}", JSONObject(), each)
         waitFor("the invitation in the list", hasText("Glaze notes"))
         app.onNodeWithText("Glaze notes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
@@ -404,8 +404,8 @@ class ConversationLookTest : AppTest() {
         val room = runBlocking { sem.createRoom("Kiln log", listOf(rik), false, null) }
         waitFor("the invitation in the list", hasText("Kiln log"))
         app.onNodeWithText("Kiln log").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val sems = runBlocking { sem.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
         // More than a screen of it, the latest a long one.

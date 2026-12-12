@@ -2,6 +2,7 @@ package net.oele.smaltino
 
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasAnyAncestor
@@ -78,8 +79,8 @@ class CatchingUpTest : AppTest() {
         for (line in 1..3) runBlocking { pims.sendText("line $line of the log") }
         waitFor("the invitation in the list", hasText(room))
         app.onNodeWithText(room).performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("pim's log", hasText("line 3 of the log"))
         // Ivo's requests, told apart from Pim's by the token.

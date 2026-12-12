@@ -188,8 +188,8 @@ class PictureFeedbackTest : AppTest() {
         val room = runBlocking { lea.createRoom("Two attachments", listOf(kai), false, null) }
         waitFor("the invitation in the list", hasText("Two attachments"))
         app.onNodeWithText("Two attachments").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         val leas = runBlocking {

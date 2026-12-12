@@ -56,8 +56,8 @@ class LeftSignedIn : AppTest() {
             waitFor("the invitation in the list", hasText("Harbour"))
         }
         app.onNodeWithText("Harbour").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         File(instrumentation.targetContext.cacheDir, "left.json").writeText(
             JSONObject().put("room", room).put("peer", "peer$run").put("password", password).put("server", lab).toString(),

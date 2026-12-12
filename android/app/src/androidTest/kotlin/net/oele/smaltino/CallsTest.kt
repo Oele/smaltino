@@ -67,8 +67,8 @@ class CallsTest : AppTest() {
         signIn("ann$run", "ann-secret-1")
         waitFor("the invitation", hasText("Firing"))
         app.onNodeWithText("Firing").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // Cas joins the room's call the way a call app does: an event of his own in the
@@ -171,8 +171,8 @@ class CallsTest : AppTest() {
         signIn("ann$run", "ann-secret-1")
         waitFor("the invitation", hasText("Bell"))
         app.onNodeWithText("Bell").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // Cas's call, told of: on, with the way into it beside its word. Over once he has
@@ -231,8 +231,8 @@ class CallsTest : AppTest() {
         signIn("ann$run", "ann-secret-1")
         waitFor("the invitation", hasText("Wheel"))
         app.onNodeWithText("Wheel").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // Ann begins: in the call, alone, with the SFU reached. The call has the whole screen,
@@ -362,8 +362,8 @@ class CallsTest : AppTest() {
         signIn("ann$run", "ann-secret-1")
         waitFor("the invitation", hasText("Glaze"))
         app.onNodeWithText("Glaze").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         app.onNodeWithTag("call-start").performClick()
         waitUntil("the SFU reached") { Calls.state.value?.connected == true }
@@ -464,8 +464,8 @@ class CallsTest : AppTest() {
         signIn("picann$run", "ann-secret-1", server = proxy!!)
         waitFor("the invitation", hasText("Easel"))
         app.onNodeWithText("Easel").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("the way into a call", hasTestTag("call-start"))
 
@@ -598,8 +598,8 @@ class CallsTest : AppTest() {
         signIn("ann$run", "ann-secret-1")
         waitFor("the invitation", hasText("Wheel"))
         app.onNodeWithText("Wheel").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // Bob calls: ann is rung, with who it is and where.
@@ -680,8 +680,8 @@ class CallsTest : AppTest() {
         signIn("gus$run", "gus-secret-1")
         waitFor("the invitation", hasText("Shed"))
         app.onNodeWithText("Shed").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         val atHal = AtomicReference<CallState?>(null)
@@ -736,8 +736,8 @@ class CallsTest : AppTest() {
         signIn("ann$run", "ann-secret-1")
         waitFor("the invitation", hasText("Kiln"))
         app.onNodeWithText("Kiln").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         app.onNodeWithTag("call-start").performClick()
         waitUntil("the SFU reached") { Calls.state.value?.connected == true }

@@ -129,8 +129,8 @@ class SteadyTest : AppTest() {
         val room = runBlocking { sem.createRoom("Glaze notes", listOf(rik), false, null) }
         waitFor("the invitation in the list", hasText("Glaze notes"))
         app.onNodeWithText("Glaze notes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         val seen = AtomicReference<List<TimelineItem>>(emptyList())

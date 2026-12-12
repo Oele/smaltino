@@ -36,8 +36,8 @@ class ParentalTest : AppTest() {
         for (name in listOf("Class $run", "Elsewhere $run")) {
             waitFor("the invitation to $name", hasText(name))
             app.onNodeWithText(name).performClick()
-            waitFor("the offer to join $name", hasText("Accept"))
-            app.onNodeWithText("Accept").performClick()
+            waitFor("the offer to join $name", hasTestTag("accept"))
+            app.onNodeWithTag("accept").performClick()
             waitFor("in $name", hasTestTag("composer"))
             app.onNodeWithContentDescription("Back to rooms").performClick()
         }
