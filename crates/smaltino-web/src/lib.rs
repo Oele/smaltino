@@ -14,8 +14,8 @@ use std::{cell::RefCell, rc::Rc};
 use js_sys::Function;
 use serde::Serialize;
 use smaltino_core::{
-    App, Attachment, CallHandle, Mention, PackImage, Session, StoreConfig, Thumbnail,
-    TimelineHandle,
+    App, Attachment, CallHandle, Mention, OutgoingPreview, PackImage, Session, StoreConfig,
+    Thumbnail, TimelineHandle,
 };
 use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
 use wasm_bindgen::prelude::*;
@@ -1006,6 +1006,13 @@ impl Client {
             .map_err(js_error)
     }
 
+    /// The first link in `text` that a preview could be of, as a preview names it (see
+    /// `smaltino_core::first_link`): what a box being written in keys its preview by.
+    #[wasm_bindgen(js_name = firstLink)]
+    pub fn first_link(&self, text: &str) -> Option<String> {
+        smaltino_core::first_link(text)
+    }
+
     /// Resolves to `LinkPreview | null`: the preview of the first link in `text`, a
     /// message of the room `room_id`, if there is one to show. The homeserver fetches the
     /// page; about a link from an encrypted room it is asked only with `sealed_too`. The
@@ -1023,6 +1030,25 @@ impl Client {
             &self
                 .app
                 .link_preview(&room_id, &text, html.as_deref(), sealed_too)
+                .await
+                .map_err(js_error)?,
+        )
+    }
+
+    /// Resolves to `LinkPreview | null`: as `linkPreview`, but the homeserver is asked
+    /// anew, whatever it answered before: for the user who tries again where it gave none.
+    #[wasm_bindgen(js_name = linkPreviewAgain)]
+    pub async fn link_preview_again(
+        &self,
+        room_id: String,
+        text: String,
+        html: Option<String>,
+        sealed_too: bool,
+    ) -> Result<JsValue, JsError> {
+        to_js(
+            &self
+                .app
+                .link_preview_again(&room_id, &text, html.as_deref(), sealed_too)
                 .await
                 .map_err(js_error)?,
         )
@@ -2189,29 +2215,41 @@ impl Timeline {
 
     /// Sends a text message that points at people. `mentions` is a list of
     /// `{ user_id, text }`, where `text` is what stands for the person in the message.
+    /// `preview` is what the sender chose for the preview of its link (an
+    /// `OutgoingPreview`), or nothing.
     #[wasm_bindgen(js_name = sendMessage)]
-    pub async fn send_message(&self, text: String, mentions: JsValue) -> Result<(), JsError> {
+    pub async fn send_message(
+        &self,
+        text: String,
+        mentions: JsValue,
+        preview: JsValue,
+    ) -> Result<(), JsError> {
         let mentions: Vec<Mention> =
             serde_wasm_bindgen::from_value(mentions).map_err(shape_error)?;
+        let preview: Option<OutgoingPreview> =
+            serde_wasm_bindgen::from_value(preview).map_err(shape_error)?;
         self.handle()?
-            .send_message(&text, &mentions)
+            .send_message_with_preview(&text, &mentions, preview.as_ref())
             .await
             .map_err(js_error)
     }
 
-    /// Sends an answer to the message with the given item `id`; `mentions` as in
-    /// `sendMessage`.
+    /// Sends an answer to the message with the given item `id`; `mentions` and `preview`
+    /// as in `sendMessage`.
     #[wasm_bindgen(js_name = sendReply)]
     pub async fn send_reply(
         &self,
         to: String,
         text: String,
         mentions: JsValue,
+        preview: JsValue,
     ) -> Result<(), JsError> {
         let mentions: Vec<Mention> =
             serde_wasm_bindgen::from_value(mentions).map_err(shape_error)?;
+        let preview: Option<OutgoingPreview> =
+            serde_wasm_bindgen::from_value(preview).map_err(shape_error)?;
         self.handle()?
-            .send_reply(&to, &text, &mentions)
+            .send_reply_with_preview(&to, &text, &mentions, preview.as_ref())
             .await
             .map_err(js_error)
     }
@@ -2367,9 +2405,16 @@ impl Timeline {
         self.handle()?.end_poll(&id).await.map_err(js_error)
     }
 
-    /// Replaces the text of one of the user's own messages, or the caption of a file.
-    pub async fn edit(&self, id: String, text: String) -> Result<(), JsError> {
-        self.handle()?.edit(&id, &text).await.map_err(js_error)
+    /// Replaces the text of one of the user's own messages, or the caption of a file;
+    /// `preview` as in `sendMessage` (without one, a preview the message had stays where
+    /// its link does).
+    pub async fn edit(&self, id: String, text: String, preview: JsValue) -> Result<(), JsError> {
+        let preview: Option<OutgoingPreview> =
+            serde_wasm_bindgen::from_value(preview).map_err(shape_error)?;
+        self.handle()?
+            .edit_with_preview(&id, &text, preview.as_ref())
+            .await
+            .map_err(js_error)
     }
 
     /// Adds the user's reaction to a message, or takes it back if it is there.

@@ -123,6 +123,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -218,7 +219,11 @@ import net.oele.smaltino.Timeline
 import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.PackImage
 import net.oele.smaltino.core.CallStanding
+import net.oele.smaltino.core.BundledPreview
 import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.LinkPreview
+import net.oele.smaltino.core.OutgoingPreview
+import net.oele.smaltino.firstLink
 import net.oele.smaltino.core.ForwardedFrom
 import net.oele.smaltino.core.MediaKind
 import net.oele.smaltino.core.Member
@@ -2757,7 +2762,11 @@ private fun EventRow(
                                     large = item.emojiOnly,
                                     onTextLayout = { laid[0] = it },
                                 )
-                                if (item.body !is EventBody.Media) LinkCard(client, text, formattedOf(item.body))
+                                // Also on one's own still on its way, or not sent: what went along
+                                // is theirs to see at once (the core reads it from what is sent).
+                                if (item.body !is EventBody.Media) {
+                                    LinkCard(client, text, formattedOf(item.body), item.linkPreview, own = item.isOwn)
+                                }
                             }
                         }
                     }
@@ -3662,7 +3671,47 @@ private fun Composer(
     // or correcting one, the user wants to type next: the box takes the keyboard, as on the web
     // and iOS (and in Element X).
     val boxFocus = remember { FocusRequester() }
+    // The preview of the link in what is written, which goes along with the message (MSC4095,
+    // the core's bundled.rs; LinkCard.kt): fetched once, from the user's own homeserver, so that
+    // no reader's need fetch the page. By the link it is of (the core's `firstLink`): a card
+    // that was fetched, a card taken away, a preview asked for (in an encrypted room, where
+    // it is offered and fetched only when asked for), and the link of a message being
+    // corrected whose sender sent none along, which is not fetched by itself (the proposal:
+    // not for what the user did not write just now), and a link whose preview could not be
+    // had, which is not asked for again by itself. As on the web and iOS.
+    var previewShown by remember(client, kept) { mutableStateOf<LinkPreview?>(null) }
+    var previewRemoved by remember(client, kept) { mutableStateOf<String?>(null) }
+    var previewAsked by remember(client, kept) { mutableStateOf<String?>(null) }
+    var previewQuiet by remember(client, kept) { mutableStateOf<String?>(null) }
+    var previewFailed by remember(client, kept) { mutableStateOf<String?>(null) }
+    // The link whose preview is tried again: asked of the server anew, not as kept.
+    var previewAgain by remember(client, kept) { mutableStateOf<String?>(null) }
+    // Counted up whenever the box starts its preview anew, so that it is looked for again
+    // even where the words stay the same (after a correction is sent, what was written before
+    // it is back, and may be the very same words), and when it is tried again.
+    var previewRound by remember(client, kept) { mutableIntStateOf(0) }
+    fun forgetPreview() {
+        previewShown = null
+        previewRemoved = null
+        previewAsked = null
+        previewQuiet = null
+        previewFailed = null
+        previewAgain = null
+        previewRound++
+    }
     LaunchedEffect(draft) {
+        // (Answering keeps what the box had of it: the words stay too.)
+        if (draft !is Draft.Reply) forgetPreview()
+        if (draft is Draft.Edit) {
+            // A message being corrected comes with its own: as it was sent along, taken away,
+            // or none.
+            val own = firstLink(messageText(draft.item.body).first)
+            when (val had = draft.item.linkPreview) {
+                is BundledPreview.Given -> previewShown = had.preview
+                is BundledPreview.Refused -> previewRemoved = own
+                else -> previewQuiet = own
+            }
+        }
         if (draft is Draft.Edit) box.setTextAndPlaceCursorAtEnd(messageText(draft.item.body).first)
         if (draft !is Draft.New) {
             try {
@@ -3922,6 +3971,34 @@ private fun Composer(
     }
     val filesToSend = if (draft is Draft.Edit) emptyList() else picked
     val stickersToSend = if (draft is Draft.New) pickedStickers else emptyList()
+    // The link a preview would be of, and whether its preview comes by itself: in a room the
+    // homeserver can read anyway, or where the user let it see links from encrypted rooms.
+    val linkNow = remember(text) { firstLink(text) }
+    val previewsByThemselves = !LocalRoomSealed.current || Previews.sealedToo(context)
+    LaunchedEffect(client, roomId, linkNow, previewsByThemselves, previewAsked, previewRound) {
+        val wanted = linkNow ?: return@LaunchedEffect
+        if (previewShown?.url == wanted || previewRemoved == wanted || previewFailed == wanted) return@LaunchedEffect
+        val asked = previewAsked == wanted
+        if (!asked && (!previewsByThemselves || previewQuiet == wanted)) return@LaunchedEffect
+        // Not for every letter of an address being typed: once it has stood a moment.
+        if (!asked) delay(PREVIEW_SETTLES)
+        val sealedToo = asked || Previews.sealedToo(context)
+        val found = try {
+            if (previewAgain == wanted) {
+                previewAgain = null
+                client.linkPreviewAgain(roomId, wanted, null, sealedToo)
+            } else {
+                client.linkPreview(roomId, wanted, null, sealedToo)
+            }
+        } catch (_: ClientException) {
+            null
+        }
+        // None to be had is said as a failure is: the user may try again.
+        when {
+            found == null -> previewFailed = wanted
+            found.url == wanted -> previewShown = found
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         if (preparing > 0) {
             Text(
@@ -4048,6 +4125,35 @@ private fun Composer(
                 )
             }
             return@Column
+        }
+        // The preview of the link in what is written, above the box: a card that can be taken
+        // away, or in an encrypted room the offer of one. Not for files or stickers, whose
+        // words are a caption.
+        val outgoingCard = previewShown?.takeIf { linkNow != null && it.url == linkNow && previewRemoved != linkNow }
+        if (filesToSend.isEmpty() && stickersToSend.isEmpty() && linkNow != null) {
+            if (outgoingCard != null) {
+                OutgoingPreviewCard(
+                    client,
+                    outgoingCard,
+                    onRemove = { previewRemoved = linkNow },
+                    modifier = Modifier.padding(start = Space.l, end = Space.xs, top = Space.xs),
+                )
+            } else if (previewFailed == linkNow && previewRemoved != linkNow) {
+                PreviewFailed(
+                    onRetry = {
+                        previewFailed = null
+                        previewAsked = linkNow
+                        previewAgain = linkNow
+                        previewRound++
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(start = Space.l, end = Space.s),
+                )
+            } else if (!previewsByThemselves && previewRemoved != linkNow && previewAsked != linkNow && previewQuiet != linkNow) {
+                PreviewOffer(
+                    onAdd = { previewAsked = linkNow },
+                    modifier = Modifier.fillMaxWidth().padding(start = Space.s, end = Space.l),
+                )
+            }
         }
         if (formatting) {
             // The formatting bar: the marks, then the way to close it. A mark keeps what is
@@ -4257,6 +4363,16 @@ private fun Composer(
                             val chosen = stickersToSend
                             // Those whose name is still in what was written, each once.
                             val named = mentions.filter { words.contains(it.text) }.distinctBy { it.userId }
+                            // What goes along of the preview: the card, or the word that none is
+                            // wanted; else nothing is said of it. Not with files or stickers.
+                            val link = linkNow
+                            val previewChoice = when {
+                                files.isNotEmpty() || chosen.isNotEmpty() || link == null -> null
+                                previewRemoved == link -> OutgoingPreview.Removed(url = link)
+                                outgoingCard != null -> OutgoingPreview.Bundle(outgoingCard)
+                                else -> null
+                            }
+                            forgetPreview()
                             // After a correction, what was being written before it is back, with
                             // the people named in it.
                             if (answering != null) {
@@ -4314,9 +4430,9 @@ private fun Composer(
                                             }
                                         }
                                         else -> when (writing) {
-                                            Draft.New -> if (named.isEmpty()) open.sendText(words) else open.sendMessage(words, named)
-                                            is Draft.Reply -> open.sendReply(writing.to.id, words, named)
-                                            is Draft.Edit -> open.edit(writing.item.id, words)
+                                            Draft.New -> if (named.isEmpty() && previewChoice == null) open.sendText(words) else open.sendMessage(words, named, previewChoice)
+                                            is Draft.Reply -> open.sendReply(writing.to.id, words, named, previewChoice)
+                                            is Draft.Edit -> open.edit(writing.item.id, words, previewChoice)
                                         }
                                     }
                                     if (answering != null && drafting === answering) {
@@ -4384,6 +4500,9 @@ private fun Composer(
 
 /** How many messages up from the end the reader is taken to have moved away from it. */
 private const val AWAY_FROM_END = 3
+
+/** How long, in milliseconds, a link in the box stands before its preview is fetched by itself. */
+private const val PREVIEW_SETTLES = 700L
 
 /**
  * Calls `onLongPress` when a finger rests on this or on anything inside it, whatever that

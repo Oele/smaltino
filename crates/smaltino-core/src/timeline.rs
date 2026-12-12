@@ -436,6 +436,9 @@ pub enum TimelineItem {
         /// invited them after it was sent shared the room's history with them then
         /// (MSC4268). Element X marks such a message, saying by whom.
         shared_by: Option<Person>,
+        /// The preview of a link its sender sent along, or what they said of previews
+        /// (MSC4095, `bundled.rs`): for messages with words, as the card under them is.
+        link_preview: crate::BundledPreview,
     },
     DateDivider {
         id: String,
@@ -1196,7 +1199,6 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
             if let EventBody::Call { standing } = &mut body {
                 *standing = known.calls.standing(event);
             }
-            let emoji_only = crate::emoji_only::emoji_only(&body);
             TimelineItem::Event {
                 id,
                 event_id: event.event_id().map(ToString::to_string),
@@ -1206,6 +1208,9 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 sender_avatar: profile.and_then(|p| p.avatar_url.as_ref().map(ToString::to_string)),
                 timestamp: event.timestamp().0.into(),
                 is_own: event.is_own(),
+                // (Of the body, before it is moved in.)
+                emoji_only: crate::emoji_only::emoji_only(&body),
+                link_preview: crate::bundled::of(event, &body, &known.sending),
                 body,
                 edited,
                 send_state: event.send_state().map(|state| match state {
@@ -1232,7 +1237,6 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 actionable: event.event_id().is_some() && event.can_be_replied_to(),
                 highlighted: event.is_highlighted(),
                 effect: effect_of_content(event.content()),
-                emoji_only,
                 shield: Shield::of(event),
                 shared_by: shared_by(event, known),
                 read_by: readers(event, own_user)
@@ -1377,6 +1381,7 @@ pub(crate) struct Known {
     people: HashMap<OwnedUserId, Person>,
     origins: Origins,
     calls: CallItems,
+    sending: crate::bundled::Sending,
 }
 
 /// The rendered rows of one open timeline. The SDK replaces an item's `Arc` on every edit,
@@ -1412,6 +1417,7 @@ impl Views {
             self.rows.clear();
         }
         known.calls.learn(room, items).await;
+        known.sending.learn(room, items).await;
     }
 
     fn render(&mut self, kept: Vec<&Arc<SdkItem>>) -> Vec<Arc<TimelineItem>> {
@@ -3554,17 +3560,36 @@ impl TimelineHandle {
     /// told that they are meant. So does a name of someone in the room written with an "@"
     /// that was not chosen (see `named_html`).
     pub async fn send_message(&self, text: &str, mentions: &[Mention]) -> Result<()> {
-        self.send_naming(text, mentions, true).await
+        self.send_naming(text, mentions, true, None).await
+    }
+
+    /// As `send_message`, with what the sender chose for the preview of its link: one
+    /// sent along, or none wanted (`bundled.rs`). A preview of a link the message does not
+    /// hold does not go. Its picture is uploaded first, encrypted in an encrypted room: the
+    /// message waits for that, for a while.
+    pub async fn send_message_with_preview(
+        &self,
+        text: &str,
+        mentions: &[Mention],
+        preview: Option<&crate::OutgoingPreview>,
+    ) -> Result<()> {
+        self.send_naming(text, mentions, true, preview).await
     }
 
     /// As `send_message`, pointing at those of `mentions` only: a name in it that was not
     /// handed over stays words. For a program that says whom it means, as the Matrix
     /// channel does, where a mention asks another session to answer.
     pub async fn send_message_naming_only(&self, text: &str, mentions: &[Mention]) -> Result<()> {
-        self.send_naming(text, mentions, false).await
+        self.send_naming(text, mentions, false, None).await
     }
 
-    async fn send_naming(&self, text: &str, mentions: &[Mention], typed_too: bool) -> Result<()> {
+    async fn send_naming(
+        &self,
+        text: &str,
+        mentions: &[Mention],
+        typed_too: bool,
+        preview: Option<&crate::OutgoingPreview>,
+    ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         settle(self.timeline().room()).await;
         self.recipients.refresh(self.timeline().room()).await;
@@ -3575,7 +3600,17 @@ impl TimelineHandle {
             Vec::new()
         };
         let content = RoomMessageEventContent::from(compose(text, mentions, &emoticons, &people)?);
-        self.timeline().send(content.into()).await?;
+        let timeline = self.timeline();
+        match crate::bundled::sent_along(timeline.room(), content.body(), preview, None, false)
+            .await
+        {
+            Some(extra) => {
+                timeline
+                    .send_with_extra_content(content.into(), Some(extra))
+                    .await?
+            }
+            None => timeline.send(content.into()).await?,
+        };
         Ok(())
     }
 
@@ -3667,6 +3702,17 @@ impl TimelineHandle {
     /// Sends an answer to the message with the given item `id`, with Markdown and
     /// mentions as in `send_message`.
     pub async fn send_reply(&self, to: &str, text: &str, mentions: &[Mention]) -> Result<()> {
+        self.send_reply_with_preview(to, text, mentions, None).await
+    }
+
+    /// As `send_reply`, with a preview chosen as for `send_message_with_preview`.
+    pub async fn send_reply_with_preview(
+        &self,
+        to: &str,
+        text: &str,
+        mentions: &[Mention],
+        preview: Option<&crate::OutgoingPreview>,
+    ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let emoticons = emoticons_for(text, self.timeline().room()).await;
         let people = nameable_for(text, self.timeline().room()).await;
@@ -3674,13 +3720,54 @@ impl TimelineHandle {
         let event_id = self.reply_event_id(to).await?;
         settle(self.timeline().room()).await;
         self.recipients.refresh(self.timeline().room()).await;
-        self.timeline().send_reply(content, event_id).await?;
+        let timeline = self.timeline();
+        let room = timeline.room();
+        match crate::bundled::sent_along(room, content.msgtype.body(), preview, None, false).await {
+            None => {
+                timeline.send_reply(content, event_id).await?;
+            }
+            // As the timeline answers (`Timeline::send_reply`), with the preview beside.
+            Some(extra) => {
+                use matrix_sdk::{
+                    room::reply::{EnforceThread, Reply},
+                    ruma::events::room::message::{AddMentions, ReplyWithinThread},
+                };
+                let reply = Reply {
+                    event_id,
+                    enforce_thread: if timeline.is_threaded() {
+                        EnforceThread::Threaded(ReplyWithinThread::Yes)
+                    } else {
+                        EnforceThread::MaybeThreaded
+                    },
+                    add_mentions: AddMentions::Yes,
+                };
+                let content = room
+                    .make_reply_event(content, reply)
+                    .await
+                    .map_err(matrix_sdk_ui::timeline::Error::from)?;
+                timeline
+                    .send_with_extra_content(content.into(), Some(extra))
+                    .await?;
+            }
+        }
         Ok(())
     }
 
     /// Replaces the text of one of the user's own messages, or the caption of an
-    /// attachment. Others see the message marked as edited.
+    /// attachment. Others see the message marked as edited. A preview sent along with the
+    /// message stays where its link does (`bundled.rs`).
     pub async fn edit(&self, id: &str, text: &str) -> Result<()> {
+        self.edit_with_preview(id, text, None).await
+    }
+
+    /// As `edit`, with a preview chosen as for `send_message_with_preview`: the one the
+    /// message had (its `link_preview`) stays as it was, picture and all.
+    pub async fn edit_with_preview(
+        &self,
+        id: &str,
+        text: &str,
+        preview: Option<&crate::OutgoingPreview>,
+    ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let item = self.item(id).await?;
         let is_attachment = matches!(
@@ -3722,7 +3809,33 @@ impl TimelineHandle {
             }
             EditedContent::RoomMessage(content)
         };
-        self.timeline().edit(&item.identifier(), new).await?;
+        let timeline = self.timeline();
+        // Previews go with words, not with captions; and with a message that has reached
+        // the server (one that has not is replaced as it waits, without them).
+        if let (EditedContent::RoomMessage(content), Some(event_id)) = (&new, item.event_id()) {
+            let before = item
+                .latest_json()
+                .and_then(|raw| raw.get_field::<serde_json::Value>("content").ok().flatten());
+            let room = timeline.room();
+            if let Some(extra) = crate::bundled::sent_along(
+                room,
+                content.msgtype.body(),
+                preview,
+                before.as_ref(),
+                true,
+            )
+            .await
+            {
+                let edit = room.make_edit_event(event_id, new).await.map_err(|e| {
+                    matrix_sdk_ui::timeline::Error::from(
+                        matrix_sdk_ui::timeline::EditError::RoomError(e),
+                    )
+                })?;
+                timeline.send_with_extra_content(edit, Some(extra)).await?;
+                return Ok(());
+            }
+        }
+        timeline.edit(&item.identifier(), new).await?;
         Ok(())
     }
 
@@ -4194,6 +4307,7 @@ mod tests {
             emoji_only: false,
             shield: None,
             shared_by: None,
+            link_preview: crate::BundledPreview::Absent,
         }
     }
 

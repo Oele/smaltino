@@ -41,7 +41,7 @@ func draftPlace(_ roomId: String, thread: String?) -> String {
 extension TimelineItem {
     /// The thread under this message, if answers were given in one.
     var threadUnder: ThreadSummary? {
-        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, thread, _, _, _, _, _, _, _, _) = self else { return nil }
+        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, thread, _, _, _, _, _, _, _, _, _) = self else { return nil }
         return thread
     }
 }

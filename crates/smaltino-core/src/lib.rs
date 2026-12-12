@@ -19,6 +19,7 @@ pub mod android_tls;
 mod announcements;
 mod app;
 mod bidi;
+mod bundled;
 mod call_answer;
 mod call_items;
 mod calls;
@@ -90,6 +91,7 @@ mod woken;
 
 pub use announcements::Announcement;
 pub use app::{App, StoreConfig, SyncState};
+pub use bundled::{BundledPreview, OutgoingPreview};
 pub use call_items::CallStanding;
 pub use calls::{CallHandle, CallKey, CallLeaver, CallMember, CallSfu, CallStatus, CallUpdate};
 pub use commands::{CommandHelp, Commanded, command_help};

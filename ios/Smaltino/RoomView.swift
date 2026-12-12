@@ -28,6 +28,9 @@ struct Message {
     let highlighted: Bool
     /// Whether it is nothing but emoji, one or many: shown larger than words are.
     let emojiOnly: Bool
+    /// The preview of a link its sender sent along, or what they said of previews
+    /// (MSC4095): the card under its words (LinkCard.swift).
+    var linkPreview: BundledPreview = .absent
 
     /// Who sent it, by their name; with their Matrix ID after it where someone else in the
     /// room goes by the same name, so that one cannot pass for the other. As on Android and
@@ -46,7 +49,7 @@ extension Message: Equatable {}
 extension TimelineItem: Identifiable {
     public var id: String {
         switch self {
-        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
+        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
         case let .dateDivider(id, _): id
         case let .readMarker(id): id
         case let .timelineStart(id): id
@@ -56,12 +59,12 @@ extension TimelineItem: Identifiable {
     var message: Message? {
         guard case let .event(id, eventId, sender, senderName, senderNameAmbiguous, senderAvatar, timestamp, isOwn, body, edited,
                               sendState, reactions, replyTo, forwardedFrom, _, editable, actionable, _, highlighted, _, emojiOnly,
-                              _, _) = self else { return nil }
+                              _, _, linkPreview) = self else { return nil }
         return Message(id: id, eventId: eventId, sender: sender, senderName: senderName,
                        senderNameAmbiguous: senderNameAmbiguous, senderAvatar: senderAvatar,
                        timestamp: timestamp, isOwn: isOwn, body: body, edited: edited, sendState: sendState,
                        reactions: reactions, replyTo: replyTo, forwardedFrom: forwardedFrom, editable: editable,
-                       actionable: actionable, highlighted: highlighted, emojiOnly: emojiOnly)
+                       actionable: actionable, highlighted: highlighted, emojiOnly: emojiOnly, linkPreview: linkPreview)
     }
 }
 
@@ -373,19 +376,19 @@ final class Conversation {
     }
 
     /// Sends what was written: a new message, an answer, or the new words of one; pointing at
-    /// the people it names.
-    func send(_ text: String, as draft: Draft, naming mentions: [Mention] = []) async {
+    /// the people it names; with the preview of its link that was chosen (BoxPreview.swift).
+    func send(_ text: String, as draft: Draft, naming mentions: [Mention] = [], preview: OutgoingPreview? = nil) async {
         let named = mentions.filter { text.contains($0.text) }
         await doing {
             switch draft {
             case .new:
-                if named.isEmpty {
+                if named.isEmpty && preview == nil {
                     try await $0.sendText(text: text)
                 } else {
-                    try await $0.sendMessage(text: text, mentions: named)
+                    try await $0.sendMessage(text: text, mentions: named, preview: preview)
                 }
-            case let .reply(to): try await $0.sendReply(to: to.id, text: text, mentions: named)
-            case let .edit(message): try await $0.edit(id: message.id, text: text)
+            case let .reply(to): try await $0.sendReply(to: to.id, text: text, mentions: named, preview: preview)
+            case let .edit(message): try await $0.edit(id: message.id, text: text, preview: preview)
             }
         }
     }
@@ -494,6 +497,8 @@ struct RoomView: View {
     /// as its words are: a name chosen is still a pill, and still a mention when it goes,
     /// after the conversation was left and opened again, or the app started anew.
     @State private var mentions: [Mention] = []
+    /// The preview of the link in the box, to go along with the message (BoxPreview.swift).
+    @State private var boxPreview = BoxPreview()
     /// The files to go with the next message.
     @State private var picked: [Picked] = []
     /// How many chosen files are being read.
@@ -925,11 +930,18 @@ struct RoomView: View {
     /// Sets the box to answer or correct a message, or back to a new one.
     private func write(_ next: Draft) {
         if case .edit = draft {
-            words = aside
+            boxPreview.start()
+            let before = aside
+            words = before
+            // Its link anew, also where those are the very words the box had (which then
+            // do not change, and so are not followed by themselves).
+            followLink(before)
             // With the people named in them, as they were kept.
             mentions = Drafts.mentions(of: draftPlace(roomId, thread: thread), for: session.userId)
         }
         if case let .edit(message) = next {
+            // The preview the message went with, before its words are in the box.
+            boxPreview.start(for: message)
             aside = words
             words = messageText(message.body).text
         }
@@ -949,6 +961,8 @@ struct RoomView: View {
         guard !text.isEmpty || !files.isEmpty || !stickers.isEmpty else { return }
         let what = draft
         let named = mentions
+        // The preview of its link goes with words alone, not with a file's caption.
+        let preview = files.isEmpty && stickers.isEmpty ? boxPreview.choice : nil
         let replyFiles = what.replyId != nil && !files.isEmpty
         // (This conversation, held for the send: from an older part of the room the view is
         // made anew at the latest, with a conversation of its own.)
@@ -961,6 +975,9 @@ struct RoomView: View {
             mentions = []
             if !files.isEmpty { picked = [] }
             if !stickers.isEmpty { pickedStickers = [] }
+            // (Before the box is set back: after a correction it has what was written before
+            // it again, whose link it follows.)
+            boxPreview.start()
             write(.new)
         }
         // Not for the new words of a message: those stand where the message does. (After its
@@ -986,7 +1003,7 @@ struct RoomView: View {
                         return
                     }
                 }
-                await conversation.send(text, as: what, naming: named)
+                await conversation.send(text, as: what, naming: named, preview: preview)
                 return
             }
             // The words go under the first file; the others follow it.
@@ -1181,6 +1198,19 @@ struct RoomView: View {
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pickerRoom.below = $0 }
     }
 
+    /// Whether the preview of a link written in the box comes by itself: where the server
+    /// can read the room anyway, or where the user let it learn links from encrypted rooms.
+    /// Elsewhere it is offered (BoxPreview.swift).
+    private var previewsByThemselves: Bool {
+        !(room?.isEncrypted ?? true) || ConversationChoices.shared.previewsSealed
+    }
+
+    /// (`written`: the words the box is being given, where they are not in it yet.)
+    private func followLink(_ written: String? = nil) {
+        boxPreview.follow(written ?? words, session: session, roomId: roomId, automatic: previewsByThemselves,
+                          sealedToo: ConversationChoices.shared.previewsSealed)
+    }
+
     private var composer: some View {
         VStack(spacing: 0) {
             if !fitting.isEmpty {
@@ -1208,6 +1238,11 @@ struct RoomView: View {
                           removeSticker: { gone in
                               if let at = pickedStickers.firstIndex(of: gone) { pickedStickers.remove(at: at) }
                           })
+            } else if recording == nil {
+                // The preview of the link written, to go along with the words (BoxPreview.swift).
+                BoxPreviewCard(session: session, box: boxPreview, automatic: previewsByThemselves) {
+                    boxPreview.ask(session: session, roomId: roomId)
+                }
             }
             if let recording {
                 recorder(recording)
@@ -1237,6 +1272,10 @@ struct RoomView: View {
         }
         // How high the keyboard stands when it comes up for the box, for the picker to open as tall.
         .keepsKeyboardHeight()
+        // The preview of the link written follows the words (BoxPreview.swift).
+        .onChange(of: words, initial: true) { followLink() }
+        .onChange(of: previewsByThemselves) { followLink() }
+        .motion(Motion.standard(), value: boxPreview.showing(automatic: previewsByThemselves))
         // Like the words, what lies ready waits with its conversation, also over a new start of
         // the app (LaidReady.swift): what was kept comes back in its own time, before anything
         // laid ready since.
@@ -1548,7 +1587,7 @@ private struct ConversationRows: View {
     /// that says so (MessageLook.swift, `SentMark`), as on Android.
     private func latestWithServer(_ items: [TimelineItem]) -> String? {
         items.last {
-            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
+            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
             switch sendState {
             case .sending, .failed: return false
             default: return true
@@ -1883,7 +1922,8 @@ struct MessageView: View {
                 })
                 // Under them, what the page of a link in them says of itself (LinkCard.swift),
                 // with room under it for the time, which is then under all.
-                .modifier(LinkCarded(session: session, of: message.body, under: threadOpen == nil ? 16 : 0))
+                .modifier(LinkCarded(session: session, of: message.body, bundled: message.linkPreview, own: message.isOwn,
+                                     under: threadOpen == nil ? 16 : 0))
             }
         }
     }

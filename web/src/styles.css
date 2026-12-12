@@ -805,6 +805,19 @@ dialog:has(.source) { width: min(48rem, calc(100vw - 2rem)); }
 .link-card-words .muted { font: var(--md-sys-typescale-label-small); }
 .link-card-words strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; }
 .link-card-about { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font: var(--md-sys-typescale-body-small); }
+/* A picture sent along with a preview by someone else, waiting where the account hides
+   pictures: its place, with the way to show it; the words beside it lead to the page. */
+.link-card-waiting { display: grid; place-items: center; padding: 0; border: 0; color: var(--muted); cursor: pointer; }
+.link-card-waiting .icon { width: 1.5rem; height: 1.5rem; }
+.link-card-link { flex: 1; min-width: 0; color: inherit; text-decoration: none; }
+.link-card-link:hover strong { text-decoration: underline; }
+/* The preview that goes with what is written, above the box: the card a message gets, edged
+   as a file laid ready is, with the way to take it away at its end. */
+.composer .link-card.outgoing { flex-basis: 100%; max-width: none; margin: 0; align-items: center; border: 1px solid var(--md-sys-color-outline-variant); background: none; }
+.composer .link-card.outgoing .link-card-words { flex: 1; }
+/* In an encrypted room it is offered, with what fetching it tells the homeserver. */
+.composer .preview-offer { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-s); }
+.composer .preview-offer .muted { font: var(--md-sys-typescale-body-small); }
 /* One's own picture, and beside it the name over the Matrix ID and the ways to change them, as on Android. */
 .profile { display: flex; align-items: center; gap: var(--space-l); }
 .profile .avatar { width: 3.5rem; height: 3.5rem; font-size: 1.4rem; }

@@ -22,6 +22,9 @@ ONLY_WEB = {
     ("Timeline", "close"): "UniFFI gives every object a close() of its own",
     ("Call", "close"): "UniFFI gives every object a close() of its own",
     ("Client", "set_web_pusher"): "Web Push, for a browser; the app is woken through Firebase or UnifiedPush",
+    # The page reaches the core only through the client, in its worker; the app calls the
+    # plain function `first_link` of its bindings.
+    ("Client", "first_link"): "the first link in what is written, a plain function in the app's bindings",
 }
 ONLY_MOBILE = {
     ("Client", "store_dir"): "the directory of the device's databases; a browser has names",

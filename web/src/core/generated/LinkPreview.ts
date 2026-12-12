@@ -22,6 +22,8 @@ site: string | null,
 host: string, 
 /**
  * The page's picture as the homeserver keeps it, an `mxc://` URI: for
- * [`App::avatar`], which gives a small version of it.
+ * [`App::avatar`], which gives a small version of it. In a preview its sender sent
+ * along in an encrypted room (`bundled.rs`) the picture is encrypted too: then this is
+ * a handle such as an attachment's `source`, which [`App::avatar`] takes as well.
  */
 image: string | null, };

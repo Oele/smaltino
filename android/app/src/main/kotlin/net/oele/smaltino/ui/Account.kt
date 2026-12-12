@@ -1774,7 +1774,7 @@ private fun LinkPreviews() {
         if (allowed) {
             t("On: your homeserver fetches the page of every link, also from encrypted rooms, and so learns those links.")
         } else {
-            t("Off: links in encrypted rooms are shown without a preview, and your homeserver does not learn them. Other rooms always have previews.")
+            t("Off: your homeserver is not asked about links in encrypted rooms, and does not learn them; a preview their sender sent along still shows. Other rooms always have previews.")
         },
         allowed,
         "previews",

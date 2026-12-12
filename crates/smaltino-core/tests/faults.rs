@@ -22,10 +22,10 @@ use matrix_sdk_crypto::{
 };
 use serde_json::json;
 use smaltino_core::{
-    Announcement, App, Attachment, CallHandle, CallStatus, CallUpdate, Device, DeviceTrust,
-    EventBody, Hearing, Membership, Notifying, RecoveryStatus, Ring, RoomListHandle, RoomSummary,
-    SearchFilter, Security, SendState, Status, StoreConfig, SyncState, TimelineHandle,
-    TimelineItem, Verification,
+    Announcement, App, Attachment, BundledPreview, CallHandle, CallStatus, CallUpdate, Device,
+    DeviceTrust, EventBody, Hearing, Membership, Notifying, OutgoingPreview, RecoveryStatus, Ring,
+    RoomListHandle, RoomSummary, SearchFilter, Security, SendState, Status, StoreConfig, SyncState,
+    TimelineHandle, TimelineItem, Verification,
 };
 use tokio::sync::watch;
 
@@ -3724,6 +3724,370 @@ async fn a_link_in_an_encrypted_room_is_not_shown_to_the_server_unasked() {
         requests[2].path.contains("kiln.example.net"),
         "{requests:#?}"
     );
+}
+
+/// What a message with this text, once it reached the server, says of its preview.
+fn preview_of(items: &[TimelineItem], wanted: &str) -> Option<BundledPreview> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            event_id: Some(_),
+            body: EventBody::Text { text, .. },
+            link_preview,
+            ..
+        } if text == wanted => Some(link_preview.clone()),
+        _ => None,
+    })
+}
+
+/// The item ID of the message with this text.
+fn item_of(items: &[TimelineItem], wanted: &str) -> Option<String> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            id,
+            event_id: Some(_),
+            body: EventBody::Text { text, .. },
+            ..
+        } if text == wanted => Some(id.clone()),
+        _ => None,
+    })
+}
+
+/// How often `who`'s homeserver was asked for a link's preview, through the proxy.
+async fn previews_asked(proxy: &Proxy, who: &App) -> usize {
+    proxy
+        .log(&json!({ "path": "/media/preview_url", "token": token(who) }))
+        .await
+        .len()
+}
+
+/// The content of the latest message in `room` whose plain text is `body`, as the server
+/// keeps it (so not in an encrypted room).
+async fn content_sent(lab: &str, who: &App, room: &str, body: &str) -> serde_json::Value {
+    for _ in 0..50 {
+        let history: serde_json::Value = reqwest::Client::new()
+            .get(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/messages?dir=b&limit=30"
+            ))
+            .bearer_auth(token(who))
+            .send()
+            .await
+            .expect("lab server reachable")
+            .json()
+            .await
+            .expect("a JSON response");
+        if let Some(event) = history["chunk"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|event| event["content"]["body"] == body)
+        {
+            return event["content"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    panic!("{body:?} never reached the server");
+}
+
+/// A link's preview goes along with its message (MSC4095): the sender's homeserver is
+/// asked for it once, and the reader's not at all. Its picture is uploaded anew for the
+/// message (encrypted in an encrypted room, and shown to the reader decrypted), and it goes
+/// under the proposal's name and Beeper's. A card taken away says that none is wanted; an
+/// edit keeps a preview where it keeps its link and drops it where it does not; and a
+/// preview of a link the message does not hold is not shown.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_preview_sent_along_is_shown_without_asking_the_server() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (ada_name, bo_name) = (format!("ada{run}"), format!("bo{run}"));
+    register(&lab, &ada_name, "ada-secret-1").await;
+    register(&lab, &bo_name, "bo-secret-1").await;
+    let (ada, _ada_sub, mut ada_rooms) =
+        syncing(&store, proxy.url(), &ada_name, "ada-secret-1").await;
+    let (bo, _bo_sub, mut bo_rooms) = syncing(&store, proxy.url(), &bo_name, "bo-secret-1").await;
+
+    // The page's picture, as the sender's homeserver keeps it once it fetched the page.
+    let kept = ada
+        .client()
+        .media()
+        .upload(&mime::IMAGE_PNG, PICTURE.to_vec(), None)
+        .await
+        .unwrap()
+        .content_uri
+        .to_string();
+    proxy
+        .add(&json!({
+            "action": "answer", "path": format!("/media/preview_url.*bundled{run}"),
+            "json": {
+                "og:title": "Smaltino, sent along",
+                "og:description": "Potash glass coloured with cobalt oxide.",
+                "og:site_name": "Glass Notes",
+                "og:image": kept,
+            },
+        }))
+        .await;
+
+    let open = ada
+        .create_room(Some("Sent along"), &[bo.user_id().to_owned()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut bo_rooms, "the invitation to the open room", |rooms| {
+        find(rooms, &open)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    bo.join_room(&open).await.unwrap();
+    let secret = shared_room(&lab, (&ada, &mut ada_rooms), (&bo, &mut bo_rooms)).await;
+    let (on_items, mut ada_open_items) = channel::<Vec<TimelineItem>>();
+    let ada_open = ada.open_timeline(&open, on_items).await.unwrap();
+    let (on_items, mut bo_open_items) = channel::<Vec<TimelineItem>>();
+    let _bo_open = bo.open_timeline(&open, on_items).await.unwrap();
+
+    // The sender's app asks its own server, once, and sends what it gave along.
+    let page = format!("https://glass.example.org/bundled{run}");
+    let said = format!("the pigment: {page} (all of it)");
+    let preview = ada
+        .link_preview(&open, &said, None, false)
+        .await
+        .unwrap()
+        .expect("a preview from ada's server");
+    assert_eq!(previews_asked(&proxy, &ada).await, 1);
+    ada_open
+        .send_message_with_preview(
+            &said,
+            &[],
+            Some(&OutgoingPreview::Bundle {
+                preview: preview.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+    let given = wait_for(
+        &mut bo_open_items,
+        "the message with its preview at bo",
+        |items| preview_of(items, &said),
+    )
+    .await;
+    let BundledPreview::Given { preview: shown } = given else {
+        panic!("not sent along: {given:?}");
+    };
+    assert_eq!(shown.url, page);
+    assert_eq!(shown.host, "glass.example.org");
+    assert_eq!(shown.title.as_deref(), Some("Smaltino, sent along"));
+    assert_eq!(shown.site.as_deref(), Some("Glass Notes"));
+    let image = shown.image.clone().expect("its picture");
+    assert!(
+        image.starts_with("mxc://") && image != kept,
+        "uploaded anew for the message: {image}"
+    );
+    let picture = bo.avatar(&image, 64).await.unwrap();
+    assert!(
+        picture.starts_with(b"\x89PNG") || picture.starts_with(b"\xff\xd8"),
+        "not a picture: {:?}",
+        &picture[..picture.len().min(16)]
+    );
+    // Under both names, as the server keeps it.
+    let content = content_sent(&lab, &ada, &open, &said).await;
+    assert_eq!(
+        content["m.url_previews"][0]["matrix:matched_url"],
+        page.as_str()
+    );
+    assert_eq!(content["m.url_previews"][0]["og:image"], image.as_str());
+    assert_eq!(
+        content["com.beeper.linkpreviews"][0]["matched_url"],
+        page.as_str()
+    );
+    assert_eq!(
+        content["com.beeper.linkpreviews"][0]["og:title"],
+        "Smaltino, sent along"
+    );
+
+    // An edit that keeps the link keeps the preview, picture and all, without asking.
+    let item = wait_for(&mut ada_open_items, "ada's message, sent", |items| {
+        item_of(items, &said)
+    })
+    .await;
+    let kept_link = format!("the pigment, again: {page}");
+    ada_open.edit(&item, &kept_link).await.unwrap();
+    let given = wait_for(
+        &mut bo_open_items,
+        "the edit with its preview at bo",
+        |items| preview_of(items, &kept_link),
+    )
+    .await;
+    assert!(
+        matches!(&given, BundledPreview::Given { preview } if preview.image.as_deref() == Some(image.as_str())),
+        "{given:?}"
+    );
+    // One that changes the link drops it: the readers' apps do as they did before.
+    let other_link = format!("no, this one: https://kiln.example.net/{run}");
+    ada_open.edit(&item, &other_link).await.unwrap();
+    let given = wait_for(&mut bo_open_items, "the second edit at bo", |items| {
+        preview_of(items, &other_link)
+    })
+    .await;
+    assert_eq!(given, BundledPreview::Absent);
+
+    // A card taken away: none wanted, under both names.
+    let bare = format!("no card for {page}/bare");
+    let removed = OutgoingPreview::Removed {
+        url: format!("{page}/bare"),
+    };
+    ada_open
+        .send_message_with_preview(&bare, &[], Some(&removed))
+        .await
+        .unwrap();
+    let given = wait_for(
+        &mut bo_open_items,
+        "the message without a card at bo",
+        |items| preview_of(items, &bare),
+    )
+    .await;
+    assert_eq!(given, BundledPreview::Refused);
+    let content = content_sent(&lab, &ada, &open, &bare).await;
+    assert_eq!(content["m.url_previews"], json!([]));
+    assert_eq!(content["com.beeper.linkpreviews"], json!([]));
+    // Taken away of a link the message no longer begins with: that is no choice of this
+    // one, which says nothing of previews.
+    let moved = format!("a card for {page}/moved, not the bare one");
+    ada_open
+        .send_message_with_preview(&moved, &[], Some(&removed))
+        .await
+        .unwrap();
+    let given = wait_for(&mut bo_open_items, "the moved link at bo", |items| {
+        preview_of(items, &moved)
+    })
+    .await;
+    assert_eq!(given, BundledPreview::Absent);
+    let content = content_sent(&lab, &ada, &open, &moved).await;
+    assert!(content.get("m.url_previews").is_none(), "{content}");
+    assert!(
+        content.get("com.beeper.linkpreviews").is_none(),
+        "{content}"
+    );
+
+    // A preview of a link the message does not hold, from another app: not shown.
+    let words = format!("nothing but words, and https://kiln.example.net/real{run}");
+    reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/rooms/{open}/send/m.room.message/false{run}"
+        ))
+        .bearer_auth(token(&bo))
+        .json(&json!({
+            "msgtype": "m.text",
+            "body": words,
+            "m.url_previews": [{ "matrix:matched_url": "https://bank.example.org", "og:title": "Your bank" }],
+        }))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .error_for_status()
+        .expect("sent");
+    let given = wait_for(&mut ada_open_items, "the false preview at ada", |items| {
+        preview_of(items, &words)
+    })
+    .await;
+    assert_eq!(given, BundledPreview::Refused);
+
+    // The sender sees what they sent along at once, before the server has the message, and
+    // also when it could not be sent.
+    let refused = json!({
+        "method": "PUT", "path": "/send/m.room.message", "token": token(&ada), "action": "fail",
+        "status": 413, "times": 1,
+    });
+    proxy.add(&refused).await;
+    let stuck = format!("not sent: {page}");
+    ada_open
+        .send_message_with_preview(
+            &stuck,
+            &[],
+            Some(&OutgoingPreview::Bundle {
+                preview: preview.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+    let given = wait_for(&mut ada_open_items, "the unsent message at ada", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                event_id: None,
+                body: EventBody::Text { text, .. },
+                send_state: Some(SendState::Failed { .. }),
+                link_preview,
+                ..
+            } if *text == stuck => Some(link_preview.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    assert!(
+        matches!(&given, BundledPreview::Given { preview: own } if own.url == page && own.image.is_some()),
+        "{given:?}"
+    );
+
+    // In the encrypted room the sender asks its server only when the user says so, and the
+    // picture goes encrypted; the reader sees it decrypted, and its server is asked nothing.
+    let (on_items, _ada_secret_items) = channel::<Vec<TimelineItem>>();
+    let ada_secret = ada.open_timeline(&secret, on_items).await.unwrap();
+    let (on_items, mut bo_secret_items) = channel::<Vec<TimelineItem>>();
+    let _bo_secret = bo.open_timeline(&secret, on_items).await.unwrap();
+    let sealed_page = format!("https://glass.example.org/bundled{run}/sealed");
+    let sealed = format!("and sealed: {sealed_page}");
+    assert_eq!(
+        ada.link_preview(&secret, &sealed, None, false)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(previews_asked(&proxy, &ada).await, 1);
+    let preview = ada
+        .link_preview(&secret, &sealed, None, true)
+        .await
+        .unwrap()
+        .expect("a preview, asked for");
+    assert_eq!(previews_asked(&proxy, &ada).await, 2);
+    ada_secret
+        .send_message_with_preview(&sealed, &[], Some(&OutgoingPreview::Bundle { preview }))
+        .await
+        .unwrap();
+    let given = wait_for(
+        &mut bo_secret_items,
+        "the sealed message with its preview at bo",
+        |items| preview_of(items, &sealed),
+    )
+    .await;
+    let BundledPreview::Given { preview: shown } = given else {
+        panic!("not sent along: {given:?}");
+    };
+    assert_eq!(shown.host, "glass.example.org");
+    let image = shown.image.expect("its picture");
+    assert!(
+        image.starts_with('{') && image.contains("\"key\""),
+        "a handle of an encrypted picture: {image}"
+    );
+    let picture = bo.avatar(&image, 64).await.unwrap();
+    assert!(
+        picture.starts_with(b"\x89PNG") || picture.starts_with(b"\xff\xd8"),
+        "not decrypted: {:?}",
+        &picture[..picture.len().min(16)]
+    );
+
+    // Bo's server was asked about no link at all; Ada's twice, once for each.
+    assert_eq!(previews_asked(&proxy, &bo).await, 0);
+    assert_eq!(previews_asked(&proxy, &ada).await, 2);
+    // What it answered is kept; the user who tries again has it asked anew.
+    ada.link_preview(&secret, &sealed, None, true)
+        .await
+        .unwrap();
+    assert_eq!(previews_asked(&proxy, &ada).await, 2);
+    ada.link_preview_again(&secret, &sealed, None, true)
+        .await
+        .unwrap();
+    assert_eq!(previews_asked(&proxy, &ada).await, 3);
 }
 
 /// The message with this text among these items, and how its sending stands.

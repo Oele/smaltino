@@ -13,7 +13,7 @@ import SwiftUI
 extension TimelineItem {
     /// The animation the message asks for, if any.
     var effect: Effect? {
-        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, effect, _, _, _) = self else { return nil }
+        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, effect, _, _, _, _) = self else { return nil }
         return effect
     }
 }

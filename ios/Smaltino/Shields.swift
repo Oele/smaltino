@@ -29,7 +29,7 @@ func shieldMeaning(_ shield: Shield) -> String {
 extension TimelineItem {
     /// The warning about who sent it, where it is a message that carries one.
     var shield: Shield? {
-        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, shield, _) = self else { return nil }
+        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, shield, _, _) = self else { return nil }
         return shield
     }
 }

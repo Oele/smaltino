@@ -16,7 +16,7 @@ import { clockTime, dayAndTime, dayLabel, fullTime, inCallLine, isVisible, local
 import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
 import { codeBlocksIn, MatrixLinks, MessageText, type Named, People, URL_IN_TEXT, withScheme } from "./MessageText";
 import { draftOf, keepDraft, keepLaidReady, keepMentions, keepSelection, type LaidReady, laidReadyIn, mentionsOf, restoredIn, selectionOf } from "./drafts";
-import { LinkCard, RoomContext } from "./LinkCard";
+import { LinkCard, OutgoingCard, RoomContext, outgoingChoice, outgoingFrom, useOutgoing, type Outgoing } from "./LinkCard";
 import { LiveLocationCard, LocationDialog, PlaceCard, SharingHere, placeTitle } from "./Places";
 import { marked } from "./formatting";
 import { PictureRulesContext, useMediaHidden } from "./pictures";
@@ -3193,7 +3193,9 @@ const EventRow = memo(function EventRow({
           ) : (
             words
           ))}
-        {text && item.body.type !== "media" && <LinkCard client={client} text={text} html={"html" in item.body ? item.body.html : null} />}
+        {text && item.body.type !== "media" && (
+          <LinkCard client={client} text={text} html={"html" in item.body ? item.body.html : null} bundled={item.link_preview} own={item.is_own} />
+        )}
         {failed && (
           // It is tried again by itself, after a while; the user need not wait for that,
           // and need not keep what they no longer want sent.
@@ -4167,6 +4169,11 @@ function Composer({
   // A thread keeps what was written in it apart from what was written in its room.
   const kept = thread ? `${roomId} ${thread}` : roomId;
   const [text, setText] = useState(() => draftOf(client.userId, kept));
+  // The preview that goes with what is written, kept by its first link (LinkCard.tsx). A room
+  // not known yet is taken to be encrypted: its preview is offered, not fetched.
+  const [outgoing, setOutgoing] = useState<Outgoing>({});
+  const encrypted = useContext(KnownRooms).find((room) => room.id === roomId)?.is_encrypted ?? true;
+  useOutgoing(client, roomId, text, encrypted, outgoing, setOutgoing);
   const [restoredSelection, setRestoredSelection] = useState(() => selectionOf(client.userId, kept, text.length));
   const [caret, setCaret] = useState(restoredSelection[0]);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -4523,6 +4530,25 @@ function Composer({
     // Only when the message being answered or changed is another one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.kind, subject?.id]);
+  // A message being changed comes with the preview it had, or the word that it wanted none;
+  // its link is not fetched or offered anew by itself. What was being written before it has
+  // none of that.
+  useEffect(() => {
+    if (draft.kind !== "edit") {
+      setOutgoing((was) => (was.original === undefined ? was : { link: was.link }));
+      return;
+    }
+    const item = draft.item;
+    let current = true;
+    void client.firstLink(messageText(item.body).text).then((link) => {
+      if (current) setOutgoing((was) => ({ ...outgoingFrom(item.link_preview, link), link: was.link }));
+    });
+    return () => {
+      current = false;
+    };
+    // (As above.)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.kind, subject?.id]);
 
   function restoreDraft() {
     const words = draftOf(client.userId, kept);
@@ -4624,6 +4650,9 @@ function Composer({
     }
     // Only the people still written in the message are pointed at.
     const pointedAt = mentions.filter((m) => message.includes(m.text));
+    // With the preview the box shows, or none where its card was taken away.
+    const preview = outgoingChoice(outgoing);
+    setOutgoing({});
     // After a change, what was being written before it is back, with the people named in it.
     if (draft.kind === "edit") restoreDraft();
     else {
@@ -4640,10 +4669,10 @@ function Composer({
     const writing = draft;
     const sending = inOrder(roomId, () =>
       writing.kind === "edit"
-        ? timeline.edit(writing.item.id, message)
+        ? timeline.edit(writing.item.id, message, preview)
         : client.runCommand(roomId, message).then((outcome) => {
             if (outcome.done) return onCommanded(outcome);
-            return writing.kind === "reply" ? timeline.sendReply(writing.to.id, message, pointedAt) : timeline.sendText(message, pointedAt);
+            return writing.kind === "reply" ? timeline.sendReply(writing.to.id, message, pointedAt, preview) : timeline.sendText(message, pointedAt, preview);
           }),
     );
     if (writing.kind !== "reply") onDone(writing);
@@ -4785,6 +4814,7 @@ function Composer({
           ))}
         </ul>
       )}
+      {!hasFiles && !recording && <OutgoingCard client={client} encrypted={encrypted} outgoing={outgoing} setOutgoing={setOutgoing} />}
       {pickerAt && timeline && (
         <Picker
           client={client}
