@@ -18226,7 +18226,12 @@ test("someone is invited from the info of a conversation of two", async ({ brows
   const rosaToken = await apiToken(rosa);
   await expect.poll(async () => (await joinedRooms(rosaToken)).length, { timeout: 30_000 }).toBe(1);
   const [direct] = await joinedRooms(rosaToken);
-  await joinRoom(await apiToken(sven), direct!);
+  // (Sven is invited as the last step of making the room: Synapse lists it as Rosa's a
+  // moment before, and refuses him until then.)
+  const svenToken = await apiToken(sven);
+  await expect
+    .poll(async () => joinRoom(svenToken, direct!).then(() => true, () => false), { timeout: 15_000 })
+    .toBe(true);
   await expect(messages(r).getByText(`${sven.name} joined`)).toBeVisible();
 
   const info = await roomInfo(r);
