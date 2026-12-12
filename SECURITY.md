@@ -12,7 +12,7 @@ the best report. If you cannot use GitHub, write to hello@smaltino.org and say t
 about security; don't put the details in that first mail.
 
 **What it covers:** the three apps and their shared core in this repository, the push
-gateway (`crates/smaltino-push`), and the sign-in return address `links.smaltino.org`.
+gateway (`crates/smaltino-push`), and `links.smaltino.org`: the sign-in return address and the page for links to rooms.
 A fault in a homeserver belongs with that server's project; a fault in the Matrix Rust SDK
 belongs with that project, and is passed on to it if it reaches us first.
 
