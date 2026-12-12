@@ -5005,7 +5005,8 @@ test("room details: its name and topic, and the people in it", async ({ browser 
   await expect(igorsInfo.getByText("Glass and grout")).toBeVisible();
   // Under the room's name, in marks as Element X's, what kind of room it is: encrypted, and
   // not open to anyone. It has no address yet, and so no line for one.
-  await expect(igorsInfo.locator(".room-info-head .mark")).toHaveText(["End-to-end encrypted"]);
+  // (And as its members read all of it, that whoever is invited reads it too: MSC4268.)
+  await expect(igorsInfo.locator(".room-info-head .mark")).toHaveText(["End-to-end encrypted", "New members see history"]);
   await expect(igorsInfo.locator(".room-info-address")).toHaveCount(0);
   // Hana gives it an address (here from another of her devices): it shows under the room's
   // name, as in Element X, between the name and the topic.
@@ -18705,4 +18706,317 @@ test("a suspended or locked account is told so, and what still works keeps worki
   await a.getByRole("alertdialog", { name: "Sign out?" }).getByRole("button", { name: "Sign out" }).click();
   await expect(a.getByLabel("Server")).toBeVisible({ timeout: 30_000 });
   expect(labAdmin("unlock", ann)).toBe(true);
+});
+
+// The room info's head, as Element X has it: under the room's name, a row of round buttons
+// with their names under them, in its order: Mute (Unmute once muted), the room's call,
+// Invite and Share. Editing the name and topic, and copying the link, at the panel's
+// header. Mute and Unmute are the notifications' choice under it, kept by the server;
+// Unmute goes back to what the account's settings give the room. Share hands the link to
+// what the browser offers for it, and copies it where it offers nothing. The call is begun
+// as from the conversation's button, and the info makes way for it.
+test("the room info's head: mute, call, invite and share, in round buttons as Element X's", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const run = runId();
+  const ada = await register(`headada${run}`);
+  const ben = await register(`headben${run}`);
+  const adaToken = await apiToken(ada);
+  const room = `Glaze lab ${run}`;
+  const roomId = await createEncryptedRoom(adaToken, room, [ben]);
+  await joinRoom(await apiToken(ben), roomId);
+  const a = await openPage(browser);
+  await allowClipboard(a);
+  await signIn(a, ada);
+  await openRow(a, room);
+  const info = await roomInfo(a);
+  const head = info.getByRole("group", { name: "Room actions" });
+  await expect(head.getByRole("button")).toHaveText(["Mute", "Call", "Invite", "Share"]);
+  // Side by side, under the name and the marks, each its drawing on a round over its name.
+  const tops = await head.getByRole("button").evaluateAll((buttons) => buttons.map((b) => Math.round(b.getBoundingClientRect().top)));
+  expect(new Set(tops).size, `one row: ${tops}`).toBe(1);
+  expect((await head.boundingBox())!.y).toBeGreaterThan((await info.locator(".room-info-marks").boundingBox())!.y);
+  expect(await head.locator(".attach-round").first().evaluate((r) => r.getBoundingClientRect().width)).toBe(56);
+  // Editing and the link, at the header's end.
+  await expect(info.locator(".side-head").getByRole("button", { name: "Edit" })).toBeVisible();
+  await expect(info.locator(".side-head").getByRole("button", { name: "Copy link" })).toBeVisible();
+
+  // Muted: the choice under it says so, and so does the server; the button becomes Unmute.
+  const pushRule = async () =>
+    (
+      await fetch(`${LAB}/_matrix/client/v3/pushrules/global/override/${encodeURIComponent(roomId)}`, {
+        headers: { authorization: `Bearer ${adaToken}` },
+      })
+    ).status;
+  const hearing = info.getByRole("radiogroup", { name: "Notifications" });
+  await expect(hearing.getByRole("radio", { name: "All messages" })).toHaveAttribute("aria-checked", "true");
+  await head.getByRole("button", { name: "Mute", exact: true }).click();
+  await expect(hearing.getByRole("radio", { name: "Mute" })).toHaveAttribute("aria-checked", "true");
+  await expect(head.getByRole("button")).toHaveText(["Unmute", "Call", "Invite", "Share"]);
+  await expect.poll(pushRule).toBe(200);
+  // Unmuted: as the account has a room of its kind, every message; the room's own rule gone.
+  await head.getByRole("button", { name: "Unmute" }).click();
+  await expect(hearing.getByRole("radio", { name: "All messages" })).toHaveAttribute("aria-checked", "true");
+  await expect(head.getByRole("button")).toHaveText(["Mute", "Call", "Invite", "Share"]);
+  await expect.poll(pushRule).toBe(404);
+  // Muted from the choice under it, the head follows.
+  await hearing.getByRole("radio", { name: "Mute" }).click();
+  await expect(head.getByRole("button", { name: "Unmute" })).toBeVisible();
+  await head.getByRole("button", { name: "Unmute" }).click();
+  await expect(head.getByRole("button", { name: "Mute", exact: true })).toBeVisible();
+
+  // Shared through what the browser offers: the room's link.
+  await a.evaluate(() => {
+    (navigator as unknown as { share: (data: ShareData) => Promise<void> }).share = (data) => {
+      (window as unknown as { shared: ShareData }).shared = data;
+      return Promise.resolve();
+    };
+  });
+  await head.getByRole("button", { name: "Share" }).click();
+  const shared = await a.waitForFunction(() => (window as unknown as { shared?: ShareData }).shared);
+  const data = (await shared.jsonValue()) as ShareData;
+  expect(data.url).toMatch(/^https:\/\/matrix\.to\/#\/!/);
+  expect(data.title).toBe(room);
+  // Where the browser offers nothing, copied, and said so.
+  await a.evaluate(() => {
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+  });
+  await head.getByRole("button", { name: "Share" }).click();
+  await expect(toast(a)).toHaveText("Link copied.");
+  expect(await a.evaluate(() => navigator.clipboard.readText())).toBe(data.url);
+  await expect(toast(a)).toHaveCount(0, { timeout: 10_000 });
+  await info.getByRole("button", { name: "Copy link" }).click();
+  await expect(toast(a)).toHaveText("Link copied.");
+  // Edited from the header, in the dialog it always had.
+  await info.getByRole("button", { name: "Edit" }).click();
+  await expect(a.getByRole("dialog", { name: "Name and topic" })).toBeVisible();
+  await a.getByRole("dialog", { name: "Name and topic" }).getByRole("button", { name: "Cancel" }).click();
+  // Invite leads to the invitation, as it did.
+  await head.getByRole("button", { name: "Invite" }).click();
+  await expect(a.getByRole("dialog", { name: `Invite to ${room}` })).toBeVisible();
+  await a.keyboard.press("Escape");
+
+  // The call: begun from here, and the info makes way for it. A homeserver that has no SFU
+  // says so, which is as much as there is to see then.
+  await expect(head.getByRole("button", { name: "Call" })).toHaveAttribute("title", "Start a call");
+  await head.getByRole("button", { name: "Call" }).click();
+  await expect(info).toHaveCount(0);
+  await expect(a.locator(".in-call-bar")).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
+});
+
+// A conversation of two is no dead end: its info invites a third, as a room's does (its
+// round Invite under the name). The one asked in finds the invitation, and once in, the
+// three talk there.
+test("someone is invited from the info of a conversation of two", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const run = runId();
+  const rosa = await register(`dmrosa${run}`);
+  const sven = await register(`dmsven${run}`);
+  const tove = await register(`dmtove${run}`);
+  const r = await openPage(browser);
+  await signIn(r, rosa);
+  await startNew(r, "Chat with someone");
+  await r.getByLabel("Who do you want to talk to?").fill(sven.userId);
+  await r.getByRole("button", { name: sven.userId }).click();
+  const rosaToken = await apiToken(rosa);
+  await expect.poll(async () => (await joinedRooms(rosaToken)).length, { timeout: 30_000 }).toBe(1);
+  const [direct] = await joinedRooms(rosaToken);
+  // (Sven is invited as the last step of making the room: Synapse lists it as Rosa's a
+  // moment before, and refuses him until then.)
+  const svenToken = await apiToken(sven);
+  await expect
+    .poll(async () => joinRoom(svenToken, direct!).then(() => true, () => false), { timeout: 15_000 })
+    .toBe(true);
+  await expect(messages(r).getByText(`${sven.name} joined`)).toBeVisible();
+
+  const info = await roomInfo(r);
+  // The conversation of the two: its info is about Sven, and Invite is there all the same.
+  await expect(info.locator(".room-info-address")).toHaveText(sven.userId);
+  const head = info.getByRole("group", { name: "Room actions" });
+  await expect(head.getByRole("button", { name: "Invite", exact: true })).toBeVisible();
+  await head.getByRole("button", { name: "Invite", exact: true }).click();
+  await r.getByLabel("Who do you want to invite?").fill(tove.userId);
+  await r.getByRole("button", { name: tove.userId }).click();
+  await expect(toast(r)).toContainText(`Invited ${tove.name}.`);
+  await expect(messages(r).getByText(`You invited ${tove.name}`)).toBeVisible();
+
+  // Tove has the invitation, and joins; what she says reaches Rosa there.
+  const t = await openPage(browser);
+  await signIn(t, tove);
+  await expandSection(t, "Invites");
+  await row(t, /Invitation from|Rosa|dmrosa/).first().click();
+  await t.getByRole("button", { name: "Accept" }).click();
+  await expect(messages(r).getByText(`${tove.name} joined`)).toBeVisible({ timeout: 30_000 });
+  await say(t, "thanks for asking me in");
+  await expect(messages(r).getByText("thanks for asking me in")).toBeVisible({ timeout: 30_000 });
+});
+
+// The other person of a conversation of two is verified from its info, as from Element X's
+// profile: a row "Verify NAME" under the one about them, while they are not; the emoji
+// compared on both screens, as from their page; afterwards a "Verified" mark under the
+// name, and no row to verify them.
+test("the other person of a conversation of two is verified from its info", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const run = runId();
+  const ines = await register(`vfines${run}`);
+  const otto = await register(`vfotto${run}`);
+  const i = await openPage(browser);
+  const o = await openPage(browser);
+  await signIn(i, ines);
+  await signIn(o, otto);
+  await startNew(i, "Chat with someone");
+  await i.getByLabel("Who do you want to talk to?").fill(otto.userId);
+  await i.getByRole("button", { name: otto.userId }).click();
+  await expandSection(o, "Invites");
+  await row(o, /Invitation from/).click();
+  await o.getByRole("button", { name: "Accept" }).click();
+  await expect(messages(i).getByText(`${otto.name} joined`)).toBeVisible();
+
+  const info = await roomInfo(i);
+  const verify = info.getByRole("button", { name: `Verify ${otto.name}` });
+  await expect(verify).toBeVisible({ timeout: 30_000 });
+  // Under the row about him, before his people.
+  await expect(info.locator(".room-info-rows .list-row-headline").nth(1)).toHaveText(`Verify ${otto.name}`);
+  await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toHaveCount(0);
+  await verify.click();
+  const iDialog = i.getByRole("dialog", { name: `Verify ${otto.name}` });
+  await expect(iDialog).toContainText(`Waiting for ${otto.name} to accept`);
+  await expect(o.getByText(`${ines.name} asks to verify with you.`)).toBeVisible();
+  await o.getByRole("button", { name: "Respond" }).click();
+  const oDialog = o.getByRole("dialog", { name: `Verify ${ines.name}` });
+  await oDialog.getByRole("button", { name: "Accept" }).click();
+  const emoji = (page: Page) => page.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem");
+  await expect(emoji(i)).toHaveCount(7);
+  expect(await emoji(i).allTextContents()).toEqual(await emoji(o).allTextContents());
+  await i.getByRole("button", { name: "They match" }).click();
+  await o.getByRole("button", { name: "They match" }).click();
+  await expect(iDialog).toContainText(`you and ${otto.name} have verified each other`);
+  await iDialog.getByRole("button", { name: "Continue" }).click();
+  await oDialog.getByRole("button", { name: "Continue" }).click();
+
+  // Verified: said under his name, and in the row about him; nothing left to ask.
+  await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toBeVisible();
+  await expect(info.getByRole("button", { name: `About ${otto.name}` })).toContainText("Verified");
+  await expect(verify).toHaveCount(0);
+});
+
+// The room's own emoji and stickers (MSC2545) are reached from its info: a row "Emoji and
+// stickers", how many packs at its end, only where the room holds any; behind it each pack
+// under its name, how many pictures and whom they are owed to, the switch that takes it along
+// to every room, and its pictures with their names as they are written (`:name:`). A pack
+// made by another app under the older name is listed as well.
+test("the room's emoji and stickers, from its info", async ({ browser }) => {
+  const run = runId();
+  const ida = await register(`packida${run}`);
+  const jon = await register(`packjon${run}`);
+  const idaToken = await apiToken(ida);
+  const jonToken = await apiToken(jon);
+  const roomName = `Glaze packs ${run}`;
+  const roomId = await createPlainRoom(idaToken, roomName, [jon]);
+  await joinRoom(jonToken, roomId);
+  const bare = `Bare ${run}`;
+  await joinRoom(jonToken, await createPlainRoom(idaToken, bare, [jon]));
+  const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload?filename=sticker.png`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${idaToken}`, "content-type": "image/png" },
+    body: readFileSync(STICKER),
+  });
+  const { content_uri } = (await uploaded.json()) as { content_uri: string };
+  const info = { mimetype: "image/png", w: 96, h: 96, size: statSync(STICKER).size };
+  await sendState(idaToken, roomId, "m.room.image_pack", "", {
+    pack: { display_name: "Kiln faces", attribution: "Drawn by the club" },
+    images: { blob_glaze: { url: content_uri, body: "a glaze blob", info, usage: ["emoticon"] }, cone: { url: content_uri, body: "a cone", info } },
+  });
+  await sendState(idaToken, roomId, "im.ponies.room_emotes", "older", { pack: { display_name: "Older faces" }, images: { wave: { url: content_uri, info } } });
+
+  const j = await openPage(browser);
+  await signIn(j, jon);
+  // A room that holds none: no row.
+  await openRow(j, bare);
+  const bareInfo = await roomInfo(j);
+  await expect(bareInfo.getByRole("button", { name: /^Files/ })).toBeVisible();
+  await expect(bareInfo.getByRole("button", { name: /Emoji and stickers/ })).toHaveCount(0);
+  await bareInfo.getByRole("button", { name: "Close" }).click();
+
+  await openRow(j, roomName);
+  const info_ = await roomInfo(j);
+  const way = info_.getByRole("button", { name: /^Emoji and stickers/ });
+  await expect(way).toBeVisible();
+  await expect(way).toContainText("2");
+  await way.click();
+  const page = j.getByRole("complementary", { name: "Emoji and stickers" });
+  const faces = page.getByRole("region", { name: "Kiln faces" });
+  await expect(faces).toContainText("2 pictures · Drawn by the club");
+  await expect(faces.getByRole("list", { name: "Pictures in Kiln faces" }).getByRole("listitem")).toHaveText([":blob_glaze:", ":cone:"]);
+  const older = page.getByRole("region", { name: "Older faces" });
+  await expect(older).toContainText("1 picture");
+  await expect(older.getByRole("listitem")).toHaveText([":wave:"]);
+  // The pictures themselves, drawn.
+  await expect(faces.getByRole("listitem").first().locator("img")).toBeVisible();
+  await themedShots(j, "room-packs");
+  // Taken along to every room, and back: the account keeps it.
+  const takeAlong = faces.getByRole("switch", { name: "Use in every room" });
+  await expect(takeAlong).not.toBeChecked();
+  await takeAlong.click();
+  await expect(takeAlong).toBeChecked();
+  await expect
+    .poll(async () => JSON.stringify((await accountData(jonToken, jon.userId, "m.image_pack.rooms")) ?? {}))
+    .toContain(roomId);
+  await takeAlong.click();
+  await expect(takeAlong).not.toBeChecked();
+  // Back to the info.
+  await page.getByRole("button", { name: "Back to the room info" }).click();
+  await expect(j.getByRole("complementary", { name: "Room info" })).toBeVisible();
+});
+
+// MSC4268, as Element X shows it: an encrypted room whose members read all of its history
+// says so under its name ("New members see history"); one asked in later reads what was said
+// before, and each such message is marked beside its time, by whom it was shared, which a
+// click says in full. What was said after they came carries no mark.
+test("shared history: the room says so, and each message shared with a newcomer is marked", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const run = runId();
+  const ann = await register(`shann${run}`);
+  const ben = await register(`shben${run}`);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await signIn(a, ann);
+  await signIn(b, ben);
+  // Ann's room, made in the app: encrypted, its members reading all of it.
+  const roomName = `Kiln log ${run}`;
+  await startNew(a, "New room");
+  await a.getByLabel("Room name").fill(roomName);
+  await a.getByRole("button", { name: "Create room" }).click();
+  await expect(a.locator(".room > header").getByRole("heading", { name: roomName })).toBeVisible();
+  const annInfo = await roomInfo(a);
+  await expect(annInfo.locator(".room-info-head .mark")).toHaveText(["End-to-end encrypted", "New members see history"]);
+  await annInfo.getByRole("button", { name: "Close" }).click();
+  await say(a, "fired at cone 6");
+  await expect(messages(a).getByRole("listitem").filter({ hasText: "fired at cone 6" }).locator(".stamp")).toBeVisible();
+  // Ben is asked in from the info; he joins.
+  await (await roomInfo(a)).getByRole("group", { name: "Room actions" }).getByRole("button", { name: "Invite", exact: true }).click();
+  await a.getByLabel("Who do you want to invite?").fill(ben.userId);
+  await a.getByRole("button", { name: ben.userId }).click();
+  await expect(toast(a)).toContainText(`Invited ${ben.name}.`);
+  await expandSection(b, "Invites");
+  await row(b, roomName).click();
+  await b.getByRole("button", { name: "Accept" }).click();
+  // What was said before he came: read, and marked as shared by Ann.
+  const before = messages(b).getByRole("listitem").filter({ hasText: "fired at cone 6" });
+  await expect(before).toBeVisible({ timeout: 60_000 });
+  const shared = `${ann.name} (${ann.userId}) shared this message since you were not in the room when it was sent.`;
+  const mark = before.getByRole("button", { name: shared });
+  await expect(mark).toBeVisible({ timeout: 30_000 });
+  await themedShots(b, "shared-history");
+  await mark.click();
+  const told = b.getByRole("dialog", { name: "Shared history" });
+  await expect(told).toContainText(shared);
+  await told.getByRole("button", { name: "OK" }).click();
+  // What is said after he came: no mark.
+  await say(a, "and glazed after");
+  const after = messages(b).getByRole("listitem").filter({ hasText: "and glazed after" });
+  await expect(after).toBeVisible({ timeout: 30_000 });
+  await expect(after.locator(".shared-mark")).toHaveCount(0);
+  // His info says the same of the room.
+  const benInfo = await roomInfo(b);
+  await expect(benInfo.locator(".room-info-head .mark")).toHaveText(["End-to-end encrypted", "New members see history"]);
 });

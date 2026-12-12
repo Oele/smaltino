@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import android.graphics.BitmapFactory
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Ringing
 import net.oele.smaltino.Calls
 import net.oele.smaltino.t
@@ -776,7 +777,8 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
         problem = null
         scope.launch {
             try {
-                call()
+                // Carried through when this leaves the screen, as accepting itself brings about.
+                carriedThrough { call() }
                 then()
             } catch (e: ClientException) {
                 problem = e.message
@@ -2589,6 +2591,8 @@ private fun EventRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                 val small = MaterialTheme.typography.labelSmall
                 item.shield?.let { ShieldMark(it, colour) }
+                // Shared with the user as they were invited, sent before they came (MSC4268).
+                item.sharedBy?.let { SharedMark(it, colour) }
                 if (edited) Text(t("(edited)"), style = small, color = colour)
                 Text(time, style = small, color = colour)
             }

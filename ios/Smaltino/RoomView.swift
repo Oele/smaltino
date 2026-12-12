@@ -46,7 +46,7 @@ extension Message: Equatable {}
 extension TimelineItem: Identifiable {
     public var id: String {
         switch self {
-        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
+        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
         case let .dateDivider(id, _): id
         case let .readMarker(id): id
         case let .timelineStart(id): id
@@ -56,7 +56,7 @@ extension TimelineItem: Identifiable {
     var message: Message? {
         guard case let .event(id, eventId, sender, senderName, senderNameAmbiguous, senderAvatar, timestamp, isOwn, body, edited,
                               sendState, reactions, replyTo, forwardedFrom, _, editable, actionable, _, highlighted, _, emojiOnly,
-                              _) = self else { return nil }
+                              _, _) = self else { return nil }
         return Message(id: id, eventId: eventId, sender: sender, senderName: senderName,
                        senderNameAmbiguous: senderNameAmbiguous, senderAvatar: senderAvatar,
                        timestamp: timestamp, isOwn: isOwn, body: body, edited: edited, sendState: sendState,
@@ -1529,6 +1529,8 @@ private struct ConversationRows: View {
         }
         // Who sent a message is in doubt, or someone's identity changed (Shields.swift).
         .environment(\.messageShields, shields(in: items))
+        // Who shared a message sent before the user came (SharedHistory.swift).
+        .environment(\.messageSharers, sharers(in: items))
     }
 
     /// For the reading view: what was said before each message, lines of narration aside.
@@ -1546,7 +1548,7 @@ private struct ConversationRows: View {
     /// that says so (MessageLook.swift, `SentMark`), as on Android.
     private func latestWithServer(_ items: [TimelineItem]) -> String? {
         items.last {
-            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
+            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
             switch sendState {
             case .sending, .failed: return false
             default: return true
@@ -1636,6 +1638,7 @@ struct MessageView: View {
     @Environment(\.openThread) private var openThread
     @Environment(\.showInConversation) private var showInConversation
     @Environment(\.messageShields) private var shields
+    @Environment(\.messageSharers) private var sharers
     @Environment(\.roomIsPublic) private var roomIsPublic
     /// Whether a link, a search or what is pinned led to it (Found.swift): its ground is
     /// marked then, and it says so.
@@ -1835,7 +1838,8 @@ struct MessageView: View {
     @ViewBuilder private var content: some View {
         let (text, standIn) = messageText(message.body)
         // Where it ends in words, room for its time beside the last of them (`grounded`).
-        let room = threadOpen == nil ? MessageStamp.room(for: message, shielded: shields[message.id] != nil) : Text("")
+        let room = threadOpen == nil
+            ? MessageStamp.room(for: message, shielded: shields[message.id] != nil, shared: sharers[message.id] != nil) : Text("")
         VStack(alignment: .leading, spacing: Space.xs) {
             if let from = message.forwardedFrom {
                 // Its place: the line itself is laid over it, outside what the message is

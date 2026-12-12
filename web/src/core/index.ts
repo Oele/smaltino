@@ -1288,6 +1288,11 @@ export class Client {
     return this.call("emoticonPacks", [roomId]);
   }
 
+  /** The packs a room holds itself, each with all its pictures (emoji and stickers alike), for its info. */
+  roomPacks(roomId: string): Promise<ImagePack[]> {
+    return this.call("roomPacks", [roomId]);
+  }
+
   /** Uploads a picture into a pack of a room; resolves to the name it got there. */
   addToPack(
     roomId: string,
@@ -1519,6 +1524,15 @@ export class Client {
    */
   setNotifying(roomId: string, how: Notifying): Promise<void> {
     return this.call("setNotifying", [roomId, how]);
+  }
+
+  /**
+   * Hears of a muted room again, as the user's general settings have a room of its kind (or
+   * every message, where those mute it too), as Element X's "Unmute" does: resolves to how much
+   * is heard of it now. Done, as `setNotifying` is, once this device has it back.
+   */
+  unmuteRoom(roomId: string): Promise<Notifying> {
+    return this.call("unmuteRoom", [roomId]);
   }
 
   /** How someone stands to a room, whether they are in it or not. */

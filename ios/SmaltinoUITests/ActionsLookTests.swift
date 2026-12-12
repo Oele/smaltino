@@ -108,7 +108,8 @@ final class ActionsLookTests: RoomTest {
         if checking {
             XCTAssertTrue(people.label.contains("1 banned"), "how many are banned, before the chevron: \(people.label)")
             // (In iOS's cards: their rows' content begins where the cards' own does.)
-            let rows = ["edit-room", "invite", "copy-link", "people-row", "polls-row", "files-row", "threads-row", "room-settings"]
+            // (Editing and the link are in the bar; inviting is a round button under the name.)
+            let rows = ["people-row", "polls-row", "files-row", "threads-row", "room-settings"]
             for id in rows { actionRow(id) }
             // (The last of them, under the foot of the screen, drawn up first: what is measured
             // is across, which drawing it up does not change.)

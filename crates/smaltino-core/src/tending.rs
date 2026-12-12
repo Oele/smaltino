@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use matrix_sdk::{
-    Room,
+    NotificationSettingsError, Room,
     notification_settings::RoomNotificationMode,
     ruma::{
         OwnedEventId,
@@ -27,6 +27,10 @@ const MODE_WAIT: Duration = Duration::from_secs(5);
 /// How long a choice of how much to hear is waited for to come back with sync, once the
 /// server has it. It comes within a second as a rule, and within a few on a server under load.
 const CHOICE_WAIT: Duration = Duration::from_secs(15);
+
+/// How long unmuting waits for the account's rules to come again after a step it took on
+/// rules that were behind the server's (`App::unmute_room`).
+const RULES_WAIT: Duration = Duration::from_secs(5);
 
 /// How much of a room the user is told about.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -250,6 +254,8 @@ impl App {
         };
         // (Listened to before the change is asked for, so that the rules that bring it back
         // cannot come by unheard.)
+        // One change at a time, each until it is back (see `unmute_room`).
+        let _turn = self.hearing_changes.lock().await;
         let mut brought = self.notification_settings().await.subscribe_to_changes();
         self.client
             .notification_settings()
@@ -275,6 +281,72 @@ impl App {
             Ok(())
         } else {
             Err(Error::ChoiceNotBack)
+        }
+    }
+
+    /// Hears of a muted room again, as Element X's "Unmute" does: as the user's general
+    /// settings have a room of its kind, or every message where those mute it too. Returns
+    /// how much is heard of it now. Done, as `set_notifying` is, once this device has it back
+    /// from the server; a room that is not muted is left as it is.
+    pub async fn unmute_room(&self, room_id: &str) -> Result<Notifying> {
+        let room = self.room(room_id)?;
+        let encrypted = room.encryption_state().is_encrypted();
+        let one_to_one = room.active_members_count() <= 2;
+        // One change at a time, each until it is back: the SDK decides how to unmute from
+        // the rules it has stored, and a choice still on its way is not among them. The room
+        // muted from the choice under the room info's head, and Unmute pressed at once in its
+        // head, put in a rule to hear every message beside the new rule that mutes it, which
+        // wins (the web's test, on Synapse, 2026-12-12). After a choice that is back, the
+        // stored rules have it.
+        let _turn = self.hearing_changes.lock().await;
+        // (Listened to before the change is asked for, as in `set_notifying`.)
+        let mut brought = self.notification_settings().await.subscribe_to_changes();
+        let mut tries = 0;
+        loop {
+            let settings = self.client.notification_settings().await;
+            match settings
+                .unmute_room(room.room_id(), encrypted.into(), one_to_one.into())
+                .await
+            {
+                Ok(()) => break,
+                // The SDK takes away the room's own rules as the rules it has stored have
+                // them, and those can be a step behind the server: muting it put its rule in
+                // and then took the one for how much was heard before away, and sync can bring
+                // the rules between the two. Taking that one away again fails (it is gone).
+                // Looked at again once the rules come: unmuted by then, or tried again.
+                Err(NotificationSettingsError::UnableToRemovePushRule) if tries < 5 => {
+                    tries += 1;
+                    let _ = timeout(brought.recv(), RULES_WAIT).await;
+                    if room.user_defined_notification_mode().await
+                        != Some(RoomNotificationMode::Mute)
+                    {
+                        break;
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let back = timeout(
+            async {
+                loop {
+                    if room.user_defined_notification_mode().await
+                        != Some(RoomNotificationMode::Mute)
+                        && let Some(now) = self.notifying(&room).await
+                        && now != Notifying::Mute
+                    {
+                        return Some(now);
+                    }
+                    if let Err(RecvError::Closed) = brought.recv().await {
+                        return None;
+                    }
+                }
+            },
+            CHOICE_WAIT,
+        )
+        .await;
+        match back {
+            Ok(Some(now)) => Ok(now),
+            _ => Err(Error::ChoiceNotBack),
         }
     }
 }

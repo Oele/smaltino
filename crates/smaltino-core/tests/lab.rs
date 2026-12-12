@@ -839,6 +839,19 @@ async fn rooms_and_people() {
     )
     .await;
     jack.join_room(&dm).await.unwrap();
+    // A conversation of two for him too, with her, once joined: listed among his account's,
+    // whether the SDK's join did that or the core had to.
+    wait_for(
+        &mut jack_rooms,
+        "the direct chat, at jack, with ivy",
+        |rooms| {
+            find(rooms, &dm)
+                .filter(|r| r.membership == Membership::Joined && r.is_direct)
+                .filter(|r| r.direct_with.as_deref() == Some(ivy_id.as_str()))
+                .map(|_| ())
+        },
+    )
+    .await;
     wait_for(&mut ivy_rooms, "the direct chat with both in it", |rooms| {
         find(rooms, &dm)
             .filter(|r| r.is_direct && r.is_encrypted && r.member_count == 2)
@@ -5459,6 +5472,7 @@ async fn until_kept(
 /// How one keeps a room for oneself: among the favourites, marked as unread, heard of in
 /// full, in part or not at all. The server keeps each, and the list follows.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn a_room_is_kept_as_its_user_likes() {
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -5535,6 +5549,35 @@ async fn a_room_is_kept_as_its_user_likes() {
         })
         .await;
     }
+    // Muted, and unmuted as Element X's head button does: back to what the account gives a
+    // room of its kind (every message, here), with no rule of the room's own left; heard of
+    // in part before it was muted makes no difference.
+    for before in [Notifying::All, Notifying::Mentions] {
+        tess.set_notifying(&room, before).await.unwrap();
+        tess.set_notifying(&room, Notifying::Mute).await.unwrap();
+        until_kept(&tess, &room, "the room muted", |kept| {
+            kept.notifying == Some(Notifying::Mute)
+        })
+        .await;
+        assert_eq!(tess.unmute_room(&room).await.unwrap(), Notifying::All);
+        until_kept(&tess, &room, "the room unmuted", |kept| {
+            kept.notifying == Some(Notifying::All)
+        })
+        .await;
+    }
+    // Muted and unmuted at once, as from the choice under the room info's head and Unmute
+    // in the head right after it: the second waits for the first to be back, and the room
+    // ends unmuted.
+    let (muted, unmuted) = tokio::join!(
+        tess.set_notifying(&room, Notifying::Mute),
+        tess.unmute_room(&room)
+    );
+    muted.unwrap();
+    assert_eq!(unmuted.unwrap(), Notifying::All);
+    until_kept(&tess, &room, "the room unmuted after all", |kept| {
+        kept.notifying == Some(Notifying::All)
+    })
+    .await;
     // Put aside as of low priority: no longer a favourite; and a favourite again, no
     // longer of low priority.
     tess.set_low_priority(&room, true).await.unwrap();
@@ -8337,6 +8380,7 @@ async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
 /// arrives as that picture (with the name in the plain text), and a reaction with it is
 /// that picture too. A name that is no emoji stays as written.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -8389,6 +8433,35 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
         .find(|image| image.name == "blobcat")
         .cloned()
         .unwrap_or_else(|| panic!("no blobcat among {packs:?}"));
+    // The room's info lists the packs the room holds, with all their pictures, emoji and
+    // stickers alike; only who may change the room may change them. A room that holds
+    // none lists none.
+    hilde
+        .add_to_pack(
+            &room,
+            "",
+            "wave",
+            "image/png",
+            PICTURE.to_vec(),
+            Some(2),
+            Some(2),
+            PackUse::Sticker,
+        )
+        .await
+        .unwrap();
+    let held = ivo.room_packs(&room).await.unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].name, "Emoji club");
+    assert!(!held[0].may_change && !held[0].everywhere);
+    let mut names: Vec<&str> = held[0].images.iter().map(|i| i.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["blobcat", "wave"]);
+    assert!(hilde.room_packs(&room).await.unwrap()[0].may_change);
+    let bare = ivo
+        .create_room(Some("Bare"), &[], false, None)
+        .await
+        .unwrap();
+    assert_eq!(ivo.room_packs(&bare).await.unwrap(), []);
 
     let (on_hilde, mut hilde_items) = channel::<Vec<TimelineItem>>();
     let hilde_timeline = hilde.open_timeline(&room, on_hilde).await.unwrap();
@@ -16894,6 +16967,114 @@ async fn someone_is_asked_in_from_a_device_not_verified_yet() {
             .map(|_| ())
     })
     .await;
+}
+
+/// Asked into an encrypted room whose members read all of its history, a newcomer reads
+/// what was said before they came: whoever invited them handed them its keys (MSC4268).
+/// Each such message says by whom, as Element X marks it; one said after they came says
+/// nothing of the kind. The room's details say how much of its history members read, and
+/// follow when that changes.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn the_history_of_an_encrypted_room_is_shared_with_whoever_is_invited() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (hilde_name, joost_name) = (format!("ezra{run}"), format!("jorn{run}"));
+    let hilde_id = register(&lab, &hilde_name, "ezra-secret-1").await;
+    let joost_id = register(&lab, &joost_name, "jorn-secret-1").await;
+    // Each signs in on a device of their own, which gives their account its identity: the
+    // keys go only from a device its owner vouches for, to the devices the newcomer has
+    // when they are asked in.
+    let (hilde, _hilde_sub, _hilde_rooms) =
+        syncing(&store, &lab, &hilde_name, "ezra-secret-1").await;
+    own_identity(&hilde).await;
+    hilde.set_display_name("Hilde Kiln").await.unwrap();
+    let (joost, _joost_sub, mut joost_rooms) =
+        syncing(&store, &lab, &joost_name, "jorn-secret-1").await;
+    own_identity(&joost).await;
+
+    let room = hilde
+        .create_room(Some("Kept history"), &[], true, None)
+        .await
+        .unwrap();
+    let (on_details, mut details) = channel::<Option<RoomDetails>>();
+    let _details_sub = hilde
+        .subscribe_room_details(&room, Box::new(move |d| on_details(Some(d))))
+        .unwrap();
+    // As a room is made here: its members read all of it, also what came before them.
+    wait_for(&mut details, "the room's history, for members", |d| {
+        (d.as_ref()?.history == History::Everything).then_some(())
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = hilde.open_timeline(&room, on_items).await.unwrap();
+    timeline.send_text("glaze fired at 1240").await.unwrap();
+    wait_while_sending(&mut items, "the message to reach the server", |items| {
+        is_sent(items, "glaze fired at 1240")
+    })
+    .await;
+
+    hilde.invite(&room, joost_id.as_str()).await.unwrap();
+    wait_for(&mut joost_rooms, "joost's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    joost.join_room(&room).await.unwrap();
+    let (on_his, mut his) = channel::<Vec<TimelineItem>>();
+    let his_timeline = joost.open_timeline(&room, on_his).await.unwrap();
+    // What was said before he came: read, and marked as shared by Hilde.
+    let shared = wait_for(
+        &mut his,
+        "the message from before, read and shared",
+        |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event { shared_by, .. }
+                    if text_of(item) == Some("glaze fired at 1240") =>
+                {
+                    shared_by.clone()
+                }
+                _ => None,
+            })
+        },
+    )
+    .await;
+    assert_eq!(shared.user_id, hilde_id.as_str());
+    assert_eq!(shared.display_name.as_deref(), Some("Hilde Kiln"));
+    // What is said after he came reaches him as it is: not shared by anyone.
+    timeline
+        .send_text("and the next one at 1260")
+        .await
+        .unwrap();
+    let after = wait_for(&mut his, "the message after, read", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event { shared_by, .. }
+                if text_of(item) == Some("and the next one at 1260") =>
+            {
+                Some(shared_by.clone())
+            }
+            _ => None,
+        })
+    })
+    .await;
+    assert_eq!(after, None, "said after he came, not shared");
+
+    // Members from the moment they joined, from now on: the details follow.
+    hilde
+        .set_history(&room, History::SinceJoined)
+        .await
+        .unwrap();
+    wait_for(&mut details, "the room's history, since joining", |d| {
+        (d.as_ref()?.history == History::SinceJoined).then_some(())
+    })
+    .await;
+    drop(his_timeline);
 }
 
 /// A sliding sync request, as the `path` of a proxy query: the older form (Synapse,

@@ -190,12 +190,15 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 }
 /* The shield beside a message's time: red as a warning, grey as a doubt. As big as a finger
    needs, and no taller than the time's line. */
-.shield-mark {
+.shield-mark, .shared-mark {
   display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
   margin: -4px -4px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--danger); cursor: pointer;
 }
 .shield-mark.doubt { color: var(--muted); }
-.shield-mark .icon { width: 14px; height: 14px; }
+.shield-mark .icon, .shared-mark .icon { width: 14px; height: 14px; }
+/* A message read because whoever invited the user shared the room's history (MSC4268): no
+   warning, in the time's colour. */
+.shared-mark { color: var(--muted); }
 /* An effect a message asked for (effects.ts): over the messages, for the eye only. */
 .effect { position: fixed; z-index: 4; pointer-events: none; }
 /* While a message that was asked for is looked for: said in the same place, with a wheel
@@ -375,7 +378,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   margin: 0; border-radius: var(--ground-corner); width: min(var(--widest), 400px, calc(360px * var(--ratio)));
 }
 .bubble.bare > .tail { right: var(--pill-inset); bottom: var(--pill-inset); padding: 2px 8px; border-radius: var(--radius-full); background: rgb(0 0 0 / 55%); }
-.bubble.bare:where(:not(:has(> .picture.panoramic))) > .tail :is(.stamp, .edited, .shield-mark) { color: #fff; }
+.bubble.bare:where(:not(:has(> .picture.panoramic))) > .tail :is(.stamp, .edited, .shield-mark, .shared-mark) { color: #fff; }
 /* On a shallow screenshot the time can cover words along its edge. Give it its
    own line beneath the picture, with the conversation's colours even on wallpaper. */
 .bubble.bare > .picture.panoramic ~ .tail {
@@ -999,8 +1002,12 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
    on a ground of its own, in the muted words that hold on it. */
 .room-info-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
 .room-info-head .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
-.room-info-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-s); margin: var(--space-s) 0; }
-/* Edit, Invite, Copy link: Material's outlined buttons, as on Android. */
+/* What is done at once, under the name, as Element X has it: round buttons with their names
+   under them, the attach panel's (below), side by side in equal shares of the panel's width, as
+   many as there are, centred. Editing and copying the link are at the header's end. */
+.room-info-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-xs); margin: var(--space-xs) 0; }
+.room-info-actions:empty { display: none; }
+.side-head-tools { display: flex; margin-left: auto; }
 /* The ways to the pages behind it, and what is done from here: rows of one line (ListRow.tsx),
    each part under a line across the whole panel; the rows stand where the people's list has
    them, their drawings in line with the panel's words. */
@@ -1169,6 +1176,18 @@ button.icon-button.back { display: none; }
 .sticker-pack { display: flex; justify-content: space-between; align-items: center; gap: var(--space-s); }
 .sticker-pack button { font-size: 0.75rem; font-weight: 400; }
 .sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: var(--space-xs); }
+/* A room's packs, on a page of its info (RoomPacks.tsx): each picture over its name, as it is
+   written (`:name:`), in a grid as the picker has them. */
+.room-pack + .room-pack { margin-top: var(--space-l); }
+.room-pack-about { margin: 0 0 var(--space-xs); }
+.room-pack-pictures {
+  list-style: none; margin: var(--space-s) 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: var(--space-xs);
+}
+.room-pack-pictures > li { display: grid; justify-items: center; gap: var(--space-xxs); min-width: 0; }
+.room-pack-pictures img { width: 3.5rem; height: 3.5rem; object-fit: contain; }
+.room-pack-pictures .sticker-waiting { width: 3.5rem; height: 3.5rem; }
+.room-pack-name { font-size: 0.75rem; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sticker-cell { position: relative; display: grid; }
 .sticker-cell > button:first-child, .sticker-add { height: 4.5rem; padding: var(--space-xs); border-radius: var(--radius-s); background: none; display: grid; place-items: center; }
 .sticker-cell > button:first-child:hover, .sticker-cell > button:first-child:focus-visible, .sticker-add:hover { background: var(--hover); }
@@ -2167,12 +2186,12 @@ body { font: var(--md-sys-typescale-body-large); }
    screen, is left at its size, as it would take the sticker's own touches. */
 @media (pointer: coarse) {
   :where(button.icon-button:not(.sticker-remove), button.link, button.filled, button.outlined, .voice-play, button.voice-speed, button.readers,
-    .avatar-button, .day-line, .shield-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
+    .avatar-button, .day-line, .shield-mark, .shared-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
     .emoji-groups button, .jump-unread button) {
     position: relative;
   }
   :where(button.icon-button:not(.sticker-remove), button.link, button.filled, button.outlined, .voice-play, button.voice-speed, button.readers,
-    .avatar-button, .day-line, .shield-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
+    .avatar-button, .day-line, .shield-mark, .shared-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
     .emoji-groups button, .jump-unread button, .room-more, .choose-mark, .room-lock)::before {
     content: ""; position: absolute; inset: min(0px, calc(50% - 24px));
   }
@@ -2648,6 +2667,9 @@ body { letter-spacing: var(--interface-spacing, normal); }
 :root[data-large-text] .attach-buttons { display: flex; flex-wrap: wrap; justify-content: center; }
 :root[data-large-text] button.attach-button { flex: 1 0 auto; max-width: calc(50% - var(--space-xs)); }
 :root[data-large-text] .attach-label { overflow-wrap: break-word; }
+/* (So too the round buttons at the head of a room's info.) */
+:root[data-large-text] .room-info-actions { display: flex; flex-wrap: wrap; justify-content: center; }
+:root[data-large-text] .room-info-actions > button.attach-button { flex: 1 0 auto; max-width: calc(50% - var(--space-xs)); }
 /* (The card of what is answered keeps three lines of it, as the quote in a message does, and its
    words whole: its × goes under them, where they begin, where beside them the longest would
    break, as a row's control does.) */

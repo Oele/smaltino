@@ -18,7 +18,7 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
-use crate::{App, Callback, Error, Joining, Membership, Result, Subscription};
+use crate::{App, Callback, Error, Joining, Membership, Result, Subscription, settings::History};
 
 /// What someone may do in a room, in the usual three steps. The person who made a room of
 /// a newer kind stands above those and cannot be demoted.
@@ -82,6 +82,10 @@ pub struct RoomDetails {
     pub members_complete: bool,
     /// Those banned from the room, by name.
     pub banned: Vec<Banned>,
+    /// Who may read what was said before: in an encrypted room where members read all of
+    /// it, whoever invites someone hands them the keys to it as well (MSC4268), which the
+    /// info says under the room's name, as Element X does.
+    pub history: History,
     pub can_rename: bool,
     pub can_change_topic: bool,
     pub can_invite: bool,
@@ -245,6 +249,7 @@ async fn details(room: &Room, members_complete: bool) -> Result<(RoomDetails, bo
         members,
         members_complete,
         banned,
+        history: History::of(&room.history_visibility_or_default()),
         can_rename: may_set(StateEventType::RoomName),
         can_change_topic: may_set(StateEventType::RoomTopic),
         can_invite: power_levels.user_can_invite(own_user),

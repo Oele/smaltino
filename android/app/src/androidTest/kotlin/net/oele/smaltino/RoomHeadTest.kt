@@ -1,0 +1,432 @@
+package net.oele.smaltino
+
+import android.Manifest
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isOff
+import androidx.compose.ui.test.isOn
+import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.Intents.intending
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.ByteArrayOutputStream
+import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.DeviceTrust
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.RoomList
+import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.core.Security
+import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.core.Verification
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The head of a room's info, as Element X has it: round buttons under the room's name (Mute
+ * or Unmute, the room's call, Invite, Share), editing and the link in the bar; and in a
+ * conversation of two, inviting a third and verifying the other person from there.
+ */
+@RunWith(AndroidJUnit4::class)
+class RoomHeadTest : AppTest() {
+    // The system's sheet for sharing is stood in for.
+    @Before
+    fun standIn() = Intents.init()
+
+    @After
+    fun standInGone() = Intents.release()
+
+    private val heads = listOf("head-mute", "head-unmute", "head-call", "head-invite", "head-share")
+
+    /** The round buttons shown now, in their order from the start of the line. */
+    private fun shownHeads(): List<String> = heads
+        .flatMap { tag -> app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().map { tag to it.boundsInWindow.left } }
+        .sortedBy { it.second }
+        .map { it.first }
+
+    private fun openInfo(room: String) {
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the info of $room", hasText("Room info"))
+        waitFor("its head", hasTestTag("head-share"))
+    }
+
+    @Test
+    fun theHeadMutesCallsInvitesAndShares() {
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val jons = peer("jon$run", "jon-secret-1")
+        val room = runBlocking { jons.createRoom("Glaze lab", listOf(ida), true, null) }
+        val token = JSONObject(
+            post(
+                "/_matrix/client/v3/login",
+                JSONObject()
+                    .put("type", "m.login.password")
+                    .put("identifier", JSONObject().put("type", "m.id.user").put("user", "ida$run"))
+                    .put("password", "ida-secret-1"),
+            ),
+        ).getString("access_token")
+        /** Whether the server keeps the room muted for ida: its own override rule. */
+        fun muted(): Boolean = runCatching {
+            send("GET", "/_matrix/client/v3/pushrules/global/override/${URLEncoder.encode(room, "UTF-8")}", "", token).contains("\"rule_id\"")
+        }.getOrDefault(false)
+
+        signIn("ida$run", "ida-secret-1")
+        waitFor("the invitation", hasText("Glaze lab"))
+        app.onNodeWithText("Glaze lab").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("Glaze lab")
+        waitFor("inviting, at her power", hasTestTag("head-invite"))
+        assertEquals("the head's buttons, in Element X's order", listOf("head-mute", "head-call", "head-invite", "head-share"), shownHeads())
+        // On one line, under the name, each its name under its round.
+        val tops = listOf("head-mute", "head-call", "head-invite", "head-share").map { app.onNodeWithTag(it).fetchSemanticsNode().boundsInWindow.top }
+        assertTrue("one line: $tops", tops.distinct().size == 1)
+        // The link, in the bar; editing too, for who may change the room's name or topic, which
+        // ida, a member, may not (PagesLookTest and RoomsTest edit from there).
+        waitFor("the link, in the bar", hasTestTag("copy-link") and hasContentDescription("Copy link"))
+        assertTrue("no editing for a member", app.onAllNodes(hasTestTag("edit-room")).fetchSemanticsNodes().isEmpty())
+        shot("room-head")
+
+        // Muted from the head: the choice under it follows, and the server keeps it; the
+        // button becomes Unmute.
+        app.onNodeWithTag("head-mute").performClick()
+        waitFor("Unmute, in the head", hasTestTag("head-unmute"))
+        app.onNodeWithTag("hear-mute").performScrollTo()
+        waitFor("muted, in the choice under it", hasTestTag("hear-mute") and isSelected())
+        waitUntil("muted, at the server") { muted() }
+        // Unmuted: as the account has a room of its kind (every message, as it began).
+        app.onNodeWithTag("head-unmute").performScrollTo().performClick()
+        waitFor("Mute again, in the head", hasTestTag("head-mute"))
+        app.onNodeWithTag("hear-all").performScrollTo()
+        waitFor("every message heard again", hasTestTag("hear-all") and isSelected())
+        waitUntil("unmuted, at the server") { !muted() }
+        // Muted from the choice: the head follows.
+        app.onNodeWithTag("hear-mute").performScrollTo().performClick()
+        waitFor("Unmute, in the head, after the choice", hasTestTag("head-unmute"))
+        app.onNodeWithTag("head-unmute").performScrollTo().performClick()
+        waitFor("Mute, in the head", hasTestTag("head-mute"))
+
+        // Shared through the system's sheet: the room's link, with its name.
+        intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, null))
+        app.onNodeWithTag("head-share").performScrollTo().performClick()
+        waitUntil("the sheet asked for") { Intents.getIntents().any { it.action == Intent.ACTION_CHOOSER } }
+        val shared = Intents.getIntents().last { it.action == Intent.ACTION_CHOOSER }.let {
+            @Suppress("DEPRECATION")
+            it.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+        }
+        assertEquals(Intent.ACTION_SEND, shared.action)
+        assertTrue("the room's link: ${shared.getStringExtra(Intent.EXTRA_TEXT)}", shared.getStringExtra(Intent.EXTRA_TEXT)!!.startsWith("https://matrix.to/#/!"))
+        assertEquals("Glaze lab", shared.getStringExtra(Intent.EXTRA_TITLE))
+        // The link copied, from the bar.
+        app.onNodeWithTag("copy-link").performClick()
+        waitFor("word that it was copied", hasText("Link copied.") and hasAnyAncestor(hasTestTag("toast")))
+        // Invite leads to the invitation.
+        app.onNodeWithTag("head-invite").performScrollTo().performClick()
+        waitFor("the invitation's title", hasText("Invite to Glaze lab"))
+        back()
+
+        // The call, begun from here as from the conversation: ida is in it (or told why not,
+        // where the homeserver has no SFU).
+        app.onNodeWithTag("head-call").performScrollTo()
+        waitFor("Call, there being none", hasTestTag("head-call") and hasText("Call"))
+        app.onNodeWithTag("head-call").performClick()
+        waitUntil("ida in the call, or told why not") { Calls.state.value?.roomId == room }
+        instrumentation.runOnMainSync { Calls.leave() }
+        waitUntil("ida out of the call") { Calls.state.value?.let { it.over } ?: true }
+        instrumentation.runOnMainSync {
+            Calls.dismiss()
+            Calls.showScreen(false)
+        }
+    }
+
+    /**
+     * A conversation of two invites a third from its info, as a room does: the round Invite
+     * under the name. The third finds the invitation.
+     */
+    @Test
+    fun aThirdIsInvitedFromAConversationOfTwo() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val kim = register("kim$run", "kim-secret-1")
+        val jons = peer("jon$run", "jon-secret-1")
+        val kims = peer("kim$run", "kim-secret-1")
+        val atKim = AtomicReference<List<RoomSummary>>(emptyList())
+        val watching = kims.subscribeRooms(
+            object : RoomListListener {
+                override fun onUpdate(list: RoomList) = atKim.set(list.rooms)
+            },
+        )
+        val talk = runBlocking { jons.startDirectChat(ida) }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("the invitation", hasText("Invitation from jon$run", substring = true))
+        app.onNode(hasText("Invitation from jon$run", substring = true)).performClick()
+        waitFor("who asked, and that it is to talk", hasText("invited you to talk.", substring = true))
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("the conversation")
+        waitFor("the row about jon", hasTestTag("direct-person"))
+        waitFor("inviting, in a conversation of two", hasTestTag("head-invite"))
+        app.onNodeWithTag("head-invite").performClick()
+        waitFor("the field for finding someone", hasTestTag("people"))
+        typeAtOnce("people", kim)
+        waitFor("kim, found", hasText("kim$run"))
+        app.onNodeWithText("kim$run").performClick()
+        waitFor("word that kim was invited", hasText("Invited kim", substring = true) and hasAnyAncestor(hasTestTag("toast")))
+        waitUntil("the invitation, at kim") { atKim.get().any { it.id == talk && it.membership == Membership.INVITED } }
+        watching.cancel()
+    }
+
+    /**
+     * The other person of a conversation of two is verified from its info, as from Element X's
+     * profile: a row under the one about them while they are not; the emoji compared on the
+     * account's screen, as from their page; afterwards "Verified" under the name, and no row.
+     */
+    @Test
+    fun theOtherPersonIsVerifiedFromAConversationOfTwo() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jan$run", "jan-secret-1")
+        val jan = peer("jan$run", "jan-secret-1")
+        val hisSecurity = AtomicReference<Security?>(null)
+        val hisVerification = AtomicReference<Verification>(Verification.Idle)
+        val subscriptions = listOf(
+            jan.subscribeSecurity(
+                object : SecurityListener {
+                    override fun onChange(security: Security) = hisSecurity.set(security)
+                },
+            ),
+            jan.subscribeVerification(
+                object : VerificationListener {
+                    override fun onChange(verification: Verification) = hisVerification.set(verification)
+                },
+            ),
+        )
+        waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
+        val talk = runBlocking { jan.startDirectChat(ida) }
+        val looking = runBlocking {
+            jan.openTimeline(
+                talk,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = Unit
+                },
+            )
+        }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("this device vouching for itself", hasText("If you lose this device now, your message history is lost with it."))
+        waitFor("the invitation", hasText("Invitation from jan$run", substring = true))
+        app.onNode(hasText("Invitation from jan$run", substring = true)).performClick()
+        waitFor("who asked, and that it is to talk", hasText("invited you to talk.", substring = true))
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("the conversation")
+        waitFor("the way to verify jan", hasTestTag("verify-direct") and hasText("Verify jan$run"))
+        assertTrue("not verified yet, under the name", app.onAllNodes(hasTestTag("mark-verified")).fetchSemanticsNodes().isEmpty())
+        // Under the row about him.
+        val about = app.onNodeWithTag("direct-person").fetchSemanticsNode().boundsInWindow
+        val verify = app.onNodeWithTag("verify-direct").fetchSemanticsNode().boundsInWindow
+        assertTrue("under the row about him: $about, $verify", verify.top >= about.bottom - 1f)
+        shot("direct-verify")
+        app.onNodeWithTag("verify-direct").performClick()
+        waitFor("word that jan is asked", hasText("Waiting for jan$run to accept", substring = true))
+        waitUntil("the request at jan") { hisVerification.get() is Verification.Requested }
+        runBlocking { jan.acceptVerification() }
+        waitFor("the emoji", hasText("Do you and jan$run see these, in the same order?", substring = true))
+        waitUntil("the emoji at jan") { hisVerification.get() is Verification.Comparing }
+        app.onNodeWithText("They match").performScrollTo().performClick()
+        runBlocking { jan.confirmVerification() }
+        waitFor("the outcome", hasText("Done: you and jan$run have verified each other."))
+        app.onNodeWithText("Continue").performScrollTo().performClick()
+
+        // Back in the conversation, its info says that jan is verified, with nothing to ask.
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("the conversation")
+        waitFor("Verified, under the name", hasTestTag("mark-verified"))
+        waitFor("Verified, in the row about him", hasTestTag("direct-person") and hasText("Verified", substring = true))
+        assertTrue("nothing left to ask", app.onAllNodes(hasTestTag("verify-direct")).fetchSemanticsNodes().isEmpty())
+        looking.close()
+        subscriptions.forEach { it.cancel() }
+    }
+
+    /** Signs in over the API as another device of `name`'s: its access token. */
+    private fun tokenOf(name: String, password: String): String = JSONObject(
+        post(
+            "/_matrix/client/v3/login",
+            JSONObject().put("type", "m.login.password")
+                .put("identifier", JSONObject().put("type", "m.id.user").put("user", name))
+                .put("password", password),
+        ),
+    ).getString("access_token")
+
+    /**
+     * The room's own emoji and stickers (MSC2545), from its info: a row with how many packs,
+     * only where it holds any; behind it each pack under its name, how many pictures and whom
+     * they are owed to, the switch that takes it along to every room, and its pictures with
+     * their names as they are written.
+     */
+    @Test
+    fun theRoomsEmojiAndStickersFromItsInfo() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val jon = peer("jon$run", "jon-secret-1")
+        val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(0, 71, 171)) }
+        val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        val url = runBlocking { jon.uploadForPack("image/png", png) }
+        val room = runBlocking { jon.createRoom("Glaze packs", listOf(ida), false, null) }
+        val bare = runBlocking { jon.createRoom("Bare", listOf(ida), false, null) }
+        val info = JSONObject().put("mimetype", "image/png").put("w", 96).put("h", 96)
+        val pack = JSONObject()
+            .put("pack", JSONObject().put("display_name", "Kiln faces").put("attribution", "Drawn by the club"))
+            .put(
+                "images",
+                JSONObject()
+                    .put("blob_glaze", JSONObject().put("url", url).put("body", "a glaze blob").put("info", info).put("usage", org.json.JSONArray().put("emoticon")))
+                    .put("cone", JSONObject().put("url", url).put("body", "a cone").put("info", info)),
+            )
+        val jons = tokenOf("jon$run", "jon-secret-1")
+        send("PUT", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/state/m.room.image_pack/", pack, jons)
+
+        signIn("ida$run", "ida-secret-1")
+        // A room that holds none: no row.
+        waitFor("the invitation to the bare room", hasText("Bare"))
+        app.onNodeWithText("Bare").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("Bare")
+        waitFor("its threads' row", hasTestTag("threads-row"))
+        assertTrue("no way to packs it does not hold", app.onAllNodes(hasTestTag("packs-row")).fetchSemanticsNodes().isEmpty())
+        back()
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+
+        waitFor("the invitation", hasText("Glaze packs"))
+        app.onNodeWithText("Glaze packs").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("Glaze packs")
+        waitFor("the way to its emoji and stickers, with how many packs", hasTestTag("packs-row") and hasText("Emoji and stickers"))
+        waitFor("how many packs", hasTestTag("packs-row") and hasText("1", substring = true))
+        app.onNodeWithTag("packs-row").performScrollTo().performClick()
+        waitFor("the pack, under its name", hasText("Kiln faces") and hasAnyAncestor(hasTestTag("room-pack")))
+        waitFor("how many pictures, and whom they are owed to", hasText("2 pictures · Drawn by the club"))
+        waitUntil("its two pictures") { app.onAllNodes(hasTestTag("pack-picture")).fetchSemanticsNodes().size == 2 }
+        waitFor("a picture's name, as it is written", hasText(":blob_glaze:"))
+        waitFor("the other's", hasText(":cone:"))
+        waitFor("the picture itself", hasContentDescription("a glaze blob"))
+        shot("room-packs")
+        // Taken along to every room, and back: the account keeps it.
+        val idas = tokenOf("ida$run", "ida-secret-1")
+        fun keptAlong(): Boolean = runCatching {
+            JSONObject(send("GET", "/_matrix/client/v3/user/${URLEncoder.encode(ida, "UTF-8")}/account_data/m.image_pack.rooms", "", idas))
+                .optJSONObject("rooms")?.has(room) == true
+        }.getOrDefault(false)
+        waitFor("not taken along yet", hasTestTag("pack-everywhere") and isOff())
+        app.onNodeWithTag("pack-everywhere").performClick()
+        waitFor("taken along", hasTestTag("pack-everywhere") and isOn())
+        waitUntil("taken along, as the account has it") { keptAlong() }
+        app.onNodeWithTag("pack-everywhere").performClick()
+        waitFor("left again", hasTestTag("pack-everywhere") and isOff())
+        waitUntil("left again, as the account has it") { !keptAlong() }
+        back()
+        waitFor("the info again", hasTestTag("packs-row"))
+    }
+
+    /**
+     * MSC4268, as Element X shows it: an encrypted room whose members read all of its history
+     * says so under its name; one asked in later reads what was said before, and each such
+     * message is marked beside its time, by whom it was shared, which its sheet says in full.
+     * What is said after she came carries no mark.
+     */
+    @Test
+    fun sharedHistoryIsSaidOfTheRoomAndMarkedOnTheMessages() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("ann$run", "ann-secret-1")
+        val ann = peer("ann$run", "ann-secret-1")
+        val herSecurity = AtomicReference<Security?>(null)
+        val watching = ann.subscribeSecurity(
+            object : SecurityListener {
+                override fun onChange(security: Security) = herSecurity.set(security)
+            },
+        )
+        waitUntil("ann's device to vouch for itself") { herSecurity.get()?.device == DeviceTrust.VERIFIED }
+        runBlocking { ann.setDisplayName("Ann Kiln") }
+        // Ida signs in first: the keys are handed to the devices she has when she is asked in.
+        signIn("ida$run", "ida-secret-1")
+        waitFor("this device vouching for itself", hasText("If you lose this device now, your message history is lost with it."))
+        val room = runBlocking { ann.createRoom("Kiln log", emptyList(), true, null) }
+        val looking = runBlocking {
+            ann.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = Unit
+                },
+            )
+        }
+        runBlocking { looking.sendText("fired at cone 6") }
+        // (Sent before she is asked in: else the key would come to her as to any member.)
+        val anns = tokenOf("ann$run", "ann-secret-1")
+        waitUntil("the message with the server") {
+            send("GET", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/messages?dir=b&limit=20", "", anns).contains("m.room.encrypted")
+        }
+        runBlocking { ann.invite(room, ida) }
+        waitFor("the invitation", hasText("Kiln log"))
+        app.onNodeWithText("Kiln log").performClick()
+        waitFor("who asked", hasText("Ann Kiln invited you to Kiln log.", substring = true))
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        // What was said before she came: read, and marked as shared by Ann.
+        waitFor("the message from before", hasText("fired at cone 6"))
+        val words = "Ann Kiln (${ann.userId()}) shared this message since you were not in the room when it was sent."
+        // Said with the message, which is one thing to a screen reader; the mark itself drawn
+        // beside its time.
+        waitFor("its mark, said with the message", hasText("fired at cone 6", substring = true) and hasContentDescription(words))
+        assertTrue(
+            "the mark beside its time",
+            app.onAllNodes(hasTestTag("shared-history"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(),
+        )
+        shot("shared-history")
+        app.onNode(hasText("fired at cone 6", substring = true)).performTouchInput { longClick() }
+        waitFor("who shared it, at the top of its sheet", hasText(words) and hasAnyAncestor(hasTestTag("shared-why")))
+        back()
+        // What is said after she came: no mark.
+        runBlocking { looking.sendText("and glazed after") }
+        waitFor("the message after", hasText("and glazed after"))
+        assertEquals(
+            "one mark, on the message from before",
+            1,
+            app.onAllNodes(hasTestTag("shared-history"), useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
+        // The room's info says so under its name.
+        openInfo("Kiln log")
+        waitFor("what the room shares, under its name", hasTestTag("mark-history") and hasText("New members see history"))
+        looking.close()
+        watching.cancel()
+    }
+}

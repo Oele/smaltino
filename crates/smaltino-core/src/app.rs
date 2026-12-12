@@ -141,6 +141,8 @@ pub struct App {
     /// brings and what is changed here (`hearing.rs`).
     pub(crate) notification_settings:
         tokio::sync::OnceCell<matrix_sdk::notification_settings::NotificationSettings>,
+    /// Held by a change of how much is heard of a room until it is back (`tending.rs`).
+    pub(crate) hearing_changes: tokio::sync::Mutex<()>,
     /// The email addresses on their way onto the account (`emails.rs`).
     pub(crate) mailings: crate::emails::Mailings,
     /// The encrypted rooms whose history this device has loaded back to the start, while
@@ -626,6 +628,7 @@ impl App {
             identity_reset_finishing: tokio::sync::Mutex::new(()),
             identity_reset_unfinished: std::sync::atomic::AtomicBool::new(false),
             notification_settings: tokio::sync::OnceCell::new(),
+            hearing_changes: tokio::sync::Mutex::new(()),
             mailings: crate::emails::Mailings::default(),
             searched_to_start: std::sync::Mutex::default(),
             pinned_at_server: std::sync::Mutex::default(),

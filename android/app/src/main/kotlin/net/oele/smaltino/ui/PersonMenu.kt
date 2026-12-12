@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.RoomDetailsListener
@@ -142,7 +143,7 @@ fun PersonMenu(client: Client, roomId: String, userId: String, name: String, exp
         }
         // In a conversation between two, this is that conversation already.
         if (!isOwn && !(ways.roomIsDirect && member?.membership == Membership.JOINED)) {
-            entry(t("Message"), "message", Drawing.Send, false, null) { ways.run { ways.openRoom(client.startDirectChat(userId)) } }
+            entry(t("Message"), "message", Drawing.Send, false, null) { ways.run { ways.openRoom(carriedThrough { client.startDirectChat(userId) }) } }
         }
         // Someone whose keys are known and who has not been verified yet.
         if (member?.verified == false && !isOwn && !invited) {

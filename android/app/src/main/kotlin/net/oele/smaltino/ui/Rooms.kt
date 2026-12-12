@@ -9,6 +9,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import androidx.compose.material3.Icon
 import androidx.compose.material3.FloatingActionButton
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Calls
 import net.oele.smaltino.backOnMain
 import net.oele.smaltino.t
@@ -559,7 +560,7 @@ fun RoomsScreen(
                                         Button(enabled = !LocalSuspended.current, onClick = {
                                             scope.launch {
                                                 try {
-                                                    onOpen(client.join(room.alias ?: room.id))
+                                                    onOpen(carriedThrough { client.join(room.alias ?: room.id) })
                                                 } catch (e: ClientException) {
                                                     spaceProblem = e.message
                                                 }
@@ -616,7 +617,8 @@ private fun LeftRoomsSheet(
         problem = null
         scope.launch {
             try {
-                what()
+                // To its end even when the sheet is sent away meanwhile.
+                carriedThrough { what() }
                 then()
             } catch (e: ClientException) {
                 problem = e.message
@@ -1229,9 +1231,12 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
                 DangerTextButton(onClick = {
                     leaving = false
                     act {
-                        client.leaveRoom(room.id)
-                        // What lay ready to be sent there is no longer kept.
-                        Drafts.left(context, client.userId(), room.id)
+                        // (To its end: the room leaves the list, and this menu with it.)
+                        carriedThrough {
+                            client.leaveRoom(room.id)
+                            // What lay ready to be sent there is no longer kept.
+                            Drafts.left(context, client.userId(), room.id)
+                        }
                     }
                 }) { Text(t("Leave")) }
             },

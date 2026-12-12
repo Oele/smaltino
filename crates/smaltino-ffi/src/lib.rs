@@ -2019,6 +2019,12 @@ impl Client {
         in_runtime(async { Ok(self.app.set_notifying(&room_id, how).await?) }).await
     }
 
+    /// Hears of a muted room again, as the user's general settings have it (or every
+    /// message); returns how much is heard of it now. See `App::unmute_room`.
+    pub async fn unmute_room(&self, room_id: String) -> Result<Notifying, ClientError> {
+        in_runtime(async { Ok(self.app.unmute_room(&room_id).await?) }).await
+    }
+
     /// Slaps someone in a room around a bit with a large trout: see `App::slap`.
     pub async fn slap(&self, room_id: String, user_id: String) -> Result<(), ClientError> {
         in_runtime(async { Ok(self.app.slap(&room_id, &user_id).await?) }).await
@@ -2146,6 +2152,12 @@ impl Client {
     /// `:name:`, or reacted with.
     pub async fn emoticon_packs(&self, room_id: String) -> Result<Vec<ImagePack>, ClientError> {
         in_runtime(async { Ok(self.app.emoticon_packs(&room_id).await?) }).await
+    }
+
+    /// The packs a room holds itself, each with all its pictures (emoji and stickers
+    /// alike), for its info. See `App::room_packs`.
+    pub async fn room_packs(&self, room_id: String) -> Result<Vec<ImagePack>, ClientError> {
+        in_runtime(async { Ok(self.app.room_packs(&room_id).await?) }).await
     }
 
     /// Uploads a picture into a pack of a room; resolves to the name it got there.

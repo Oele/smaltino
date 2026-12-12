@@ -83,6 +83,22 @@ const DRAWINGS = {
   forward: <path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0-6 6v4" />,
   thread: <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2ZM8 8h8M8 12h5" />,
   report: <path d="M5 22V4M5 4h13l-2.5 4L18 12H5" />,
+  // A bell, and the same struck through: how much is heard of a room, at the head of its info.
+  bell: <path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9M10 21h4" />,
+  "bell-off": <path d="M8.5 4.1A6 6 0 0 1 18 9c0 2.6.5 4.5 1 5.8M17 17H3.5S6 15 6 9c0-.8.1-1.5.4-2.2M10 21h4M3 3l18 18" />,
+  // A clock with the hand turned back: what was said before, shared with whoever is asked
+  // in (MSC4268), on a room's info and on such a message.
+  history: <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8M3 3v5h5M12 7v5l3 2" />,
+  // Handed to others, through what the browser or the device offers for it: a node that
+  // branches to two.
+  share: (
+    <>
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4" />
+    </>
+  ),
   link: <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />,
   open: <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3" />,
   person: <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z" />,

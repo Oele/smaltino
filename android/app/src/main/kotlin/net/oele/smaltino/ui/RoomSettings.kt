@@ -1,5 +1,6 @@
 package net.oele.smaltino.ui
 
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.t
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -270,7 +271,8 @@ fun RoomSettingsPage(
                             problem = null
                             scope.launch {
                                 try {
-                                    val newRoom = client.upgradeRoom(roomId)
+                                    // (To its end: the room's members are invited after the upgrade itself.)
+                                    val newRoom = carriedThrough { client.upgradeRoom(roomId) }
                                     busy = false
                                     onOpenRoom(newRoom)
                                 } catch (e: ClientException) {

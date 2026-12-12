@@ -1,0 +1,290 @@
+import XCTest
+
+/// The head of a room's info, as Element X has it: round buttons under the room's name (Mute
+/// or Unmute, the room's call, Invite, Share), editing and the link in the bar; and in a
+/// conversation of two, inviting a third and verifying the other person from there.
+final class RoomHeadTests: RoomTest {
+    private let heads = ["head-mute", "head-unmute", "head-call", "invite", "head-share"]
+
+    /// The round buttons shown now, from the start of the line.
+    private func shownHeads() -> [String] {
+        heads.filter { element($0).exists }.sorted { element($0).frame.minX < element($1).frame.minX }
+    }
+
+    /// Accepts the one invitation in the list, whatever it is called (a conversation of two is
+    /// called by who asked).
+    private func acceptTheInvitation() {
+        expandSection("Invites")
+        let accept = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'accept '")).firstMatch
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        touch(accept, until: element("composer"), "the conversation")
+    }
+
+    func testTheHeadMutesCallsInvitesAndShares() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        try await lab.register(me, "ida-secret-1")
+        let mine = try await lab.login(me, "ida-secret-1")
+        let jon = try await lab.register("jon\(run)", "jon-secret-1", signedIn: true)
+        let room = "Glaze lab \(run)"
+        let roomId = try await jon.createRoom(named: room, invite: [mine.userId], anyoneInvites: true)
+        try await jon.send("welcome", to: roomId)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ida-secret-1")
+        accept(room, saying: "welcome")
+        touch(app.buttons["room-title"], until: element("head-share"), "the room's info, with its head")
+        XCTAssertTrue(element("invite").waitForExistence(timeout: 30), "inviting, as anyone may here")
+        XCTAssertEqual(shownHeads(), ["head-mute", "head-call", "invite", "head-share"], "the head's buttons, in Element X's order")
+        // On one line, under the name.
+        let middles = Set(["head-mute", "head-call", "invite", "head-share"].map { Int(element($0).frame.midY.rounded()) })
+        XCTAssertEqual(middles.count, 1, "one line: \(middles)")
+        XCTAssertLessThan(element("room-name").frame.maxY, element("head-mute").frame.minY, "under the name")
+        XCTAssertEqual(element("head-mute").label, "Mute")
+        XCTAssertEqual(element("head-call").label, "Call")
+        XCTAssertEqual(element("invite").label, "Invite")
+        XCTAssertEqual(element("head-share").label, "Share")
+        // The link, in the bar. (Editing too, for who runs the room: not ida.)
+        XCTAssertTrue(app.navigationBars.buttons["copy-link"].exists, "the link, in the bar")
+        XCTAssertFalse(element("edit-room").exists, "no editing for a member")
+        shot("room-head")
+
+        // Muted from the head: the choice under it follows, and the server keeps it; the
+        // button becomes Unmute.
+        element("head-mute").tap()
+        XCTAssertTrue(element("head-unmute").waitForExistence(timeout: 30), "Unmute, in the head")
+        XCTAssertEqual(element("head-unmute").label, "Unmute")
+        try await eventually("the room muted, at the server") { await mine.pushRule("override", roomId) != nil }
+        app.swipeUp()
+        chosen(element("hear-mute"), "muted, in the choice under it")
+        app.swipeDown()
+        // Unmuted: as the account has a room of its kind, every message; no rule of its own.
+        element("head-unmute").tap()
+        XCTAssertTrue(element("head-mute").waitForExistence(timeout: 30), "Mute again, in the head")
+        try await eventually("the room unmuted, at the server") { await mine.pushRule("override", roomId) == nil }
+        app.swipeUp()
+        chosen(element("hear-all"), "every message heard again")
+        // Muted from the choice: the head follows.
+        element("hear-mute").tap()
+        chosen(element("hear-mute"), "muted, from the choice")
+        app.swipeDown()
+        XCTAssertTrue(element("head-unmute").waitForExistence(timeout: 30), "Unmute, in the head, after the choice")
+        element("head-unmute").tap()
+        XCTAssertTrue(element("head-mute").waitForExistence(timeout: 30), "Mute, in the head")
+
+        // Shared through the system's sheet.
+        element("head-share").tap()
+        let sheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 30), "the system's sheet for sharing")
+        shot("room-head-share")
+        // (A popover by the button since iOS 26, put away by a touch beside it; a sheet before,
+        // with a button to close it.)
+        let close = app.buttons["Close"]
+        if close.exists && close.isHittable {
+            close.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        }
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 30), "the sheet put away")
+        // The link copied, from the bar.
+        app.navigationBars.buttons["copy-link"].tap()
+        XCTAssertTrue(showing("Link copied.").waitForExistence(timeout: 30), "word that the link was copied")
+        // Invite leads to the invitation.
+        element("invite").tap()
+        XCTAssertTrue(element("people").waitForExistence(timeout: 30), "the field for whom to invite")
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(element("head-call").waitForExistence(timeout: 30), "the info again")
+
+        // The call, begun from here as from the conversation: its own screen, over everything.
+        guard let port = ProcessInfo.processInfo.environment["SMALTINO_SFU"], !port.isEmpty else { return }
+        element("head-call").tap()
+        let screen = element("call-screen")
+        try await eventually("the call's own screen", seconds: 30) { screen.exists }
+        // In it, or told why not (an SFU not reached ends it at once): left, or put away.
+        let out = element("call-leave")
+        let ended = element("call-close")
+        try await eventually("the way out of the call", seconds: 30) { out.exists || ended.exists }
+        shot("room-head-call")
+        if out.exists {
+            still(out)
+            out.tap()
+        } else {
+            ended.tap()
+        }
+        try await eventually("the call's screen gone", seconds: 30) { !screen.exists }
+    }
+
+    /// A conversation of two invites a third from its info, as a room does.
+    func testAThirdIsInvitedFromAConversationOfTwo() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1")
+        try await lab.register("jon\(run)", "jon-secret-1")
+        let kim = try await lab.register("kim\(run)", "kim-secret-1", signedIn: true)
+        let jon = try await Peer.signIn(lab, "jon\(run)", "jon-secret-1")
+        let talk = try await jon.client.startDirectChat(userId: mine.userId)
+
+        signIn(lab, me, "ida-secret-1")
+        acceptTheInvitation()
+        touch(app.buttons["room-title"], until: element("direct-person"), "the conversation's info, about jon")
+        let invite = element("invite")
+        XCTAssertTrue(invite.waitForExistence(timeout: 30), "inviting, in a conversation of two")
+        invite.tap()
+        write(kim.userId, in: "people")
+        touch(found("kim\(run)"), until: showing("Invited kim\(run)."), "word that kim was invited")
+        try await eventually("the invitation, at kim") { try await kim.invitations().contains(talk) }
+    }
+
+    /// The other person of a conversation of two is verified from its info, as from Element X's
+    /// profile: a row under the one about them while they are not; the emoji compared over
+    /// the info, as from their page; afterwards "Verified" under the name, and no row.
+    func testTheOtherPersonIsVerifiedFromAConversationOfTwo() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1")
+        try await lab.register("jan\(run)", "jan-secret-1")
+        let jan = try await Peer.signIn(lab, "jan\(run)", "jan-secret-1")
+        try await eventually("Jan's device to vouch for itself", seconds: 60) { jan.security?.device == .verified }
+        let talk = try await jan.client.startDirectChat(userId: mine.userId)
+        let looking = try await jan.client.openTimeline(roomId: talk, listener: NotRead())
+
+        signIn(lab, me, "ida-secret-1")
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "this device vouching for itself")
+        acceptTheInvitation()
+        touch(app.buttons["room-title"], until: element("direct-person"), "the conversation's info, about jan")
+        let verify = element("verify-direct")
+        XCTAssertTrue(verify.waitForExistence(timeout: 60), "the way to verify jan")
+        XCTAssertEqual(verify.label, "Verify jan\(run)")
+        XCTAssertFalse(element("mark-verified").exists, "not verified yet, under the name")
+        XCTAssertGreaterThanOrEqual(verify.frame.minY, element("direct-person").frame.maxY - 1, "under the row about him")
+        shot("direct-verify")
+        verify.tap()
+        XCTAssertTrue(showing("Waiting for jan\(run) to accept").waitForExistence(timeout: 60), "word that jan is asked")
+        try await eventually("the request at jan", seconds: 60) {
+            if case .requested = jan.verification { return true }
+            return false
+        }
+        try await jan.client.acceptVerification()
+        XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 60), "the emoji")
+        try await eventually("the emoji at jan") {
+            if case .comparing = jan.verification { return true }
+            return false
+        }
+        element("verification-match").tap()
+        try await jan.client.confirmVerification()
+        XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome")
+        element("verification-continue").tap()
+        XCTAssertTrue(element("verification-done").waitForNonExistence(timeout: 30), "the comparing put away")
+
+        // The info again: jan verified under the name and in the row about him; nothing to ask.
+        XCTAssertTrue(element("mark-verified").waitForExistence(timeout: 60), "Verified, under the name")
+        let about = element("direct-person")
+        let verified = expectation(for: NSPredicate(format: "label CONTAINS 'Verified'"), evaluatedWith: about)
+        XCTAssertEqual(XCTWaiter().wait(for: [verified], timeout: 60), .completed, "Verified, in the row about him: \(about.label)")
+        XCTAssertFalse(verify.exists, "nothing left to ask")
+        shot("direct-verified")
+        _ = looking
+    }
+
+    /// The room's own emoji and stickers (MSC2545), from its info: a row with how many packs,
+    /// only where it holds any; behind it each pack under its name, how many pictures and whom
+    /// they are owed to, the switch that takes it along, and its pictures with their names.
+    func testTheRoomsEmojiAndStickersFromItsInfo() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        try await lab.register(me, "ida-secret-1")
+        let mine = try await lab.login(me, "ida-secret-1")
+        let jon = try await lab.register("jon\(run)", "jon-secret-1", signedIn: true)
+        let room = "Glaze packs \(run)"
+        let roomId = try await jon.createRoom(named: room, invite: [mine.userId])
+        try await jon.send("welcome", to: roomId)
+        let picture = try await jon.uploadMedia(pngOf(.systemOrange, width: 96, height: 96), mime: "image/png", named: "cone.png")
+        let info: [String: Any] = ["mimetype": "image/png", "w": 96, "h": 96]
+        try await jon.setState("m.room.image_pack", [
+            "pack": ["display_name": "Kiln faces", "attribution": "Drawn by the club"],
+            "images": ["blob_glaze": ["url": picture, "body": "a glaze blob", "info": info, "usage": ["emoticon"]],
+                       "cone": ["url": picture, "body": "a cone", "info": info]],
+        ], in: roomId)
+
+        signIn(lab, me, "ida-secret-1")
+        accept(room, saying: "welcome")
+        touch(app.buttons["room-title"], until: element("threads-row"), "the room's info")
+        let way = element("packs-row")
+        XCTAssertTrue(way.waitForExistence(timeout: 30), "the way to the room's emoji and stickers")
+        XCTAssertTrue(way.label.contains("Emoji and stickers"), way.label)
+        XCTAssertTrue(way.label.contains("1"), "how many packs, before the chevron: \(way.label)")
+        touch(way, until: element("room-pack"), "the room's packs")
+        XCTAssertTrue(element("room-pack").label.contains("Kiln faces"), element("room-pack").label)
+        XCTAssertTrue(element("room-pack").label.contains("2 pictures · Drawn by the club"), element("room-pack").label)
+        let pictures = app.descendants(matching: .any).matching(identifier: "pack-picture")
+        try await eventually("its two pictures") { pictures.count == 2 }
+        XCTAssertEqual(Set(pictures.allElementsBoundByIndex.map(\.label)), ["a glaze blob", "a cone"])
+        shot("room-packs")
+        // Taken along to every room, and back: the account keeps it.
+        XCTAssertFalse(isOn(toggle("pack-everywhere")), "not taken along yet")
+        flip("pack-everywhere")
+        try await eventually("taken along, as the account has it") {
+            let kept = await mine.accountData("m.image_pack.rooms")
+            return (kept?["rooms"] as? [String: Any])?[roomId] != nil
+        }
+        flip("pack-everywhere")
+        try await eventually("left again, as the account has it") {
+            let kept = await mine.accountData("m.image_pack.rooms")
+            return (kept?["rooms"] as? [String: Any])?[roomId] == nil
+        }
+        back()
+        XCTAssertTrue(element("threads-row").waitForExistence(timeout: 30), "the info again")
+    }
+
+    /// MSC4268, as Element X shows it: an encrypted room whose members read all of its history
+    /// says so under its name; one asked in later reads what was said before, and each such
+    /// message is marked beside its time, by whom it was shared, which a touch says in full.
+    func testSharedHistoryIsSaidOfTheRoomAndMarkedOnTheMessages() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1")
+        try await lab.register("ann\(run)", "ann-secret-1")
+        let ann = try await Peer.signIn(lab, "ann\(run)", "ann-secret-1")
+        try await eventually("Ann's device to vouch for itself", seconds: 60) { ann.security?.device == .verified }
+        try await ann.client.setDisplayName(name: "Ann Kiln")
+        // Ida signs in first: the keys are handed to the devices she has when she is asked in.
+        signIn(lab, me, "ida-secret-1")
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "her device vouching for itself")
+        let room = "Kiln log \(run)"
+        let roomId = try await ann.client.createRoom(name: room, invite: [], encrypted: true, space: nil)
+        let looking = try await ann.client.openTimeline(roomId: roomId, listener: NotRead())
+        try await looking.sendText(text: "fired at cone 6")
+        // (Sent before she is asked in: else the key would come to her as to any member.)
+        let annAtServer = try await lab.login("ann\(run)", "ann-secret-1")
+        try await eventually("the message with the server", seconds: 60) {
+            try await annAtServer.events(in: roomId).contains { $0["type"] as? String == "m.room.encrypted" }
+        }
+        try await ann.client.invite(roomId: roomId, userId: mine.userId)
+        acceptTheInvitation()
+        // What was said before she came: read, and marked as shared by Ann.
+        let said = message("fired at cone 6")
+        XCTAssertTrue(said.waitForExistence(timeout: 60), "the message from before")
+        let mark = element("shared-history")
+        XCTAssertTrue(mark.waitForExistence(timeout: 60), "the mark of a shared message")
+        let words = "Ann Kiln (\(ann.client.userId())) shared this message since you were not in the room when it was sent."
+        XCTAssertEqual(mark.label, words)
+        shot("shared-history")
+        mark.tap()
+        XCTAssertTrue(app.alerts["Shared history"].waitForExistence(timeout: 30), "who shared it, in full")
+        app.alerts.buttons["OK"].tap()
+        // The room's info says so under its name.
+        touch(app.buttons["room-title"], until: element("mark-history"), "the room's info, with what it shares")
+        XCTAssertEqual(element("mark-history").label, "New members see history")
+        _ = looking
+    }
+}
+
+/// A conversation a peer in a test has open without reading it.
+private final class NotRead: TimelineListener, @unchecked Sendable {
+    func onUpdate(items: [TimelineItem]) {}
+}
