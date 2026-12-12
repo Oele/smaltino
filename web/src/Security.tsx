@@ -866,8 +866,8 @@ export function SecurityDialog({
             <Fact label={t("Version")} value={import.meta.env.VITE_SMALTINO_VERSION ?? "dev"} />
             {/* Where to turn, as both app stores ask an app to say in it; the same on Android and iOS. */}
             <LinkRow icon="mail" label={t("Contact")} value={CONTACT_ADDRESS} href={`mailto:${CONTACT_ADDRESS}`} />
-            <LinkRow icon="help" label={t("Help")} value="smaltino.org/help" href={HELP_PAGE} />
-            <LinkRow icon="book" label={t("Community rules")} value="smaltino.org/terms" href={RULES_PAGE} />
+            <LinkRow icon="help" label={t("Help")} value={<>smaltino.org/<wbr />help</>} href={HELP_PAGE} />
+            <LinkRow icon="book" label={t("Community rules")} value={<>smaltino.org/<wbr />terms</>} href={RULES_PAGE} />
           </Part>
           {/* Signing out at the foot of who one is, as on Android; the account itself under it. */}
           <button type="button" className="outlined sign-out" onClick={() => void askToSignOut()} disabled={weighing}>
@@ -981,8 +981,10 @@ function Fact({ label, value }: { label: string; value: string }) {
 /**
  * A row that leads out of the app, to a page of the project's site or a mail to it: a link
  * (a mail program opens for `mailto:`, a page in a tab of its own), with what it is and where.
+ * (An address of a page breaks after its "/" where it needs two lines, at 200 % text: not in
+ * the middle of "help".)
  */
-function LinkRow({ icon, label, value, href }: { icon: IconName; label: string; value: string; href: string }) {
+function LinkRow({ icon, label, value, href }: { icon: IconName; label: string; value: ReactNode; href: string }) {
   const page = !href.startsWith("mailto:");
   return (
     <a className="link-row" href={href} target={page ? "_blank" : undefined} rel={page ? "noopener noreferrer" : undefined}>

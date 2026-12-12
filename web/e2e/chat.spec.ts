@@ -7645,7 +7645,15 @@ test("a picture and a video tell their details", async ({ browser }) => {
     url: await upload(GLAZE_FILM, "glaze.mp4", "video/mp4"),
     info: { mimetype: "video/mp4", size: GLAZE_FILM.length },
   });
-  const events = (await rawEvents(token, roomId)) as unknown as { event_id: string; origin_server_ts: number }[];
+  // (Asked until both are there: a server may answer for its messages before it has the last one
+  // sent, as Synapse once did.)
+  let events: { event_id: string; origin_server_ts: number }[] = [];
+  await expect
+    .poll(async () => {
+      events = (await rawEvents(token, roomId)) as unknown as { event_id: string; origin_server_ts: number }[];
+      return [pictureId, videoId].every((id) => events.some((event) => event.event_id === id));
+    })
+    .toBe(true);
 
   const a = await openPage(browser);
   await signIn(a, noa);
@@ -8738,6 +8746,10 @@ test("the wheel and the button lead down to the latest, also past reactions left
   const token = await apiToken(yke);
   const server = yke.userId.split(":").slice(1).join(":");
   const roomId = await createPublicRoom(token, `Wheel ${run}`, `wheel-${run}`, "Said at length");
+  // (Others' pictures shown by themselves everywhere, as Zoe chose: as an account comes, those
+  // in a room anyone may join wait to be asked for, and here they are to load and take their
+  // height.)
+  await setAccountData(await apiToken(zoe), zoe.userId, "m.media_preview_config", { media_previews: "on", invite_avatars: "on" });
   // Messages of several lines each, and two pictures among them: one that says how large it
   // is, and one that does not, whose height is known only once it is there.
   const said = (n: number) => `point ${n}: ${"the glaze ran further down the pot than it did at the last firing, ".repeat(5)}`;

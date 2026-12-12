@@ -6761,11 +6761,12 @@ async fn a_server_that_takes_no_reports_of_people_says_so() {
     let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
     let run = common::run();
-    let (name, other) = (format!("vera{run}"), format!("walt{run}"));
-    register(&lab, &name, "vera-secret-1").await;
-    let walt = register(&lab, &other, "walt-secret-1").await;
-    let (vera, _vera_sub, _vera_rooms) =
-        syncing(&store_in(&dir), proxy.url(), &name, "vera-secret-1").await;
+    // (Names no other test of this program takes: a second "vera" of the same run is refused.)
+    let (name, other) = (format!("vala{run}"), format!("wynn{run}"));
+    register(&lab, &name, "vala-secret-1").await;
+    let wynn = register(&lab, &other, "wynn-secret-1").await;
+    let (vala, _vala_sub, _vala_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "vala-secret-1").await;
     let unknown = proxy
         .add(&json!({
             "action": "answer", "method": "POST", "path": "/users/[^/]+/report$", "status": 404,
@@ -6773,8 +6774,8 @@ async fn a_server_that_takes_no_reports_of_people_says_so() {
         }))
         .await;
     assert!(
-        !vera
-            .report_person(walt.as_str(), "shouts at everyone")
+        !vala
+            .report_person(wynn.as_str(), "shouts at everyone")
             .await
             .unwrap(),
         "not taken"
@@ -6787,14 +6788,14 @@ async fn a_server_that_takes_no_reports_of_people_says_so() {
         }))
         .await;
     assert!(
-        vera.report_person(walt.as_str(), "shouts at everyone")
+        vala.report_person(wynn.as_str(), "shouts at everyone")
             .await
             .is_err(),
         "another refusal is an error"
     );
     proxy.remove(refused).await;
     assert!(
-        vera.report_person(walt.as_str(), "shouts at everyone")
+        vala.report_person(wynn.as_str(), "shouts at everyone")
             .await
             .unwrap(),
         "taken by the server itself"
@@ -6810,13 +6811,14 @@ async fn an_agreement_made_offline_reaches_the_account_later() {
     let Some(lab) = lab_url() else { return };
     let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
-    let name = format!("olga{}", common::run());
-    let olga = register(&lab, &name, "olga-secret-1").await;
+    // (A name no other test of this program takes: a second one of the same run is refused.)
+    let name = format!("oriel{}", common::run());
+    let oriel = register(&lab, &name, "oriel-secret-1").await;
     let app = App::login(
         &store_in(&dir),
         proxy.url(),
         &name,
-        "olga-secret-1",
+        "oriel-secret-1",
         "core test",
     )
     .await
@@ -6826,7 +6828,7 @@ async fn an_agreement_made_offline_reaches_the_account_later() {
     let kept = || async {
         let answer = reqwest::Client::new()
             .get(format!(
-                "{lab}/_matrix/client/v3/user/{olga}/account_data/net.oele.smaltino.rules"
+                "{lab}/_matrix/client/v3/user/{oriel}/account_data/net.oele.smaltino.rules"
             ))
             .bearer_auth(&token)
             .send()

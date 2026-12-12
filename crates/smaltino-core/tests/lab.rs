@@ -7894,9 +7894,10 @@ async fn the_room_directory_leaves_out_rooms_marked_as_adult() {
         key: None,
     };
     let run = common::run();
-    let name = format!("ines{run}");
-    register(&lab, &name, "ines-secret-1").await;
-    let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "ines-secret-1").await;
+    // (A name no other test of this program takes: a second one of the same run is refused.)
+    let name = format!("imke{run}");
+    register(&lab, &name, "imke-secret-1").await;
+    let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "imke-secret-1").await;
     let maker = token(&phone);
     for (named, alias) in [
         (format!("Kiln {run} NSFW"), format!("kiln-nsfw-{run}")),
@@ -7938,7 +7939,7 @@ async fn the_room_directory_leaves_out_rooms_marked_as_adult() {
         all
     );
     // Kept with the account: another device goes by it too.
-    let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "ines-secret-1").await;
+    let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "imke-secret-1").await;
     let mut shown = false;
     for _ in 0..50 {
         shown = laptop.adult_rooms_shown().await;

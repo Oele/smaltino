@@ -36,7 +36,9 @@ class UserAgentTest : AppTest() {
     fun everyRequestNamesTheAppItsVersionAndTheSystem() {
         assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
         val since = passed(JSONObject(), 0).lastOrNull()?.getInt("id") ?: 0
-        register("ugo$run", "ugo-secret-1")
+        // (Made at the lab server itself, not through the proxy: making it agrees to the community
+        // rules for it, with a token of its own, which is the test's and not the app's.)
+        register("ugo$run", "ugo-secret-1", server = super.lab)
         signIn("ugo$run", "ugo-secret-1")
         waitFor("an empty room list", hasText("No conversations yet."))
 
