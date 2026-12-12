@@ -1,0 +1,152 @@
+package net.oele.smaltino
+
+import android.Manifest
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.Intents.intending
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.net.URLEncoder
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The head of a room's info, as Element X has it: round buttons under the room's name (Mute
+ * or Unmute, the room's call, Invite, Share), editing and the link in the bar; and in a
+ * conversation of two, inviting a third and verifying the other person from there.
+ */
+@RunWith(AndroidJUnit4::class)
+class RoomHeadTest : AppTest() {
+    // The system's sheet for sharing is stood in for.
+    @Before
+    fun standIn() = Intents.init()
+
+    @After
+    fun standInGone() = Intents.release()
+
+    private val heads = listOf("head-mute", "head-unmute", "head-call", "head-invite", "head-share")
+
+    /** The round buttons shown now, in their order from the start of the line. */
+    private fun shownHeads(): List<String> = heads
+        .flatMap { tag -> app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().map { tag to it.boundsInWindow.left } }
+        .sortedBy { it.second }
+        .map { it.first }
+
+    private fun openInfo(room: String) {
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the info of $room", hasText("Room info"))
+        waitFor("its head", hasTestTag("head-share"))
+    }
+
+    @Test
+    fun theHeadMutesCallsInvitesAndShares() {
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val jons = peer("jon$run", "jon-secret-1")
+        val room = runBlocking { jons.createRoom("Glaze lab", listOf(ida), true, null) }
+        val token = JSONObject(
+            post(
+                "/_matrix/client/v3/login",
+                JSONObject()
+                    .put("type", "m.login.password")
+                    .put("identifier", JSONObject().put("type", "m.id.user").put("user", "ida$run"))
+                    .put("password", "ida-secret-1"),
+            ),
+        ).getString("access_token")
+        /** Whether the server keeps the room muted for ida: its own override rule. */
+        fun muted(): Boolean = runCatching {
+            send("GET", "/_matrix/client/v3/pushrules/global/override/${URLEncoder.encode(room, "UTF-8")}", "", token).contains("\"rule_id\"")
+        }.getOrDefault(false)
+
+        signIn("ida$run", "ida-secret-1")
+        waitFor("the invitation", hasText("Glaze lab"))
+        app.onNodeWithText("Glaze lab").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("Glaze lab")
+        waitFor("inviting, at her power", hasTestTag("head-invite"))
+        assertEquals("the head's buttons, in Element X's order", listOf("head-mute", "head-call", "head-invite", "head-share"), shownHeads())
+        // On one line, under the name, each its name under its round.
+        val tops = listOf("head-mute", "head-call", "head-invite", "head-share").map { app.onNodeWithTag(it).fetchSemanticsNode().boundsInWindow.top }
+        assertTrue("one line: $tops", tops.distinct().size == 1)
+        // Editing and the link, in the bar.
+        waitFor("editing, in the bar", hasTestTag("edit-room") and hasContentDescription("Edit"))
+        waitFor("the link, in the bar", hasTestTag("copy-link") and hasContentDescription("Copy link"))
+        shot("room-head")
+
+        // Muted from the head: the choice under it follows, and the server keeps it; the
+        // button becomes Unmute.
+        app.onNodeWithTag("head-mute").performClick()
+        waitFor("Unmute, in the head", hasTestTag("head-unmute"))
+        app.onNodeWithTag("hear-mute").performScrollTo()
+        waitFor("muted, in the choice under it", hasTestTag("hear-mute") and isSelected())
+        waitUntil("muted, at the server") { muted() }
+        // Unmuted: as the account has a room of its kind (every message, as it began).
+        app.onNodeWithTag("head-unmute").performScrollTo().performClick()
+        waitFor("Mute again, in the head", hasTestTag("head-mute"))
+        app.onNodeWithTag("hear-all").performScrollTo()
+        waitFor("every message heard again", hasTestTag("hear-all") and isSelected())
+        waitUntil("unmuted, at the server") { !muted() }
+        // Muted from the choice: the head follows.
+        app.onNodeWithTag("hear-mute").performScrollTo().performClick()
+        waitFor("Unmute, in the head, after the choice", hasTestTag("head-unmute"))
+        app.onNodeWithTag("head-unmute").performScrollTo().performClick()
+        waitFor("Mute, in the head", hasTestTag("head-mute"))
+
+        // Shared through the system's sheet: the room's link, with its name.
+        intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, null))
+        app.onNodeWithTag("head-share").performScrollTo().performClick()
+        waitUntil("the sheet asked for") { Intents.getIntents().any { it.action == Intent.ACTION_CHOOSER } }
+        val shared = Intents.getIntents().last { it.action == Intent.ACTION_CHOOSER }.let {
+            @Suppress("DEPRECATION")
+            it.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+        }
+        assertEquals(Intent.ACTION_SEND, shared.action)
+        assertTrue("the room's link: ${shared.getStringExtra(Intent.EXTRA_TEXT)}", shared.getStringExtra(Intent.EXTRA_TEXT)!!.startsWith("https://matrix.to/#/!"))
+        assertEquals("Glaze lab", shared.getStringExtra(Intent.EXTRA_TITLE))
+        // The link copied, from the bar.
+        app.onNodeWithTag("copy-link").performClick()
+        waitFor("word that it was copied", hasText("Link copied.") and hasAnyAncestor(hasTestTag("toast")))
+        // Edited from the bar, as before.
+        app.onNodeWithTag("edit-room").performClick()
+        waitFor("the room's name, to edit", hasText("Name and topic"))
+        back()
+        // Invite leads to the invitation.
+        app.onNodeWithTag("head-invite").performScrollTo().performClick()
+        waitFor("the invitation's title", hasText("Invite to Glaze lab"))
+        back()
+
+        // The call, begun from here as from the conversation: ida is in it (or told why not,
+        // where the homeserver has no SFU).
+        app.onNodeWithTag("head-call").performScrollTo()
+        waitFor("Call, there being none", hasTestTag("head-call") and hasText("Call"))
+        app.onNodeWithTag("head-call").performClick()
+        waitUntil("ida in the call, or told why not") { Calls.state.value?.roomId == room }
+        instrumentation.runOnMainSync { Calls.leave() }
+        waitUntil("ida out of the call") { Calls.state.value?.let { it.over } ?: true }
+        instrumentation.runOnMainSync {
+            Calls.dismiss()
+            Calls.showScreen(false)
+        }
+    }
+}

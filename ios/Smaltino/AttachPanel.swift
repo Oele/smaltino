@@ -452,20 +452,23 @@ private struct RoundChoice: View {
 /// `lineSpacing` apart, as a grid of four columns has them. At an accessibility size of text
 /// (`large`), as many to a row as the widest of them fits, its name whole, and two at least.
 /// Four that shared the width cut their names short ("Format…"), made smaller first. As
-/// Android's and the web's panels have them.
-private struct Rounds: Layout {
+/// Android's and the web's panels have them. (The round buttons at the head of a room's info too,
+/// as many to a row as there are: `most`, RoomInfo.swift.)
+struct Rounds: Layout {
     let spacing: CGFloat
     let lineSpacing: CGFloat
     var large = true
+    /// How many to a row at most, and at the usual sizes of text.
+    var most = 4
 
     /// How many to a row in `width`, and how wide each is.
     private func columns(_ width: CGFloat, _ subviews: Subviews) -> (count: Int, width: CGFloat) {
         let count: Int
         if large {
             let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
-            count = min(4, max(2, Int((width + spacing) / (widest + spacing))))
+            count = min(most, max(min(2, most), Int((width + spacing) / (widest + spacing))))
         } else {
-            count = 4
+            count = most
         }
         return (count, (width - spacing * CGFloat(count - 1)) / CGFloat(count))
     }

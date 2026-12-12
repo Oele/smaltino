@@ -83,7 +83,7 @@ struct RoomBarButtons: View {
 /// Android's look (its "info" 19 points across; iOS's symbols at the bar's own size came out
 /// a quarter larger, the camera half as wide again): a drawing, not words, so kept outside
 /// the type roles. Faded while pressed, as every button of the app's own (`Pressing`).
-private struct RoomBarButtonStyle: ButtonStyle {
+struct RoomBarButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 16))

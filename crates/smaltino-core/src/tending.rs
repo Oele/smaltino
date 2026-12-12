@@ -277,4 +277,43 @@ impl App {
             Err(Error::ChoiceNotBack)
         }
     }
+
+    /// Hears of a muted room again, as Element X's "Unmute" does: as the user's general
+    /// settings have a room of its kind, or every message where those mute it too. Returns
+    /// how much is heard of it now. Done, as `set_notifying` is, once this device has it back
+    /// from the server; a room that is not muted is left as it is.
+    pub async fn unmute_room(&self, room_id: &str) -> Result<Notifying> {
+        let room = self.room(room_id)?;
+        let encrypted = room.encryption_state().is_encrypted();
+        let one_to_one = room.active_members_count() <= 2;
+        // (Listened to before the change is asked for, as in `set_notifying`.)
+        let mut brought = self.notification_settings().await.subscribe_to_changes();
+        self.client
+            .notification_settings()
+            .await
+            .unmute_room(room.room_id(), encrypted.into(), one_to_one.into())
+            .await?;
+        let back = timeout(
+            async {
+                loop {
+                    if room.user_defined_notification_mode().await
+                        != Some(RoomNotificationMode::Mute)
+                        && let Some(now) = self.notifying(&room).await
+                        && now != Notifying::Mute
+                    {
+                        return Some(now);
+                    }
+                    if let Err(RecvError::Closed) = brought.recv().await {
+                        return None;
+                    }
+                }
+            },
+            CHOICE_WAIT,
+        )
+        .await;
+        match back {
+            Ok(Some(now)) => Ok(now),
+            _ => Err(Error::ChoiceNotBack),
+        }
+    }
 }

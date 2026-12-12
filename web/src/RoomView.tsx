@@ -576,6 +576,16 @@ export function RoomView({
             start={infoAt}
             onClose={() => setSide(undefined)}
             onInvite={() => setAsking("invite")}
+            // The room's call, from the head of its info, as from its button over the
+            // conversation: the info makes way for it. Not offered while in it.
+            onCall={
+              joined && calls.state?.roomId !== room.id
+                ? () => {
+                    setSide(undefined);
+                    calls.join(room);
+                  }
+                : undefined
+            }
             onLeave={() => setAsking("leave")}
             onSaid={say}
             // Someone in its people, looked at closely, takes the info's place beside the conversation.

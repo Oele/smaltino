@@ -5429,6 +5429,7 @@ async fn until_kept(
 /// How one keeps a room for oneself: among the favourites, marked as unread, heard of in
 /// full, in part or not at all. The server keeps each, and the list follows.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn a_room_is_kept_as_its_user_likes() {
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -5497,6 +5498,22 @@ async fn a_room_is_kept_as_its_user_likes() {
         tess.set_notifying(&room, how).await.unwrap();
         until_kept(&tess, &room, "the choice of how much to hear", |kept| {
             kept.notifying == Some(how)
+        })
+        .await;
+    }
+    // Muted, and unmuted as Element X's head button does: back to what the account gives a
+    // room of its kind (every message, here), with no rule of the room's own left; heard of
+    // in part before it was muted makes no difference.
+    for before in [Notifying::All, Notifying::Mentions] {
+        tess.set_notifying(&room, before).await.unwrap();
+        tess.set_notifying(&room, Notifying::Mute).await.unwrap();
+        until_kept(&tess, &room, "the room muted", |kept| {
+            kept.notifying == Some(Notifying::Mute)
+        })
+        .await;
+        assert_eq!(tess.unmute_room(&room).await.unwrap(), Notifying::All);
+        until_kept(&tess, &room, "the room unmuted", |kept| {
+            kept.notifying == Some(Notifying::All)
         })
         .await;
     }

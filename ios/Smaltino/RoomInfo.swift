@@ -176,6 +176,10 @@ struct RoomInfoView: View {
     @State private var page: InfoPage?
     /// Whether the room is among the favourites, as chosen here until the list says the same.
     @State private var favouriteNow: Bool?
+    /// Whether the room is being heard of again ("Unmute"): its button waits meanwhile.
+    @State private var unmuting = false
+    /// The link to the room, made as the info opens, for its "Share".
+    @State private var link: URL?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var client: Client { session.client }
@@ -227,6 +231,7 @@ struct RoomInfoView: View {
                         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: Space.xs))
                             : AnyLayout(HStackLayout(spacing: Space.m))
                         layout { marks }
+                        headActions.padding(.top, Space.s)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -238,21 +243,6 @@ struct RoomInfoView: View {
                     .id(Self.saidRow)
                     .raised()
             }
-            Section {
-                // (Suspended: what changes the room for others is not offered: Restricted.swift.)
-                if (info.details?.canRename == true || info.details?.canChangeTopic == true) && !suspended {
-                    row(t("Edit"), "pencil") { editing = true }
-                        .accessibilityIdentifier("edit-room")
-                }
-                // (Not while parental control holds: Parental.swift. Nor the settings, exporting, reporting and leaving, below.)
-                if info.details?.canInvite == true && !ParentalControl.shared.locked && !suspended {
-                    row(t("Invite"), "person.badge.plus") { inviting = true }
-                        .accessibilityIdentifier("invite")
-                }
-                row(t("Copy link"), "link", copyLink)
-                    .accessibilityIdentifier("copy-link")
-            }
-            .raised()
             pages.raised()
             // How much is heard of the room: one of three, each a row with its choice where the
             // drawings are, marked once the core has said how it stands. As on Android, under a
@@ -301,6 +291,59 @@ struct RoomInfoView: View {
     /// The name of the line that says what went wrong, to go to it.
     private static let saidRow = "problem"
 
+    /// What Element X has at once under the room's name, in a row of round buttons with their
+    /// names under them (the attach panel's), in its order: how much is heard of it, its call,
+    /// inviting, and sharing it. As many to a row as there are; at an accessibility size of
+    /// text as many as fit with their names whole (`Rounds`).
+    @ViewBuilder private var headActions: some View {
+        let callable = room.map { room in
+            room.membership == .joined && (Calls.shared.state?.roomId != room.id || Calls.shared.state?.over == true)
+        } ?? false
+        // (Suspended: what changes the room for others is not offered: Restricted.swift. Nor
+        // while parental control holds: Parental.swift; nor the settings, exporting, reporting
+        // and leaving, below.)
+        let invitable = info.details?.canInvite == true && !ParentalControl.shared.locked && !suspended
+        let count = 2 + (callable ? 1 : 0) + (invitable ? 1 : 0)
+        Rounds(spacing: Space.xs, lineSpacing: Space.s, large: typeSize.isAccessibilitySize, most: count) {
+            if tending?.notifying == .mute {
+                Button(action: unmute) { HeadRound(title: t("Unmute"), symbol: "bell.slash") }
+                    .buttonStyle(.pressed)
+                    .disabled(unmuting)
+                    .accessibilityIdentifier("head-unmute")
+            } else {
+                Button { hear(.mute) } label: { HeadRound(title: t("Mute"), symbol: "bell") }
+                    .buttonStyle(.pressed)
+                    .accessibilityIdentifier("head-mute")
+            }
+            // A call: begun if there is none, joined if there is, as over the conversation
+            // (Calls.swift). Not offered while in it.
+            if callable, let room {
+                Button {
+                    Task { await Calls.shared.join(session, room: room) }
+                } label: {
+                    HeadRound(title: room.inCall.isEmpty ? t("Call") : t("Join"), symbol: "video")
+                }
+                .buttonStyle(.pressed)
+                .accessibilityHint(room.inCall.isEmpty ? t("Start a call") : t("Join the call"))
+                .accessibilityIdentifier("head-call")
+            }
+            if invitable {
+                Button { inviting = true } label: { HeadRound(title: t("Invite"), symbol: "person.badge.plus") }
+                    .buttonStyle(.pressed)
+                    .accessibilityIdentifier("invite")
+            }
+            // Handed to whatever iOS offers for it, which can copy it too, as Element X's "Share".
+            if let link {
+                ShareLink(item: link, subject: Text(name)) { HeadRound(title: t("Share"), symbol: "square.and.arrow.up") }
+                    .buttonStyle(.pressed)
+                    .accessibilityIdentifier("head-share")
+            } else {
+                HeadRound(title: t("Share"), symbol: "square.and.arrow.up").opacity(0.38)
+                    .accessibilityIdentifier("head-share")
+            }
+        }
+    }
+
     /// Whether what is said here is end-to-end encrypted, and whether anyone may join.
     @ViewBuilder private var marks: some View {
         if room?.isEncrypted == true {
@@ -344,7 +387,29 @@ struct RoomInfoView: View {
         .toast(told, id: "said")
         .navigationTitle(t("Room info"))
         .navigationBarTitleDisplayMode(.inline)
+        // Changing its name and topic, and copying a link to it, in the bar, as Element X has
+        // editing over its room details: the round buttons under the room's name are for what
+        // Element X has there. (Close together, as the conversation's own: RoomBarButtons.swift.)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 0) {
+                    // (Suspended: what changes the room for others is not offered: Restricted.swift.)
+                    if (info.details?.canRename == true || info.details?.canChangeTopic == true) && !suspended {
+                        Button { editing = true } label: { Image(systemName: "pencil") }
+                            .accessibilityLabel(t("Edit"))
+                            .accessibilityIdentifier("edit-room")
+                    }
+                    Button(action: copyLink) { Image(systemName: "link") }
+                        .accessibilityLabel(t("Copy link"))
+                        .accessibilityIdentifier("copy-link")
+                }
+                .buttonStyle(RoomBarButtonStyle())
+            }
+        }
         .task { info.open(session, roomId: roomId) }
+        .task {
+            if let made = try? await client.roomLink(roomId: roomId) { link = URL(string: made) }
+        }
         .task {
             guard let start, !started else { return }
             started = true
@@ -511,6 +576,25 @@ struct RoomInfoView: View {
         }
     }
 
+    /// Hears of the muted room again, as the user's general settings have it (or every message):
+    /// shown once the server's answer has come, here and in the room's menu in the list.
+    private func unmute() {
+        guard tending?.notifying == .mute, !unmuting else { return }
+        asked += 1
+        choosing += 1
+        unmuting = true
+        attempt(nil) {
+            defer {
+                choosing -= 1
+                unmuting = false
+            }
+            _ = try await client.unmuteRoom(roomId: roomId)
+            let now = try await client.tending(roomId: roomId)
+            tending = now
+            session.listState.heard[roomId] = now.notifying
+        }
+    }
+
     /// The picture chosen in the library becomes the room's, brought down to a size that
     /// suits one.
     private func takePicture() {
@@ -581,6 +665,37 @@ struct RoomInfoView: View {
             try? await Task.sleep(for: .seconds(4))
             if tellings == mine { told = nil }
         }
+    }
+}
+
+/// One of the round buttons at the head of a room's info, as Element X has them, as it looks: its
+/// drawing in a tonal circle 56 across, its name under it, the whole column what is touched (the
+/// attach panel's, AttachPanel.swift). Its name on one line, made smaller where it must be, down
+/// to 0.8, rather than cut short.
+private struct HeadRound: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        VStack(spacing: Space.s) {
+            Image(systemName: symbol)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 24, height: 24)
+                .foregroundStyle(Theme.onSecondaryContainer)
+                .frame(width: 56, height: 56)
+                .background(Circle().fill(Theme.secondaryContainer))
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.labelMedium)
+                .foregroundStyle(Theme.onSurface)
+                .multilineTextAlignment(.center)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Space.xs)
+        .contentShape(Rectangle())
     }
 }
 

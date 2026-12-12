@@ -984,8 +984,12 @@ audio.player { width: min(100%, 320px); }
    on a ground of its own, in the muted words that hold on it. */
 .room-info-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
 .room-info-head .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
-.room-info-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-s); margin: var(--space-s) 0; }
-/* Edit, Invite, Copy link: Material's outlined buttons, as on Android. */
+/* What is done at once, under the name, as Element X has it: round buttons with their names
+   under them, the attach panel's (below), side by side in equal shares of the panel's width, as
+   many as there are, centred. Editing and copying the link are at the header's end. */
+.room-info-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-xs); margin: var(--space-xs) 0; }
+.room-info-actions:empty { display: none; }
+.side-head-tools { display: flex; margin-left: auto; }
 /* The ways to the pages behind it, and what is done from here: rows of one line (ListRow.tsx),
    each part under a line across the whole panel; the rows stand where the people's list has
    them, their drawings in line with the panel's words. */
@@ -2606,6 +2610,9 @@ body { letter-spacing: var(--interface-spacing, normal); }
 :root[data-large-text] .attach-buttons { display: flex; flex-wrap: wrap; justify-content: center; }
 :root[data-large-text] button.attach-button { flex: 1 0 auto; max-width: calc(50% - var(--space-xs)); }
 :root[data-large-text] .attach-label { overflow-wrap: break-word; }
+/* (So too the round buttons at the head of a room's info.) */
+:root[data-large-text] .room-info-actions { display: flex; flex-wrap: wrap; justify-content: center; }
+:root[data-large-text] .room-info-actions > button.attach-button { flex: 1 0 auto; max-width: calc(50% - var(--space-xs)); }
 /* (The card of what is answered keeps three lines of it, as the quote in a message does, and its
    words whole: its × goes under them, where they begin, where beside them the longest would
    break, as a row's control does.) */

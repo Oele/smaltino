@@ -8,7 +8,7 @@ import { OwnPicture } from "./OwnPicture";
 import type { Banned, Client, EventBody, Member, Notifying, RoomDetails, RoomFile, RoomSummary, RoomThread } from "./core";
 import { dayLabel, localpart } from "./format";
 import { copyWhenReady } from "./clipboard";
-import { Icon, IconButton } from "./Icon";
+import { Icon, IconButton, type IconName } from "./Icon";
 import { ListRow } from "./ListRow";
 import { download, fileSize, readFile, useMedia } from "./media";
 import { SectionHeader } from "./SectionHeader";
@@ -17,7 +17,7 @@ import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
 import { LoadingInline, LoadingRows } from "./Loading";
-import { HEARING, hear, onHeard } from "./RoomMenu";
+import { HEARING, hear, onHeard, unmute } from "./RoomMenu";
 import { SearchField, TextInput } from "./TextInput";
 import { DeveloperPage } from "./Sources";
 import { useDeveloperMode } from "./developer";
@@ -84,6 +84,7 @@ export function RoomInfoPanel({
   room,
   onClose,
   onInvite,
+  onCall,
   onLeave,
   onJump,
   onPerson,
@@ -102,6 +103,8 @@ export function RoomInfoPanel({
   onSaid: (text: string) => void;
   onClose: () => void;
   onInvite: () => void;
+  /** Begins the room's call, or joins the one going on, as the conversation's call button does; none while in it. */
+  onCall?: () => void;
   onLeave: () => void;
   /** Called to look at someone of the room closely, where what can be done about them is. */
   onPerson: (userId: string) => void;
@@ -172,11 +175,46 @@ export function RoomInfoPanel({
       );
   }
 
+  // The link to the room, made as the info opens: the browser's sharing must be asked while
+  // the click is answered, not once the core's worker has made it (Safari).
+  const [link, setLink] = useState<string>();
+  useEffect(() => {
+    let current = true;
+    setLink(undefined);
+    client.roomLink(room.id).then((made) => current && setLink(made), () => undefined);
+    return () => {
+      current = false;
+    };
+  }, [client, room.id]);
+  // Shared as Element X's "Share" does: through what the browser or the device offers for it,
+  // where it offers something; else copied, as there is nowhere else to hand it.
+  function share() {
+    setProblem(undefined);
+    if (link && typeof navigator.share === "function") {
+      navigator.share({ title: name, url: link }).catch((e: unknown) => {
+        // (Put away again by the user: nothing to say.)
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        copyLink();
+      });
+      return;
+    }
+    copyLink();
+  }
+
   return (
     <aside className={`side room-info ${page}`} aria-label={titles[page]}>
       <div className="side-head">
         {page !== "info" && <IconButton icon="back" label={t("Back to the room info")} onClick={() => setPage("info")} />}
         <h3>{titles[page]}</h3>
+        {/* Changing its name and topic, and copying a link to it, at the header's end, as Element
+            X has editing in the bar over its room details: the row of round buttons under the
+            room's name is for what Element X has there. */}
+        {page === "info" && (
+          <span className="side-head-tools">
+            {(details?.can_rename || details?.can_change_topic) && !suspended && <IconButton icon="edit" label={t("Edit")} onClick={() => setEditing(true)} />}
+            <IconButton icon="link" label={t("Copy link")} onClick={copyLink} />
+          </span>
+        )}
       </div>
       <IconButton icon="close" label={t("Close")} className="side-close" onClick={onClose} />
       {/* Each page slides in from the side when it is gone to, as on Android; back slides
@@ -215,20 +253,19 @@ export function RoomInfoPanel({
               )}
             </span>
           </div>
-          <div className="room-info-actions">
-            {(details?.can_rename || details?.can_change_topic) && !suspended && (
-              <button type="button" className="outlined" onClick={() => setEditing(true)}>
-                {t("Edit")}
-              </button>
+          {/* What Element X has at once under the room's name, in a row of round buttons with
+              their names under them, in its order: how much is heard of it, its call, inviting,
+              and sharing it. (Round as the attach panel's are.) */}
+          <div className="room-info-actions" role="group" aria-label={t("Room actions")}>
+            {hearing.now === "mute" ? (
+              <HeadAction icon="bell-off" label={t("Unmute")} disabled={hearing.unmuting} onClick={hearing.unmute} />
+            ) : (
+              <HeadAction icon="bell" label={t("Mute")} onClick={() => hearing.choose("mute")} />
             )}
-            {details?.can_invite && !suspended && (
-              <button type="button" className="outlined" onClick={onInvite}>
-                {t("Invite")}
-              </button>
-            )}
-            <button type="button" className="outlined" onClick={copyLink}>
-              {t("Copy link")}
-            </button>
+            {/* (Joined where a call is going on already, as the conversation's button does.) */}
+            {onCall && <HeadAction icon="call" label={room.in_call.length > 0 ? t("Join") : t("Call")} title={room.in_call.length > 0 ? t("Join the call") : t("Start a call")} onClick={onCall} />}
+            {details?.can_invite && !suspended && <HeadAction icon="invite" label={t("Invite")} onClick={onInvite} />}
+            <HeadAction icon="share" label={t("Share")} onClick={share} />
           </div>
           {problem && <ErrorText text={problem} assertive />}
           {/* The pages behind it, each a row with its drawing that ends in a chevron (the
@@ -400,7 +437,42 @@ function useHearing(client: Client, roomId: string) {
       })
       .finally(() => choosing.current--);
   };
-  return { now, problem, choose };
+  // Heard of again ("Unmute"): as the user's general settings have it, which only the server's
+  // answer says, so shown once it has come; the button waits meanwhile.
+  const [unmuting, setUnmuting] = useState(false);
+  const unmuteNow = () => {
+    if (now !== "mute") return;
+    asked.current++;
+    choosing.current++;
+    setProblem(undefined);
+    setUnmuting(true);
+    unmute(client, roomId)
+      .then(
+        (after) => about.current === roomId && setNow(after),
+        (e) => about.current === roomId && setProblem({ text: e instanceof Error ? e.message : String(e) }),
+      )
+      .finally(() => {
+        choosing.current--;
+        setUnmuting(false);
+      });
+  };
+  return { now, problem, choose, unmute: unmuteNow, unmuting };
+}
+
+/**
+ * One of the round buttons at the head of a room's info, as Element X has them: its drawing on
+ * a tonal circle, its name under it, the two one button (the attach panel's, AttachPanel.tsx).
+ * `title` says more of what it does where its name is short ("Call": "Join the call").
+ */
+function HeadAction({ icon, label, title, disabled, onClick }: { icon: IconName; label: string; title?: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="attach-button head-action" title={title} disabled={disabled} onClick={onClick}>
+      <span className="attach-round">
+        <Icon name={icon} />
+      </span>
+      <span className="attach-label">{label}</span>
+    </button>
+  );
 }
 
 /**

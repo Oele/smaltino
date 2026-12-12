@@ -185,7 +185,7 @@ class RoomsTest : AppTest() {
         app.onNodeWithTag("room-title").performClick()
         waitFor("the room's info", hasText("Room info"))
         waitFor("its maker and the one invited as it was made", hasText("People (2)"))
-        app.onNodeWithText("Edit").performClick()
+        app.onNodeWithTag("edit-room").performClick()
         waitFor("the field for the topic", hasTestTag("room-topic"))
         app.onNodeWithTag("room-topic").performTextReplacement("Who fires when")
         app.onNodeWithText("Save").performClick()

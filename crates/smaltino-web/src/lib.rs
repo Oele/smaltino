@@ -1401,6 +1401,13 @@ impl Client {
             .map_err(js_error)
     }
 
+    /// Hears of a muted room again, as the user's general settings have it (or every
+    /// message): resolves to how much is heard of it now, a `Notifying`.
+    #[wasm_bindgen(js_name = unmuteRoom)]
+    pub async fn unmute_room(&self, room_id: String) -> Result<JsValue, JsError> {
+        to_js(&self.app.unmute_room(&room_id).await.map_err(js_error)?)
+    }
+
     /// Slaps someone in a room around a bit with a large trout: see `App::slap`.
     pub async fn slap(&self, room_id: String, user_id: String) -> Result<(), JsError> {
         self.app.slap(&room_id, &user_id).await.map_err(js_error)

@@ -18112,3 +18112,98 @@ test("a suspended or locked account is told so, and what still works keeps worki
   await expect(a.getByLabel("Server")).toBeVisible({ timeout: 30_000 });
   expect(labAdmin("unlock", ann)).toBe(true);
 });
+
+// The room info's head, as Element X has it: under the room's name, a row of round buttons
+// with their names under them, in its order: Mute (Unmute once muted), the room's call,
+// Invite and Share. Editing the name and topic, and copying the link, at the panel's
+// header. Mute and Unmute are the notifications' choice under it, kept by the server;
+// Unmute goes back to what the account's settings give the room. Share hands the link to
+// what the browser offers for it, and copies it where it offers nothing. The call is begun
+// as from the conversation's button, and the info makes way for it.
+test("the room info's head: mute, call, invite and share, in round buttons as Element X's", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const run = runId();
+  const ada = await register(`headada${run}`);
+  const ben = await register(`headben${run}`);
+  const adaToken = await apiToken(ada);
+  const room = `Glaze lab ${run}`;
+  const roomId = await createEncryptedRoom(adaToken, room, [ben]);
+  await joinRoom(await apiToken(ben), roomId);
+  const a = await openPage(browser);
+  await allowClipboard(a);
+  await signIn(a, ada);
+  await openRow(a, room);
+  const info = await roomInfo(a);
+  const head = info.getByRole("group", { name: "Room actions" });
+  await expect(head.getByRole("button")).toHaveText(["Mute", "Call", "Invite", "Share"]);
+  // Side by side, under the name and the marks, each its drawing on a round over its name.
+  const tops = await head.getByRole("button").evaluateAll((buttons) => buttons.map((b) => Math.round(b.getBoundingClientRect().top)));
+  expect(new Set(tops).size, `one row: ${tops}`).toBe(1);
+  expect((await head.boundingBox())!.y).toBeGreaterThan((await info.locator(".room-info-marks").boundingBox())!.y);
+  expect(await head.locator(".attach-round").first().evaluate((r) => r.getBoundingClientRect().width)).toBe(56);
+  // Editing and the link, at the header's end.
+  await expect(info.locator(".side-head").getByRole("button", { name: "Edit" })).toBeVisible();
+  await expect(info.locator(".side-head").getByRole("button", { name: "Copy link" })).toBeVisible();
+
+  // Muted: the choice under it says so, and so does the server; the button becomes Unmute.
+  const pushRule = async () =>
+    (
+      await fetch(`${LAB}/_matrix/client/v3/pushrules/global/override/${encodeURIComponent(roomId)}`, {
+        headers: { authorization: `Bearer ${adaToken}` },
+      })
+    ).status;
+  const hearing = info.getByRole("radiogroup", { name: "Notifications" });
+  await expect(hearing.getByRole("radio", { name: "All messages" })).toHaveAttribute("aria-checked", "true");
+  await head.getByRole("button", { name: "Mute", exact: true }).click();
+  await expect(hearing.getByRole("radio", { name: "Mute" })).toHaveAttribute("aria-checked", "true");
+  await expect(head.getByRole("button")).toHaveText(["Unmute", "Call", "Invite", "Share"]);
+  await expect.poll(pushRule).toBe(200);
+  // Unmuted: as the account has a room of its kind, every message; the room's own rule gone.
+  await head.getByRole("button", { name: "Unmute" }).click();
+  await expect(hearing.getByRole("radio", { name: "All messages" })).toHaveAttribute("aria-checked", "true");
+  await expect(head.getByRole("button")).toHaveText(["Mute", "Call", "Invite", "Share"]);
+  await expect.poll(pushRule).toBe(404);
+  // Muted from the choice under it, the head follows.
+  await hearing.getByRole("radio", { name: "Mute" }).click();
+  await expect(head.getByRole("button", { name: "Unmute" })).toBeVisible();
+  await head.getByRole("button", { name: "Unmute" }).click();
+  await expect(head.getByRole("button", { name: "Mute", exact: true })).toBeVisible();
+
+  // Shared through what the browser offers: the room's link.
+  await a.evaluate(() => {
+    (navigator as unknown as { share: (data: ShareData) => Promise<void> }).share = (data) => {
+      (window as unknown as { shared: ShareData }).shared = data;
+      return Promise.resolve();
+    };
+  });
+  await head.getByRole("button", { name: "Share" }).click();
+  const shared = await a.waitForFunction(() => (window as unknown as { shared?: ShareData }).shared);
+  const data = (await shared.jsonValue()) as ShareData;
+  expect(data.url).toMatch(/^https:\/\/matrix\.to\/#\/!/);
+  expect(data.title).toBe(room);
+  // Where the browser offers nothing, copied, and said so.
+  await a.evaluate(() => {
+    Object.defineProperty(navigator, "share", { value: undefined, configurable: true });
+  });
+  await head.getByRole("button", { name: "Share" }).click();
+  await expect(toast(a)).toHaveText("Link copied.");
+  expect(await a.evaluate(() => navigator.clipboard.readText())).toBe(data.url);
+  await expect(toast(a)).toHaveCount(0, { timeout: 10_000 });
+  await info.getByRole("button", { name: "Copy link" }).click();
+  await expect(toast(a)).toHaveText("Link copied.");
+  // Edited from the header, in the dialog it always had.
+  await info.getByRole("button", { name: "Edit" }).click();
+  await expect(a.getByRole("dialog", { name: "Name and topic" })).toBeVisible();
+  await a.getByRole("dialog", { name: "Name and topic" }).getByRole("button", { name: "Cancel" }).click();
+  // Invite leads to the invitation, as it did.
+  await head.getByRole("button", { name: "Invite" }).click();
+  await expect(a.getByRole("dialog", { name: `Invite to ${room}` })).toBeVisible();
+  await a.keyboard.press("Escape");
+
+  // The call: begun from here, and the info makes way for it. A homeserver that has no SFU
+  // says so, which is as much as there is to see then.
+  await expect(head.getByRole("button", { name: "Call" })).toHaveAttribute("title", "Start a call");
+  await head.getByRole("button", { name: "Call" }).click();
+  await expect(info).toHaveCount(0);
+  await expect(a.locator(".in-call-bar")).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
+});

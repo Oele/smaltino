@@ -1505,6 +1505,15 @@ export class Client {
     return this.call("setNotifying", [roomId, how]);
   }
 
+  /**
+   * Hears of a muted room again, as the user's general settings have a room of its kind (or
+   * every message, where those mute it too), as Element X's "Unmute" does: resolves to how much
+   * is heard of it now. Done, as `setNotifying` is, once this device has it back.
+   */
+  unmuteRoom(roomId: string): Promise<Notifying> {
+    return this.call("unmuteRoom", [roomId]);
+  }
+
   /** How someone stands to a room, whether they are in it or not. */
   standing(roomId: string, userId: string): Promise<Standing> {
     return this.call("standing", [roomId, userId]);
