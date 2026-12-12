@@ -2057,9 +2057,24 @@ impl Client {
         in_runtime(async { Ok(self.app.delete_account(&password, erase).await?) }).await
     }
 
-    /// Reports someone to those who run the homeserver, with why.
-    pub async fn report_person(&self, user_id: String, reason: String) -> Result<(), ClientError> {
+    /// Reports someone to those who run the homeserver, with why. False where the server does
+    /// not take reports of people (before Matrix 1.14): the app says so.
+    pub async fn report_person(
+        &self,
+        user_id: String,
+        reason: String,
+    ) -> Result<bool, ClientError> {
         in_runtime(async { Ok(self.app.report_person(&user_id, &reason).await?) }).await
+    }
+
+    /// Whether the user has agreed to the community rules on this account (`App::rules_agreed`).
+    pub async fn rules_agreed(&self) -> bool {
+        in_runtime(async { self.app.rules_agreed().await }).await
+    }
+
+    /// Agrees to the community rules, on this device and with the account.
+    pub async fn agree_to_rules(&self) -> Result<(), ClientError> {
+        in_runtime(async { Ok(self.app.agree_to_rules().await?) }).await
     }
 
     /// Reports a whole room to those who run the homeserver, with why.
@@ -2193,6 +2208,16 @@ impl Client {
         on: bool,
     ) -> Result<(), ClientError> {
         in_runtime(async { Ok(self.app.set_pack_everywhere(&room_id, &key, on).await?) }).await
+    }
+
+    /// Whether the room directory shows rooms marked for adults, kept with the account.
+    pub async fn adult_rooms_shown(&self) -> bool {
+        in_runtime(async { self.app.adult_rooms_shown().await }).await
+    }
+
+    /// Shows rooms marked for adults in the directory, or leaves them out, on every device.
+    pub async fn set_adult_rooms_shown(&self, shown: bool) -> Result<(), ClientError> {
+        in_runtime(async { Ok(self.app.set_adult_rooms_shown(shown).await?) }).await
     }
 
     /// The rooms a homeserver lists as public: see `App::public_rooms`.

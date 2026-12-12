@@ -1,7 +1,8 @@
 //! Hiding pictures from strangers, as Element X lets one (MSC4278, kept with the account so
 //! that every device and Element hold to it): whether pictures and videos in conversations
 //! show by themselves (always, in private rooms only, or never: then each shows when asked),
-//! and whether invitations show the pictures of the room and of who invited.
+//! and whether invitations show the pictures of the room and of who invited. Nothing chosen
+//! is in private rooms only (see `rules_of`).
 
 use std::time::Duration;
 
@@ -44,12 +45,16 @@ const KNOWN_CHECKS: u32 = 50;
 const KNOWN_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 fn rules_of(content: Option<&MediaPreviewConfigEventContent>) -> PictureRules {
-    // Nothing kept: everything shown, as the proposal has it.
     PictureRules {
         media: match content.and_then(|c| c.media_previews.as_ref()) {
             Some(MediaPreviews::Off) => ShowMedia::Never,
-            Some(MediaPreviews::Private) => ShowMedia::PrivateRooms,
-            _ => ShowMedia::Always,
+            Some(MediaPreviews::On) => ShowMedia::Always,
+            // Nothing kept (or something this does not know): in private rooms only, not
+            // everywhere as the proposal has it. A stranger's picture in a room anyone may
+            // join shows when asked: what both app stores ask of an app where anyone can
+            // write (a filter for what may offend). A choice made is kept with the account,
+            // where Element reads it too.
+            _ => ShowMedia::PrivateRooms,
         },
         invite_pictures: !matches!(
             content.and_then(|c| c.invite_avatars.as_ref()),

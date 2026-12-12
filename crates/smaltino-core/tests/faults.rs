@@ -6749,3 +6749,54 @@ async fn session_end_a_server_out_of_reach_or_failing_signs_nobody_out() {
         "{after:?}"
     );
 }
+
+/// A server older than Matrix 1.14 does not know the request that reports a person
+/// (`M_UNRECOGNIZED`, as the specification has a server say of an endpoint it lacks): the
+/// report is not taken, which the apps say, pointing to reporting one of their messages; not
+/// an error. Something else that goes wrong is one. (Both lab servers take such reports, so
+/// the proxy answers for an older one.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_takes_no_reports_of_people_says_so() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let run = common::run();
+    let (name, other) = (format!("vera{run}"), format!("walt{run}"));
+    register(&lab, &name, "vera-secret-1").await;
+    let walt = register(&lab, &other, "walt-secret-1").await;
+    let (vera, _vera_sub, _vera_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "vera-secret-1").await;
+    let unknown = proxy
+        .add(&json!({
+            "action": "answer", "method": "POST", "path": "/users/[^/]+/report$", "status": 404,
+            "json": { "errcode": "M_UNRECOGNIZED", "error": "Unrecognized request" },
+        }))
+        .await;
+    assert!(
+        !vera
+            .report_person(walt.as_str(), "shouts at everyone")
+            .await
+            .unwrap(),
+        "not taken"
+    );
+    proxy.remove(unknown).await;
+    let refused = proxy
+        .add(&json!({
+            "action": "answer", "method": "POST", "path": "/users/[^/]+/report$", "status": 403,
+            "json": { "errcode": "M_FORBIDDEN", "error": "Not now" },
+        }))
+        .await;
+    assert!(
+        vera.report_person(walt.as_str(), "shouts at everyone")
+            .await
+            .is_err(),
+        "another refusal is an error"
+    );
+    proxy.remove(refused).await;
+    assert!(
+        vera.report_person(walt.as_str(), "shouts at everyone")
+            .await
+            .unwrap(),
+        "taken by the server itself"
+    );
+}

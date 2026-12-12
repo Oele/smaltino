@@ -1463,13 +1463,26 @@ impl Client {
             .map_err(js_error)
     }
 
-    /// Reports someone to those who run the homeserver, with why.
+    /// Reports someone to those who run the homeserver, with why. Resolves to false where the
+    /// server does not take reports of people (before Matrix 1.14): the page says so.
     #[wasm_bindgen(js_name = reportPerson)]
-    pub async fn report_person(&self, user_id: String, reason: String) -> Result<(), JsError> {
+    pub async fn report_person(&self, user_id: String, reason: String) -> Result<bool, JsError> {
         self.app
             .report_person(&user_id, &reason)
             .await
             .map_err(js_error)
+    }
+
+    /// Resolves to whether the user has agreed to the community rules on this account.
+    #[wasm_bindgen(js_name = rulesAgreed)]
+    pub async fn rules_agreed(&self) -> bool {
+        self.app.rules_agreed().await
+    }
+
+    /// Agrees to the community rules, on this device and with the account.
+    #[wasm_bindgen(js_name = agreeToRules)]
+    pub async fn agree_to_rules(&self) -> Result<(), JsError> {
+        self.app.agree_to_rules().await.map_err(js_error)
     }
 
     /// Reports a whole room to those who run the homeserver, with why.
@@ -1812,6 +1825,22 @@ impl Client {
     ) -> Result<(), JsError> {
         self.app
             .set_pack_everywhere(&room_id, &key, on)
+            .await
+            .map_err(js_error)
+    }
+
+    /// Resolves to whether the room directory shows rooms marked for adults, kept with the
+    /// account.
+    #[wasm_bindgen(js_name = adultRoomsShown)]
+    pub async fn adult_rooms_shown(&self) -> bool {
+        self.app.adult_rooms_shown().await
+    }
+
+    /// Shows rooms marked for adults in the directory, or leaves them out, on every device.
+    #[wasm_bindgen(js_name = setAdultRoomsShown)]
+    pub async fn set_adult_rooms_shown(&self, shown: bool) -> Result<(), JsError> {
+        self.app
+            .set_adult_rooms_shown(shown)
             .await
             .map_err(js_error)
     }

@@ -472,18 +472,26 @@ impl App {
     }
 
     /// Reports someone to those who run the user's homeserver, with why (Matrix 1.14). The
-    /// person is not told.
-    pub async fn report_person(&self, user_id: &str, reason: &str) -> Result<()> {
+    /// person is not told. Returns whether the server took it: not where it does not take
+    /// reports of people at all (older than Matrix 1.14: the request is not known there),
+    /// which the app says, pointing to reporting one of their messages instead, which every
+    /// server takes.
+    pub async fn report_person(&self, user_id: &str, reason: &str) -> Result<bool> {
         let user = <&UserId>::try_from(user_id)?.to_owned();
-        self.client
+        let sent = self
+            .client
             .send(
                 matrix_sdk::ruma::api::client::reporting::report_user::v3::Request::new(
                     user,
                     reason.trim().to_owned(),
                 ),
             )
-            .await?;
-        Ok(())
+            .await;
+        match sent {
+            Ok(_) => Ok(true),
+            Err(e) if not_offered(&e) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Reports a whole room to those who run the user's homeserver, with why (Matrix
@@ -529,5 +537,18 @@ impl App {
         // state, and the timelines are filled again without them (or with them).
         crate::ignored::until_synced(&self.client, user, ignored).await;
         Ok(())
+    }
+}
+
+/// Whether the server answered that it does not know the request at all: `M_UNRECOGNIZED`,
+/// as the specification has a server say of an endpoint it lacks; or a plain 404 or 405
+/// without a Matrix error, as something in front of an older server may say.
+fn not_offered(e: &matrix_sdk::HttpError) -> bool {
+    let Some(error) = e.as_client_api_error() else {
+        return false;
+    };
+    match error.error_kind() {
+        Some(kind) => matches!(kind, matrix_sdk::ruma::api::error::ErrorKind::Unrecognized),
+        None => matches!(error.status_code.as_u16(), 404 | 405),
     }
 }

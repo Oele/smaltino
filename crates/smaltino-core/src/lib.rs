@@ -64,6 +64,7 @@ mod ring_end;
 mod rings;
 mod room_address;
 mod rooms;
+mod rules;
 mod search;
 mod security;
 mod session;

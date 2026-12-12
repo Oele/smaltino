@@ -5860,9 +5860,12 @@ async fn reporting_and_declining_with_ignoring() {
     .await;
     iris.join_room(&room).await.unwrap();
     iris.report_room(&room, "nothing but noise").await.unwrap();
-    iris.report_person(jory_id.as_str(), "shouts at everyone")
-        .await
-        .unwrap();
+    // Both lab servers take reports of people (Matrix 1.14).
+    assert!(
+        iris.report_person(jory_id.as_str(), "shouts at everyone")
+            .await
+            .unwrap()
+    );
 
     // A second invitation from him: declined, and he is ignored from then on.
     let again = jory
@@ -7803,12 +7806,13 @@ async fn pictures_are_hidden_as_the_account_says() {
     register(&lab, &name, "zyta-secret-1").await;
     let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "zyta-secret-1").await;
     let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "zyta-secret-1").await;
-    // Nothing kept: everything shown.
-    let everything = smaltino_core::PictureRules {
-        media: smaltino_core::ShowMedia::Always,
+    // Nothing kept: pictures show by themselves in private rooms only, stricter than the
+    // proposal's "everywhere" (what the app stores ask: a filter for what may offend).
+    let at_first = smaltino_core::PictureRules {
+        media: smaltino_core::ShowMedia::PrivateRooms,
         invite_pictures: true,
     };
-    assert_eq!(laptop.picture_rules().await.unwrap(), everything);
+    assert_eq!(laptop.picture_rules().await.unwrap(), at_first);
     let (on_rules, mut rules) = channel::<Option<smaltino_core::PictureRules>>();
     let _rules_sub = laptop
         .subscribe_picture_rules(Box::new(move |told| on_rules(Some(told))))
@@ -7816,15 +7820,15 @@ async fn pictures_are_hidden_as_the_account_says() {
         .unwrap();
 
     let now = phone
-        .set_media_shown(smaltino_core::ShowMedia::PrivateRooms)
+        .set_media_shown(smaltino_core::ShowMedia::Always)
         .await
         .unwrap();
-    assert_eq!(now.media, smaltino_core::ShowMedia::PrivateRooms);
+    assert_eq!(now.media, smaltino_core::ShowMedia::Always);
     let now = phone.set_invite_pictures(false).await.unwrap();
     assert_eq!(
         now,
         smaltino_core::PictureRules {
-            media: smaltino_core::ShowMedia::PrivateRooms,
+            media: smaltino_core::ShowMedia::Always,
             invite_pictures: false,
         }
     );
@@ -7839,6 +7843,116 @@ async fn pictures_are_hidden_as_the_account_says() {
         .unwrap();
     assert_eq!(never.media, smaltino_core::ShowMedia::Never);
     assert!(!never.invite_pictures);
+}
+
+/// The community rules are agreed to once per account: not by a new account; agreed on one
+/// device, known at once on another signed in afterwards (asked of the server, before its sync
+/// has brought the account's data), and kept with the account.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_community_rules_are_agreed_to_once_per_account() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("rhea{}", common::run());
+    let rhea = register(&lab, &name, "rhea-secret-1").await;
+    let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "rhea-secret-1").await;
+    assert!(!phone.rules_agreed().await, "a new account has not agreed");
+    phone.agree_to_rules().await.unwrap();
+    assert!(phone.rules_agreed().await, "agreed, on this device");
+    // Another device, just signed in, not syncing.
+    let laptop = App::login(&store, &lab, &name, "rhea-secret-1", "core test")
+        .await
+        .unwrap();
+    assert!(laptop.rules_agreed().await, "known on another device");
+    let kept: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/user/{rhea}/account_data/net.oele.smaltino.rules"
+        ))
+        .bearer_auth(token(&phone))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(kept["version"], 1);
+}
+
+/// The server's room directory leaves out the rooms whose name, topic or address marks them
+/// as for adults, until the user asks for those (kept with the account, known on another
+/// device). Only where the server lists rooms made by others than its admins: the lab's
+/// Synapse does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_room_directory_leaves_out_rooms_marked_as_adult() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let name = format!("ines{run}");
+    register(&lab, &name, "ines-secret-1").await;
+    let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "ines-secret-1").await;
+    let maker = token(&phone);
+    for (named, alias) in [
+        (format!("Kiln {run} NSFW"), format!("kiln-nsfw-{run}")),
+        (format!("Kiln {run} 18+"), format!("kiln-adult-{run}")),
+        (format!("Kiln {run} club"), format!("kiln-club-{run}")),
+    ] {
+        api_create_public_room(&lab, &maker, &named, &alias).await;
+    }
+    let sought = format!("Kiln {run}");
+    let mut listed = Vec::new();
+    for _ in 0..20 {
+        listed = phone.public_rooms(Some(&sought), None).await.unwrap();
+        if !listed.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    if listed.is_empty() {
+        eprintln!("this server lists no public rooms made by others than its admins: skipped");
+        return;
+    }
+    let names = |rooms: &[smaltino_core::PublicRoom]| {
+        let mut names: Vec<_> = rooms.iter().filter_map(|room| room.name.clone()).collect();
+        names.sort();
+        names
+    };
+    assert!(!phone.adult_rooms_shown().await, "left out unless asked");
+    assert_eq!(names(&listed), [format!("Kiln {run} club")]);
+
+    phone.set_adult_rooms_shown(true).await.unwrap();
+    assert!(phone.adult_rooms_shown().await);
+    let all = [
+        format!("Kiln {run} 18+"),
+        format!("Kiln {run} NSFW"),
+        format!("Kiln {run} club"),
+    ];
+    assert_eq!(
+        names(&phone.public_rooms(Some(&sought), None).await.unwrap()),
+        all
+    );
+    // Kept with the account: another device goes by it too.
+    let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "ines-secret-1").await;
+    let mut shown = false;
+    for _ in 0..50 {
+        shown = laptop.adult_rooms_shown().await;
+        if shown {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(shown, "the choice known on another device");
+    phone.set_adult_rooms_shown(false).await.unwrap();
+    assert_eq!(
+        names(&phone.public_rooms(Some(&sought), None).await.unwrap()),
+        [format!("Kiln {run} club")]
+    );
 }
 
 /// The theme is the account's: chosen on one device, held on the other, which hears of the

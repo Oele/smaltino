@@ -1,5 +1,13 @@
 //! Rooms that anyone may find and join: what a homeserver lists as public, and joining a
 //! room by its address.
+//!
+//! A room of the directory whose name, topic or address marks it as for adults (one of
+//! [`ADULT_WORDS`] as a word of its own) is left out, unless the user chose to see those
+//! (kept with the account, `net.oele.smaltino.directory`): what both app stores ask of an
+//! app where anyone can find rooms. Only the directory is sifted so: a room's address or a
+//! link to it still leads to it, and the rooms of a space the user is in are all shown.
+
+use std::time::Duration;
 
 use matrix_sdk::{
     RoomState,
@@ -10,10 +18,13 @@ use matrix_sdk::{
             space::get_hierarchy::v1::Request as HierarchyRequest,
         },
         directory::Filter,
+        events::GlobalAccountDataEventType,
         room::{JoinRuleSummary, RoomType},
+        serde::Raw,
     },
+    sleep::sleep,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{App, Error, Result, rooms::confirm_joined};
 
@@ -22,6 +33,40 @@ const PUBLIC_ROOMS: u32 = 50;
 
 /// How many rooms of a space are asked for.
 const SPACE_ROOMS: u32 = 200;
+
+/// The words that mark a room of the directory as for adults, each as a word of its own in
+/// its name, topic or address, in capitals or not: "NSFW art" and "#porn:example.org" are
+/// marked, "pornography" and "Sussex" are not. Kept short on purpose: the words rooms for
+/// adults call themselves by in English, Dutch and Spanish, not words that also name
+/// other things ("adult", "sex").
+const ADULT_WORDS: [&str; 7] = ["nsfw", "18+", "+18", "porn", "porno", "xxx", "hentai"];
+
+/// The type of the account data that says whether rooms marked for adults are shown.
+const DIRECTORY_EVENT_TYPE: &str = "net.oele.smaltino.directory";
+
+/// How often, and how far apart, a change is looked for in what sync has brought.
+const KNOWN_CHECKS: u32 = 50;
+const KNOWN_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The account data as it is kept; nothing kept is the rooms for adults left out.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct DirectoryContent {
+    #[serde(default)]
+    adult_rooms: bool,
+}
+
+/// Whether any of `texts` holds one of [`ADULT_WORDS`] as a word of its own. A word is
+/// what lies between characters that are neither letters, digits nor `+`.
+pub(crate) fn marked_adult(texts: &[Option<&str>]) -> bool {
+    texts.iter().flatten().any(|text| {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '+'))
+            .any(|word| {
+                ADULT_WORDS
+                    .iter()
+                    .any(|adult| word.eq_ignore_ascii_case(adult))
+            })
+    })
+}
 
 /// A room that a homeserver lists for anyone to find.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -118,10 +163,48 @@ impl App {
         })
     }
 
+    /// Whether the directory shows rooms marked for adults, as the account keeps it: not
+    /// unless the user chose so.
+    pub async fn adult_rooms_shown(&self) -> bool {
+        match self
+            .client
+            .account()
+            .account_data_raw(GlobalAccountDataEventType::from(DIRECTORY_EVENT_TYPE))
+            .await
+        {
+            Ok(Some(raw)) => raw
+                .deserialize_as_unchecked::<DirectoryContent>()
+                .is_ok_and(|kept| kept.adult_rooms),
+            _ => false,
+        }
+    }
+
+    /// Shows rooms marked for adults in the directory, or leaves them out again, on every
+    /// smaltino device of the account; a search here right after goes by it.
+    pub async fn set_adult_rooms_shown(&self, shown: bool) -> Result<()> {
+        let content = DirectoryContent { adult_rooms: shown };
+        self.client
+            .account()
+            .set_account_data_raw(
+                GlobalAccountDataEventType::from(DIRECTORY_EVENT_TYPE),
+                Raw::new(&content)?.cast_unchecked(),
+            )
+            .await?;
+        // The device holds the account's data as sync brings it back, a moment later.
+        for _ in 0..KNOWN_CHECKS {
+            if self.adult_rooms_shown().await == shown {
+                break;
+            }
+            sleep(KNOWN_CHECK_INTERVAL).await;
+        }
+        Ok(())
+    }
+
     /// The rooms a homeserver lists as public, the largest first as the server orders
     /// them: those whose name, topic or address holds `sought`, or the first of all of
     /// them without it. `server` is the name of another homeserver to ask about, such as
-    /// `matrix.org`; without it the user's own is asked.
+    /// `matrix.org`; without it the user's own is asked. Those marked for adults are left
+    /// out unless the user chose to see them (see the top of this file).
     pub async fn public_rooms(
         &self,
         sought: Option<&str>,
@@ -140,6 +223,7 @@ impl App {
             None => None,
         };
         let asked = request.server.clone();
+        let adult_shown = self.adult_rooms_shown().await;
         let listed = self.client.public_rooms_filtered(request).await?;
         // A room found on another server can be joined through that server.
         if let Some(asked) = asked {
@@ -151,6 +235,14 @@ impl App {
         Ok(listed
             .chunk
             .into_iter()
+            .filter(|room| {
+                adult_shown
+                    || !marked_adult(&[
+                        room.name.as_deref(),
+                        room.topic.as_deref(),
+                        room.canonical_alias.as_ref().map(|alias| alias.as_str()),
+                    ])
+            })
             .map(|room| PublicRoom {
                 joined: self
                     .client
@@ -225,5 +317,42 @@ impl App {
         confirm_joined(&room).await;
         self.learn_devices(&room).await;
         Ok(room.room_id().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::marked_adult;
+
+    #[test]
+    fn rooms_are_marked_for_adults_by_a_word_of_their_own() {
+        for marked in [
+            "NSFW art",
+            "Memes (nsfw)",
+            "Chat 18+",
+            "Charla +18",
+            "#porn:example.org",
+            "Porno, XXX",
+            "hentai-club",
+        ] {
+            assert!(marked_adult(&[Some(marked)]), "{marked}");
+        }
+        for not in [
+            "Pottery",
+            "Pornography laws, a reading group",
+            "Sussex walkers",
+            "Adult education",
+            "C++ users",
+            "Over 18 only",
+            "nsfwish",
+        ] {
+            assert!(!marked_adult(&[Some(not)]), "{not}");
+        }
+        assert!(marked_adult(&[
+            None,
+            Some("a quiet room"),
+            Some("#nsfw:example.org")
+        ]));
+        assert!(!marked_adult(&[None, None]));
     }
 }
