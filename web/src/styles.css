@@ -984,8 +984,14 @@ audio.player { width: min(100%, 320px); }
 .room-info-topic { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .room-info-head .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
 .room-info-head .mark .icon { width: 0.875rem; height: 0.875rem; }
-/* Its address under its name, in the size of someone's Matrix ID under theirs. */
+/* Its address under its name, in the size of someone's Matrix ID under theirs: a click copies
+   it, so it is lit under the pointer as a row is. */
 .room-info-address { margin: 0; overflow-wrap: anywhere; }
+button.room-info-address {
+  background: none; color: var(--muted); padding: var(--space-xxs) var(--space-xs); border-radius: var(--radius-xs);
+  font: inherit; font-size: 0.875rem; letter-spacing: normal;
+}
+button.room-info-address:hover { background: var(--md-sys-color-surface-container-high); }
 /* Encrypted or not, and open to anyone: side by side, centred; a mark that is not good news
    on a ground of its own, in the muted words that hold on it. */
 .room-info-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }

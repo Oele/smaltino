@@ -200,6 +200,15 @@ export function RoomInfoPanel({
     );
   }
 
+  /** Copies words as they are (the room's address, its ID), and says so. */
+  function copy(words: string, said: string) {
+    setProblem(undefined);
+    copyWhenReady(Promise.resolve(words)).then(
+      () => onSaid(said),
+      (e) => setProblem(e instanceof Error ? e.message : t("The text could not be copied.")),
+    );
+  }
+
   function copyLink() {
     setProblem(undefined);
     // (Handed to the clipboard while the click is still being answered, for Safari.)
@@ -228,10 +237,18 @@ export function RoomInfoPanel({
             {details?.can_set_picture && <ChangePicture client={client} roomId={room.id} />}
             <h4>{name}</h4>
             {/* The address the room goes by, under its name, as Element X has it (in a
-                conversation of two, the other person's): to be selected and copied, as
-                someone's Matrix ID is under theirs (PersonPanel.tsx). A room without one has
-                no line. */}
-            {under && <p className="muted small room-info-address">{under}</p>}
+                conversation of two, the other person's Matrix ID): a click copies it, and
+                says so. A room without one has no line. */}
+            {under && (
+              <button
+                type="button"
+                className="muted small room-info-address"
+                title={t("Copy")}
+                onClick={() => copy(under, other ? t("Matrix ID copied.") : t("Address copied."))}
+              >
+                {under}
+              </button>
+            )}
             {topic && <p className="muted room-info-topic">{topic}</p>}
             {/* What kind of room it is, in small marks as Element X's: encrypted or not, and
                 whether anyone may join. */}

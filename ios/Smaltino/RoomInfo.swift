@@ -217,10 +217,18 @@ struct RoomInfoView: View {
                         // conversation of two, the other person's): to be selected and copied, as
                         // someone's Matrix ID under theirs (PersonPage.swift). A room without one
                         // has no line.
+                        // A touch copies it, and says so.
                         if let address = other ?? info.details?.address {
-                            Text(address).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
-                                .textSelection(.enabled)
-                                .accessibilityIdentifier("info-address")
+                            Button {
+                                UIPasteboard.general.string = address
+                                tell(other != nil ? t("Matrix ID copied.") : t("Address copied."))
+                            } label: {
+                                Text(address).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
+                                    .touchArea()
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityHint(t("Copy"))
+                            .accessibilityIdentifier("info-address")
                         }
                         if let topic = info.details?.topic, !topic.isEmpty {
                             Text(topic).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)

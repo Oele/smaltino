@@ -236,6 +236,11 @@ fun RoomDetailsScreen(
     // What was done here ("Link copied.", "Reported."), said for a moment at the foot of the
     // page, over what is there (Toast.kt).
     val told = remember { mutableStateOf<Told?>(null) }
+    // Words copied as they are (the room's address, its ID), and that they were.
+    fun copy(words: String, said: String) {
+        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(said, words))
+        told.value = Told(said)
+    }
     // A link to the room, copied; and that it was.
     fun copyLink() {
         attempt {
@@ -390,19 +395,21 @@ fun RoomDetailsScreen(
                     }
                     Text(name, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                     // The address the room goes by, under its name, as Element X has it (in a
-                    // conversation of two, the other person's): a long press selects it to copy,
-                    // as someone's Matrix ID under theirs (PersonDialog). A room without one has
-                    // no line.
+                    // conversation of two, the other person's Matrix ID): a touch copies it, and
+                    // says so. A room without one has no line.
                     (other ?: details?.address)?.let { address ->
-                        SelectionContainer {
-                            Text(
-                                address,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.testTag("info-address"),
-                            )
-                        }
+                        val copied = if (other != null) t("Matrix ID copied.") else t("Address copied.")
+                        Text(
+                            address,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Radius.s))
+                                .clickable(onClickLabel = t("Copy")) { copy(address, copied) }
+                                .padding(horizontal = Space.xs, vertical = Space.xxs)
+                                .testTag("info-address"),
+                        )
                     }
                     details?.topic?.takeIf(String::isNotBlank)?.let {
                         Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
