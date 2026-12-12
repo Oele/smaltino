@@ -113,6 +113,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.CompositionLocalProvider
@@ -886,6 +887,13 @@ private fun Conversation(
     val wanted = jump ?: sought
     var at by remember(client, roomId, thread, wanted, asks) { mutableStateOf<String?>(null) }
     var gone by remember(client, roomId, thread, asks) { mutableStateOf<String?>(null) }
+    // The room as it goes on (or the thread), open for as long as the conversation is: also
+    // while a part of it around an older message is looked at, so that the way back to the
+    // latest is there at once, with what was loaded and what came meanwhile. (It was closed for
+    // that part, and opened anew on the way back: seconds, every time.) Going to an older part
+    // is not leaving the room: the line above what is new stands where it stood, back at the
+    // latest (as on iOS and the web).
+    val live = openTimeline(client, roomId, thread, null)
     key(at) {
         ConversationAt(
             client,
@@ -900,6 +908,7 @@ private fun Conversation(
             onThread,
             onPinned,
             at = at,
+            live = live.takeIf { at == null },
             onAt = { event ->
                 if (event == null) gone = wanted
                 at = event
@@ -913,6 +922,65 @@ private fun Conversation(
 
 /** What stands in the box's place while nothing is written from there. */
 private enum class Foot { Older, Replaced, Choosing, Suspended }
+
+/** A timeline of a room that is open (`openTimeline`), and what the conversation keeps of it. */
+@Stable
+private class OpenTimeline {
+    /** What the core says changed in the room, made to the items here (Changes.kt). */
+    val changes = Changes()
+    var timeline by mutableStateOf<Timeline?>(null)
+    /** Why it could not be opened, and how many times it was asked to open since ("Try again"). */
+    var problem by mutableStateOf<String?>(null)
+    var attempts by mutableStateOf(0)
+    /**
+     * The last message that came in while it was on screen, by its event ID: where the reading
+     * stops when the conversation is left.
+     */
+    val lastSeen = mutableStateOf<String?>(null)
+}
+
+/**
+ * Opens the room as it goes on, a part of it around the message [at], or the [thread], for as
+ * long as this is composed; and closes it after, noting where the reading stopped in the room
+ * as it goes on (a thread has no such place of its own, and a look at an older part of the
+ * room moves nothing).
+ */
+@Composable
+private fun openTimeline(client: Client, roomId: String, thread: String?, at: String?): OpenTimeline {
+    val open = remember(client, roomId, thread, at) { OpenTimeline() }
+    LaunchedEffect(open, open.attempts) {
+        val opened = try {
+            val listener = open.changes.listener()
+            when {
+                thread != null -> client.openThreadChanges(roomId, thread, listener)
+                at != null -> client.openTimelineAtChanges(roomId, at, listener)
+                else -> client.openTimelineChanges(roomId, listener)
+            }
+        } catch (e: ClientException) {
+            open.problem = e.message
+            return@LaunchedEffect
+        }
+        open.changes.opened(opened)
+        open.timeline = opened
+        try {
+            awaitCancellation()
+        } finally {
+            open.timeline = null
+            open.changes.closing(opened)
+            if (thread == null && at == null) {
+                withContext(NonCancellable) {
+                    try {
+                        open.lastSeen.value?.let { opened.markLeftAt(it) }
+                    } catch (_: ClientException) {
+                        // Then the line stays where it was.
+                    }
+                }
+            }
+            opened.close()
+        }
+    }
+    return open
+}
 
 @Composable
 private fun ConversationAt(
@@ -935,13 +1003,15 @@ private fun ConversationAt(
     onAt: (String?) -> Unit,
     /** Called to go to a message that is not among those loaded. */
     onJumpTo: (String) -> Unit,
+    /** The room as it goes on, kept open by the conversation around this: shown where [at] is none. */
+    live: OpenTimeline? = null,
     replacedBy: String? = null,
     onOpenRoom: (String) -> Unit = {},
 ) {
-    // What the core says changed in the room, made to the items here (Changes.kt).
-    val changes = remember(client, roomId, thread) { Changes() }
-    val items by changes.items
-    var timeline by remember(client, roomId, thread) { mutableStateOf<Timeline?>(null) }
+    // The room as it goes on, or the part of it around [at], which is open while this is.
+    val here = live ?: openTimeline(client, roomId, thread, at)
+    val items by here.changes.items
+    val timeline = here.timeline
     // Messages chosen to be forwarded together, while some are being chosen.
     var chosen by remember(client, roomId, thread) { mutableStateOf<Set<String>?>(null) }
     BackHandler(enabled = chosen != null) { chosen = null }
@@ -964,49 +1034,13 @@ private fun ConversationAt(
             if (value) break
         }
     }
-    var problem by remember(client, roomId, thread) { mutableStateOf<String?>(null) }
-    // How many times it was asked to open, after it could not be ("Try again").
-    var attempts by remember(client, roomId, thread) { mutableStateOf(0) }
+    val problem = here.problem
+    val attempts = here.attempts
     val leaving = rememberCoroutineScope()
     // The last message that came in while this was on screen, by its event ID: where the
     // reading stops when the conversation is left.
-    val lastSeen = remember(client, roomId, thread) { mutableStateOf<String?>(null) }
+    val lastSeen = here.lastSeen
     (items.lastOrNull { it is TimelineItem.Event && it.eventId != null } as? TimelineItem.Event)?.eventId?.let { lastSeen.value = it }
-
-    // The room stays open, and its items up to date, for as long as this is on screen.
-    LaunchedEffect(client, roomId, thread, attempts) {
-        val opened = try {
-            val listener = changes.listener()
-            when {
-                thread != null -> client.openThreadChanges(roomId, thread, listener)
-                at != null -> client.openTimelineAtChanges(roomId, at, listener)
-                else -> client.openTimelineChanges(roomId, listener)
-            }
-        } catch (e: ClientException) {
-            problem = e.message
-            return@LaunchedEffect
-        }
-        changes.opened(opened)
-        timeline = opened
-        try {
-            awaitCancellation()
-        } finally {
-            timeline = null
-            changes.closing(opened)
-            // Where the reading stopped is noted as a room is left; a thread has no such
-            // place of its own, and a look at an older part of the room moves nothing.
-            if (thread == null && at == null) {
-                withContext(NonCancellable) {
-                    try {
-                        lastSeen.value?.let { opened.markLeftAt(it) }
-                    } catch (_: ClientException) {
-                        // Then the line stays where it was.
-                    }
-                }
-            }
-            opened.close()
-        }
-    }
 
     // Tell the server what has been read: when something new is there while the app is in
     // front, and when it comes back to the front.
@@ -1039,8 +1073,8 @@ private fun ConversationAt(
 
     problem?.let {
         ErrorView(t("Could not open the conversation"), it, onRetry = {
-            problem = null
-            attempts += 1
+            here.problem = null
+            here.attempts += 1
         })
         return
     }
