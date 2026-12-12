@@ -254,6 +254,8 @@ impl App {
         };
         // (Listened to before the change is asked for, so that the rules that bring it back
         // cannot come by unheard.)
+        // One change at a time, each until it is back (see `unmute_room`).
+        let _turn = self.hearing_changes.lock().await;
         let mut brought = self.notification_settings().await.subscribe_to_changes();
         self.client
             .notification_settings()
@@ -290,6 +292,13 @@ impl App {
         let room = self.room(room_id)?;
         let encrypted = room.encryption_state().is_encrypted();
         let one_to_one = room.active_members_count() <= 2;
+        // One change at a time, each until it is back: the SDK decides how to unmute from
+        // the rules it has stored, and a choice still on its way is not among them. The room
+        // muted from the choice under the room info's head, and Unmute pressed at once in its
+        // head, put in a rule to hear every message beside the new rule that mutes it, which
+        // wins (the web's test, on Synapse, 2026-12-12). After a choice that is back, the
+        // stored rules have it.
+        let _turn = self.hearing_changes.lock().await;
         // (Listened to before the change is asked for, as in `set_notifying`.)
         let mut brought = self.notification_settings().await.subscribe_to_changes();
         let mut tries = 0;

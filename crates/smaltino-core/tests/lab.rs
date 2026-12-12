@@ -5530,6 +5530,19 @@ async fn a_room_is_kept_as_its_user_likes() {
         })
         .await;
     }
+    // Muted and unmuted at once, as from the choice under the room info's head and Unmute
+    // in the head right after it: the second waits for the first to be back, and the room
+    // ends unmuted.
+    let (muted, unmuted) = tokio::join!(
+        tess.set_notifying(&room, Notifying::Mute),
+        tess.unmute_room(&room)
+    );
+    muted.unwrap();
+    assert_eq!(unmuted.unwrap(), Notifying::All);
+    until_kept(&tess, &room, "the room unmuted after all", |kept| {
+        kept.notifying == Some(Notifying::All)
+    })
+    .await;
     // Put aside as of low priority: no longer a favourite; and a favourite again, no
     // longer of low priority.
     tess.set_low_priority(&room, true).await.unwrap();
