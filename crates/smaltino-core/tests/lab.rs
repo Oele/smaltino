@@ -9701,8 +9701,8 @@ async fn going_far_back_and_back(encrypted: bool) {
     let (on_at, mut at_items) = channel::<Vec<TimelineItem>>();
     let at = xia.open_timeline_at(&room, &target, on_at).await.unwrap();
     let opened = began.elapsed();
-    wait_within(TIMEOUT, &mut at_items, "the message far back", |items| {
-        has_text(items, &target_line)
+    let target_item = wait_within(TIMEOUT, &mut at_items, "the message far back", |items| {
+        sent_message(items, &target_line)
     })
     .await;
     let there = began.elapsed();
@@ -9741,7 +9741,7 @@ async fn going_far_back_and_back(encrypted: bool) {
     // it answers, which it does not hold: loaded for it (in the app the reader is taken to the
     // latest as she sends, where the answer must not stand as one to "an earlier message").
     let step = std::time::Instant::now();
-    at.send_reply(&target, "an answer far back", &[])
+    at.send_reply(&target_item, "an answer far back", &[])
         .await
         .unwrap();
     wait_for(
