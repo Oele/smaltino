@@ -5,7 +5,9 @@ import SwiftUI
 // The homeserver fetches the page, so it learns the link. For a room it can read anyway
 // that is nothing new, and such rooms always get previews. For an encrypted room the core
 // asks the server only when the user has switched that on, on this device
-// (`ConversationChoices.previewsSealed`). As on Android (ui/LinkCard.kt) and the web.
+// (`ConversationChoices.previewsSealed`). A preview the sender sent along with the message
+// (MSC4095) is shown as it is, and no server is asked; the card names the host its link
+// really leads to, whatever the preview says. As on Android (ui/LinkCard.kt) and the web.
 
 /// The previews that were asked for, kept while the app runs: a message that comes into
 /// sight again has its card at once, at the height it had.
@@ -36,16 +38,23 @@ private enum LinkPreviews {
 }
 
 /// Under a message's words, the preview of the first link in them, once the homeserver has
-/// given one. (Around the words, not a view beside them: one that is empty until then
-/// would be asked for nothing, and one that is not would stand between the words and what
-/// follows them.)
+/// given one; or the preview its sender sent along (MSC4095, the core's `bundled.rs`), shown
+/// as it is without asking any server. (Around the words, not a view beside them: one that
+/// is empty until then would be asked for nothing, and one that is not would stand between
+/// the words and what follows them.)
 struct LinkCarded: ViewModifier {
     let session: Session
     let of: EventBody
+    /// What the message says of its preview: sent along, none wanted, or nothing.
+    var bundled: BundledPreview = .absent
+    /// Whether the message is the user's own: the picture of a preview sent along waits as
+    /// others' pictures do where the account hides them (PictureRules.swift), never one's own.
+    var own = false
     /// The room to leave under the card, when there is one: a message's time, which stood
     /// beside its last words, is then under all (MessageView).
     var under: CGFloat = 0
     @Environment(\.conversationRoom) private var room
+    @Environment(\.roomIsPublic) private var roomIsPublic
     @Environment(\.openURL) private var openURL
     @State private var preview: LinkPreview?
 
@@ -61,61 +70,82 @@ struct LinkCarded: ViewModifier {
         }
     }
 
+    @ViewBuilder
     func body(content: Content) -> some View {
         if let said {
-            let (text, html) = said
-            let sealedToo = ConversationChoices.shared.previewsSealed
-            let name = LinkPreviews.name(room.id, text, html, sealedToo)
-            let shown = preview ?? LinkPreviews.atHand(name)
-            // (The card 4 under the words, as on Android and the web.)
-            VStack(alignment: .leading, spacing: Space.xs) {
-                content
-                if let shown {
-                    card(shown).padding(.bottom, under).transition(.opacity)
+            switch bundled {
+            // Its sender wants none: none, and no server is asked.
+            case .refused: content
+            case let .given(given):
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    content
+                    card(given, sentAlong: true).padding(.bottom, under)
                 }
+            // Its sender points at a link of it: the server is asked about that one, as it
+            // would be about the first.
+            case let .askFor(url): asking(content, text: url, html: nil)
+            case .absent: asking(content, text: said.text, html: said.html)
             }
-            // A card that comes once the homeserver answers opens out and fades in, rather than
-            // pushing what follows it down at once. (Its picture's place is in it from the
-            // start: `LinkPicture`.)
-            .motion(Motion.standard(), value: shown != nil)
-            .task(id: name) { preview = await LinkPreviews.of(session, room.id, text, html, sealedToo) }
         } else {
             content
         }
     }
 
-    private func card(_ shown: LinkPreview) -> some View {
-        // What the page calls itself, which it chooses freely (a page may call itself the
-        // user's bank), with where the link really leads beside it; where it calls itself
-        // nothing else, that alone. As on Android and the web.
-        let site = if let named = shown.site, named.lowercased() != shown.host.lowercased() {
-            "\(named) · \(shown.host)"
-        } else {
-            shown.host
+    /// The words with the preview the homeserver gives of the first link in `text`.
+    private func asking(_ content: Content, text: String, html: String?) -> some View {
+        let sealedToo = ConversationChoices.shared.previewsSealed
+        let name = LinkPreviews.name(room.id, text, html, sealedToo)
+        let shown = preview ?? LinkPreviews.atHand(name)
+        // (The card 4 under the words, as on Android and the web.)
+        return VStack(alignment: .leading, spacing: Space.xs) {
+            content
+            if let shown {
+                card(shown, sentAlong: false).padding(.bottom, under).transition(.opacity)
+            }
         }
-        return Button {
-            if let url = URL(string: shown.url) { openURL(url) }
-        } label: {
+        // A card that comes once the homeserver answers opens out and fades in, rather than
+        // pushing what follows it down at once. (Its picture's place is in it from the
+        // start: `LinkPicture`.)
+        .motion(Motion.standard(), value: shown != nil)
+        .task(id: name) { preview = await LinkPreviews.of(session, room.id, text, html, sealedToo) }
+    }
+
+    @ViewBuilder
+    private func card(_ shown: LinkPreview, sentAlong: Bool) -> some View {
+        // The picture of a preview sent along is the sender's choice, as a picture they sent
+        // is: it waits where the account hides those, until asked for.
+        if sentAlong, let image = shown.image,
+           mediaHidden(Shown.shared.rules, roomIsPublic: roomIsPublic, own: own), !Shown.shared.asked.contains(image) {
             HStack(alignment: .top, spacing: Space.s) {
-                if let image = shown.image {
-                    LinkPicture(session: session, mxc: image)
+                Button { Shown.shared.ask(for: image) } label: {
+                    Image(systemName: "photo")
+                        .foregroundStyle(InChat.onSurfaceVariant)
+                        .frame(width: 56, height: 56)
+                        .background(InChat.surfaceVariant, in: RoundedRectangle(cornerRadius: Radius.xs))
                 }
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text(site).font(.labelSmall).foregroundStyle(InChat.onSurfaceVariant).lineLimit(1)
-                    if let title = shown.title {
-                        Text(title).font(.titleSmall).lineLimit(2)
-                    }
-                    if let description = shown.description {
-                        Text(description).font(.bodySmall).lineLimit(3)
-                    }
-                }
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .buttonStyle(.pressed)
+                .accessibilityLabel(t("Show the picture"))
+                .accessibilityIdentifier("link-picture-hidden")
+                opening(shown) { LinkWords(preview: shown) }
             }
             .padding(Space.s)
-            // The conversation's ground, on the message's own, as on Android.
             .background(InChat.surface, in: RoundedRectangle(cornerRadius: Radius.s))
-            .contentShape(Rectangle())
+        } else {
+            opening(shown) {
+                LinkFace(session: session, preview: shown)
+                    .padding(Space.s)
+                    // The conversation's ground, on the message's own, as on Android.
+                    .background(InChat.surface, in: RoundedRectangle(cornerRadius: Radius.s))
+            }
+        }
+    }
+
+    /// What opens the link a card is of: the link itself, never an address its preview gives.
+    private func opening<Label: View>(_ shown: LinkPreview, @ViewBuilder _ label: () -> Label) -> some View {
+        Button {
+            if let url = URL(string: shown.url) { openURL(url) }
+        } label: {
+            label().contentShape(Rectangle())
         }
         .buttonStyle(.pressed)
         .accessibilityHint(t("Open the link"))
@@ -123,9 +153,53 @@ struct LinkCarded: ViewModifier {
     }
 }
 
+/// What a link's card says, with the page's picture, small, before it: the card under a
+/// message and the one above the box alike (BoxPreview.swift).
+struct LinkFace: View {
+    let session: Session
+    let preview: LinkPreview
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.s) {
+            if let image = preview.image {
+                LinkPicture(session: session, mxc: image)
+            }
+            LinkWords(preview: preview)
+        }
+    }
+}
+
+/// What the page calls itself, which it chooses freely (a page may call itself the user's
+/// bank), with where the link really leads beside it; where it calls itself nothing else,
+/// that alone. Then its title and what it says. As on Android and the web.
+struct LinkWords: View {
+    let preview: LinkPreview
+
+    var body: some View {
+        let site = if let named = preview.site, named.lowercased() != preview.host.lowercased() {
+            "\(named) · \(preview.host)"
+        } else {
+            preview.host
+        }
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(site).font(.labelSmall).foregroundStyle(InChat.onSurfaceVariant).lineLimit(1)
+            if let title = preview.title {
+                Text(title).font(.titleSmall).lineLimit(2)
+            }
+            if let description = preview.description {
+                Text(description).font(.bodySmall).lineLimit(3)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// The page's picture, small, beside what it says: its place is kept from the start, on a
 /// ground of its own until the picture comes, so that what the card says does not move.
-private struct LinkPicture: View {
+/// `mxc` is the preview's `image`: an `mxc://` URI, or for a picture sent along encrypted a
+/// handle, which `Session.avatar` takes as well (the core gives that one whole, decrypted).
+struct LinkPicture: View {
     let session: Session
     let mxc: String
     @State private var image: UIImage?

@@ -550,7 +550,7 @@ private final class ThreadHeard: TimelineListener, @unchecked Sendable {
     func eventId(of text: String) -> String? {
         lock.withLock {
             for item in items {
-                guard case let .event(_, eventId, _, _, _, _, _, _, body, _, _, _, _, _, _, _, _, _, _, _, _, _) = item,
+                guard case let .event(_, eventId, _, _, _, _, _, _, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item,
                       case let .text(said, _) = body, said == text else { continue }
                 return eventId
             }
