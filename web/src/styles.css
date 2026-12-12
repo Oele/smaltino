@@ -983,10 +983,18 @@ audio.player { width: min(100%, 320px); }
 .room-info-head .avatar { width: 6rem; height: 6rem; font-size: 2.5rem; }
 .room-info-head h4 { margin: var(--space-xs) 0 0; font-size: 1.125rem; line-height: 1.5rem; overflow-wrap: anywhere; }
 .room-info-topic { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* A long topic: its first three lines, until "Show more" under it unfolds the rest. */
+.room-info-topic.folded { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .room-info-head .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
 .room-info-head .mark .icon { width: 0.875rem; height: 0.875rem; }
-/* Its address under its name, in the size of someone's Matrix ID under theirs. */
+/* Its address under its name, in the size of someone's Matrix ID under theirs: a click copies
+   it, so it is lit under the pointer as a row is. */
 .room-info-address { margin: 0; overflow-wrap: anywhere; }
+button.room-info-address {
+  background: none; color: var(--muted); padding: var(--space-xxs) var(--space-xs); border-radius: var(--radius-xs);
+  font: inherit; font-size: 0.875rem; letter-spacing: normal;
+}
+button.room-info-address:hover { background: var(--md-sys-color-surface-container-high); }
 /* Encrypted or not, and open to anyone: side by side, centred; a mark that is not good news
    on a ground of its own, in the muted words that hold on it. */
 .room-info-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
@@ -1007,6 +1015,8 @@ audio.player { width: min(100%, 320px); }
 .room-info-choices { display: grid; }
 /* The room's threads: each a row of three lines (ListRow.tsx). */
 .room-threads { list-style: none; padding: 0; display: grid; }
+/* The room's polls: rows of two lines, under a header for those still open and one for those ended. */
+.room-polls { list-style: none; padding: 0; display: grid; }
 /* The versions of a corrected message, oldest first. */
 .versions { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-m); }
 .versions li { display: grid; gap: var(--space-xxs); }
@@ -2596,23 +2606,26 @@ body { letter-spacing: var(--interface-spacing, normal); }
    words, as wide as their longest word (`min-content`, of words in a column: a grid of words
    that are cut short has none), and it do not fit side by side; it then stands the room of what
    is at the row's start further in (`--lead-room`), which the words give back on their own
-   line, so that beside each other nothing moves.) */
+   line, so that beside each other nothing moves. A chevron so moved stays at the row's end, in
+   line with the chevrons of the rows around it: "Roles & permissions" left "permissions" broken
+   beside it.) */
 :root[data-large-text] .list-row { --lead-room: 0px; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) { flex-wrap: wrap; row-gap: var(--space-s); align-content: center; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) { flex-wrap: wrap; row-gap: var(--space-s); align-content: center; }
 :root[data-large-text] .list-row:has(> :is(.avatar, .list-row-emoji)) { --lead-room: calc(var(--row-picture) + var(--space-l)); }
 :root[data-large-text] .list-row:has(> :is(.icon, .list-row-box, .list-row-radio), > .list-row-hit > :is(.icon, .list-row-box)) { --lead-room: calc(1.5rem + var(--space-l)); }
 :root[data-large-text] .list-row:has(> .list-row-thumbnail) { --lead-room: calc(3.5rem + var(--space-l)); }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) > :is(.list-row-text, .list-row-hit) {
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) > :is(.list-row-text, .list-row-hit) {
   flex: 1 1 auto; width: min-content; max-width: calc(100% - var(--lead-room)); margin-inline-end: calc(-1 * var(--lead-room));
 }
 /* (A box at the start and the words are one label, which holds the room of what is at the start
    itself.) */
 :root[data-large-text] .list-row.stretched:has(> .list-row-control) > .list-row-hit { max-width: 100%; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) .list-row-text { display: flex; flex-direction: column; }
-:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch), > .list-row-meta) :is(.list-row-headline, .list-row-supporting, .list-row-mark > span) {
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) .list-row-text { display: flex; flex-direction: column; }
+:root[data-large-text] .list-row:has(> :is(.list-row-control, .list-row-switch, .list-row-chevron), > .list-row-meta) :is(.list-row-headline, .list-row-supporting, .list-row-mark > span) {
   overflow-wrap: break-word;
 }
 :root[data-large-text] .list-row > :is(.list-row-control, .list-row-switch, .list-row-meta) { margin-inline-start: var(--lead-room); }
+:root[data-large-text] .list-row > .list-row-chevron { margin-inline-start: auto; }
 /* (A setting's switch stands under its words always, where they begin, its words the whole width,
    whether or not their longest word would fit beside it (the owner's choice, 2026-12-11; as
    Android and iOS have it): beside it, words that did fit stood in a narrow column ("Link",

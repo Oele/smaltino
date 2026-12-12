@@ -40,11 +40,28 @@ const LEVELS: [keyof Levels, string][] = [
 ];
 
 /**
- * How a room is run: who may come in, who may read what was said before, its address,
- * encryption, and what it takes to do each thing. Each choice is made at once; what the
- * user may not change is shown and cannot be touched.
+ * The two pages a room's settings are on, as Element X has them: who may come in and read,
+ * its address, encryption and version ("security"); and what it takes to do each thing ("roles").
  */
-export function RoomSettingsSection({ client, roomId, onOpenRoom }: { client: Client; roomId: string; onOpenRoom?: (roomId: string) => void }) {
+export type SettingsPart = "security" | "roles";
+
+/**
+ * How a room is run: who may come in, who may read what was said before, its address,
+ * encryption ("Security & privacy"); or what it takes to do each thing ("Roles &
+ * permissions"), as `part` says. Each choice is made at once; what the user may not change
+ * is shown and cannot be touched.
+ */
+export function RoomSettingsSection({
+  client,
+  roomId,
+  part = "security",
+  onOpenRoom,
+}: {
+  client: Client;
+  roomId: string;
+  part?: SettingsPart;
+  onOpenRoom?: (roomId: string) => void;
+}) {
   const [settings, setSettings] = useState<RoomSettings>();
   const [problem, setProblem] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -96,6 +113,31 @@ export function RoomSettingsSection({ client, roomId, onOpenRoom }: { client: Cl
   }
   const typed = address.trim();
   const shown = { ...settings, ...asked };
+  if (part === "roles") {
+    return (
+      <div className="room-settings" aria-busy={busy}>
+        {problem && <ErrorText text={problem} assertive />}
+        {/* Who may do what, under its header in the primary, as a group of settings has it. */}
+        <fieldset disabled={busy || !settings.may_set_levels} aria-labelledby={levels}>
+          <SectionHeader className="outset" id={levels} title={t("Who may…")} tone="primary" atTop />
+          {/* Each a select (Choices.tsx): three values, each a few words, in a form. */}
+          {LEVELS.map(([what, label]) => (
+            <Select
+              key={what}
+              label={label}
+              value={shown.levels[what]}
+              options={ROLES.map(([value, name]) => ({ value, label: name }))}
+              disabled={busy || !settings.may_set_levels}
+              onChange={(role) => {
+                const levels = { ...settings.levels, [what]: role };
+                change(client.setLevels(roomId, levels), { levels });
+              }}
+            />
+          ))}
+        </fieldset>
+      </div>
+    );
+  }
   return (
     <div className="room-settings" aria-busy={busy}>
       {problem && <ErrorText text={problem} assertive />}
@@ -222,24 +264,6 @@ export function RoomSettingsSection({ client, roomId, onOpenRoom }: { client: Cl
           onCancel={() => setUpgrading(false)}
         />
       )}
-      {/* Who may do what, under its header in the primary, as a group of settings has it. */}
-      <fieldset disabled={busy || !settings.may_set_levels} aria-labelledby={levels}>
-        <SectionHeader className="outset" id={levels} title={t("Who may…")} tone="primary" />
-        {/* Each a select (Choices.tsx): three values, each a few words, in a form. */}
-        {LEVELS.map(([what, label]) => (
-          <Select
-            key={what}
-            label={label}
-            value={shown.levels[what]}
-            options={ROLES.map(([value, name]) => ({ value, label: name }))}
-            disabled={busy || !settings.may_set_levels}
-            onChange={(role) => {
-              const levels = { ...settings.levels, [what]: role };
-              change(client.setLevels(roomId, levels), { levels });
-            }}
-          />
-        ))}
-      </fieldset>
     </div>
   );
 }

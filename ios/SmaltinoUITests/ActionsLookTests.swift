@@ -108,16 +108,21 @@ final class ActionsLookTests: RoomTest {
         if checking {
             XCTAssertTrue(people.label.contains("1 banned"), "how many are banned, before the chevron: \(people.label)")
             // (In iOS's cards: their rows' content begins where the cards' own does.)
-            let rows = ["edit-room", "invite", "copy-link", "people-row", "files-row", "threads-row", "room-settings"]
+            let rows = ["edit-room", "invite", "copy-link", "people-row", "polls-row", "files-row", "threads-row", "room-settings"]
             for id in rows { actionRow(id) }
-            inLine(rows, "the info's rows")
+            // (The last of them, under the foot of the screen, drawn up first: what is measured
+            // is across, which drawing it up does not change.)
+            reach(element("room-roles"), "the way to the room's roles")
+            settle()
+            actionRow("room-roles")
+            inLine(rows + ["room-roles"], "the info's rows")
         }
         let leaving = element("leave-room")
         reach(leaving, "the end of the room's info")
         settle()
         shot("actions-room-info-end")
         if checking {
-            let rows = ["hear-all", "hear-mentions", "hear-mute", "favourite-room", "export-room", "report-room", "leave-room"]
+            let rows = ["hear-all", "hear-mentions", "hear-mute", "favourite-room", "mark-unread", "export-room", "report-room", "leave-room"]
             for id in rows { actionRow(id) }
             inLine(rows, "the end of the info's rows")
             chosen(element("hear-all"), "all messages heard, marked")
@@ -134,6 +139,8 @@ final class ActionsLookTests: RoomTest {
         // Its files: each a row of two lines with its thumbnail, and the way to its message
         // under its words.
         let files = element("files-row")
+        // (Above, by now: the info's end is a long way down.)
+        for _ in 0..<4 where !(files.exists && files.isHittable) { app.swipeDown() }
         reach(files, "the way to the files")
         touch(files, until: element("room-file"), "the room's files")
         settle()

@@ -118,6 +118,10 @@ enum class Drawing(private val lines: String) {
     // A shield: the account vouches for a device, or does not.
     Verified("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM9 12l2 2 4-4"),
     Unverified("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM12 8v4M12 16h.01"),
+    // The same shield bare, for who may do what in a room ("Roles & permissions"); and a
+    // number sign, for what a room is called by the server (its ID).
+    Shield("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"),
+    Hash("M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"),
     // What can be done with a message, as the web's menu of it draws them: answered, copied
     // (also by the button in a block of code, Formatted.kt), sent on, deleted.
     Reply("m9 14-5-5 5-5M4 9h10a6 6 0 0 1 6 6v4"),

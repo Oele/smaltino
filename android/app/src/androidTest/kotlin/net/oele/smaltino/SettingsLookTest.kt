@@ -552,12 +552,17 @@ class SettingsLookTest : AppTest() {
         }
         app.onNodeWithText("Cancel").performClick()
         waitUntil("the question gone") { app.onAllNodes(hasText("Switch on")).fetchSemanticsNodes().isEmpty() }
-        app.onNodeWithTag("level-settings").performScrollTo()
+        // (Where the fields begin on a page of settings, for the roles' page, which has no address.)
+        val fieldAt = begins(hasTestTag("room-address"))
+        // What it takes to do each thing: a page of its own, as Element X has it.
+        app.onNodeWithContentDescription("Back").performClick()
+        waitFor("the way to its roles", hasTestTag("room-roles"))
+        app.onNodeWithTag("room-roles").performScrollTo().performClick()
+        waitFor("who may do what", hasTestTag("level-settings"))
         still("room-levels")
         checks {
-            val field = begins(hasTestTag("room-address"))
-            header("Who may…", field)
-            for (what in listOf("say", "invite", "remove", "ban", "delete", "describe", "settings")) select("level-$what", field)
+            header("Who may…", fieldAt)
+            for (what in listOf("say", "invite", "remove", "ban", "delete", "describe", "settings")) select("level-$what", fieldAt)
         }
         app.onNodeWithContentDescription("Back").performClick()
         waitFor("the room's info again", hasTestTag("export-room"))

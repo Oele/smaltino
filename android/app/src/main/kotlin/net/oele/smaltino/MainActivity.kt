@@ -702,6 +702,11 @@ private fun Chat(signedIn: Account, client: Client) {
                     pinnedOf = showing.room!!.id
                     details = false
                 },
+                // Marked as unread, the room is left for the list, where it stays so.
+                onMarkedUnread = {
+                    details = false
+                    open = null
+                },
             )
             Kind.SEARCH -> SearchScreen(
                 client,

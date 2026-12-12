@@ -153,7 +153,7 @@ final class ParentalTests: RoomTest {
         XCTAssertTrue(element("copy-link").waitForExistence(timeout: 15), "what the info still offers")
         app.swipeUp()
         app.swipeUp()
-        for gone in ["invite", "room-settings", "export-room", "report-room", "leave-room"] {
+        for gone in ["invite", "room-settings", "room-roles", "export-room", "report-room", "leave-room"] {
             XCTAssertFalse(element(gone).exists, "\(gone) is not offered")
         }
         shot("parental-room-info")

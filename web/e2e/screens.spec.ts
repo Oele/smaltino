@@ -717,10 +717,14 @@ async function screens(browser: Browser, large: boolean) {
   await threads.getByRole("list", { name: "Threads" }).getByRole("button").waitFor();
   await a.screenshot({ path: `${SHOTS}/threads-desktop.png` });
   await a.getByRole("button", { name: "Back to the room info" }).click();
-  await a.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^Settings/ }).click();
-  await a.getByRole("complementary", { name: "Room settings" }).waitFor();
+  await a.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^Security & privacy/ }).click();
+  await a.getByRole("complementary", { name: "Security & privacy" }).waitFor();
   await a.screenshot({ path: `${SHOTS}/room-settings-desktop.png` });
-  await a.getByRole("complementary", { name: "Room settings" }).getByRole("button", { name: "Close" }).click();
+  await a.getByRole("button", { name: "Back to the room info" }).click();
+  await a.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^Roles & permissions/ }).click();
+  await a.getByRole("complementary", { name: "Roles & permissions" }).waitFor();
+  await a.screenshot({ path: `${SHOTS}/room-roles-desktop.png` });
+  await a.getByRole("complementary", { name: "Roles & permissions" }).getByRole("button", { name: "Close" }).click();
 
   // The picture, the search and someone's details, at both sizes.
   await both(async (page, name) => {

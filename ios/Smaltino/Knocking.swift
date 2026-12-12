@@ -151,11 +151,14 @@ struct JoinRequestsBar: View {
 }
 
 /// Those who ask to join, each with who they are and why they ask: let in, or refused with
-/// why if the user says.
-private struct JoinRequestsList: View {
+/// why if the user says. From the bar over the conversation, which closes it as the last is
+/// answered; and from the room's info, which keeps it open (`keptWhenEmpty`) and says when
+/// nobody asks.
+struct JoinRequestsList: View {
     let session: Session
     let roomId: String
     let asking: JoinRequests
+    var keptWhenEmpty = false
     @Environment(\.dismiss) private var dismiss
     /// Whose answer is on its way.
     @State private var busy: String?
@@ -169,6 +172,9 @@ private struct JoinRequestsList: View {
             List {
                 if let problem {
                     ErrorText(problem, id: "join-requests-problem").raised()
+                }
+                if keptWhenEmpty && asking.requests.isEmpty {
+                    EmptyState(text: t("Nobody is asking to join right now."), id: "join-requests-none").stateRow()
                 }
                 ForEach(asking.requests, id: \.userId) { request in row(request) }
                     .raised()

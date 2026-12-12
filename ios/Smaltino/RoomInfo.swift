@@ -70,7 +70,7 @@ extension Notifying {
 
 /// The pages behind a room's info, each a row that leads to it.
 enum InfoPage: Hashable, Identifiable {
-    case people, files, threads, settings, developer
+    case people, files, polls, threads, settings, roles, developer
     /// Someone looked at closely: the other person of a conversation of two.
     case person(String)
     var id: Self { self }
@@ -103,8 +103,10 @@ struct InfoPageView: View {
             switch page {
             case .people: RoomPeoplePage(session: session, roomId: from.roomId, info: from.info, show: push)
             case .files: RoomFilesPage(session: session, roomId: from.roomId)
+            case .polls: RoomPollsPage(session: session, roomId: from.roomId)
             case .threads: RoomThreadsPage(session: session, roomId: from.roomId)
             case .settings: RoomSettingsPage(session: session, roomId: from.roomId)
+            case .roles: RoomSettingsPage(session: session, roomId: from.roomId, part: .roles)
             case .developer: RoomDeveloperTools(session: session, roomId: from.roomId)
             case .person(let userId): PersonPage(session: session, roomId: from.roomId, userId: userId, info: from.info) { back() }
             }
@@ -125,7 +127,9 @@ struct InfoPageView: View {
 struct RoomInfoView: View {
     let session: Session
     let roomId: String
-    /// Called when the room was left: nothing of it is to be shown any longer.
+    /// Called when the room was left: nothing of it is to be shown any longer. And when it was
+    /// marked as unread from here: the conversation is left for the list, as a mail app leaves
+    /// a mail marked so, where it would be read again as it is looked at.
     let left: () -> Void
     /// A page behind the info to go on to at once: where the lock's popover led (RoomLock.swift).
     var start: InfoStart?
@@ -176,6 +180,14 @@ struct RoomInfoView: View {
     @State private var page: InfoPage?
     /// Whether the room is among the favourites, as chosen here until the list says the same.
     @State private var favouriteNow: Bool?
+    /// Those who ask to join, and whether their list is open (Knocking.swift).
+    @State private var asking = JoinRequests()
+    @State private var requestsOpen = false
+    /// Whether a long topic is unfolded; and how high it is folded and whole, as last laid out
+    /// folded (unfolded, these stay as they were: the way back keeps its place).
+    @State private var topicUnfolded = false
+    @State private var topicFolded: CGFloat = 0
+    @State private var topicWhole: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var client: Client { session.client }
@@ -210,14 +222,21 @@ struct RoomInfoView: View {
                         // conversation of two, the other person's): to be selected and copied, as
                         // someone's Matrix ID under theirs (PersonPage.swift). A room without one
                         // has no line.
+                        // A touch copies it, and says so.
                         if let address = other ?? info.details?.address {
-                            Text(address).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
-                                .textSelection(.enabled)
-                                .accessibilityIdentifier("info-address")
+                            Button {
+                                UIPasteboard.general.string = address
+                                tell(other != nil ? t("Matrix ID copied.") : t("Address copied."))
+                            } label: {
+                                Text(address).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
+                                    .touchArea()
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityHint(t("Copy"))
+                            .accessibilityIdentifier("info-address")
                         }
                         if let topic = info.details?.topic, !topic.isEmpty {
-                            Text(topic).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
-                                .accessibilityIdentifier("room-topic")
+                            foldedTopic(topic)
                         }
                         // What kind of room it is, as Element X's marks say it: encrypted or not,
                         // and whether anyone may join. Side by side; one under the other at the
@@ -273,6 +292,10 @@ struct RoomInfoView: View {
                 ListRow(t("Favourite"), leading: .icon("star"), trailing: .toggle(favourite, change: chooseFavourite),
                         density: .oneLine, highlight: .card)
                     .accessibilityIdentifier("favourite-room")
+                // Marked as unread, to come back to; or read, where something waits in it: as the
+                // room's menu in the list has it, in the same words.
+                row(unread ? t("Mark as read") : t("Mark as unread"), unread ? "envelope.open" : "envelope.badge", markUnread)
+                    .accessibilityIdentifier("mark-unread")
             }
             .raised()
             Section {
@@ -293,6 +316,20 @@ struct RoomInfoView: View {
             }
             .raised()
             .unlessParental()
+            // What the room is to the server, for those who need it (a bug report, a bot): its
+            // ID, which a touch copies, as Element's advanced settings have it.
+            Section {
+                ListRow(t("Room ID"), supporting: roomId, leading: .icon("number"), density: .twoLine, highlight: .card) {
+                    UIPasteboard.general.string = roomId
+                    tell(t("Room ID copied."))
+                }
+                .accessibilityHint(t("Copy"))
+                .accessibilityIdentifier("room-id")
+            } header: {
+                SectionHeader(t("Advanced"), inCards: true)
+                    .accessibilityIdentifier("advanced-head")
+            }
+            .raised()
         }
         // On pure black where black was chosen, as the rest of the app (Looks.swift).
         .surfaces()
@@ -300,6 +337,36 @@ struct RoomInfoView: View {
 
     /// The name of the line that says what went wrong, to go to it.
     private static let saidRow = "problem"
+
+    /// How many lines of a long topic show until "Show more" is touched.
+    private static let topicLines = 3
+
+    /// The room's topic under its name: a long one folded to its first lines, with the way to
+    /// the rest and back under it, as Element X has it. One that fits shows whole, with no way.
+    /// Whether it is long is measured by laying it out whole beside the folded one, unseen (not
+    /// by ViewThatFits, which kept this list's head laying itself out again: see the marks).
+    @ViewBuilder private func foldedTopic(_ topic: String) -> some View {
+        Text(topic).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
+            .lineLimit(topicUnfolded ? nil : Self.topicLines)
+            .background {
+                if !topicUnfolded {
+                    Text(topic).font(.bodyMedium).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topicWhole = $0 }
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !topicUnfolded { topicFolded = $0 } }
+            .accessibilityIdentifier("room-topic")
+        // (A point over: what is laid out whole may come out a fraction higher than the same lines folded.)
+        if topicWhole > topicFolded + 1 {
+            Button(topicUnfolded ? t("Show less") : t("Show more")) { topicUnfolded.toggle() }
+                .buttonStyle(.borderless)
+                .font(.labelLarge)
+                .accessibilityIdentifier("topic-fold")
+        }
+    }
 
     /// Whether what is said here is end-to-end encrypted, and whether anyone may join.
     @ViewBuilder private var marks: some View {
@@ -345,6 +412,7 @@ struct RoomInfoView: View {
         .navigationTitle(t("Room info"))
         .navigationBarTitleDisplayMode(.inline)
         .task { info.open(session, roomId: roomId) }
+        .task { asking.open(session, roomId: roomId) }
         .task {
             guard let start, !started else { return }
             started = true
@@ -370,6 +438,7 @@ struct RoomInfoView: View {
             }
         }
         .sheet(isPresented: $exporting) { ExportView(session: session, roomId: roomId, roomName: name) }
+        .sheet(isPresented: $requestsOpen) { JoinRequestsList(session: session, roomId: roomId, asking: asking, keptWhenEmpty: true) }
         .navigationDestination(item: $page) { page in
             InfoPageView(session: session, page: page, from: from, push: nil) { self.page = nil }
         }
@@ -418,6 +487,14 @@ struct RoomInfoView: View {
             }
             row(peopleWords, "person.2", trailing: .chevron(aside: banned > 0 ? t("{n} banned", ["n": banned]) : nil)) { go(.people) }
                 .accessibilityIdentifier("people-row")
+            // Who asks to join, where anyone may ask, for those who may let them in: how many at
+            // the row's end, as Element X has it.
+            if info.details?.joining == .asking && info.details?.canInvite == true && !ParentalControl.shared.locked && !suspended {
+                let count = asking.requests.count
+                row(t("Requests to join"), "person.badge.plus", trailing: .chevron(aside: count > 0 ? "\(count)" : nil)) { requestsOpen = true }
+                    .accessibilityHint(t("Show who asks to join"))
+                    .accessibilityIdentifier("join-requests-row")
+            }
             // What the room keeps pinned, how many at the row's end, as in Element X: the list
             // the conversation's bar opens. Only where something is.
             if pinned > 0, let showPinned {
@@ -425,14 +502,22 @@ struct RoomInfoView: View {
                     .accessibilityHint(t("Show the pinned messages"))
                     .accessibilityIdentifier("pinned-row")
             }
+            // The polls asked here, ongoing and ended, as Element X lists them.
+            row(t("Polls"), "chart.bar", trailing: .chevron()) { go(.polls) }
+                .accessibilityHint(t("Show the polls"))
+                .accessibilityIdentifier("polls-row")
             row(t("Files"), "folder", trailing: .chevron()) { go(.files) }
                 .accessibilityIdentifier("files-row")
             row(t("Threads"), "bubble.left.and.bubble.right", trailing: .chevron()) { go(.threads) }
                 .accessibilityIdentifier("threads-row")
-            // How the room is run, for a room of more than two.
+            // How the room is run, for a room of more than two: on two pages, as Element X has them.
             if room?.isDirect != true && !ParentalControl.shared.locked {
-                row(t("Settings"), "gearshape", trailing: .chevron()) { go(.settings) }
+                row(t("Security & privacy"), "lock", trailing: .chevron()) { go(.settings) }
+                    .accessibilityHint(t("Show who may join and read"))
                     .accessibilityIdentifier("room-settings")
+                row(t("Roles & permissions"), "shield", trailing: .chevron()) { go(.roles) }
+                    .accessibilityHint(t("Show who may do what"))
+                    .accessibilityIdentifier("room-roles")
             }
             // With developer mode on: what the room is made of, read-only (Sources.swift).
             if DeveloperMode.shared.on {
@@ -535,6 +620,28 @@ struct RoomInfoView: View {
                 try await client.setFavourite(roomId: roomId, favourite: on)
             } catch {
                 favouriteNow = nil
+                problem = said(error)
+            }
+        }
+    }
+
+    /// Whether something waits in the room, or the user marked it so: then it is marked read
+    /// from here, else unread. As in the room's menu in the list (RoomList.swift).
+    private var unread: Bool {
+        guard let room else { return false }
+        return room.markedUnread || room.unreadMessages > 0 || room.unreadNotifications > 0
+    }
+
+    /// Marks the room as read where something waits in it; else as unread, and then the
+    /// conversation is left for the list, where it stays so.
+    private func markUnread() {
+        let marking = !unread
+        problem = nil
+        Task {
+            do {
+                try await client.markRoomUnread(roomId: roomId, unread: marking)
+                if marking { left() }
+            } catch {
                 problem = said(error)
             }
         }

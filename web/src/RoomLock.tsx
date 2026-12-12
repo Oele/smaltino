@@ -115,7 +115,7 @@ export function RoomLock({ client, room, onPeople, onSettings }: { client: Clien
           </>
         )}
         {!encrypted && mayEncrypt && (
-          <ListRow density="compact" leading={{ icon: "settings" }} headline={t("Room settings")} trailing="chevron" onClick={() => away(onSettings)} />
+          <ListRow density="compact" title={t("Show who may join and read")} leading={{ icon: "lock" }} headline={t("Security & privacy")} trailing="chevron" onClick={() => away(onSettings)} />
         )}
       </div>
     </>

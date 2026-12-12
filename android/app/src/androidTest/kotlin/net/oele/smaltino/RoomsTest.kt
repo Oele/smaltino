@@ -193,7 +193,7 @@ class RoomsTest : AppTest() {
 
         // How the room is run: who may join is changed, and is still so on a second look.
         app.onNodeWithTag("room-settings").performClick()
-        waitFor("the room's settings", hasText("Room settings"))
+        waitFor("the room's settings", hasText("Security & privacy"))
         // (Rows with a radio each, all of them seen: as the room was made, invited only.)
         waitFor("who may join, as the room was made", hasTestTag("joining-invited") and isSelected())
         app.onNodeWithTag("joining-anyone").performScrollTo().performClick()
@@ -210,7 +210,7 @@ class RoomsTest : AppTest() {
         app.onNodeWithTag("room-settings").performClick()
         waitFor("the choice, kept", hasTestTag("joining-anyone") and isSelected())
         app.onNodeWithContentDescription("Back").performClick()
-        waitUntil("the settings gone") { app.onAllNodes(hasText("Room settings")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the info again", hasTestTag("room-roles"))
         // Its people are a page of the info: from the name, the info, then the people; back
         // leads to the info, and from there to the conversation.
         app.onNodeWithContentDescription("Back").performClick()

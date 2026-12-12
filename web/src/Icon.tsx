@@ -156,6 +156,10 @@ const DRAWINGS = {
       <path d="M12 8v4M12 16h.01" />
     </>
   ),
+  // The same shield bare, for who may do what in a room ("Roles & permissions"); and a
+  // number sign, for what a room is called by the server (its ID).
+  shield: <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />,
+  hash: <path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18" />,
   // What can be started from the list's "+": a room, a space (rooms
   // side by side), and joining one.
   minus: <path d="M5 12h14" />,

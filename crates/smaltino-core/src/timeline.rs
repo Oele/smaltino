@@ -4072,13 +4072,17 @@ impl TimelineHandle {
     /// alone, as their privacy says. A room the user marked as unread is read now, and the
     /// mark goes: the SDK takes it away only for a receipt outside every thread, and this
     /// timeline's receipts are for the main thread (threaded events are hidden in it).
+    /// Only a mark that was there before the receipt went: one set while it was on its way
+    /// stays. (The app sends one as its page is looked at again; a click there on "Mark as
+    /// unread" in the room's info, at once, was undone by the receipt it set off.)
     pub async fn mark_as_read(&self) -> Result<()> {
         self.pausing
             .through(|| async {
                 let room = self.timeline().room().clone();
+                let marked = room.is_marked_unread();
                 let receipt = crate::privacy::read_receipt(&room.client()).await;
                 self.timeline().mark_as_read(receipt).await?;
-                if room.is_marked_unread() {
+                if marked && room.is_marked_unread() {
                     room.set_unread_flag(false).await?;
                 }
                 Ok(())

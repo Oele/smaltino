@@ -171,11 +171,11 @@ private fun LockSheet(client: Client, room: RoomSummary, title: String, onDismis
                 )
             } else if (mayEncrypt && !locked) {
                 ListRow(
-                    t("Room settings"),
+                    t("Security & privacy"),
                     Modifier.testTag("lock-settings"),
-                    leading = Leading.Icon(Drawing.Settings),
+                    leading = Leading.Icon(Drawing.Lock),
                     trailing = Trailing.Chevron(),
-                    onClickLabel = t("Show the settings"),
+                    onClickLabel = t("Show who may join and read"),
                     onClick = onSettings,
                 )
             }

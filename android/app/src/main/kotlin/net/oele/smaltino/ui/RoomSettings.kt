@@ -89,13 +89,27 @@ private fun Level(label: String, value: Role, enabled: Boolean, tag: String, onC
 )
 
 /**
+ * The two pages a room's settings are on, as Element X has them: who may come in and read,
+ * its address, encryption and version ([SECURITY]); and what it takes to do each thing
+ * ([ROLES]).
+ */
+enum class SettingsPart { SECURITY, ROLES }
+
+/**
  * How a room is run: who may come in, who may read what was said before, its address,
- * encryption, and what it takes to do each thing. Each choice is made at once; what the
- * user may not change is shown and cannot be touched. A page of the room's info, behind it
- * as its people and files are.
+ * encryption ("Security & privacy"); or what it takes to do each thing ("Roles &
+ * permissions"), as [part] says. Each choice is made at once; what the user may not change
+ * is shown and cannot be touched. A page of the room's info, behind it as its people and
+ * files are.
  */
 @Composable
-fun RoomSettingsPage(client: Client, roomId: String, modifier: Modifier = Modifier, onOpenRoom: (String) -> Unit = {}) {
+fun RoomSettingsPage(
+    client: Client,
+    roomId: String,
+    modifier: Modifier = Modifier,
+    part: SettingsPart = SettingsPart.SECURITY,
+    onOpenRoom: (String) -> Unit = {},
+) {
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf<RoomSettings?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -146,6 +160,10 @@ fun RoomSettingsPage(client: Client, roomId: String, modifier: Modifier = Modifi
         problem?.let { ErrorText(it) }
         if (now == null) {
             if (problem == null) Text(t("Loading…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            return@Column
+        }
+        if (part == SettingsPart.ROLES) {
+            Levels(client, roomId, now, busy) { chosen, what -> change(chosen, what) }
             return@Column
         }
         // Who may join and who may read what was said: each choice a sentence, so radio rows
@@ -267,17 +285,25 @@ fun RoomSettingsPage(client: Client, roomId: String, modifier: Modifier = Modifi
                 dismissButton = { TextButton(onClick = { upgrading = false }) { Text(t("Cancel")) } },
             )
         }
-        SectionHeader(t("Who may…"), Modifier.outset(), tone = HeaderTone.Primary)
-        val levels = now.levels
-        val may = !busy && now.maySetLevels
-        fun set(changed: Levels) = change(now.copy(levels = changed)) { client.setLevels(roomId, changed) }
-        // Each a select: three values, each a few words, in a form (as on the web).
-        Level(t("Write messages"), levels.say, may, "level-say") { set(levels.copy(say = it)) }
-        Level(t("Invite people"), levels.invite, may, "level-invite") { set(levels.copy(invite = it)) }
-        Level(t("Remove people"), levels.remove, may, "level-remove") { set(levels.copy(remove = it)) }
-        Level(t("Ban people"), levels.ban, may, "level-ban") { set(levels.copy(ban = it)) }
-        Level(t("Delete what others wrote"), levels.delete, may, "level-delete") { set(levels.copy(delete = it)) }
-        Level(t("Change name, topic and picture"), levels.describe, may, "level-describe") { set(levels.copy(describe = it)) }
-        Level(t("Change these settings"), levels.settings, may, "level-settings") { set(levels.copy(settings = it)) }
     }
+}
+
+/**
+ * What it takes to do each thing in the room, under its header: the page "Roles & permissions".
+ * [change] makes a change as the settings' page makes one, showing [RoomSettings] as chosen meanwhile.
+ */
+@Composable
+private fun Levels(client: Client, roomId: String, now: RoomSettings, busy: Boolean, change: (RoomSettings, suspend () -> Unit) -> Unit) {
+    SectionHeader(t("Who may…"), Modifier.outset(), tone = HeaderTone.Primary, atTop = true)
+    val levels = now.levels
+    val may = !busy && now.maySetLevels
+    fun set(changed: Levels) = change(now.copy(levels = changed)) { client.setLevels(roomId, changed) }
+    // Each a select: three values, each a few words, in a form (as on the web).
+    Level(t("Write messages"), levels.say, may, "level-say") { set(levels.copy(say = it)) }
+    Level(t("Invite people"), levels.invite, may, "level-invite") { set(levels.copy(invite = it)) }
+    Level(t("Remove people"), levels.remove, may, "level-remove") { set(levels.copy(remove = it)) }
+    Level(t("Ban people"), levels.ban, may, "level-ban") { set(levels.copy(ban = it)) }
+    Level(t("Delete what others wrote"), levels.delete, may, "level-delete") { set(levels.copy(delete = it)) }
+    Level(t("Change name, topic and picture"), levels.describe, may, "level-describe") { set(levels.copy(describe = it)) }
+    Level(t("Change these settings"), levels.settings, may, "level-settings") { set(levels.copy(settings = it)) }
 }

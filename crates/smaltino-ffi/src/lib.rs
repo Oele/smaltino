@@ -18,10 +18,10 @@ use smaltino_core::{
     Device, EventSource, Gif, Hearing, History, IdentityChange, IdentityReset, ImagePack,
     JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention, MessageVersion, Notifying,
     PackImage, PackUse, Parental, Person, Pins, Presence, Privacy, PublicRoom, QrStep, Ring, Role,
-    RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPreview, RoomSettings, RoomSources,
-    RoomThread, SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper,
-    SignInWays, SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending, TimelineChange,
-    TimelineHandle, TimelineItem, Verification,
+    RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPolls, RoomPreview, RoomSettings,
+    RoomSources, RoomThread, SearchAbilities, SearchFilter, SearchResults, Security, Session,
+    SessionKeeper, SignInWays, SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending,
+    TimelineChange, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::runtime::Runtime;
 
@@ -1433,6 +1433,16 @@ impl Client {
         more: Option<String>,
     ) -> Result<RoomFiles, ClientError> {
         in_runtime(async { Ok(self.app.room_files(&room_id, more.as_deref()).await?) }).await
+    }
+
+    /// The polls asked in a room, latest first: some of them, and `more` to hand back for
+    /// older ones.
+    pub async fn room_polls(
+        &self,
+        room_id: String,
+        more: Option<String>,
+    ) -> Result<RoomPolls, ClientError> {
+        in_runtime(async { Ok(self.app.room_polls(&room_id, more.as_deref()).await?) }).await
     }
 
     /// Creates a room, invites the given people, and returns its ID. Inside the space
