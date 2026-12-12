@@ -430,6 +430,10 @@ pub enum TimelineItem {
         emoji_only: bool,
         /// A warning about who sent it, in an encrypted room.
         shield: Option<Shield>,
+        /// Who handed the user the key to it, where that is how it can be read: someone who
+        /// invited them after it was sent shared the room's history with them then
+        /// (MSC4268). Element X marks such a message, saying by whom.
+        shared_by: Option<Person>,
     },
     DateDivider {
         id: String,
@@ -1119,6 +1123,33 @@ pub(crate) fn describe(
     }
 }
 
+/// Someone as the room knows them; by their Matrix ID alone where it does not.
+fn known_as(known: &Known, user: &UserId) -> Person {
+    known.people.get(user).cloned().unwrap_or_else(|| Person {
+        user_id: user.to_string(),
+        display_name: None,
+        avatar_url: None,
+    })
+}
+
+/// Who shared the room's history with the user as they were invited (MSC4268), where that is
+/// how this event can be read: as the room knows them, else as their profile came with it.
+fn shared_by(event: &EventTimelineItem, known: &Known) -> Option<Person> {
+    let forwarder = event.forwarder()?;
+    if let Some(person) = known.people.get(forwarder) {
+        return Some(person.clone());
+    }
+    let profile = match event.forwarder_profile() {
+        Some(TimelineDetails::Ready(profile)) => Some(profile),
+        _ => None,
+    };
+    Some(Person {
+        user_id: forwarder.to_string(),
+        display_name: profile.and_then(|p| p.display_name.clone().map(crate::bidi::cleaned)),
+        avatar_url: profile.and_then(|p| p.avatar_url.as_ref().map(ToString::to_string)),
+    })
+}
+
 pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> TimelineItem {
     let id = item.unique_id().0.clone();
     match item.kind() {
@@ -1151,13 +1182,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                             own: senders.contains_key(own_user),
                             by: senders
                                 .keys()
-                                .map(|sender| {
-                                    known.people.get(sender).cloned().unwrap_or_else(|| Person {
-                                        user_id: sender.to_string(),
-                                        display_name: None,
-                                        avatar_url: None,
-                                    })
-                                })
+                                .map(|sender| known_as(known, sender))
                                 .collect(),
                         })
                         .collect(),
@@ -1207,14 +1232,11 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 effect: effect_of_content(event.content()),
                 emoji_only,
                 shield: Shield::of(event),
+                shared_by: shared_by(event, known),
                 read_by: readers(event, own_user)
                     .into_iter()
                     .map(|(reader, timestamp)| Reader {
-                        person: known.people.get(reader).cloned().unwrap_or_else(|| Person {
-                            user_id: reader.to_string(),
-                            display_name: None,
-                            avatar_url: None,
-                        }),
+                        person: known_as(known, reader),
                         timestamp,
                     })
                     .collect(),
@@ -4165,6 +4187,7 @@ mod tests {
             effect: None,
             emoji_only: false,
             shield: None,
+            shared_by: None,
         }
     }
 

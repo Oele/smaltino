@@ -731,6 +731,15 @@ function shieldText(shield: Shield): string {
   }
 }
 
+/**
+ * Why a message the user could read was sent before they were in the room: who shared it
+ * with them, by their name and Matrix ID, as Element X says it.
+ */
+function sharedText(by: Person): string {
+  const who = by.display_name ? `${by.display_name} (${by.user_id})` : by.user_id;
+  return t("{who} shared this message since you were not in the room when it was sent.", { who });
+}
+
 /** What it means for whoever reads the message. */
 function shieldMeaning(shield: Shield): string {
   switch (shield) {
@@ -2874,7 +2883,7 @@ const EventRow = memo(function EventRow({
   const forwardTo = useContext(ForwardTo);
   const isChoosing = choosing.chosen !== undefined;
   const isChosen = choosing.chosen?.has(item.id) ?? false;
-  const [asking, setAsking] = useState<"reaction" | "delete" | "forward" | "report" | "shield" | "versions" | "details" | "source">();
+  const [asking, setAsking] = useState<"reaction" | "delete" | "forward" | "report" | "shield" | "shared" | "versions" | "details" | "source">();
   // Suspended: what others would see (an answer, a reaction, an edit, a pin, a forward) is
   // not offered; the rest is (account.tsx).
   const suspended = useSuspended();
@@ -3017,6 +3026,14 @@ const EventRow = memo(function EventRow({
           <Icon name="unverified" />
         </button>
       )}
+      {/* Read because whoever invited the user handed them its key, as they were not in the
+          room yet when it was sent (MSC4268): marked beside the time, as Element X has it,
+          with by whom under the pointer and in full at a touch. */}
+      {item.shared_by && (
+        <button type="button" className="shared-mark" aria-label={sharedText(item.shared_by)} title={sharedText(item.shared_by)} onClick={() => setAsking("shared")}>
+          <Icon name="history" />
+        </button>
+      )}
       {item.edited && <span className="edited">{t("(edited)")}</span>}
       <time className="stamp" dateTime={new Date(item.timestamp).toISOString()} title={fullTime(item.timestamp)}>
         {clockTime(item.timestamp)}
@@ -3024,7 +3041,7 @@ const EventRow = memo(function EventRow({
     </span>
   );
   // (A shield takes the room of three characters.)
-  const tailText = `${item.shield ? "   " : ""}${item.edited ? `${t("(edited)")} ` : ""}${clockTime(item.timestamp)}`;
+  const tailText = `${item.shield ? "   " : ""}${item.shared_by ? "   " : ""}${item.edited ? `${t("(edited)")} ` : ""}${clockTime(item.timestamp)}`;
   // A picture or a video by itself stands without a ground, as wide as a ground may be and
   // where one would be. A panorama's time sits below it so the short image is fully visible.
   // With words, as an answer or a forward, or marked, it is on the ground. One
@@ -3405,6 +3422,16 @@ const EventRow = memo(function EventRow({
           from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }}
           onClose={() => setAsking(undefined)}
         />
+      )}
+      {asking === "shared" && item.shared_by && (
+        <Dialog title={t("Shared history")} onClose={() => setAsking(undefined)}>
+          <p>{sharedText(item.shared_by)}</p>
+          <span className="dialog-actions">
+            <Button kind="text" onClick={() => setAsking(undefined)}>
+              {t("OK")}
+            </Button>
+          </span>
+        </Dialog>
       )}
       {asking === "shield" && item.shield && (
         <Dialog title={t("Who sent this")} onClose={() => setAsking(undefined)}>

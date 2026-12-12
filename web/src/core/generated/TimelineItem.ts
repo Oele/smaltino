@@ -2,6 +2,7 @@
 import type { Effect } from "./Effect";
 import type { EventBody } from "./EventBody";
 import type { ForwardedFrom } from "./ForwardedFrom";
+import type { Person } from "./Person";
 import type { Reaction } from "./Reaction";
 import type { Reader } from "./Reader";
 import type { ReplyPreview } from "./ReplyPreview";
@@ -82,4 +83,10 @@ emoji_only: boolean,
 /**
  * A warning about who sent it, in an encrypted room.
  */
-shield: Shield | null, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };
+shield: Shield | null, 
+/**
+ * Who handed the user the key to it, where that is how it can be read: someone who
+ * invited them after it was sent shared the room's history with them then
+ * (MSC4268). Element X marks such a message, saying by whom.
+ */
+shared_by: Person | null, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };

@@ -265,6 +265,14 @@ export function RoomInfoPanel({
                   <Icon name="public" /> {t("Public room")}
                 </span>
               )}
+              {/* Encrypted, and its members read all that was said in it: whoever invites
+                  someone hands them the keys to it as well (MSC4268), as Element X says
+                  under the name. */}
+              {room.is_encrypted && (details?.history === "everything" || details?.history === "anyone") && (
+                <span className="mark" title={t("Whoever invites someone shares the earlier messages with them.")}>
+                  <Icon name="history" /> {t("New members see history")}
+                </span>
+              )}
               {/* In a conversation of two, whether the other person is verified, as Element X's
                   profile has it under their name. */}
               {otherMember?.verified && (

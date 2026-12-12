@@ -27,6 +27,7 @@ import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.IdentityChangesListener
 import net.oele.smaltino.core.IdentityChange
+import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.Shield
 import net.oele.smaltino.onMain
 import net.oele.smaltino.t
@@ -77,6 +78,38 @@ fun ShieldWhy(shield: Shield) {
             Text(shieldText(shield), style = MaterialTheme.typography.bodyLarge)
             Text(shieldMeaning(shield), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+/**
+ * Why a message the user could read was sent before they were in the room: who shared it with
+ * them, by their name and Matrix ID, as Element X says it (MSC4268).
+ */
+fun sharedText(by: Person): String {
+    val who = by.displayName?.let { "$it (${by.userId})" } ?: by.userId
+    return t("{who} shared this message since you were not in the room when it was sent.", "who" to who)
+}
+
+/** A message shared with the user as they were invited, beside its time, in the time's colour; who shared it is in the message's sheet. */
+@Composable
+fun SharedMark(by: Person, colour: Color) {
+    Icon(
+        Drawing.History.image,
+        contentDescription = sharedText(by),
+        tint = colour,
+        modifier = Modifier.size(14.dp).testTag("shared-history"),
+    )
+}
+
+/** Who shared a message with the user, at the top of what can be done with it, as [ShieldWhy]. */
+@Composable
+fun SharedWhy(by: Person) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.m).testTag("shared-why"),
+        horizontalArrangement = Arrangement.spacedBy(Space.l),
+    ) {
+        Icon(Drawing.History.image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+        Text(sharedText(by), style = MaterialTheme.typography.bodyLarge)
     }
 }
 

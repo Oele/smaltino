@@ -86,6 +86,9 @@ const DRAWINGS = {
   // A bell, and the same struck through: how much is heard of a room, at the head of its info.
   bell: <path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9M10 21h4" />,
   "bell-off": <path d="M8.5 4.1A6 6 0 0 1 18 9c0 2.6.5 4.5 1 5.8M17 17H3.5S6 15 6 9c0-.8.1-1.5.4-2.2M10 21h4M3 3l18 18" />,
+  // A clock with the hand turned back: what was said before, shared with whoever is asked
+  // in (MSC4268), on a room's info and on such a message.
+  history: <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8M3 3v5h5M12 7v5l3 2" />,
   // Handed to others, through what the browser or the device offers for it: a node that
   // branches to two.
   share: (

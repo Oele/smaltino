@@ -90,6 +90,7 @@ import net.oele.smaltino.InternalException
 import net.oele.smaltino.Subscription
 import net.oele.smaltino.backOnMain
 import net.oele.smaltino.core.Hearing
+import net.oele.smaltino.core.History
 import net.oele.smaltino.core.Notifying
 import net.oele.smaltino.RoomDetailsListener
 import net.oele.smaltino.core.Member
@@ -425,6 +426,11 @@ fun RoomDetailsScreen(
                             RoomMark(Drawing.LockOpen, t("Not encrypted"), "mark-not-encrypted")
                         }
                         if (room.isPublic) RoomMark(Drawing.Public, t("Public room"), "mark-public")
+                        // Encrypted, and its members read all that was said in it: whoever
+                        // invites someone hands them the keys to it as well (MSC4268), as
+                        // Element X says under the name.
+                        if (room.isEncrypted && (details?.history == History.EVERYTHING || details?.history == History.ANYONE)) {
+                            RoomMark(Drawing.History, t("New members see history"), "mark-history")
                         }
                         // In a conversation of two, whether the other person is verified, as
                         // Element X's profile has it under their name.

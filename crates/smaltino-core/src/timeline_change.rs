@@ -427,6 +427,7 @@ mod tests {
             effect: None,
             emoji_only: false,
             shield: None,
+            shared_by: None,
         }
     }
 

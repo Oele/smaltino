@@ -231,6 +231,49 @@ final class RoomHeadTests: RoomTest {
         back()
         XCTAssertTrue(element("threads-row").waitForExistence(timeout: 30), "the info again")
     }
+
+    /// MSC4268, as Element X shows it: an encrypted room whose members read all of its history
+    /// says so under its name; one asked in later reads what was said before, and each such
+    /// message is marked beside its time, by whom it was shared, which a touch says in full.
+    func testSharedHistoryIsSaidOfTheRoomAndMarkedOnTheMessages() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1")
+        try await lab.register("ann\(run)", "ann-secret-1")
+        let ann = try await Peer.signIn(lab, "ann\(run)", "ann-secret-1")
+        try await eventually("Ann's device to vouch for itself", seconds: 60) { ann.security?.device == .verified }
+        try await ann.client.setDisplayName(name: "Ann Kiln")
+        // Ida signs in first: the keys are handed to the devices she has when she is asked in.
+        signIn(lab, me, "ida-secret-1")
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "her device vouching for itself")
+        let room = "Kiln log \(run)"
+        let roomId = try await ann.client.createRoom(name: room, invite: [], encrypted: true, space: nil)
+        let looking = try await ann.client.openTimeline(roomId: roomId, listener: NotRead())
+        try await looking.sendText(text: "fired at cone 6")
+        // (Sent before she is asked in: else the key would come to her as to any member.)
+        let annAtServer = try await lab.login("ann\(run)", "ann-secret-1")
+        try await eventually("the message with the server", seconds: 60) {
+            try await annAtServer.events(in: roomId).contains { $0["type"] as? String == "m.room.encrypted" }
+        }
+        try await ann.client.invite(roomId: roomId, userId: mine.userId)
+        acceptTheInvitation()
+        // What was said before she came: read, and marked as shared by Ann.
+        let said = message("fired at cone 6")
+        XCTAssertTrue(said.waitForExistence(timeout: 60), "the message from before")
+        let mark = element("shared-history")
+        XCTAssertTrue(mark.waitForExistence(timeout: 60), "the mark of a shared message")
+        let words = "Ann Kiln (\(ann.client.userId())) shared this message since you were not in the room when it was sent."
+        XCTAssertEqual(mark.label, words)
+        shot("shared-history")
+        mark.tap()
+        XCTAssertTrue(app.alerts["Shared history"].waitForExistence(timeout: 30), "who shared it, in full")
+        app.alerts.buttons["OK"].tap()
+        // The room's info says so under its name.
+        touch(app.buttons["room-title"], until: element("mark-history"), "the room's info, with what it shares")
+        XCTAssertEqual(element("mark-history").label, "New members see history")
+        _ = looking
+    }
 }
 
 /// A conversation a peer in a test has open without reading it.

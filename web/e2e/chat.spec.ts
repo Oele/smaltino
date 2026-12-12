@@ -4884,7 +4884,8 @@ test("room details: its name and topic, and the people in it", async ({ browser 
   await expect(igorsInfo.getByText("Glass and grout")).toBeVisible();
   // Under the room's name, in marks as Element X's, what kind of room it is: encrypted, and
   // not open to anyone. It has no address yet, and so no line for one.
-  await expect(igorsInfo.locator(".room-info-head .mark")).toHaveText(["End-to-end encrypted"]);
+  // (And as its members read all of it, that whoever is invited reads it too: MSC4268.)
+  await expect(igorsInfo.locator(".room-info-head .mark")).toHaveText(["End-to-end encrypted", "New members see history"]);
   await expect(igorsInfo.locator(".room-info-address")).toHaveCount(0);
   // Hana gives it an address (here from another of her devices): it shows under the room's
   // name, as in Element X, between the name and the topic.
@@ -18366,4 +18367,57 @@ test("the room's emoji and stickers, from its info", async ({ browser }) => {
   // Back to the info.
   await page.getByRole("button", { name: "Back to the room info" }).click();
   await expect(j.getByRole("complementary", { name: "Room info" })).toBeVisible();
+});
+
+// MSC4268, as Element X shows it: an encrypted room whose members read all of its history
+// says so under its name ("New members see history"); one asked in later reads what was said
+// before, and each such message is marked beside its time, by whom it was shared, which a
+// click says in full. What was said after they came carries no mark.
+test("shared history: the room says so, and each message shared with a newcomer is marked", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const run = runId();
+  const ann = await register(`shann${run}`);
+  const ben = await register(`shben${run}`);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await signIn(a, ann);
+  await signIn(b, ben);
+  // Ann's room, made in the app: encrypted, its members reading all of it.
+  const roomName = `Kiln log ${run}`;
+  await startNew(a, "New room");
+  await a.getByLabel("Room name").fill(roomName);
+  await a.getByRole("button", { name: "Create room" }).click();
+  await expect(a.locator(".room > header").getByRole("heading", { name: roomName })).toBeVisible();
+  const annInfo = await roomInfo(a);
+  await expect(annInfo.locator(".room-info-head .mark")).toHaveText(["End-to-end encrypted", "New members see history"]);
+  await annInfo.getByRole("button", { name: "Close" }).click();
+  await say(a, "fired at cone 6");
+  await expect(messages(a).getByRole("listitem").filter({ hasText: "fired at cone 6" }).locator(".stamp")).toBeVisible();
+  // Ben is asked in from the info; he joins.
+  await (await roomInfo(a)).getByRole("group", { name: "Room actions" }).getByRole("button", { name: "Invite", exact: true }).click();
+  await a.getByLabel("Who do you want to invite?").fill(ben.userId);
+  await a.getByRole("button", { name: ben.userId }).click();
+  await expect(toast(a)).toContainText(`Invited ${ben.name}.`);
+  await expandSection(b, "Invites");
+  await row(b, roomName).click();
+  await b.getByRole("button", { name: "Accept" }).click();
+  // What was said before he came: read, and marked as shared by Ann.
+  const before = messages(b).getByRole("listitem").filter({ hasText: "fired at cone 6" });
+  await expect(before).toBeVisible({ timeout: 60_000 });
+  const shared = `${ann.name} (${ann.userId}) shared this message since you were not in the room when it was sent.`;
+  const mark = before.getByRole("button", { name: shared });
+  await expect(mark).toBeVisible({ timeout: 30_000 });
+  await themedShots(b, "shared-history");
+  await mark.click();
+  const told = b.getByRole("dialog", { name: "Shared history" });
+  await expect(told).toContainText(shared);
+  await told.getByRole("button", { name: "OK" }).click();
+  // What is said after he came: no mark.
+  await say(a, "and glazed after");
+  const after = messages(b).getByRole("listitem").filter({ hasText: "and glazed after" });
+  await expect(after).toBeVisible({ timeout: 30_000 });
+  await expect(after.locator(".shared-mark")).toHaveCount(0);
+  // His info says the same of the room.
+  const benInfo = await roomInfo(b);
+  await expect(benInfo.locator(".room-info-head .mark")).toHaveText(["End-to-end encrypted", "New members see history"]);
 });

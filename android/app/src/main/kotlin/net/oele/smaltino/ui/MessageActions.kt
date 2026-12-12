@@ -246,6 +246,11 @@ fun MessageActions(
                     ShieldWhy(it)
                     HorizontalDivider(Modifier.padding(vertical = Space.xs))
                 }
+                // And who shared it with the user, where it was sent before they came.
+                item.sharedBy?.let {
+                    SharedWhy(it)
+                    HorizontalDivider(Modifier.padding(vertical = Space.xs))
+                }
                 if (item.actionable && !suspended) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = Space.s)) {
                         // Each gets the same share of the width, however narrow the screen.

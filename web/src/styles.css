@@ -190,12 +190,15 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 }
 /* The shield beside a message's time: red as a warning, grey as a doubt. As big as a finger
    needs, and no taller than the time's line. */
-.shield-mark {
+.shield-mark, .shared-mark {
   display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
   margin: -4px -4px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--danger); cursor: pointer;
 }
 .shield-mark.doubt { color: var(--muted); }
-.shield-mark .icon { width: 14px; height: 14px; }
+.shield-mark .icon, .shared-mark .icon { width: 14px; height: 14px; }
+/* A message read because whoever invited the user shared the room's history (MSC4268): no
+   warning, in the time's colour. */
+.shared-mark { color: var(--muted); }
 /* An effect a message asked for (effects.ts): over the messages, for the eye only. */
 .effect { position: fixed; z-index: 4; pointer-events: none; }
 /* While a message that was asked for is looked for: said in the same place, with a wheel
@@ -375,7 +378,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   margin: 0; border-radius: var(--ground-corner); width: min(var(--widest), 400px, calc(360px * var(--ratio)));
 }
 .bubble.bare > .tail { right: var(--pill-inset); bottom: var(--pill-inset); padding: 2px 8px; border-radius: var(--radius-full); background: rgb(0 0 0 / 55%); }
-.bubble.bare:where(:not(:has(> .picture.panoramic))) > .tail :is(.stamp, .edited, .shield-mark) { color: #fff; }
+.bubble.bare:where(:not(:has(> .picture.panoramic))) > .tail :is(.stamp, .edited, .shield-mark, .shared-mark) { color: #fff; }
 /* On a shallow screenshot the time can cover words along its edge. Give it its
    own line beneath the picture, with the conversation's colours even on wallpaper. */
 .bubble.bare > .picture.panoramic ~ .tail {
@@ -2144,12 +2147,12 @@ body { font: var(--md-sys-typescale-body-large); }
    screen, is left at its size, as it would take the sticker's own touches. */
 @media (pointer: coarse) {
   :where(button.icon-button:not(.sticker-remove), button.link, button.filled, button.outlined, .voice-play, button.voice-speed, button.readers,
-    .avatar-button, .day-line, .shield-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
+    .avatar-button, .day-line, .shield-mark, .shared-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
     .emoji-groups button, .jump-unread button) {
     position: relative;
   }
   :where(button.icon-button:not(.sticker-remove), button.link, button.filled, button.outlined, .voice-play, button.voice-speed, button.readers,
-    .avatar-button, .day-line, .shield-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
+    .avatar-button, .day-line, .shield-mark, .shared-mark, .reaction, .segmented > button, button.chip, button.chip-remove,
     .emoji-groups button, .jump-unread button, .room-more, .choose-mark, .room-lock)::before {
     content: ""; position: absolute; inset: min(0px, calc(50% - 24px));
   }

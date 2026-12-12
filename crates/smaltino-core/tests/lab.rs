@@ -16652,6 +16652,114 @@ async fn someone_is_asked_in_from_a_device_not_verified_yet() {
     .await;
 }
 
+/// Asked into an encrypted room whose members read all of its history, a newcomer reads
+/// what was said before they came: whoever invited them handed them its keys (MSC4268).
+/// Each such message says by whom, as Element X marks it; one said after they came says
+/// nothing of the kind. The room's details say how much of its history members read, and
+/// follow when that changes.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn the_history_of_an_encrypted_room_is_shared_with_whoever_is_invited() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (hilde_name, joost_name) = (format!("ezra{run}"), format!("jorn{run}"));
+    let hilde_id = register(&lab, &hilde_name, "ezra-secret-1").await;
+    let joost_id = register(&lab, &joost_name, "jorn-secret-1").await;
+    // Each signs in on a device of their own, which gives their account its identity: the
+    // keys go only from a device its owner vouches for, to the devices the newcomer has
+    // when they are asked in.
+    let (hilde, _hilde_sub, _hilde_rooms) =
+        syncing(&store, &lab, &hilde_name, "ezra-secret-1").await;
+    own_identity(&hilde).await;
+    hilde.set_display_name("Hilde Kiln").await.unwrap();
+    let (joost, _joost_sub, mut joost_rooms) =
+        syncing(&store, &lab, &joost_name, "jorn-secret-1").await;
+    own_identity(&joost).await;
+
+    let room = hilde
+        .create_room(Some("Kept history"), &[], true, None)
+        .await
+        .unwrap();
+    let (on_details, mut details) = channel::<Option<RoomDetails>>();
+    let _details_sub = hilde
+        .subscribe_room_details(&room, Box::new(move |d| on_details(Some(d))))
+        .unwrap();
+    // As a room is made here: its members read all of it, also what came before them.
+    wait_for(&mut details, "the room's history, for members", |d| {
+        (d.as_ref()?.history == History::Everything).then_some(())
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = hilde.open_timeline(&room, on_items).await.unwrap();
+    timeline.send_text("glaze fired at 1240").await.unwrap();
+    wait_while_sending(&mut items, "the message to reach the server", |items| {
+        is_sent(items, "glaze fired at 1240")
+    })
+    .await;
+
+    hilde.invite(&room, joost_id.as_str()).await.unwrap();
+    wait_for(&mut joost_rooms, "joost's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    joost.join_room(&room).await.unwrap();
+    let (on_his, mut his) = channel::<Vec<TimelineItem>>();
+    let his_timeline = joost.open_timeline(&room, on_his).await.unwrap();
+    // What was said before he came: read, and marked as shared by Hilde.
+    let shared = wait_for(
+        &mut his,
+        "the message from before, read and shared",
+        |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event { shared_by, .. }
+                    if text_of(item) == Some("glaze fired at 1240") =>
+                {
+                    shared_by.clone()
+                }
+                _ => None,
+            })
+        },
+    )
+    .await;
+    assert_eq!(shared.user_id, hilde_id.as_str());
+    assert_eq!(shared.display_name.as_deref(), Some("Hilde Kiln"));
+    // What is said after he came reaches him as it is: not shared by anyone.
+    timeline
+        .send_text("and the next one at 1260")
+        .await
+        .unwrap();
+    let after = wait_for(&mut his, "the message after, read", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event { shared_by, .. }
+                if text_of(item) == Some("and the next one at 1260") =>
+            {
+                Some(shared_by.clone())
+            }
+            _ => None,
+        })
+    })
+    .await;
+    assert_eq!(after, None, "said after he came, not shared");
+
+    // Members from the moment they joined, from now on: the details follow.
+    hilde
+        .set_history(&room, History::SinceJoined)
+        .await
+        .unwrap();
+    wait_for(&mut details, "the room's history, since joining", |d| {
+        (d.as_ref()?.history == History::SinceJoined).then_some(())
+    })
+    .await;
+    drop(his_timeline);
+}
+
 /// A sliding sync request, as the `path` of a proxy query: the older form (Synapse,
 /// asaroton) or the accepted one (`/v4/sync`).
 const ANY_SYNC: &str = "(simplified_msc3575|/v4)/sync";

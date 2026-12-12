@@ -363,6 +363,11 @@ struct RoomInfoView: View {
         if room?.isPublic == true {
             mark(t("Public room"), "globe", id: "mark-public")
         }
+        // Encrypted, and its members read all that was said in it: whoever invites someone
+        // hands them the keys to it as well (MSC4268), as Element X says under the name.
+        if room?.isEncrypted == true, let history = info.details?.history, history == .everything || history == .anyone {
+            mark(t("New members see history"), "clock.arrow.circlepath", id: "mark-history")
+        }
         // In a conversation of two, whether the other person is verified, as Element X's
         // profile has it under their name.
         if let other, info.details?.members.first(where: { $0.userId == other })?.verified == true {

@@ -13,11 +13,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isOff
 import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.Intents.intending
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
@@ -354,5 +356,67 @@ class RoomHeadTest : AppTest() {
         waitUntil("left again, as the account has it") { !keptAlong() }
         back()
         waitFor("the info again", hasTestTag("packs-row"))
+    }
+
+    /**
+     * MSC4268, as Element X shows it: an encrypted room whose members read all of its history
+     * says so under its name; one asked in later reads what was said before, and each such
+     * message is marked beside its time, by whom it was shared, which its sheet says in full.
+     * What is said after she came carries no mark.
+     */
+    @Test
+    fun sharedHistoryIsSaidOfTheRoomAndMarkedOnTheMessages() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("ann$run", "ann-secret-1")
+        val ann = peer("ann$run", "ann-secret-1")
+        val herSecurity = AtomicReference<Security?>(null)
+        val watching = ann.subscribeSecurity(
+            object : SecurityListener {
+                override fun onChange(security: Security) = herSecurity.set(security)
+            },
+        )
+        waitUntil("ann's device to vouch for itself") { herSecurity.get()?.device == DeviceTrust.VERIFIED }
+        runBlocking { ann.setDisplayName("Ann Kiln") }
+        // Ida signs in first: the keys are handed to the devices she has when she is asked in.
+        signIn("ida$run", "ida-secret-1")
+        waitFor("this device vouching for itself", hasText("If you lose this device now, your message history is lost with it."))
+        val room = runBlocking { ann.createRoom("Kiln log", emptyList(), true, null) }
+        val looking = runBlocking {
+            ann.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = Unit
+                },
+            )
+        }
+        runBlocking { looking.sendText("fired at cone 6") }
+        // (Sent before she is asked in: else the key would come to her as to any member.)
+        val anns = tokenOf("ann$run", "ann-secret-1")
+        waitUntil("the message with the server") {
+            send("GET", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/messages?dir=b&limit=20", "", anns).contains("m.room.encrypted")
+        }
+        runBlocking { ann.invite(room, ida) }
+        waitFor("the invitation", hasText("Kiln log"))
+        app.onNodeWithText("Kiln log").performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        // What was said before she came: read, and marked as shared by Ann.
+        waitFor("the message from before", hasText("fired at cone 6"))
+        val words = "Ann Kiln (${ann.userId()}) shared this message since you were not in the room when it was sent."
+        waitFor("its mark", hasTestTag("shared-history") and hasContentDescription(words))
+        shot("shared-history")
+        app.onNodeWithText("fired at cone 6").performTouchInput { longClick() }
+        waitFor("who shared it, at the top of its sheet", hasTestTag("shared-why") and hasText(words))
+        back()
+        // What is said after she came: no mark.
+        runBlocking { looking.sendText("and glazed after") }
+        waitFor("the message after", hasText("and glazed after"))
+        assertEquals("one mark, on the message from before", 1, app.onAllNodes(hasTestTag("shared-history")).fetchSemanticsNodes().size)
+        // The room's info says so under its name.
+        openInfo("Kiln log")
+        waitFor("what the room shares, under its name", hasTestTag("mark-history") and hasText("New members see history"))
+        looking.close()
+        watching.cancel()
     }
 }

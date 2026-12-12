@@ -61,6 +61,19 @@ pub enum History {
     Anyone,
 }
 
+impl History {
+    /// What the room's history visibility says, in these words. (One the server made up
+    /// itself, or none, is read as Matrix's default: everything, for members.)
+    pub(crate) fn of(visibility: &HistoryVisibility) -> Self {
+        match visibility {
+            HistoryVisibility::Joined => Self::SinceJoined,
+            HistoryVisibility::Invited => Self::SinceInvited,
+            HistoryVisibility::WorldReadable => Self::Anyone,
+            _ => Self::Everything,
+        }
+    }
+}
+
 /// The role it takes to do each thing in a room.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -165,12 +178,7 @@ impl App {
                 Some(JoinRule::Knock) => Joining::Asking,
                 Some(_) => Joining::Other,
             },
-            history: match room.history_visibility_or_default() {
-                HistoryVisibility::Joined => History::SinceJoined,
-                HistoryVisibility::Invited => History::SinceInvited,
-                HistoryVisibility::WorldReadable => History::Anyone,
-                _ => History::Everything,
-            },
+            history: History::of(&room.history_visibility_or_default()),
             address: room.canonical_alias().map(|alias| alias.to_string()),
             listed,
             encrypted,

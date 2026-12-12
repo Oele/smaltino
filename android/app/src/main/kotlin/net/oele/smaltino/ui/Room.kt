@@ -2520,6 +2520,8 @@ private fun EventRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                 val small = MaterialTheme.typography.labelSmall
                 item.shield?.let { ShieldMark(it, colour) }
+                // Shared with the user as they were invited, sent before they came (MSC4268).
+                item.sharedBy?.let { SharedMark(it, colour) }
                 if (edited) Text(t("(edited)"), style = small, color = colour)
                 Text(time, style = small, color = colour)
             }
