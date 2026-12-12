@@ -195,11 +195,11 @@ class RoomBarTest : AppTest() {
         shot("settings-switches-large")
         val drawn = app.onAllNodes(hasTestTag("row-switch") and hasAnyAncestor(receipts), useUnmergedTree = true)
             .fetchSemanticsNodes().first().boundsInWindow
-        val words = app.onAllNodes(hasText("Read receipts") and hasAnyAncestor(receipts), useUnmergedTree = true)
+        val headline = app.onAllNodes(hasText("Read receipts") and hasAnyAncestor(receipts), useUnmergedTree = true)
             .fetchSemanticsNodes().first().boundsInWindow
         val means = app.onAllNodes(hasText("others", substring = true) and hasAnyAncestor(receipts), useUnmergedTree = true)
             .fetchSemanticsNodes().first().boundsInWindow
-        assertTrue("the switch under its words: $drawn, $words, $means", drawn.top >= means.bottom)
-        assertTrue("the switch where its words begin: $drawn, $words", abs(drawn.left - words.left) <= dp)
+        assertTrue("the switch under its words: $drawn, $headline, $means", drawn.top >= means.bottom)
+        assertTrue("the switch where its words begin: $drawn, $headline", abs(drawn.left - headline.left) <= dp)
     }
 }
