@@ -643,6 +643,16 @@ async fn inviter(room: &Room) -> Option<Person> {
     })
 }
 
+/// Whether the user muted `room`, which they are in: their own choice for it, as the account's
+/// rules have it (never what their general settings give it: those are never "mute").
+async fn muted(room: &Room, state: RoomState, heard: &NotificationSettings) -> bool {
+    state == RoomState::Joined
+        && heard
+            .get_user_defined_room_notification_mode(room.room_id())
+            .await
+            == Some(RoomNotificationMode::Mute)
+}
+
 async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) -> RoomSummary {
     // Only the name the SDK has worked out itself. Computing it here as well would race
     // with the SDK doing so after each sync, and the older result could be the one that
@@ -701,13 +711,6 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
         None
     };
     let unread = unread(room, gaps).await;
-    // The user's own choice for the room, as the account's rules have it (never what their
-    // general settings give it: those are never "mute").
-    let is_muted = state == RoomState::Joined
-        && heard
-            .get_user_defined_room_notification_mode(room.room_id())
-            .await
-            == Some(RoomNotificationMode::Mute);
     RoomSummary {
         id: room.room_id().to_string(),
         name,
@@ -752,7 +755,7 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
         is_favourite: room.is_favourite(),
         is_low_priority: room.is_low_priority(),
         is_space: room.is_space(),
-        is_muted,
+        is_muted: muted(room, state, heard).await,
         is_public: matches!(
             room.join_rule(),
             Some(matrix_sdk::ruma::events::room::join_rules::JoinRule::Public)
