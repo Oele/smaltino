@@ -1659,6 +1659,38 @@ async fn started_over_with(who: &str, fault: serde_json::Value) -> Option<Starte
         .confirm_identity_reset(Some("reset-secret-1".to_owned()))
         .await;
     eprintln!("finishing the reset gave {confirmed:?}");
+    if confirmed.is_err() {
+        // Once, a reset the server had taken was left without the new identity's private
+        // keys on this device (`MissingSigningKey`, one run in some hundreds, 2026-12-12).
+        // What the device holds then tells where they went: the account's identity as it
+        // was before (and whether this device ever had it verified), or the new one.
+        let encryption = new.client().encryption();
+        let user = new.client().user_id().expect("signed in").to_owned();
+        let held = encryption.cross_signing_status().await;
+        let known = encryption.get_user_identity(&user).await.ok().flatten();
+        let keys: serde_json::Value = reqwest::Client::new()
+            .post(format!("{lab}/_matrix/client/v3/keys/query"))
+            .bearer_auth(token(&new))
+            .json(&json!({ "device_keys": { user.as_str(): [] } }))
+            .send()
+            .await
+            .expect("lab server reachable")
+            .json()
+            .await
+            .expect("a JSON response");
+        eprintln!(
+            "the new device holds {held:?}; it knows the account's master key as {:?} \
+             (verified here once: {:?}); the server has {}",
+            known
+                .as_ref()
+                .and_then(|identity| identity.master_key().get_first_key())
+                .map(|key| key.to_base64()),
+            known
+                .as_ref()
+                .map(matrix_sdk::encryption::identities::UserIdentity::was_previously_verified),
+            keys["master_keys"][user.as_str()]["keys"]
+        );
+    }
     Some(StartedOver {
         lab,
         _dir: dir,
