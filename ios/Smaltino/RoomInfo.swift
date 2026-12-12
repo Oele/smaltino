@@ -180,6 +180,9 @@ struct RoomInfoView: View {
     @State private var unmuting = false
     /// The link to the room, made as the info opens, for its "Share".
     @State private var link: URL?
+    /// Whether the other person of a conversation of two was asked to verify from here: the
+    /// comparing of emoji is shown over the info for as long as it goes on.
+    @State private var verifying = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var client: Client { session.client }
@@ -354,6 +357,11 @@ struct RoomInfoView: View {
         if room?.isPublic == true {
             mark(t("Public room"), "globe", id: "mark-public")
         }
+        // In a conversation of two, whether the other person is verified, as Element X's
+        // profile has it under their name.
+        if let other, info.details?.members.first(where: { $0.userId == other })?.verified == true {
+            mark(t("Verified"), "checkmark.shield.fill", id: "mark-verified")
+        }
     }
 
     /// One of them: its drawing close before its words (not a list's label, whose drawing has a
@@ -435,6 +443,14 @@ struct RoomInfoView: View {
             }
         }
         .sheet(isPresented: $exporting) { ExportView(session: session, roomId: roomId, roomName: name) }
+        // The comparing of emoji with the other person of a conversation of two, as the
+        // security screen has it, for as long as it goes on (as from their page).
+        .sheet(isPresented: Binding(get: { verifying && session.verification != .idle }, set: { if !$0 { verifying = false } })) {
+            SecurityView(session: session)
+        }
+        .onChange(of: session.verification) { before, now in
+            if now == .idle && before != .idle { verifying = false }
+        }
         .navigationDestination(item: $page) { page in
             InfoPageView(session: session, page: page, from: from, push: nil) { self.page = nil }
         }
@@ -480,6 +496,18 @@ struct RoomInfoView: View {
                 row(t("About {name}", ["name": them?.displayName ?? localpart(other)]), "person",
                     trailing: .chevron(aside: them?.verified == true ? t("Verified") : nil)) { go(.person(other)) }
                     .accessibilityIdentifier("direct-person")
+                // And, where they are not verified yet (their keys known, and this device able to
+                // vouch for them), the way to verify them, as Element X's profile has it: asked
+                // here, compared over the info, as from their page (PersonPage.swift).
+                if let them, them.verified == false, them.membership == .joined {
+                    row(t("Verify {name}", ["name": them.displayName ?? localpart(other)]), "checkmark.shield") {
+                        attempt(nil) {
+                            try await client.requestVerificationOfPerson(userId: other)
+                            verifying = true
+                        }
+                    }
+                    .accessibilityIdentifier("verify-direct")
+                }
             }
             row(peopleWords, "person.2", trailing: .chevron(aside: banned > 0 ? t("{n} banned", ["n": banned]) : nil)) { go(.people) }
                 .accessibilityIdentifier("people-row")

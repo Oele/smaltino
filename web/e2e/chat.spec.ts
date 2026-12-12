@@ -18249,3 +18249,52 @@ test("someone is invited from the info of a conversation of two", async ({ brows
   await say(t, "thanks for asking me in");
   await expect(messages(r).getByText("thanks for asking me in")).toBeVisible({ timeout: 30_000 });
 });
+
+// The other person of a conversation of two is verified from its info, as from Element X's
+// profile: a row "Verify NAME" under the one about them, while they are not; the emoji
+// compared on both screens, as from their page; afterwards a "Verified" mark under the
+// name, and no row to verify them.
+test("the other person of a conversation of two is verified from its info", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const run = runId();
+  const ines = await register(`vfines${run}`);
+  const otto = await register(`vfotto${run}`);
+  const i = await openPage(browser);
+  const o = await openPage(browser);
+  await signIn(i, ines);
+  await signIn(o, otto);
+  await startNew(i, "Chat with someone");
+  await i.getByLabel("Who do you want to talk to?").fill(otto.userId);
+  await i.getByRole("button", { name: otto.userId }).click();
+  await expandSection(o, "Invites");
+  await row(o, /Invitation from/).click();
+  await o.getByRole("button", { name: "Accept" }).click();
+  await expect(messages(i).getByText(`${otto.name} joined`)).toBeVisible();
+
+  const info = await roomInfo(i);
+  const verify = info.getByRole("button", { name: `Verify ${otto.name}` });
+  await expect(verify).toBeVisible({ timeout: 30_000 });
+  // Under the row about him, before his people.
+  await expect(info.locator(".room-info-rows .list-row-headline").nth(1)).toHaveText(`Verify ${otto.name}`);
+  await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toHaveCount(0);
+  await verify.click();
+  const iDialog = i.getByRole("dialog", { name: `Verify ${otto.name}` });
+  await expect(iDialog).toContainText(`Waiting for ${otto.name} to accept`);
+  await expect(o.getByText(`${ines.name} asks to verify with you.`)).toBeVisible();
+  await o.getByRole("button", { name: "Respond" }).click();
+  const oDialog = o.getByRole("dialog", { name: `Verify ${ines.name}` });
+  await oDialog.getByRole("button", { name: "Accept" }).click();
+  const emoji = (page: Page) => page.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem");
+  await expect(emoji(i)).toHaveCount(7);
+  expect(await emoji(i).allTextContents()).toEqual(await emoji(o).allTextContents());
+  await i.getByRole("button", { name: "They match" }).click();
+  await o.getByRole("button", { name: "They match" }).click();
+  await expect(iDialog).toContainText(`you and ${otto.name} have verified each other`);
+  await iDialog.getByRole("button", { name: "Continue" }).click();
+  await oDialog.getByRole("button", { name: "Continue" }).click();
+
+  // Verified: said under his name, and in the row about him; nothing left to ask.
+  await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toBeVisible();
+  await expect(info.getByRole("button", { name: `About ${otto.name}` })).toContainText("Verified");
+  await expect(verify).toHaveCount(0);
+});

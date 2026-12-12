@@ -139,6 +139,8 @@ export function RoomInfoPanel({
   const [exporting, setExporting] = useState(false);
   const [why, setWhy] = useState("");
   const [problem, setProblem] = useState<string>();
+  // Whether the other person of a conversation of two is being asked to verify.
+  const [verifying, setVerifying] = useState(false);
   const hearing = useHearing(client, room.id);
   const hearingHead = useId();
   const developer = useDeveloperMode();
@@ -251,6 +253,13 @@ export function RoomInfoPanel({
                   <Icon name="public" /> {t("Public room")}
                 </span>
               )}
+              {/* In a conversation of two, whether the other person is verified, as Element X's
+                  profile has it under their name. */}
+              {otherMember?.verified && (
+                <span className="mark good">
+                  <Icon name="verified" /> {t("Verified")}
+                </span>
+              )}
             </span>
           </div>
           {/* What Element X has at once under the room's name, in a row of round buttons with
@@ -280,6 +289,24 @@ export function RoomInfoPanel({
                 leading={{ icon: "person" }}
                 trailing={otherMember?.verified ? { chevron: t("Verified") } : "chevron"}
                 onClick={() => onPerson(other)}
+              />
+            )}
+            {/* And, where they are not verified yet (their keys known, and this device able to
+                vouch for them), the way to verify them, as Element X's profile has it: asked
+                here, compared in a dialog of its own (Security.tsx), as from their page. */}
+            {other && otherMember?.verified === false && otherMember.membership === "joined" && (
+              <ListRow
+                headline={verifying ? t("Asking…") : t("Verify {name}", { name: otherMember.display_name ?? localpart(other) })}
+                leading={{ icon: "unverified" }}
+                disabled={verifying}
+                onClick={() => {
+                  setProblem(undefined);
+                  setVerifying(true);
+                  client
+                    .requestVerificationOfPerson(other)
+                    .catch((e) => setProblem(e instanceof Error ? e.message : String(e)))
+                    .finally(() => setVerifying(false));
+                }}
               />
             )}
             <ListRow

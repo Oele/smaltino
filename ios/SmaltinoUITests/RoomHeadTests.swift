@@ -128,4 +128,61 @@ final class RoomHeadTests: RoomTest {
         touch(found("kim\(run)"), until: showing("Invited kim\(run)."), "word that kim was invited")
         try await eventually("the invitation, at kim") { try await kim.invitations().contains(talk) }
     }
+
+    /// The other person of a conversation of two is verified from its info, as from Element X's
+    /// profile: a row under the one about them while they are not; the emoji compared over
+    /// the info, as from their page; afterwards "Verified" under the name, and no row.
+    func testTheOtherPersonIsVerifiedFromAConversationOfTwo() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1")
+        try await lab.register("jan\(run)", "jan-secret-1")
+        let jan = try await Peer.signIn(lab, "jan\(run)", "jan-secret-1")
+        try await eventually("Jan's device to vouch for itself", seconds: 60) { jan.security?.device == .verified }
+        let talk = try await jan.client.startDirectChat(userId: mine.userId)
+        let looking = try await jan.client.openTimeline(roomId: talk, listener: NotRead())
+
+        signIn(lab, me, "ida-secret-1")
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "this device vouching for itself")
+        acceptTheInvitation()
+        touch(app.buttons["room-title"], until: element("direct-person"), "the conversation's info, about jan")
+        let verify = element("verify-direct")
+        XCTAssertTrue(verify.waitForExistence(timeout: 60), "the way to verify jan")
+        XCTAssertEqual(verify.label, "Verify jan\(run)")
+        XCTAssertFalse(element("mark-verified").exists, "not verified yet, under the name")
+        XCTAssertGreaterThanOrEqual(verify.frame.minY, element("direct-person").frame.maxY - 1, "under the row about him")
+        shot("direct-verify")
+        verify.tap()
+        XCTAssertTrue(showing("Waiting for jan\(run) to accept").waitForExistence(timeout: 60), "word that jan is asked")
+        try await eventually("the request at jan", seconds: 60) {
+            if case .requested = jan.verification { return true }
+            return false
+        }
+        try await jan.client.acceptVerification()
+        XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 60), "the emoji")
+        try await eventually("the emoji at jan") {
+            if case .comparing = jan.verification { return true }
+            return false
+        }
+        element("verification-match").tap()
+        try await jan.client.confirmVerification()
+        XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome")
+        element("verification-continue").tap()
+        XCTAssertTrue(element("verification-done").waitForNonExistence(timeout: 30), "the comparing put away")
+
+        // The info again: jan verified under the name and in the row about him; nothing to ask.
+        XCTAssertTrue(element("mark-verified").waitForExistence(timeout: 60), "Verified, under the name")
+        let about = element("direct-person")
+        let verified = expectation(for: NSPredicate(format: "label CONTAINS 'Verified'"), evaluatedWith: about)
+        XCTAssertEqual(XCTWaiter().wait(for: [verified], timeout: 60), .completed, "Verified, in the row about him: \(about.label)")
+        XCTAssertFalse(verify.exists, "nothing left to ask")
+        shot("direct-verified")
+        _ = looking
+    }
+}
+
+/// A conversation a peer in a test has open without reading it.
+private final class NotRead: TimelineListener, @unchecked Sendable {
+    func onUpdate(items: [TimelineItem]) {}
 }

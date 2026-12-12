@@ -418,6 +418,11 @@ fun RoomDetailsScreen(
                         }
                         if (room.isPublic) RoomMark(Drawing.Public, t("Public room"), "mark-public")
                         }
+                        // In a conversation of two, whether the other person is verified, as
+                        // Element X's profile has it under their name.
+                        if (other != null && details?.members?.find { it.userId == other }?.verified == true) {
+                            RoomMark(Drawing.Verified, t("Verified"), "mark-verified", good = true)
+                        }
                     }
                     problem?.let { ErrorText(it, urgent = true, textAlign = TextAlign.Center) }
                 }
@@ -459,6 +464,16 @@ fun RoomDetailsScreen(
                         "direct-person",
                         aside = t("Verified").takeIf { member?.verified == true },
                     ) { looking = them }
+                    // And, where they are not verified yet (their keys known, and this device
+                    // able to vouch for them), the way to verify them, as Element X's profile
+                    // has it: asked here, compared on the account's screen, as from their page.
+                    if (member?.verified == false && member.membership == Membership.JOINED) {
+                        Action(
+                            Drawing.Unverified,
+                            t("Verify {name}", "name" to (member.displayName ?: localpart(them))),
+                            modifier = Modifier.testTag("verify-direct"),
+                        ) { attempt(then = onVerifying) { client.requestVerificationOfPerson(them) } }
+                    }
                 }
                 PageRow(
                     Drawing.People,

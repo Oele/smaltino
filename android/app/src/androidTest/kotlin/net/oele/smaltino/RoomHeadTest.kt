@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,9 +21,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.DeviceTrust
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.core.Security
+import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.core.Verification
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -189,5 +194,76 @@ class RoomHeadTest : AppTest() {
         waitFor("word that kim was invited", hasText("Invited kim", substring = true) and hasAnyAncestor(hasTestTag("toast")))
         waitUntil("the invitation, at kim") { atKim.get().any { it.id == talk && it.membership == Membership.INVITED } }
         watching.cancel()
+    }
+
+    /**
+     * The other person of a conversation of two is verified from its info, as from Element X's
+     * profile: a row under the one about them while they are not; the emoji compared on the
+     * account's screen, as from their page; afterwards "Verified" under the name, and no row.
+     */
+    @Test
+    fun theOtherPersonIsVerifiedFromAConversationOfTwo() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jan$run", "jan-secret-1")
+        val jan = peer("jan$run", "jan-secret-1")
+        val hisSecurity = AtomicReference<Security?>(null)
+        val hisVerification = AtomicReference<Verification>(Verification.Idle)
+        val subscriptions = listOf(
+            jan.subscribeSecurity(
+                object : SecurityListener {
+                    override fun onChange(security: Security) = hisSecurity.set(security)
+                },
+            ),
+            jan.subscribeVerification(
+                object : VerificationListener {
+                    override fun onChange(verification: Verification) = hisVerification.set(verification)
+                },
+            ),
+        )
+        waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
+        val talk = runBlocking { jan.startDirectChat(ida) }
+        val looking = runBlocking {
+            jan.openTimeline(
+                talk,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = Unit
+                },
+            )
+        }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("this device vouching for itself", hasText("If you lose this device now, your message history is lost with it."))
+        waitFor("the invitation", hasText("Invitation from jan$run", substring = true))
+        app.onNode(hasText("Invitation from jan$run", substring = true)).performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("the conversation")
+        waitFor("the way to verify jan", hasTestTag("verify-direct") and hasText("Verify jan$run"))
+        assertTrue("not verified yet, under the name", app.onAllNodes(hasTestTag("mark-verified")).fetchSemanticsNodes().isEmpty())
+        // Under the row about him.
+        val about = app.onNodeWithTag("direct-person").fetchSemanticsNode().boundsInWindow
+        val verify = app.onNodeWithTag("verify-direct").fetchSemanticsNode().boundsInWindow
+        assertTrue("under the row about him: $about, $verify", verify.top >= about.bottom - 1f)
+        shot("direct-verify")
+        app.onNodeWithTag("verify-direct").performClick()
+        waitFor("word that jan is asked", hasText("Waiting for jan$run to accept", substring = true))
+        waitUntil("the request at jan") { hisVerification.get() is Verification.Requested }
+        runBlocking { jan.acceptVerification() }
+        waitFor("the emoji", hasText("Do you and jan$run see these, in the same order?", substring = true))
+        waitUntil("the emoji at jan") { hisVerification.get() is Verification.Comparing }
+        app.onNodeWithText("They match").performScrollTo().performClick()
+        runBlocking { jan.confirmVerification() }
+        waitFor("the outcome", hasText("Done: you and jan$run have verified each other."))
+        app.onNodeWithText("Continue").performScrollTo().performClick()
+
+        // Back in the conversation, its info says that jan is verified, with nothing to ask.
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("the conversation")
+        waitFor("Verified, under the name", hasTestTag("mark-verified"))
+        waitFor("Verified, in the row about him", hasTestTag("direct-person") and hasText("Verified", substring = true))
+        assertTrue("nothing left to ask", app.onAllNodes(hasTestTag("verify-direct")).fetchSemanticsNodes().isEmpty())
+        looking.close()
+        subscriptions.forEach { it.cancel() }
     }
 }
