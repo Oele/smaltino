@@ -154,7 +154,8 @@ test("typing kept to oneself: the other sees nothing, and the choice outlasts a 
 test("the people one ignores are listed in the settings, by name, and let go there", async ({ browser }) => {
   const id = run();
   const ida = await register(`ignida${id}`);
-  const ben = await register(`ignben${id}`);
+  // An unregistered ID guarantees there is no profile. A server may set a default name at registration.
+  const ben = ida.userId.replace("@ignida", "@ignben");
   const carl = await register(`igncarl${id}`);
   const carlToken = await apiToken(carl);
   await fetch(`${LAB}/_matrix/client/v3/profile/${encodeURIComponent(carl.userId)}/displayname`, {
@@ -164,7 +165,7 @@ test("the people one ignores are listed in the settings, by name, and let go the
   });
   const idaToken = await apiToken(ida);
   // Ignored from another device: a person without a name, and one with.
-  await setAccountData(idaToken, ida.userId, "m.ignored_user_list", { ignored_users: { [ben.userId]: {}, [carl.userId]: {} } });
+  await setAccountData(idaToken, ida.userId, "m.ignored_user_list", { ignored_users: { [ben]: {}, [carl.userId]: {} } });
   const a = await openPage(browser);
   await signIn(a, ida);
   const settings = await account(a, "Settings");
@@ -173,10 +174,10 @@ test("the people one ignores are listed in the settings, by name, and let go the
   await expect(page.getByText("You do not see what the people you ignore write, and they cannot invite you. They are not told.")).toBeVisible();
   const list = page.getByRole("list", { name: "Ignored people" });
   // In the order of their names; the one without a name by his Matrix ID, the other by her name over it.
-  await expect(list.locator(".list-row-headline")).toHaveText([ben.userId, "Zeno Kiln"]);
+  await expect(list.locator(".list-row-headline")).toHaveText([ben, "Zeno Kiln"]);
   await expect(list.getByText(carl.userId)).toBeVisible();
 
-  await page.getByRole("button", { name: `Stop ignoring ${ben.userId}` }).click();
+  await page.getByRole("button", { name: `Stop ignoring ${ben}` }).click();
   await expect(list.locator(".list-row-headline")).toHaveText(["Zeno Kiln"]);
   await page.getByRole("button", { name: "Stop ignoring Zeno Kiln" }).click();
   await expect(page.getByText("You are not ignoring anyone.")).toBeVisible();

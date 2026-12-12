@@ -1,7 +1,7 @@
 package net.oele.smaltino
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
@@ -22,8 +23,6 @@ import net.oele.smaltino.core.RecoveryStatus
 import net.oele.smaltino.core.Security
 import net.oele.smaltino.core.DeviceTrust
 import org.json.JSONObject
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,10 +48,19 @@ class SettingsExtrasTest : AppTest() {
     private fun accountData(userId: String, token: String, type: String): JSONObject =
         JSONObject(send("GET", "/_matrix/client/v3/user/${path(userId)}/account_data/$type", JSONObject(), token))
 
-    private fun hidden(tag: String): Boolean = SemanticsProperties.Password in app.onNodeWithTag(tag).fetchSemanticsNode().config
-
-    private fun shownText(tag: String): String? =
-        app.onNodeWithTag(tag).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
+    // Compose can keep the Password flag while the eye is open. Check what it actually
+    // lays out, including the masking dots before and after each reveal.
+    private fun checkSecret(tag: String, typed: String, hidden: Boolean) {
+        val field = app.onNodeWithTag(tag).fetchSemanticsNode().config
+        val expected = if (hidden) "•".repeat(typed.length) else typed
+        if (hidden) {
+            assertTrue("$tag marked as a password", SemanticsProperties.Password in field)
+            assertTrue("$tag masked for accessibility", field[SemanticsProperties.EditableText].text == expected)
+        }
+        val laid = mutableListOf<TextLayoutResult>()
+        field[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
+        assertTrue("$tag drawn ${if (hidden) "as dots" else "as typed"}", laid.first().layoutInput.text.text == expected)
+    }
 
     private fun none(tag: String) = app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()
 
@@ -76,28 +84,26 @@ class SettingsExtrasTest : AppTest() {
         app.onNodeWithTag("server").performTextReplacement(lab)
         app.onNodeWithTag("username").performTextReplacement(name)
         app.onNodeWithTag("password").performTextReplacement("eye-secret-1")
-        assertTrue("the password hidden at first", hidden("password"))
+        checkSecret("password", "eye-secret-1", hidden = true)
         app.onNodeWithContentDescription("Show password").performClick()
         waitFor("the eye that hides it again", hasContentDescription("Hide password"))
-        assertFalse("the password shown", hidden("password"))
-        assertEquals("eye-secret-1", shownText("password"))
+        checkSecret("password", "eye-secret-1", hidden = false)
         app.onNodeWithContentDescription("Hide password").performClick()
         waitFor("the eye that shows it", hasContentDescription("Show password"))
-        assertTrue("the password hidden again", hidden("password"))
+        checkSecret("password", "eye-secret-1", hidden = true)
         app.onNodeWithText("Sign in").performClick()
 
         waitFor("word that this device is not verified", hasText("Confirm it is you to read your message history on this device."))
         app.onNodeWithText("Verify").performClick()
         waitFor("the field for the recovery key", hasTestTag("recovery-key-entry"))
         app.onNodeWithTag("recovery-key-entry").performTextReplacement(key)
-        assertTrue("the key hidden at first", hidden("recovery-key-entry"))
+        checkSecret("recovery-key-entry", key, hidden = true)
         app.onNodeWithContentDescription("Show recovery key").performClick()
         waitFor("the eye that hides the key again", hasContentDescription("Hide recovery key"))
-        assertFalse("the key shown", hidden("recovery-key-entry"))
-        assertEquals(key, shownText("recovery-key-entry"))
+        checkSecret("recovery-key-entry", key, hidden = false)
         app.onNodeWithContentDescription("Hide recovery key").performClick()
         waitFor("the eye that shows the key", hasContentDescription("Show recovery key"))
-        assertTrue("the key hidden again", hidden("recovery-key-entry"))
+        checkSecret("recovery-key-entry", key, hidden = true)
         app.onNodeWithText("Verify this device").performScrollTo().performClick()
         waitFor("this device verified", hasText("This device is verified", substring = true))
     }
@@ -160,6 +166,8 @@ class SettingsExtrasTest : AppTest() {
 
         // After a new start, still off.
         startAgain()
+        waitFor("the reopened conversation", hasTestTag("composer"))
+        app.onNodeWithContentDescription("Back to rooms").performClick()
         waitFor("the rooms", hasTestTag("me"))
         app.onNodeWithContentDescription("Account").performClick()
         accountTab("settings")
@@ -170,7 +178,8 @@ class SettingsExtrasTest : AppTest() {
     @Test
     fun theIgnoredPeopleAreListedAndLetGo() {
         val ida = register("igida$run", "igida-secret-1")
-        val ben = register("igben$run", "igben-secret-1")
+        // An unregistered ID has no profile, even on a server that assigns a default display name.
+        val ben = ida.replaceFirst("@igida", "@igben")
         val carl = register("igcarl$run", "igcarl-secret-1")
         send("PUT", "/_matrix/client/v3/profile/${path(carl)}/displayname", JSONObject().put("displayname", "Zeno Kiln"), token("igcarl$run", "igcarl-secret-1"))
         val token = token("igida$run", "igida-secret-1")
