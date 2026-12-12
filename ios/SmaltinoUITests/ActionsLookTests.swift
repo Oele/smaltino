@@ -117,7 +117,7 @@ final class ActionsLookTests: RoomTest {
         settle()
         shot("actions-room-info-end")
         if checking {
-            let rows = ["hear-all", "hear-mentions", "hear-mute", "favourite-room", "export-room", "report-room", "leave-room"]
+            let rows = ["hear-all", "hear-mentions", "hear-mute", "favourite-room", "mark-unread", "export-room", "report-room", "leave-room"]
             for id in rows { actionRow(id) }
             inLine(rows, "the end of the info's rows")
             chosen(element("hear-all"), "all messages heard, marked")

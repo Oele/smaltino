@@ -127,7 +127,9 @@ struct InfoPageView: View {
 struct RoomInfoView: View {
     let session: Session
     let roomId: String
-    /// Called when the room was left: nothing of it is to be shown any longer.
+    /// Called when the room was left: nothing of it is to be shown any longer. And when it was
+    /// marked as unread from here: the conversation is left for the list, as a mail app leaves
+    /// a mail marked so, where it would be read again as it is looked at.
     let left: () -> Void
     /// A page behind the info to go on to at once: where the lock's popover led (RoomLock.swift).
     var start: InfoStart?
@@ -278,6 +280,10 @@ struct RoomInfoView: View {
                 ListRow(t("Favourite"), leading: .icon("star"), trailing: .toggle(favourite, change: chooseFavourite),
                         density: .oneLine, highlight: .card)
                     .accessibilityIdentifier("favourite-room")
+                // Marked as unread, to come back to; or read, where something waits in it: as the
+                // room's menu in the list has it, in the same words.
+                row(unread ? t("Mark as read") : t("Mark as unread"), unread ? "envelope.open" : "envelope.badge", markUnread)
+                    .accessibilityIdentifier("mark-unread")
             }
             .raised()
             Section {
@@ -558,6 +564,28 @@ struct RoomInfoView: View {
                 try await client.setFavourite(roomId: roomId, favourite: on)
             } catch {
                 favouriteNow = nil
+                problem = said(error)
+            }
+        }
+    }
+
+    /// Whether something waits in the room, or the user marked it so: then it is marked read
+    /// from here, else unread. As in the room's menu in the list (RoomList.swift).
+    private var unread: Bool {
+        guard let room else { return false }
+        return room.markedUnread || room.unreadMessages > 0 || room.unreadNotifications > 0
+    }
+
+    /// Marks the room as read where something waits in it; else as unread, and then the
+    /// conversation is left for the list, where it stays so.
+    private func markUnread() {
+        let marking = !unread
+        problem = nil
+        Task {
+            do {
+                try await client.markRoomUnread(roomId: roomId, unread: marking)
+                if marking { left() }
+            } catch {
                 problem = said(error)
             }
         }

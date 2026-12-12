@@ -94,6 +94,7 @@ export function RoomInfoPanel({
   start,
   pinned,
   onPinned,
+  onMarkedUnread,
 }: {
   client: Client;
   room: RoomSummary;
@@ -116,6 +117,11 @@ export function RoomInfoPanel({
   pinned?: number;
   /** Shows them, in the info's place beside the conversation. */
   onPinned?: () => void;
+  /**
+   * Called once the room was marked as unread from here: the conversation is left, as a mail
+   * app leaves a mail marked so, where it would be read again as it is looked at.
+   */
+  onMarkedUnread?: () => void;
 }) {
   // Suspended: what changes the room for others (its name, an invitation) is not offered.
   const suspended = useSuspended();
@@ -183,6 +189,16 @@ export function RoomInfoPanel({
     return client.onJoinRequests(room.id, setRequests);
   }, [client, room.id]);
   const mayLetIn = details?.joining === "asking" && details.can_invite && !suspended;
+  // Marked as unread, to come back to; or read, where something waits in it: as the room's
+  // menu in the list has it, in the same words.
+  const unread = room.marked_unread || room.unread_messages > 0 || room.unread_notifications > 0;
+  function markUnread() {
+    setProblem(undefined);
+    client.markRoomUnread(room.id, !unread).then(
+      () => !unread && onMarkedUnread?.(),
+      (e) => setProblem(e instanceof Error ? e.message : String(e)),
+    );
+  }
 
   function copyLink() {
     setProblem(undefined);
@@ -332,6 +348,7 @@ export function RoomInfoPanel({
                 the list an entry. */}
             <ListRow headline={t("Favourite")} leading={{ icon: "favourite" }} trailing={{ switch: { on: favourite, onChange: chooseFavourite } }} />
             {favouriteProblem && <ErrorText className="inset" text={favouriteProblem} assertive />}
+            <ListRow headline={unread ? t("Mark as read") : t("Mark as unread")} leading={{ icon: unread ? "read" : "unread" }} onClick={markUnread} />
             <ListRow headline={t("Export conversation")} leading={{ icon: "download" }} onClick={() => setExporting(true)} />
             {/* To those who run the server, as Element X has it; nobody in it is told. */}
             <ListRow headline={t("Report room")} leading={{ icon: "report" }} danger onClick={() => setReporting(true)} />

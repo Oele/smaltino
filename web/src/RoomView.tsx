@@ -587,6 +587,8 @@ export function RoomView({
             // What is pinned takes the info's place, as the pin over the conversation shows it.
             pinned={pins?.messages.length}
             onPinned={() => setSide("pinned")}
+            // Marked as unread, the room is left for the list, where it stays so.
+            onMarkedUnread={() => onBack()}
           />
         ) : side === "pinned" ? (
           // What the room keeps pinned: a click leads to the message, wherever it is.

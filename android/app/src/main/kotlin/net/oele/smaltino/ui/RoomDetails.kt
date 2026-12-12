@@ -138,6 +138,11 @@ fun RoomDetailsScreen(
     startAt: String = "info",
     /** Shows what the room keeps pinned, over the conversation, as its pin does (Room.kt). */
     onPinned: (() -> Unit)? = null,
+    /**
+     * Called once the room was marked as unread from here: the conversation is left for the
+     * list, as a mail app leaves a mail marked so, where it would be read again at once.
+     */
+    onMarkedUnread: () -> Unit = onBack,
 ) {
     val arriving = remember(client, room.id) { MutableStateFlow<RoomDetails?>(null) }
     val details by arriving.collectAsStateWithLifecycle()
@@ -509,6 +514,16 @@ fun RoomDetailsScreen(
                     },
                 )
                 favouriteProblem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
+                // Marked as unread, to come back to; or read, where something waits in it. As
+                // the room's sheet in the list has it, in the same words.
+                val unread = room.markedUnread || room.unreadMessages > 0u || room.unreadNotifications > 0u
+                Action(
+                    if (unread) Drawing.Read else Drawing.Unread,
+                    if (unread) t("Mark as read") else t("Mark as unread"),
+                    modifier = Modifier.testTag("mark-unread"),
+                ) {
+                    attempt(then = { if (!unread) onMarkedUnread() }) { client.markRoomUnread(room.id, !unread) }
+                }
                 if (!locked) {
                     // What can be done with the room itself: rows as those above, with no
                     // chevron, as none of them leads to a page.
