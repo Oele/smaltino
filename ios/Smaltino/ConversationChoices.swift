@@ -57,7 +57,7 @@ struct SealedRoomSettings: View {
             Setting(t("Link previews in encrypted rooms"),
                     choices.previewsSealed
                         ? t("On: your homeserver fetches the page of every link, also from encrypted rooms, and so learns those links.")
-                        : t("Off: links in encrypted rooms are shown without a preview, and your homeserver does not learn them. Other rooms always have previews."),
+                        : t("Off: your homeserver is not asked about links in encrypted rooms, and does not learn them; a preview their sender sent along still shows. Other rooms always have previews."),
                     on: choices.previewsSealed, id: "previews") { choices.previewSealed($0) }
             Setting(t("Maps in encrypted rooms"),
                     choices.mapsSealed
