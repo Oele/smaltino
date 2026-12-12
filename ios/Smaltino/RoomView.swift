@@ -439,7 +439,9 @@ struct RoomView: View {
     /// the bar, where they wrap (LargeText.swift): the bar keeps its height.
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    @State private var conversation = Conversation()
+    /// The open room: of this view's own, or the room as it goes on that the conversation around
+    /// it keeps open (Found.swift, `live`).
+    @State private var conversation: Conversation
     /// What marks this view among the conversations on screen (`Push.showing`).
     @State private var onScreen = UUID()
     /// The words in the box.
@@ -545,9 +547,11 @@ struct RoomView: View {
     @State private var typingHigh: CGFloat = 16
 
     init(session: Session, roomId: String, sought: String? = nil, marking: Bool = true, at: String? = nil, thread: String? = nil,
+         conversation: Conversation? = nil,
          close: @escaping () -> Void = {}, pages: ((RoomPage) -> Void)? = nil, onPlace: ((String) -> Void)? = nil,
          onAt: @escaping (String?) -> Void = { _ in }) {
         self.session = session
+        _conversation = State(initialValue: conversation ?? Conversation())
         self.roomId = roomId
         self.close = close
         self.pages = pages
