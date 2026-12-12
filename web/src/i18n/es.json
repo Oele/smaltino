@@ -237,9 +237,7 @@
   "Who do you want to invite?": "¿A quién quieres invitar?",
   "Leave {name}?": "¿Salir de {name}?",
   "Leaving…": "Saliendo…",
-  "{inviter} invited you to talk.": "{inviter} te invitó a hablar.",
   "You are invited to talk.": "Tienes una invitación para hablar.",
-  "{inviter} invited you to {room}.": "{inviter} te invitó a {room}.",
   "this room": "esta sala",
   "You are invited to {room}.": "Tienes una invitación a {room}.",
   "Declining…": "Rechazando…",
@@ -1348,5 +1346,12 @@
   "Links to rooms, messages and people open in smaltino. Those from matrix.to open in the browser until you allow them: in Android's settings for smaltino, under “Open by default”, turn on “Open supported links” and add matrix.to.": "Los enlaces a salas, mensajes y personas se abren en smaltino. Los de matrix.to se abren en el navegador hasta que lo permitas: en los ajustes de Android para smaltino, en “Abrir de forma predeterminada”, activa “Abrir enlaces compatibles” y añade matrix.to.",
   "Links to rooms, messages and people open in smaltino. Links from other sites and apps that begin with matrix: open here too once this browser lets smaltino open them.": "Los enlaces a salas, mensajes y personas se abren en smaltino. Los enlaces de otros sitios y apps que empiezan por matrix: también se abren aquí cuando este navegador deje que smaltino los abra.",
   "Open matrix: links in smaltino": "Abrir los enlaces matrix: en smaltino",
-  "If the browser asks whether smaltino may open matrix: links, allow it.": "Si el navegador pregunta si smaltino puede abrir los enlaces matrix:, permítelo."
+  "If the browser asks whether smaltino may open matrix: links, allow it.": "Si el navegador pregunta si smaltino puede abrir los enlaces matrix:, permítelo.",
+  "Show all": "Mostrar todo",
+  "Muted": "Silenciado",
+  "{unread} unread, with a mention of you": "{unread} sin leer, con una mención a ti",
+  "Accept: {name}": "Aceptar: {name}",
+  "Decline: {name}": "Rechazar: {name}",
+  "Decline and ignore: {name}": "Rechazar e ignorar: {name}",
+  "Invited by": "Invitación de"
 }

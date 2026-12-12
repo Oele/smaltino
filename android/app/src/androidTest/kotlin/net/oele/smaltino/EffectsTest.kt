@@ -59,8 +59,8 @@ class EffectsTest : AppTest() {
         runBlocking { jons.sendText("an old 🎉 from before") }
         waitFor("the invitation in the list", hasText("Invitation from jon$run"))
         app.onNodeWithText("Party").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("what was said before", hasText("an old 🎉 from before"))
         Thread.sleep(1000)

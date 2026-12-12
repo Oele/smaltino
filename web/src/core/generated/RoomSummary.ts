@@ -48,6 +48,12 @@ is_public: boolean,
  */
 is_space: boolean, 
 /**
+ * Whether the user muted the room: nothing of it is heard, as they chose for it (on this
+ * device or another). The list marks it so, as Element X does. Only a room the user is
+ * in can be muted.
+ */
+is_muted: boolean, 
+/**
  * How many people have joined.
  */
 member_count: number, 

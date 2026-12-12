@@ -132,8 +132,8 @@ class FilesTest : AppTest() {
         val room = runBlocking { lea.createRoom("Films", listOf(kai), true, null) }
         waitFor("the invitation in the list", hasText("Films"))
         app.onNodeWithText("Films").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         // (Kept: a timeline nobody holds stops telling.)
@@ -229,8 +229,8 @@ class FilesTest : AppTest() {
         val room = runBlocking { lea.createRoom("Photos", listOf(kai), true, null) }
         waitFor("the invitation in the list", hasText("Photos"))
         app.onNodeWithText("Photos").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         // (Kept: a timeline nobody holds stops telling.)
@@ -302,8 +302,8 @@ class FilesTest : AppTest() {
         runBlocking { lea.addToPack(room, "", "blobcat", "image/png", picture(32, 32), 32u, 32u, net.oele.smaltino.core.PackUse.EMOJI) }
         waitFor("the invitation in the list", hasText("Glazes"))
         app.onNodeWithText("Glazes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         // (Kept: a timeline nobody holds stops telling.)
@@ -393,8 +393,8 @@ class FilesTest : AppTest() {
         signIn("kai$run", "kai-secret-1")
         waitFor("the invitation in the list", hasText("Clear"))
         app.onNodeWithText("Clear").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         // Kai's picture with clear parts, from another of his devices, with its size said and
         // without; then lea's sticker, as Element sends one.
@@ -486,8 +486,8 @@ class FilesTest : AppTest() {
         val room = runBlocking { lea.createRoom("Kilns", listOf(kaiId), true, null) }
         waitFor("the invitation in the list", hasText("Kilns"))
         app.onNodeWithText("Kilns").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         val leas = runBlocking {
@@ -612,8 +612,8 @@ class FilesTest : AppTest() {
         val room = runBlocking { lea.createRoom("Glazes", listOf(kai), true, null) }
         waitFor("the invitation in the list", hasText("Glazes"))
         app.onNodeWithText("Glazes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         val leas = runBlocking {
@@ -922,8 +922,8 @@ class FilesTest : AppTest() {
         signIn("una$run", "una-secret-1")
         waitFor("the invitation in the list", hasText("Tiles"))
         app.onNodeWithText("Tiles").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val vossTimeline = runBlocking {
             vos.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
@@ -988,8 +988,8 @@ class FilesTest : AppTest() {
         val room = runBlocking { quin.createRoom("Kiln", listOf(pia), true, null) }
         waitFor("the invitation in the list", hasText("Kiln"))
         app.onNodeWithText("Kiln").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         val quins = runBlocking {
@@ -1072,8 +1072,8 @@ class FilesTest : AppTest() {
         val room = runBlocking { oda.createRoom("Slip", listOf(nel), true, null) }
         waitFor("the invitation in the list", hasText("Slip"))
         app.onNodeWithText("Slip").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         val odas = runBlocking {
@@ -1121,8 +1121,8 @@ class FilesTest : AppTest() {
         val room = runBlocking { bea.createRoom("Kiln photos", listOf(ada), true, null) }
         waitFor("the invitation in the list", hasText("Kiln photos"))
         app.onNodeWithText("Kiln photos").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         app.onNodeWithContentDescription("Back to rooms").performClick()
@@ -1177,8 +1177,8 @@ class FilesTest : AppTest() {
         val room = runBlocking { lea.createRoom("Slips", listOf(kai), true, null) }
         waitFor("the invitation in the list", hasText("Slips"))
         app.onNodeWithText("Slips").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val leas = runBlocking {
             lea.openTimeline(

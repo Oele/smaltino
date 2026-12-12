@@ -12,11 +12,12 @@ final class JoinRequestsHeard: JoinRequestsListener, @unchecked Sendable {
     func onUpdate(requests: [JoinRequest]) { heard(requests) }
 }
 
-/// A room that is opened from the list, a notification or a link, as it stands for the
-/// user: while they asked to join it, what happens next and the way to withdraw; once they
-/// are let in from there, the invitation that letting in is, to be accepted; else `room`,
-/// the room itself. A room asked for that is gone again (refused, or withdrawn elsewhere)
-/// leads back to the list (`back`), as on Android.
+/// A room that is opened from the list, the search, a notification or a link, as it stands for
+/// the user: while they asked to join it, what happens next and the way to withdraw; an
+/// invitation (also the one being let in is, where they asked), what the room is and who
+/// invited, to be answered (Invitation.swift); else `room`, the room itself (an invitation
+/// accepted here too). A room asked for, or invited to, that is gone again (refused, withdrawn
+/// or declined elsewhere) leads back to the list (`back`), as on Android and the web.
 struct AskedOrRoom<Room: View>: View {
     let session: Session
     let roomId: String
@@ -24,6 +25,8 @@ struct AskedOrRoom<Room: View>: View {
     @ViewBuilder let room: () -> Room
     /// Whether the user stood as asking to join while this was shown.
     @State private var asked = false
+    /// Whether the user stood as invited while this was shown.
+    @State private var invited = false
 
     /// The room as the list has it (only its own changes heard here, not every change of the
     /// list, which would have the conversation in it evaluated again: `RoomWatch`).
@@ -33,18 +36,20 @@ struct AskedOrRoom<Room: View>: View {
         Group {
             if let summary, summary.membership == .knocked {
                 AskedToJoin(session: session, room: summary, withdrawn: back)
-            } else if asked, let summary, summary.membership == .invited {
-                LetInHere(session: session, room: summary, declined: back)
+            } else if let summary, summary.membership == .invited {
+                InvitationView(session: session, room: summary, back: back)
             } else {
                 room()
             }
         }
         .onChange(of: summary?.membership, initial: true) { _, now in
             if now == .knocked { asked = true }
+            if now == .invited { invited = true }
         }
-        // Asked for, and then no longer in the list at all: refused, or withdrawn elsewhere.
-        .task(id: asked && summary == nil) {
-            guard asked && summary == nil else { return }
+        // Asked for or invited to, and then no longer in the list at all: refused, or
+        // withdrawn or declined elsewhere.
+        .task(id: (asked || invited) && summary == nil) {
+            guard (asked || invited) && summary == nil else { return }
             // (Not at once: the list can be without it for a moment as it changes.)
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled && summary == nil { back() }
@@ -100,28 +105,6 @@ struct AskedToJoin: View {
                 busy = false
             }
         }
-    }
-}
-
-/// In place of a room the user asked to join and was let into: the invitation that is, with
-/// its answers; accepted, the room opens here.
-private struct LetInHere: View {
-    let session: Session
-    let room: RoomSummary
-    let declined: () -> Void
-
-    var body: some View {
-        VStack {
-            Spacer(minLength: 0)
-            // (The row has its own room at its sides.)
-            InvitationRow(session: session, room: room) {}
-                .padding(.vertical, Space.s)
-                .background(RoundedRectangle(cornerRadius: Radius.l).fill(Palette.others))
-                .padding(Space.l)
-            Spacer(minLength: 0)
-        }
-        .navigationTitle(room.name)
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

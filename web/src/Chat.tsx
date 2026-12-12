@@ -20,6 +20,7 @@ import { showTheme } from "./appearance";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
 import { RoomRow } from "./RoomRow";
+import { InvitationAnswers } from "./Invitation";
 import { SectionHeader } from "./SectionHeader";
 import { NewChat, STARTING, type Starting } from "./NewChat";
 import { announce, announceMissed, attending, notifyDecided, notifyNotNow, type NotifyState, notifyState, onAttention, onNotifyChange, seen, takeMissed, turnOnNotifications } from "./notify";
@@ -717,8 +718,12 @@ export function Chat({
           {inList === undefined ? (
             <LoadingRows count={ROOMS_WAITING} words={t("Loading your conversations…")} />
           ) : inList.length === 0 && !(space && (more.length > 0 || askingSpace || spaceFailed)) ? (
-            narrowed || space || viewFilter !== "all" ? (
-              <EmptyState text={narrowed ? t("No room with that name.") : viewFilter !== "all" ? t("No conversations match this filter.") : t("You are in none of this space's rooms yet.")} />
+            !narrowed && viewFilter !== "all" ? (
+              // A filter that leaves nothing: said so, with the way back to all of them (in the
+              // space chosen, if one is), as Element X has it.
+              <EmptyState size="page" icon="filter" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: () => setFilter("all") }} />
+            ) : narrowed || space ? (
+              <EmptyState text={narrowed ? t("No room with that name.") : t("You are in none of this space's rooms yet.")} />
             ) : (
               <EmptyState size="page" icon="room" text={t("No conversations yet.")} />
             )
@@ -763,6 +768,9 @@ export function Chat({
                           onSelect={() => setSelected(r.id)}
                           // A room left from the list while it is open is closed with it.
                           onLeft={() => setSelected((now) => (now === r.id ? undefined : now))}
+                          // Accepted from its row: the conversation opened; a space chosen above
+                          // the list instead, being no conversation (as on iOS).
+                          onAccepted={() => (r.is_space ? setSpace(r.id) : setSelected(r.id))}
                         />
                       ))}
                     </ul>
@@ -1234,27 +1242,32 @@ const SECTION_NAMES: Record<string, string> = {
   "Low priority": t("Low priority"),
 };
 
-/** A room in the list: its row, and the menu behind its dots, which a right click on the row opens too. */
+/**
+ * A room in the list: its row, and the menu behind its dots, which a right click on the row
+ * opens too. An invitation has no menu: it is answered under its row, or where it is opened
+ * (`onAccepted`: the room joined from its row, to open).
+ */
 function RoomEntry({
   client,
   room,
   current,
   onSelect,
   onLeft,
+  onAccepted,
 }: {
   client: Client;
   room: RoomSummary;
   current: boolean;
   onSelect: () => void;
   onLeft: () => void;
+  onAccepted: () => void;
 }) {
   const [pointer, setPointer] = useState<MenuPoint>();
-  // An invitation has no menu: it is answered where it is opened.
   const invited = room.membership === "invited";
   return (
     <li data-flip={room.id} onContextMenu={invited ? undefined : (e) => setPointer(menuPoint(e) ?? pointer)}>
       <RoomRow client={client} room={room} current={current} onSelect={onSelect} />
-      {!invited && <RoomMenu client={client} room={room} pointer={pointer} onLeft={onLeft} />}
+      {invited ? <InvitationAnswers client={client} room={room} onAccepted={onAccepted} /> : <RoomMenu client={client} room={room} pointer={pointer} onLeft={onLeft} />}
     </li>
   );
 }

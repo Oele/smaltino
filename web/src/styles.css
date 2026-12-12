@@ -973,6 +973,13 @@ audio.player { width: min(100%, 320px); }
 .room-seen h3 { margin: var(--space-xs) 0 0; font: var(--md-sys-typescale-title-medium); overflow-wrap: anywhere; }
 .room-seen p { margin: 0; overflow-wrap: anywhere; }
 .room-seen-topic { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+/* An invitation opened: the room as a room looked at before it is joined, its name the view's
+   heading; then who invited, a row of their picture, name and Matrix ID, under its label. */
+.invitation > .room-seen { max-width: 28rem; }
+.invitation .room-seen h2 { margin: var(--space-xs) 0 0; font: var(--md-sys-typescale-title-large); overflow-wrap: anywhere; }
+.invited-by { display: grid; gap: var(--space-xs); width: min(100%, 22rem); }
+.invited-by h3 { margin: 0; font: var(--md-sys-typescale-title-small); color: var(--md-sys-color-on-surface-variant); }
+.invited-by .list-row { width: 100%; margin: 0; }
 .room-info-head .avatar { width: 6rem; height: 6rem; font-size: 2.5rem; }
 .room-info-head h4 { margin: var(--space-xs) 0 0; font-size: 1.125rem; line-height: 1.5rem; overflow-wrap: anywhere; }
 .room-info-topic { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -1213,6 +1220,9 @@ a.button-link { display: inline-block; padding: var(--button-block) var(--space-
    below.) */
 .in-call { display: inline-flex; color: var(--accent); }
 .in-call svg { width: 1rem; height: 1rem; }
+/* A room the user muted: a bell struck through, in the colour of the time over it. */
+.muted-mark { display: inline-flex; color: var(--md-sys-color-on-surface-variant); }
+.muted-mark svg { width: 1rem; height: 1rem; }
 
 /* ───────────────────────── Material 3 components ─────────────────────────
    What each kind of thing looks like in Material 3: after the rules above on purpose.
@@ -1805,6 +1815,15 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-row-under.thumbnail { --row-picture: 3.5rem; }
 /* The rooms left: each one's answers side by side at the end, the main one last. */
 .left-rooms .list-row-under { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); }
+/* An invitation's answers under its row in the list, as on iOS: declining with who sent it
+   ignored at the start, in line with the words; declining and accepting at the end, the main
+   one last. */
+/* (Lines laid from the bottom up: where the three do not fit, declining with ignoring keeps the
+   first, which stands under the answers.) */
+.invitation-answers > .actions { display: flex; flex-wrap: wrap-reverse; }
+.invitation-answers .answers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); margin-inline-start: auto; }
+/* (Its words, not its padding, in line with the row's, as the way to a file's message is.) */
+.invitation-answers .ignore { margin-inline-start: calc(-1 * var(--space-m)); }
 /* A list or a header in something with padding of its own (a dialog, a panel, a card) reaches
    out over that padding by 16px on either side: its pictures and words then line up with the
    title and the fields there, and its highlight lies around them as in a list (Android's

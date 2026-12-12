@@ -22,6 +22,7 @@ import { marked } from "./formatting";
 import { PictureRulesContext, useMediaHidden } from "./pictures";
 import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
 import { AskedToJoin, JoinRequests } from "./Knocking";
+import { Invitation } from "./Invitation";
 import { Continues, Replaced } from "./Upgrades";
 import { attending, onAttention } from "./notify";
 import { effectsWanted, playEffect, stopEffect } from "./effects";
@@ -806,75 +807,6 @@ function InviteForm({ client, roomId, onInvited }: { client: Client; roomId: str
           );
         }}
       />
-    </div>
-  );
-}
-
-function Invitation({ client, room, onDeclined }: { client: Client; room: RoomSummary; onDeclined: () => void }) {
-  const [busy, setBusy] = useState<"join" | "decline">();
-  // Suspended: accepting is joining, which is refused; declining still works.
-  const suspended = useSuspended();
-  const [ignoring, setIgnoring] = useState(false);
-  const [problem, setProblem] = useState<string>();
-  const inviter = room.inviter ? (room.inviter.display_name ?? localpart(room.inviter.user_id)) : undefined;
-  const fail = (e: unknown) => {
-    setProblem(e instanceof Error ? e.message : String(e));
-    setBusy(undefined);
-  };
-  return (
-    <div className="invitation">
-      <p>
-        {room.is_direct
-          ? inviter
-            ? t("{inviter} invited you to talk.", { inviter })
-            : t("You are invited to talk.")
-          : inviter
-            ? t("{inviter} invited you to {room}.", { inviter, room: room.name || t("this room") })
-            : t("You are invited to {room}.", { room: room.name || t("this room") })}
-      </p>
-      {room.inviter && <p className="muted small">{room.inviter.user_id}</p>}
-      {/* (Suspended: that, in place of the refusal itself, which says the same.) */}
-      {suspended ? <ErrorText text={suspendedWords()} /> : problem && <ErrorText text={problem} assertive />}
-      {/* An invitation is a question, answered "Decline" or "Accept", as on Android and iOS:
-          the way out first and the main answer last, as a dialog's answers are. */}
-      <span className="actions">
-        <Button
-          kind="text"
-          disabled={busy !== undefined}
-          onClick={() => {
-            setBusy("decline");
-            client.leaveRoom(room.id).then(onDeclined, fail);
-          }}
-        >
-          {busy === "decline" ? t("Declining…") : t("Decline")}
-        </Button>
-        <Button
-          kind="filled"
-          disabled={busy !== undefined || suspended}
-          onClick={() => {
-            setBusy("join");
-            client.joinRoom(room.id).catch(fail);
-          }}
-        >
-          {busy === "join" ? t("Joining…") : t("Accept")}
-        </Button>
-      </span>
-      {/* As Element's "decline and block": declined, and who sent it ignored from then on;
-          under the answers, as on Android. */}
-      {inviter && (
-        <Button kind="text" danger disabled={busy !== undefined} onClick={() => setIgnoring(true)}>
-          {t("Decline and ignore")}
-        </Button>
-      )}
-      {ignoring && inviter && (
-        <ConfirmDialog
-          title={t("Decline and ignore {name}?", { name: inviter })}
-          text={t("Nothing they write is shown to you any more, in any room, and they cannot invite you again. They are not told.")}
-          action={t("Decline and ignore")}
-          onConfirm={() => client.declineAndIgnore(room.id).then(onDeclined)}
-          onCancel={() => setIgnoring(false)}
-        />
-      )}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 package net.oele.smaltino
 
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.geometry.Rect
@@ -90,8 +91,8 @@ class MotionTest : AppTest() {
         val room = runBlocking { sem.createRoom("Kiln log", listOf(rik), false, null) }
         waitFor("the invitation in the list", hasText("Kiln log"))
         app.onNodeWithText("Kiln log").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         val seen = AtomicReference<List<TimelineItem>>(emptyList())

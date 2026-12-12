@@ -83,6 +83,8 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import net.oele.smaltino.core.RoomPreview
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Badge
@@ -738,6 +740,13 @@ fun RoomScreen(
     }
 }
 
+/**
+ * An invitation opened, as Element X shows one: what the room is (its picture and name, how
+ * many are in it and what it is about, as its summary tells the one invited) and who invited
+ * (their picture, name and Matrix ID, which a look-alike name cannot borrow), then the answers:
+ * "Decline" or "Accept", the main one last, and "Decline and ignore" under them. As on the web
+ * and iOS.
+ */
 @Composable
 private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit) {
     var busy by remember { mutableStateOf<String?>(null) }
@@ -745,6 +754,22 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
     val scope = rememberCoroutineScope()
     val inviter = room.inviter
     val who = inviter?.let { it.displayName ?: localpart(it.userId) }
+    // Who invited, and the room's picture, are someone else's choice: shown as the user wants
+    // (PictureRules.kt).
+    val pictures = LocalPictureRules.current.invitePictures
+    // What the room's summary tells the one invited: its topic, and how many are in it, of
+    // which the SDK holds nothing for a room the user is only invited to. Asked once; where it
+    // cannot be had (an older server), what the list knows of the room.
+    val seen by produceState<RoomPreview?>(null, client, room.id) {
+        value = try {
+            client.roomPreview(room.id)
+        } catch (_: ClientException) {
+            null
+        }
+    }
+    val topic = (seen?.topic ?: room.topic)?.takeIf { it.isNotBlank() }
+    val members = seen?.members?.takeIf { it > 0uL } ?: room.memberCount.takeIf { it > 0uL }
+    val name = room.name.ifEmpty { t("Unnamed room") }
 
     fun answer(how: String, call: suspend () -> Unit, then: () -> Unit = {}) {
         busy = how
@@ -760,77 +785,121 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
         }
     }
 
-    Column(
-        Modifier.fillMaxSize().padding(Space.xl),
-        verticalArrangement = Arrangement.spacedBy(Space.m, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            when {
-                room.isDirect && who != null -> t("{inviter} invited you to talk.", "inviter" to who)
-                room.isDirect -> t("You are invited to talk.")
-                who != null -> t("{inviter} invited you to {room}.", "inviter" to who, "room" to room.name.ifEmpty { t("this room") })
-                else -> t("You are invited to {room}.", "room" to room.name.ifEmpty { t("this room") })
-            },
-            textAlign = TextAlign.Center,
-        )
-        if (inviter != null) {
-            Text(
-                inviter.userId,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        // Suspended: accepting is joining, which is refused; declining still works. (Said in
-        // place of the refusal itself, which says the same.)
-        val suspended = LocalSuspended.current
-        if (suspended) {
-            ErrorText(suspendedWords(), Modifier.testTag("invitation-suspended"), textAlign = TextAlign.Center)
-        } else {
-            problem?.let { ErrorText(it, textAlign = TextAlign.Center) }
-        }
-        // An invitation is a question, answered "Accept" or "Decline" (as on the web and iOS):
-        // the way out first and the main answer last, as a dialog's answers are.
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                enabled = busy == null,
-                onClick = { answer("decline", { client.leaveRoom(room.id) }, onDeclined) },
-                modifier = Modifier.testTag("decline"),
-            ) {
-                Text(if (busy == "decline") t("Declining…") else t("Decline"))
-            }
-            // Joined, the room list says so, and this screen shows the conversation instead.
-            Button(enabled = busy == null && !suspended, onClick = { answer("join", { client.joinRoom(room.id) }) }, modifier = Modifier.testTag("accept")) {
-                Text(if (busy == "join") t("Joining…") else t("Accept"))
-            }
-        }
-        // As Element's "decline and block", and as on the web: declined, and who sent it
-        // ignored from then on; asked once more.
-        if (who != null) {
-            var ignoring by remember { mutableStateOf(false) }
-            DangerTextButton(enabled = busy == null, onClick = { ignoring = true }, modifier = Modifier.testTag("decline-ignore")) {
-                Text(t("Decline and ignore"))
-            }
-            if (ignoring) {
-                AlertDialog(
-                    onDismissRequest = { ignoring = false },
-                    title = { Text(t("Decline and ignore {name}?", "name" to who)) },
-                    text = { Text(t("Nothing they write is shown to you any more, in any room, and they cannot invite you again. They are not told.")) },
-                    confirmButton = {
-                        DangerTextButton(
-                            onClick = {
-                                ignoring = false
-                                answer("ignore", { client.declineAndIgnore(room.id) }, onDeclined)
-                            },
-                            modifier = Modifier.testTag("decline-ignore-confirm"),
-                        ) { Text(t("Decline and ignore")) }
-                    },
-                    dismissButton = { TextButton(onClick = { ignoring = false }) { Text(t("Cancel")) } },
+    // In the middle of the screen where it fits, and scrolled where it does not (large text).
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val high = maxHeight
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = high).padding(Space.xl).testTag("invitation"),
+            verticalArrangement = Arrangement.spacedBy(Space.l, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // What the room is.
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                Avatar(client, room.id, if (pictures) room.avatarUrl else null, name, 72.dp)
+                Text(
+                    name,
+                    style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = Space.s).semantics { heading() },
                 )
+                // (Of a conversation of two, no count: it is the two of them.)
+                if (!room.isDirect && members != null) {
+                    Text(
+                        if (members == 1uL) t("1 person") else t("{n} people", "n" to members),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("invitation-members"),
+                    )
+                }
+                topic?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = Space.xs).testTag("invitation-topic"),
+                    )
+                }
+            }
+            // Who invited: their picture, name and Matrix ID, in a row of the list's kind.
+            if (inviter != null && who != null) {
+                Column(Modifier.widthIn(max = INVITER_WIDTH).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        t("Invited by"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ListRow(
+                        who,
+                        Modifier.testTag("invited-by"),
+                        supporting = inviter.userId,
+                        leading = Leading.Picture(client, inviter.userId, if (pictures) inviter.avatarUrl else null, who),
+                        density = RowDensity.TwoLine,
+                    )
+                }
+            } else {
+                Text(
+                    if (room.isDirect) t("You are invited to talk.") else t("You are invited to {room}.", "room" to room.name.ifEmpty { t("this room") }),
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.m)) {
+                // Suspended: accepting is joining, which is refused; declining still works. (Said in
+                // place of the refusal itself, which says the same.)
+                val suspended = LocalSuspended.current
+                if (suspended) {
+                    ErrorText(suspendedWords(), Modifier.testTag("invitation-suspended"), textAlign = TextAlign.Center)
+                } else {
+                    problem?.let { ErrorText(it, textAlign = TextAlign.Center) }
+                }
+                // An invitation is a question, answered "Accept" or "Decline" (as on the web and iOS):
+                // the way out first and the main answer last, as a dialog's answers are.
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        enabled = busy == null,
+                        onClick = { answer("decline", { client.leaveRoom(room.id) }, onDeclined) },
+                        modifier = Modifier.testTag("decline"),
+                    ) {
+                        Text(if (busy == "decline") t("Declining…") else t("Decline"))
+                    }
+                    // Joined, the room list says so, and this screen shows the conversation instead.
+                    Button(enabled = busy == null && !suspended, onClick = { answer("join", { client.joinRoom(room.id) }) }, modifier = Modifier.testTag("accept")) {
+                        Text(if (busy == "join") t("Joining…") else t("Accept"))
+                    }
+                }
+                // As Element's "decline and block", and as on the web: declined, and who sent it
+                // ignored from then on; asked once more.
+                if (who != null) {
+                    var ignoring by remember { mutableStateOf(false) }
+                    DangerTextButton(enabled = busy == null, onClick = { ignoring = true }, modifier = Modifier.testTag("decline-ignore")) {
+                        Text(t("Decline and ignore"))
+                    }
+                    if (ignoring) {
+                        AlertDialog(
+                            onDismissRequest = { ignoring = false },
+                            title = { Text(t("Decline and ignore {name}?", "name" to who)) },
+                            text = { Text(t("Nothing they write is shown to you any more, in any room, and they cannot invite you again. They are not told.")) },
+                            confirmButton = {
+                                DangerTextButton(
+                                    onClick = {
+                                        ignoring = false
+                                        answer("ignore", { client.declineAndIgnore(room.id) }, onDeclined)
+                                    },
+                                    modifier = Modifier.testTag("decline-ignore-confirm"),
+                                ) { Text(t("Decline and ignore")) }
+                            },
+                            dismissButton = { TextButton(onClick = { ignoring = false }) { Text(t("Cancel")) } },
+                        )
+                    }
+                }
             }
         }
     }
 }
+
+/** How wide the row of who invited is at most, in an invitation opened. */
+private val INVITER_WIDTH = 360.dp
 
 private val TimelineItem.id: String
     get() = when (this) {

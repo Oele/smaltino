@@ -367,7 +367,8 @@ final class RoomListTests: RoomListTest {
         expandSection("Invites")
         let decline = app.buttons["decline-ignore \(name)"]
         XCTAssertTrue(decline.waitForExistence(timeout: 60), "the way to decline and ignore")
-        XCTAssertEqual(decline.label, "Decline and ignore")
+        // (Named with the room it answers, to VoiceOver.)
+        XCTAssertEqual(decline.label, "Decline and ignore: \(name)")
         // Who sent it, by name and, under that, by Matrix ID, which no look-alike name can take.
         let invitation = element("invitation \(name)")
         XCTAssertTrue(invitation.label.contains("Invitation from hal\(run)"), "who invited, by name: \(invitation.label)")

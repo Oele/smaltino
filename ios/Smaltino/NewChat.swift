@@ -467,7 +467,7 @@ private func accessOf(_ access: Access) -> String? {
     }
 }
 
-private func peopleCount(_ members: UInt64) -> String {
+func peopleCount(_ members: UInt64) -> String {
     members == 1 ? t("1 person") : t("{n} people", ["n": members])
 }
 

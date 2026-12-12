@@ -237,9 +237,7 @@
   "Who do you want to invite?": "Wie wil je uitnodigen?",
   "Leave {name}?": "{name} verlaten?",
   "Leaving…": "Verlaten…",
-  "{inviter} invited you to talk.": "{inviter} heeft je uitgenodigd voor een gesprek.",
   "You are invited to talk.": "Je bent uitgenodigd voor een gesprek.",
-  "{inviter} invited you to {room}.": "{inviter} heeft je uitgenodigd voor {room}.",
   "this room": "deze kamer",
   "You are invited to {room}.": "Je bent uitgenodigd voor {room}.",
   "Declining…": "Afslaan…",
@@ -1348,5 +1346,12 @@
   "Links to rooms, messages and people open in smaltino. Those from matrix.to open in the browser until you allow them: in Android's settings for smaltino, under “Open by default”, turn on “Open supported links” and add matrix.to.": "Links naar kamers, berichten en personen openen in smaltino. Die van matrix.to openen in de browser tot je ze toestaat: zet in de Android-instellingen van smaltino, onder “Standaard openen”, “Ondersteunde links openen” aan en voeg matrix.to toe.",
   "Links to rooms, messages and people open in smaltino. Links from other sites and apps that begin with matrix: open here too once this browser lets smaltino open them.": "Links naar kamers, berichten en personen openen in smaltino. Links van andere sites en apps die met matrix: beginnen openen hier ook, zodra deze browser smaltino ze laat openen.",
   "Open matrix: links in smaltino": "matrix:-links in smaltino openen",
-  "If the browser asks whether smaltino may open matrix: links, allow it.": "Als de browser vraagt of smaltino matrix:-links mag openen, sta het dan toe."
+  "If the browser asks whether smaltino may open matrix: links, allow it.": "Als de browser vraagt of smaltino matrix:-links mag openen, sta het dan toe.",
+  "Show all": "Alles tonen",
+  "Muted": "Gedempt",
+  "{unread} unread, with a mention of you": "{unread} ongelezen, met een vermelding van jou",
+  "Accept: {name}": "Accepteren: {name}",
+  "Decline: {name}": "Afslaan: {name}",
+  "Decline and ignore: {name}": "Weigeren en negeren: {name}",
+  "Invited by": "Uitgenodigd door"
 }

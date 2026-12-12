@@ -59,8 +59,8 @@ class SearchTest : AppTest() {
         val studio = runBlocking { hal.createRoom("Studio", listOf(gus), true, null) }
         waitFor("the invitation in the list", hasText("Studio"))
         app.onNodeWithText("Studio").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         runBlocking {
             val timeline = hal.openTimeline(studio, quiet)
@@ -119,8 +119,8 @@ class SearchTest : AppTest() {
         }
         waitFor("the invitation in the list", hasText("Notices"))
         app.onNodeWithText("Notices").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // In this conversation: the server searches, and a touch leads to the message.
@@ -267,8 +267,8 @@ class SearchTest : AppTest() {
         runBlocking { kimApp.joinRoom(glazes) }
         waitFor("the invitation in the list", hasText("Glazes"))
         app.onNodeWithText("Glazes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         runBlocking {
             val timeline = jet.openTimeline(glazes, quiet)
@@ -457,8 +457,8 @@ class SearchTest : AppTest() {
         }
         waitFor("the invitation in the list", hasText("Glaze notes"))
         app.onNodeWithText("Glaze notes").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("its latest message", hasText("crate 120 is unpacked"))
 

@@ -199,8 +199,8 @@ class MentionTest : AppTest() {
         }
         waitFor("the invitation in the list", hasText("Plans"))
         app.onNodeWithText("Plans").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         val timeline = runBlocking {
