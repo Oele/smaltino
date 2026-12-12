@@ -12,6 +12,7 @@ use matrix_sdk::{
     EncryptionState, Room, RoomState,
     deserialized_responses::RawAnySyncOrStrippedState,
     event_cache::{EventCacheDropHandles, EventCacheError, RoomEventCache},
+    notification_settings::{NotificationSettings, RoomNotificationMode},
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedMxcUri, OwnedRoomId, OwnedServerName,
         OwnedUserId, RoomId, UserId,
@@ -214,6 +215,10 @@ pub struct RoomSummary {
     pub is_public: bool,
     /// Whether this is a space: not a conversation, but a group of rooms.
     pub is_space: bool,
+    /// Whether the user muted the room: nothing of it is heard, as they chose for it (on this
+    /// device or another). The list marks it so, as Element X does. Only a room the user is
+    /// in can be muted.
+    pub is_muted: bool,
     /// How many people have joined.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub member_count: u64,
@@ -638,7 +643,7 @@ async fn inviter(room: &Room) -> Option<Person> {
     })
 }
 
-async fn summarize(room: &Room, gaps: &Filling) -> RoomSummary {
+async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) -> RoomSummary {
     // Only the name the SDK has worked out itself. Computing it here as well would race
     // with the SDK doing so after each sync, and the older result could be the one that
     // stays. Until the SDK has a name the room has none; an update follows when it does.
@@ -696,6 +701,13 @@ async fn summarize(room: &Room, gaps: &Filling) -> RoomSummary {
         None
     };
     let unread = unread(room, gaps).await;
+    // The user's own choice for the room, as the account's rules have it (never what their
+    // general settings give it: those are never "mute").
+    let is_muted = state == RoomState::Joined
+        && heard
+            .get_user_defined_room_notification_mode(room.room_id())
+            .await
+            == Some(RoomNotificationMode::Mute);
     RoomSummary {
         id: room.room_id().to_string(),
         name,
@@ -740,6 +752,7 @@ async fn summarize(room: &Room, gaps: &Filling) -> RoomSummary {
         is_favourite: room.is_favourite(),
         is_low_priority: room.is_low_priority(),
         is_space: room.is_space(),
+        is_muted,
         is_public: matches!(
             room.join_rule(),
             Some(matrix_sdk::ruma::events::room::join_rules::JoinRule::Public)
@@ -1304,6 +1317,7 @@ impl App {
     ) -> RoomListHandle {
         let initial_filter = name_filter(query);
         let service = self.sync.room_list_service();
+        let client = self.client.clone();
         let gaps = self.gaps.clone();
         // Parental control: while it holds, only what it allows is listed; and the list
         // is made again when that changes.
@@ -1325,6 +1339,11 @@ impl App {
             let (updates, controller) = room_list.entries_with_dynamic_adapters(WHOLE_LIST);
             pin_mut!(updates);
             controller.set_filter(initial_filter);
+            // What the user chose to hear of each room: the list says which are muted, and
+            // follows a choice made here or on another device. (The SDK keeps that choice with
+            // each room too, but changes it without telling the list.)
+            let heard = client.notification_settings().await;
+            let mut choices = heard.subscribe_to_changes();
 
             let mut rooms: Vector<RoomListItem> = Vector::new();
             let mut pages = 1;
@@ -1333,6 +1352,8 @@ impl App {
             loop {
                 tokio::select! {
                     () = sticky_calls.changed() => {}
+                    // (Missed changes are as good as one: what holds now is read either way.)
+                    _ = choices.recv() => {}
                     diffs = updates.next() => {
                         let Some(diffs) = diffs else { break };
                         for diff in diffs {
@@ -1383,7 +1404,7 @@ impl App {
                 sticky_calls.watch(visible.iter().map(|room| &***room));
                 let mut summaries = Vec::with_capacity(visible.len());
                 for room in visible {
-                    summaries.push(summarize(room, &gaps).await);
+                    summaries.push(summarize(room, &gaps, &heard).await);
                 }
                 // What was said last comes first, by the time that is shown beside it. The
                 // SDK's own order goes by a count the server keeps, which follows that time

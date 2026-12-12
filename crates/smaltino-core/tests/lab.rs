@@ -5493,10 +5493,15 @@ async fn a_room_is_kept_as_its_user_likes() {
     .await;
     drop(shelf);
 
+    // Muted, the list says so (it marks the room); heard of again, it no longer does.
     for how in [Notifying::Mute, Notifying::Mentions, Notifying::All] {
         tess.set_notifying(&room, how).await.unwrap();
         until_kept(&tess, &room, "the choice of how much to hear", |kept| {
             kept.notifying == Some(how)
+        })
+        .await;
+        wait_for(&mut rooms, "the list to say whether it is muted", |list| {
+            (find(list, &room)?.is_muted == (how == Notifying::Mute)).then_some(())
         })
         .await;
     }
@@ -5603,6 +5608,81 @@ async fn a_public_room_is_found_and_joined_by_its_address() {
     let seen = vera.room_preview(&room).await.unwrap();
     assert!(seen.joined);
     assert_eq!(seen.members, 2);
+}
+
+/// An invitation is shown with what the room is: its topic and how many are in it, as the
+/// room's summary tells the one invited (asked of the server, as the SDK holds neither for a
+/// room it is only invited to), and who invited. Muted or not is only said of a room one is in.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_tells_what_the_room_is() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (host_name, guest_name, third_name) = (
+        format!("lchost{run}"),
+        format!("lcguest{run}"),
+        format!("lcthird{run}"),
+    );
+    let host_id = register(&lab, &host_name, "lchost-secret-1").await;
+    let guest_id = register(&lab, &guest_name, "lcguest-secret-1").await;
+    let third_id = register(&lab, &third_name, "lcthird-secret-1").await;
+    let (host, _host_sub, mut host_rooms) =
+        syncing(&store, &lab, &host_name, "lchost-secret-1").await;
+    let (guest, _guest_sub, mut guest_rooms) =
+        syncing(&store, &lab, &guest_name, "lcguest-secret-1").await;
+    let (third, _third_sub, mut third_rooms) =
+        syncing(&store, &lab, &third_name, "lcthird-secret-1").await;
+
+    let name = format!("Kiln rota {run}");
+    let topic = "Who fires the kiln on which day";
+    let room = host
+        .create_room(Some(&name), &[third_id.to_string()], true, None)
+        .await
+        .unwrap();
+    host.set_room_topic(&room, topic).await.unwrap();
+    wait_for(&mut third_rooms, "the third's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    third.join_room(&room).await.unwrap();
+    wait_for(&mut host_rooms, "the room with two in it", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    host.invite(&room, guest_id.as_str()).await.unwrap();
+
+    let invitation = wait_for(&mut guest_rooms, "the guest's invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .cloned()
+    })
+    .await;
+    let inviter = invitation.inviter.expect("who invited");
+    assert_eq!(inviter.user_id, host_id.as_str());
+    assert!(!invitation.is_muted);
+    // What the room is, as the one invited may be told before joining.
+    let mut seen = guest.room_preview(&room).await.unwrap();
+    for _ in 0..50 {
+        if seen.members == 2 && seen.topic.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        seen = guest.room_preview(&room).await.unwrap();
+    }
+    assert_eq!(seen.id, room);
+    assert_eq!(seen.name.as_deref(), Some(name.as_str()));
+    assert_eq!(seen.topic.as_deref(), Some(topic));
+    assert_eq!(seen.members, 2);
+    assert_eq!(seen.access, smaltino_core::Access::Invited);
+    assert!(!seen.joined);
 }
 
 /// A public room made with an address, as the clients propose one from its name: anyone may
