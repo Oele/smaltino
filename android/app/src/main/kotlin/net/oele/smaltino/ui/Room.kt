@@ -120,6 +120,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -2688,9 +2689,9 @@ private fun EventRow(
                                     large = item.emojiOnly,
                                     onTextLayout = { laid[0] = it },
                                 )
-                                // (Not before the server has it: what the sender chose of its preview
-                                // goes along with it, and is known from then on.)
-                                if (item.body !is EventBody.Media && item.eventId != null) {
+                                // Also on one's own still on its way, or not sent: what went along
+                                // is theirs to see at once (the core reads it from what is sent).
+                                if (item.body !is EventBody.Media) {
                                     LinkCard(client, text, formattedOf(item.body), item.linkPreview, own = item.isOwn)
                                 }
                             }
@@ -3603,16 +3604,27 @@ private fun Composer(
     // that was fetched, a card taken away, a preview asked for (in an encrypted room, where
     // it is offered and fetched only when asked for), and the link of a message being
     // corrected whose sender sent none along, which is not fetched by itself (the proposal:
-    // not for what the user did not write just now). As on the web and iOS.
+    // not for what the user did not write just now), and a link whose preview could not be
+    // had, which is not asked for again by itself. As on the web and iOS.
     var previewShown by remember(client, kept) { mutableStateOf<LinkPreview?>(null) }
     var previewRemoved by remember(client, kept) { mutableStateOf<String?>(null) }
     var previewAsked by remember(client, kept) { mutableStateOf<String?>(null) }
     var previewQuiet by remember(client, kept) { mutableStateOf<String?>(null) }
+    var previewFailed by remember(client, kept) { mutableStateOf<String?>(null) }
+    // The link whose preview is tried again: asked of the server anew, not as kept.
+    var previewAgain by remember(client, kept) { mutableStateOf<String?>(null) }
+    // Counted up whenever the box starts its preview anew, so that it is looked for again
+    // even where the words stay the same (after a correction is sent, what was written before
+    // it is back, and may be the very same words), and when it is tried again.
+    var previewRound by remember(client, kept) { mutableIntStateOf(0) }
     fun forgetPreview() {
         previewShown = null
         previewRemoved = null
         previewAsked = null
         previewQuiet = null
+        previewFailed = null
+        previewAgain = null
+        previewRound++
     }
     LaunchedEffect(draft) {
         // (Answering keeps what the box had of it: the words stay too.)
@@ -3890,19 +3902,29 @@ private fun Composer(
     // homeserver can read anyway, or where the user let it see links from encrypted rooms.
     val linkNow = remember(text) { firstLink(text) }
     val previewsByThemselves = !LocalRoomSealed.current || Previews.sealedToo(context)
-    LaunchedEffect(client, roomId, linkNow, previewsByThemselves, previewAsked) {
+    LaunchedEffect(client, roomId, linkNow, previewsByThemselves, previewAsked, previewRound) {
         val wanted = linkNow ?: return@LaunchedEffect
-        if (previewShown?.url == wanted || previewRemoved == wanted) return@LaunchedEffect
+        if (previewShown?.url == wanted || previewRemoved == wanted || previewFailed == wanted) return@LaunchedEffect
         val asked = previewAsked == wanted
         if (!asked && (!previewsByThemselves || previewQuiet == wanted)) return@LaunchedEffect
         // Not for every letter of an address being typed: once it has stood a moment.
         if (!asked) delay(PREVIEW_SETTLES)
+        val sealedToo = asked || Previews.sealedToo(context)
         val found = try {
-            client.linkPreview(roomId, wanted, null, asked || Previews.sealedToo(context))
+            if (previewAgain == wanted) {
+                previewAgain = null
+                client.linkPreviewAgain(roomId, wanted, null, sealedToo)
+            } else {
+                client.linkPreview(roomId, wanted, null, sealedToo)
+            }
         } catch (_: ClientException) {
             null
         }
-        if (found?.url == wanted) previewShown = found
+        // None to be had is said as a failure is: the user may try again.
+        when {
+            found == null -> previewFailed = wanted
+            found.url == wanted -> previewShown = found
+        }
     }
     Column(Modifier.fillMaxWidth()) {
         if (preparing > 0) {
@@ -4042,6 +4064,16 @@ private fun Composer(
                     outgoingCard,
                     onRemove = { previewRemoved = linkNow },
                     modifier = Modifier.padding(start = Space.l, end = Space.xs, top = Space.xs),
+                )
+            } else if (previewFailed == linkNow && previewRemoved != linkNow) {
+                PreviewFailed(
+                    onRetry = {
+                        previewFailed = null
+                        previewAsked = linkNow
+                        previewAgain = linkNow
+                        previewRound++
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(start = Space.l, end = Space.s),
                 )
             } else if (!previewsByThemselves && previewRemoved != linkNow && previewAsked != linkNow && previewQuiet != linkNow) {
                 PreviewOffer(
@@ -4260,9 +4292,10 @@ private fun Composer(
                             val named = mentions.filter { words.contains(it.text) }.distinctBy { it.userId }
                             // What goes along of the preview: the card, or the word that none is
                             // wanted; else nothing is said of it. Not with files or stickers.
+                            val link = linkNow
                             val previewChoice = when {
-                                files.isNotEmpty() || chosen.isNotEmpty() || linkNow == null -> null
-                                previewRemoved == linkNow -> OutgoingPreview.Removed
+                                files.isNotEmpty() || chosen.isNotEmpty() || link == null -> null
+                                previewRemoved == link -> OutgoingPreview.Removed(url = link)
                                 outgoingCard != null -> OutgoingPreview.Bundle(outgoingCard)
                                 else -> null
                             }

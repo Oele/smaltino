@@ -170,6 +170,23 @@ fun PreviewOffer(onAdd: () -> Unit, modifier: Modifier = Modifier) {
 }
 
 /**
+ * Above the box, where the preview of the link in what is written could not be had (the
+ * homeserver failed, or had none): that, and the way to ask again. Not asked again by itself.
+ */
+@Composable
+fun PreviewFailed(onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier.testTag("preview-failed"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        Text(
+            t("Could not get a preview."),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onRetry) { Text(t("Try again")) }
+    }
+}
+
+/**
  * A preview as a card: the page's picture beside what the page calls itself and where the
  * link really leads, its title and what it says of itself. One that `opens` leads to the
  * link when touched; `end` stands at its end (the composer's way to take it away). A

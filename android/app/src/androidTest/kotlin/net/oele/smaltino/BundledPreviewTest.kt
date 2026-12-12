@@ -1,14 +1,22 @@
 package net.oele.smaltino
 
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.ShowMedia
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -18,6 +26,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 
 /**
@@ -42,6 +51,22 @@ class BundledPreviewTest : AppTest() {
         val rule = JSONObject().put("action", "answer").put("path", pages).put("json", page)
         rules += JSONObject(post("/_proxy/rules", rule)).getInt("id")
     }
+
+    /** As [answer], with an error of the server's own instead: no preview to be had. */
+    private fun fail(pages: String): Int {
+        val rule = JSONObject().put("action", "answer").put("path", pages).put("status", 500)
+            .put("json", JSONObject().put("errcode", "M_UNKNOWN").put("error", "lab proxy"))
+        return JSONObject(post("/_proxy/rules", rule)).getInt("id").also { rules += it }
+    }
+
+    /** A small picture to stand for a page's own: a square of cobalt blue (as ConversationLookTest's). */
+    private fun cobalt(): ByteArray {
+        val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(0, 71, 171)) }
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
+    /** Whether something with this tag is on the screen, merged into its parent or not. */
+    private fun shown(tag: String) = app.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
     /** How often a server was asked for a preview of these pages. */
     private fun asked(pages: String) = JSONArray(post("/_proxy/log", JSONObject().put("path", pages))).length()
@@ -73,6 +98,19 @@ class BundledPreviewTest : AppTest() {
         waitUntil(what) { app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty() }
 
     private fun path(room: String) = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}"
+
+    /** What the latest correction in `room` that makes a message say `body` made it, as the server keeps it. */
+    private fun corrected(room: String, token: String, body: String): JSONObject {
+        var found: JSONObject? = null
+        waitUntil("the correction to \"$body\" on the server") {
+            val chunk = JSONObject(send("GET", "${path(room)}/messages?dir=b&limit=30", "", token)).getJSONArray("chunk")
+            found = (0 until chunk.length()).map { chunk.getJSONObject(it) }
+                .mapNotNull { it.optJSONObject("content")?.optJSONObject("m.new_content") }
+                .firstOrNull { it.optString("body") == body }
+            found != null
+        }
+        return found!!
+    }
 
     /** The content of the message in `room` that says `body`, as the server keeps it. */
     private fun sent(room: String, token: String, body: String): JSONObject {
@@ -163,6 +201,9 @@ class BundledPreviewTest : AppTest() {
         register("una$run", "una-secret-1")
         val una = peer("una$run", "una-secret-1")
         val token = JSONObject(una.session()).getString("access_token")
+        val picture = runBlocking { una.uploadForPack("image/png", cobalt()) }
+        // Tom's account shows no pictures by themselves: the one sent along waits too.
+        runBlocking { peer("tom$run", "tom-secret-1").setMediaShown(ShowMedia.NEVER) }
         signIn("tom$run", "tom-secret-1")
         waitFor("an empty room list", hasText("No conversations yet."))
         val room = runBlocking { una.createRoom("Kiln", listOf(tom), false, null) }
@@ -182,7 +223,8 @@ class BundledPreviewTest : AppTest() {
                         JSONObject()
                             .put("matrix:matched_url", link)
                             .put("og:title", "Kiln notes")
-                            .put("og:site_name", "Your Bank"),
+                            .put("og:site_name", "Your Bank")
+                            .put("og:image", picture),
                     ),
                 ),
             token,
@@ -192,7 +234,12 @@ class BundledPreviewTest : AppTest() {
         waitFor("its title", hasText("Kiln notes"))
         // Whatever the preview calls the site, the host the link leads to stands beside it.
         waitFor("the link's own host beside the name given", hasText("Your Bank · kiln.example.net"))
+        // Its picture, from someone else, waits as other pictures do, and shows when asked for.
+        waitUntil("the picture, waiting") { shown("link-picture-hidden") }
+        assertTrue("a picture shown that the account hides", !shown("link-picture"))
         shot("bundled-preview")
+        app.onNode(hasContentDescription("Show the picture")).performClick()
+        waitUntil("the picture, asked for") { shown("link-picture") && !shown("link-picture-hidden") }
 
         // A preview of a link that is not in the message: no card.
         val words = "nothing to see at https://kiln.example.net/bundled-$run/other"
@@ -217,6 +264,95 @@ class BundledPreviewTest : AppTest() {
         assertTrue("a preview of a link the message does not hold", app.onAllNodes(hasText("Sign in to your bank")).fetchSemanticsNodes().isEmpty())
         assertEquals("one card, the first message's", 1, app.onAllNodes(hasTestTag("link-card")).fetchSemanticsNodes().size)
         assertEquals("the server was asked about neither", 0, asked(pages))
+    }
+
+    /**
+     * A correction that keeps the link keeps the card its message had, picture and all,
+     * without the server being asked again; one that changes it gets the new link's, fetched
+     * for it. A preview that could not be had says so above the box, and is had when tried
+     * again.
+     */
+    @Test
+    fun aCorrectionKeepsItsCardOrGetsTheNewLinksAndAFailedOneIsTriedAgain() {
+        assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
+        val pages = "/media/preview_url.*glass\\.example\\.org(/|%2[Ff])edit-$run"
+        val rik = register("rik$run", "rik-secret-1")
+        register("sem$run", "sem-secret-1")
+        val sem = peer("sem$run", "sem-secret-1")
+        val token = JSONObject(sem.session()).getString("access_token")
+        val picture = runBlocking { sem.uploadForPack("image/png", cobalt()) }
+        answer("$pages(/|%2[Ff])first", JSONObject().put("og:title", "The first page").put("og:image", picture))
+        answer("$pages(/|%2[Ff])second", JSONObject().put("og:title", "The second page"))
+        val broken = fail("$pages(/|%2[Ff])broken")
+        signIn("rik$run", "rik-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { sem.createRoom("Mended shelf", listOf(rik), false, null) }
+        join("Mended shelf")
+        val inTheBox = hasAnyAncestor(hasTestTag("outgoing-preview"))
+
+        val first = "https://glass.example.org/edit-$run/first"
+        val said = "the first: $first"
+        app.onNodeWithTag("composer").performTextReplacement(said)
+        waitFor("the card above the box", hasText("The first page") and inTheBox)
+        send()
+        waitFor("the message's own card", hasTestTag("link-card"))
+        val image = sent(room, token, said).getJSONArray("m.url_previews").getJSONObject(0).getString("og:image")
+        assertEquals("asked once", 1, asked(pages))
+
+        // Corrected with the same link: the box has the message's card, and so has the
+        // correction, as it was.
+        app.onNode(hasText(said)).performTouchInput { longClick() }
+        waitFor("what can be done with one's own message", hasText("Edit"))
+        app.onNodeWithText("Edit").performClick()
+        waitFor("the message's card in the box", hasText("The first page") and inTheBox)
+        val again = "the first, again: $first"
+        app.onNodeWithTag("composer").performTextReplacement(again)
+        Thread.sleep(1500)
+        waitFor("the card still in the box", hasText("The first page") and inTheBox)
+        shot("edit-preview")
+        app.onNodeWithContentDescription("Save").performClick()
+        val kept = corrected(room, token, again).getJSONArray("m.url_previews").getJSONObject(0)
+        assertEquals("The first page", kept.getString("og:title"))
+        assertEquals("the picture as it was", image, kept.getString("og:image"))
+        waitFor("the corrected message", hasText(again))
+        waitFor("its card", hasText("The first page") and hasTestTag("link-card"))
+        assertEquals("not asked again", 1, asked(pages))
+
+        // Corrected to another link: that one's own card, fetched for it.
+        app.onNode(hasText(again)).performTouchInput { longClick() }
+        waitFor("what can be done with one's own message", hasText("Edit"))
+        app.onNodeWithText("Edit").performClick()
+        waitFor("the message's card in the box", hasText("The first page") and inTheBox)
+        val second = "https://glass.example.org/edit-$run/second"
+        val now = "now the second: $second"
+        app.onNodeWithTag("composer").performTextReplacement(now)
+        waitFor("the new link's card in the box", hasText("The second page") and inTheBox)
+        app.onNodeWithContentDescription("Save").performClick()
+        val renewed = corrected(room, token, now).getJSONArray("m.url_previews").getJSONObject(0)
+        assertEquals("The second page", renewed.getString("og:title"))
+        assertEquals(second, renewed.getString("matrix:matched_url"))
+        waitFor("the corrected message", hasText(now))
+        waitFor("its new card", hasText("The second page") and hasTestTag("link-card"))
+        waitUntil("the first card gone") { app.onAllNodes(hasText("The first page")).fetchSemanticsNodes().isEmpty() }
+        assertEquals("asked for the second link", 2, asked(pages))
+
+        // One that could not be had says so, and is had when tried again.
+        app.onNodeWithTag("composer").performTextReplacement("this one: https://glass.example.org/edit-$run/broken")
+        waitFor("the word that none could be had", hasTestTag("preview-failed"))
+        waitFor("what it says", hasText("Could not get a preview."))
+        shot("preview-failed")
+        // (The core tries a failed request a few times before it gives up: counted from here.)
+        val failedAsks = asked(pages)
+        assertTrue("the broken page was asked for", failedAsks > 2)
+        Thread.sleep(1500)
+        assertEquals("not asked again by itself", failedAsks, asked(pages))
+        send("DELETE", "/_proxy/rules/$broken", "", null)
+        rules -= broken
+        answer("$pages(/|%2[Ff])broken", JSONObject().put("og:title", "The mended page"))
+        app.onNode(hasText("Try again") and hasAnyAncestor(hasTestTag("preview-failed"))).performClick()
+        waitFor("the card, had after all", hasText("The mended page") and inTheBox)
+        none("the word gone", "preview-failed")
+        assertEquals("asked again when told, once", failedAsks + 1, asked(pages))
     }
 
     /**
