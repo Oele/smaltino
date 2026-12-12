@@ -18,7 +18,11 @@ import androidx.test.espresso.intent.Intents.intending
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.RoomList
+import net.oele.smaltino.core.RoomSummary
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -148,5 +152,42 @@ class RoomHeadTest : AppTest() {
             Calls.dismiss()
             Calls.showScreen(false)
         }
+    }
+
+    /**
+     * A conversation of two invites a third from its info, as a room does: the round Invite
+     * under the name. The third finds the invitation.
+     */
+    @Test
+    fun aThirdIsInvitedFromAConversationOfTwo() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val kim = register("kim$run", "kim-secret-1")
+        val jons = peer("jon$run", "jon-secret-1")
+        val kims = peer("kim$run", "kim-secret-1")
+        val atKim = AtomicReference<List<RoomSummary>>(emptyList())
+        val watching = kims.subscribeRooms(
+            object : RoomListListener {
+                override fun onUpdate(list: RoomList) = atKim.set(list.rooms)
+            },
+        )
+        val talk = runBlocking { jons.startDirectChat(ida) }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("the invitation", hasText("Invitation from jon$run", substring = true))
+        app.onNode(hasText("Invitation from jon$run", substring = true)).performClick()
+        waitFor("the offer to join", hasText("Accept"))
+        app.onNodeWithText("Accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        openInfo("the conversation")
+        waitFor("the row about jon", hasTestTag("direct-person"))
+        waitFor("inviting, in a conversation of two", hasTestTag("head-invite"))
+        app.onNodeWithTag("head-invite").performClick()
+        waitFor("the field for finding someone", hasTestTag("people"))
+        typeAtOnce("people", kim)
+        waitFor("kim, found", hasText("kim$run"))
+        app.onNodeWithText("kim$run").performClick()
+        waitFor("word that kim was invited", hasText("Invited kim", substring = true) and hasAnyAncestor(hasTestTag("toast")))
+        waitUntil("the invitation, at kim") { atKim.get().any { it.id == talk && it.membership == Membership.INVITED } }
+        watching.cancel()
     }
 }

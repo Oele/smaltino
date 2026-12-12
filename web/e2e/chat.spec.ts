@@ -18207,3 +18207,45 @@ test("the room info's head: mute, call, invite and share, in round buttons as El
   await expect(info).toHaveCount(0);
   await expect(a.locator(".in-call-bar")).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
 });
+
+// A conversation of two is no dead end: its info invites a third, as a room's does (its
+// round Invite under the name). The one asked in finds the invitation, and once in, the
+// three talk there.
+test("someone is invited from the info of a conversation of two", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const run = runId();
+  const rosa = await register(`dmrosa${run}`);
+  const sven = await register(`dmsven${run}`);
+  const tove = await register(`dmtove${run}`);
+  const r = await openPage(browser);
+  await signIn(r, rosa);
+  await startNew(r, "Chat with someone");
+  await r.getByLabel("Who do you want to talk to?").fill(sven.userId);
+  await r.getByRole("button", { name: sven.userId }).click();
+  const rosaToken = await apiToken(rosa);
+  await expect.poll(async () => (await joinedRooms(rosaToken)).length, { timeout: 30_000 }).toBe(1);
+  const [direct] = await joinedRooms(rosaToken);
+  await joinRoom(await apiToken(sven), direct!);
+  await expect(messages(r).getByText(`${sven.name} joined`)).toBeVisible();
+
+  const info = await roomInfo(r);
+  // The conversation of the two: its info is about Sven, and Invite is there all the same.
+  await expect(info.locator(".room-info-address")).toHaveText(sven.userId);
+  const head = info.getByRole("group", { name: "Room actions" });
+  await expect(head.getByRole("button", { name: "Invite", exact: true })).toBeVisible();
+  await head.getByRole("button", { name: "Invite", exact: true }).click();
+  await r.getByLabel("Who do you want to invite?").fill(tove.userId);
+  await r.getByRole("button", { name: tove.userId }).click();
+  await expect(toast(r)).toContainText(`Invited ${tove.name}.`);
+  await expect(messages(r).getByText(`You invited ${tove.name}`)).toBeVisible();
+
+  // Tove has the invitation, and joins; what she says reaches Rosa there.
+  const t = await openPage(browser);
+  await signIn(t, tove);
+  await expandSection(t, "Invites");
+  await row(t, /Invitation from|Rosa|dmrosa/).first().click();
+  await t.getByRole("button", { name: "Accept" }).click();
+  await expect(messages(r).getByText(`${tove.name} joined`)).toBeVisible({ timeout: 30_000 });
+  await say(t, "thanks for asking me in");
+  await expect(messages(r).getByText("thanks for asking me in")).toBeVisible({ timeout: 30_000 });
+});

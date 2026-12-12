@@ -11,6 +11,15 @@ final class RoomHeadTests: RoomTest {
         heads.filter { element($0).exists }.sorted { element($0).frame.minX < element($1).frame.minX }
     }
 
+    /// Accepts the one invitation in the list, whatever it is called (a conversation of two is
+    /// called by who asked).
+    private func acceptTheInvitation() {
+        expandSection("Invites")
+        let accept = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'accept '")).firstMatch
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        touch(accept, until: element("composer"), "the conversation")
+    }
+
     func testTheHeadMutesCallsInvitesAndShares() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -96,5 +105,27 @@ final class RoomHeadTests: RoomTest {
         XCTAssertTrue(out.waitForExistence(timeout: 30), "the way out of the call")
         out.tap()
         try await eventually("the call's screen gone", seconds: 30) { !screen.exists }
+    }
+
+    /// A conversation of two invites a third from its info, as a room does.
+    func testAThirdIsInvitedFromAConversationOfTwo() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1")
+        try await lab.register("jon\(run)", "jon-secret-1")
+        let kim = try await lab.register("kim\(run)", "kim-secret-1", signedIn: true)
+        let jon = try await Peer.signIn(lab, "jon\(run)", "jon-secret-1")
+        let talk = try await jon.client.startDirectChat(userId: mine.userId)
+
+        signIn(lab, me, "ida-secret-1")
+        acceptTheInvitation()
+        touch(app.buttons["room-title"], until: element("direct-person"), "the conversation's info, about jon")
+        let invite = element("invite")
+        XCTAssertTrue(invite.waitForExistence(timeout: 30), "inviting, in a conversation of two")
+        invite.tap()
+        write(kim.userId, in: "people")
+        touch(found("kim\(run)"), until: showing("Invited kim\(run)."), "word that kim was invited")
+        try await eventually("the invitation, at kim") { try await kim.invitations().contains(talk) }
     }
 }
