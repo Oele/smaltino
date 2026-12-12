@@ -234,27 +234,43 @@ async fn follow(client: Client, state: watch::Sender<AccountState>) {
 
 /// Sets the state, and keeps it for the next start; whether it changed.
 async fn set(client: &Client, state: &watch::Sender<AccountState>, now: AccountState) -> bool {
-    let changed = state.send_if_modified(|was| {
-        let changed = *was != now;
-        *was = now.clone();
-        changed
-    });
-    if changed {
-        tracing::info!("the account is now {now:?}");
-        let kept = match serde_json::to_vec(&now) {
-            Ok(bytes) => client
-                .state_store()
-                .set_custom_value(STORE_KEY, bytes)
-                .await
-                .map(drop)
-                .map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        };
-        if let Err(e) = kept {
-            tracing::warn!("the account's state could not be kept for the next start: {e}");
-        }
+    set_kept(state, now, |bytes| async move {
+        client
+            .state_store()
+            .set_custom_value(STORE_KEY, bytes)
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// [`set`], with `keep` to keep the state for the next start. It is kept first and told
+/// after: an app that is ended the moment it shows a lock, and started again, shows the
+/// lock from the first moment. Told first, it was kept a moment later or not at all: with
+/// the machine busy, a start right after it showed the account usable (2026-12-12). Only
+/// [`follow`] sets the state, one change at a time.
+async fn set_kept<Kept>(
+    state: &watch::Sender<AccountState>,
+    now: AccountState,
+    keep: impl FnOnce(Vec<u8>) -> Kept,
+) -> bool
+where
+    Kept: Future<Output = Result<(), String>>,
+{
+    if *state.borrow() == now {
+        return false;
     }
-    changed
+    tracing::info!("the account is now {now:?}");
+    let kept = match serde_json::to_vec(&now) {
+        Ok(bytes) => keep(bytes).await,
+        Err(e) => Err(e.to_string()),
+    };
+    if let Err(e) = kept {
+        tracing::warn!("the account's state could not be kept for the next start: {e}");
+    }
+    state.send_replace(now);
+    true
 }
 
 /// Asks the server whether the lock or the suspension is over, and sets the state by what it
@@ -355,6 +371,51 @@ mod tests {
     #[test]
     fn the_probe_user_is_a_user_id() {
         assert!(OwnedUserId::try_from(PROBE_USER).is_ok());
+    }
+
+    /// Whoever is told of a new state finds it kept: the app ended right after it showed a
+    /// lock still shows it at the next start (in tests/lab.rs,
+    /// `a_suspended_or_locked_account_is_told_so_and_goes_on_after`).
+    #[tokio::test]
+    async fn a_state_is_told_once_it_is_kept() {
+        let state = watch::Sender::new(AccountState::Usable);
+        let locked = AccountState::Locked { reason: None };
+        let told_while_keeping = std::sync::Mutex::new(None);
+        let changed = set_kept(&state, locked.clone(), |bytes| {
+            let (state, told) = (&state, &told_while_keeping);
+            async move {
+                *told.lock().unwrap() = Some((state.borrow().clone(), bytes));
+                Ok(())
+            }
+        })
+        .await;
+        assert!(changed);
+        assert_eq!(
+            told_while_keeping.into_inner().unwrap(),
+            Some((AccountState::Usable, serde_json::to_vec(&locked).unwrap())),
+            "told before it was kept"
+        );
+        assert_eq!(*state.borrow(), locked);
+
+        // Told also where it could not be kept, and not again where nothing changed.
+        let suspended = AccountState::Suspended;
+        assert!(
+            set_kept(&state, suspended.clone(), |_| async {
+                Err("closed".to_owned())
+            })
+            .await
+        );
+        assert_eq!(*state.borrow(), suspended);
+        assert!(
+            !set_kept(
+                &state,
+                suspended,
+                |_| -> std::future::Ready<Result<(), String>> {
+                    panic!("kept again though nothing changed")
+                }
+            )
+            .await
+        );
     }
 
     #[test]
