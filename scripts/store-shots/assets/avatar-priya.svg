@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A crescent moon among stars. -->
+  <defs><linearGradient id="night" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b3f8f"/><stop offset="1" stop-color="#1c1d4a"/></linearGradient></defs>
+  <rect width="512" height="512" fill="url(#night)"/>
+  <path d="M300 110 A150 150 0 1 0 380 380 A120 120 0 1 1 300 110z" fill="#ffe7a3"/>
+  <g fill="#fff6d8">
+    <path d="M380 150 l8 20 20 8 -20 8 -8 20 -8 -20 -20 -8 20 -8z"/>
+    <path d="M150 140 l5 13 13 5 -13 5 -5 13 -5 -13 -13 -5 13 -5z"/>
+    <path d="M410 300 l5 12 12 5 -12 5 -5 12 -5 -12 -12 -5 12 -5z"/>
+    <circle cx="120" cy="300" r="4"/><circle cx="230" cy="70" r="3"/><circle cx="440" cy="230" r="3"/><circle cx="340" cy="440" r="4"/>
+  </g>
+</svg>

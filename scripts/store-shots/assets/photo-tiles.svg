@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200">
+  <!-- A wall of blue and white tiles, with a green door in it, in late sun. -->
+  <defs>
+    <pattern id="tile" width="200" height="200" patternUnits="userSpaceOnUse">
+      <rect width="200" height="200" fill="#f4f0e6"/>
+      <rect x="1" y="1" width="198" height="198" fill="none" stroke="#d9d2c2" stroke-width="3"/>
+      <g fill="#1f4f9c">
+        <path d="M0 0 h40 a40 40 0 0 1 -40 40z"/><path d="M200 0 v40 a40 40 0 0 1 -40 -40z"/>
+        <path d="M0 200 v-40 a40 40 0 0 1 40 40z"/><path d="M200 200 h-40 a40 40 0 0 1 40 -40z"/>
+      </g>
+      <g transform="translate(100 100)" fill="#2f6ad0">
+        <path d="M0 -72 C18 -46 18 -24 0 -12 C-18 -24 -18 -46 0 -72z"/>
+        <path d="M0 -72 C18 -46 18 -24 0 -12 C-18 -24 -18 -46 0 -72z" transform="rotate(90)"/>
+        <path d="M0 -72 C18 -46 18 -24 0 -12 C-18 -24 -18 -46 0 -72z" transform="rotate(180)"/>
+        <path d="M0 -72 C18 -46 18 -24 0 -12 C-18 -24 -18 -46 0 -72z" transform="rotate(270)"/>
+        <g fill="#e9a92e"><circle r="12"/><circle cx="34" cy="34" r="7"/><circle cx="-34" cy="34" r="7"/><circle cx="34" cy="-34" r="7"/><circle cx="-34" cy="-34" r="7"/></g>
+      </g>
+    </pattern>
+    <linearGradient id="light" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff2c8" stop-opacity=".45"/><stop offset=".6" stop-color="#fff2c8" stop-opacity="0"/><stop offset="1" stop-color="#2a2140" stop-opacity=".35"/></linearGradient>
+  </defs>
+  <rect width="1600" height="1200" fill="url(#tile)"/>
+  <rect x="580" y="300" width="440" height="900" fill="#3c6b55"/>
+  <rect x="560" y="280" width="480" height="30" fill="#e8e0cc"/>
+  <path d="M580 300 H1020 V420 C1020 360 920 320 800 320 C680 320 580 360 580 420z" fill="#e8e0cc"/>
+  <g fill="#2f5a47"><rect x="620" y="460" width="160" height="300" rx="6"/><rect x="820" y="460" width="160" height="300" rx="6"/><rect x="620" y="800" width="160" height="340" rx="6"/><rect x="820" y="800" width="160" height="340" rx="6"/></g>
+  <circle cx="790" cy="800" r="14" fill="#d9b35a"/>
+  <rect x="0" y="1140" width="1600" height="60" fill="#b9ad97"/>
+  <g transform="translate(1180 900)">
+    <path d="M40 240 L0 300 H160 L120 240z" fill="#b5532e"/>
+    <path d="M80 240 C60 180 20 150 10 90 M80 240 C90 170 120 130 150 80 M80 240 C80 160 70 110 80 40" stroke="#3f7a2e" stroke-width="10" fill="none"/>
+    <g fill="#e2574c"><circle cx="10" cy="90" r="24"/><circle cx="150" cy="80" r="26"/><circle cx="80" cy="40" r="28"/><circle cx="40" cy="140" r="20"/><circle cx="125" cy="140" r="22"/></g>
+    <g fill="#4f9a39"><ellipse cx="30" cy="180" rx="26" ry="12" transform="rotate(-30 30 180)"/><ellipse cx="128" cy="190" rx="26" ry="12" transform="rotate(30 128 190)"/></g>
+  </g>
+  <rect width="1600" height="1200" fill="url(#light)"/>
+</svg>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A tree by a river. -->
+  <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#bfe3c9"/><stop offset="1" stop-color="#e9f5df"/></linearGradient></defs>
+  <rect width="512" height="512" fill="url(#sky)"/>
+  <path d="M0 360 C120 330 380 330 512 350 V512 H0z" fill="#7fbf6a"/>
+  <path d="M0 430 C140 395 300 470 512 420 V470 C320 510 150 440 0 480z" fill="#4f9dc9"/>
+  <rect x="236" y="240" width="40" height="120" rx="10" fill="#7a5233"/>
+  <circle cx="256" cy="200" r="100" fill="#3f8f4f"/>
+  <circle cx="196" cy="230" r="60" fill="#4aa35b"/>
+  <circle cx="320" cy="225" r="64" fill="#358045"/>
+  <circle cx="250" cy="150" r="62" fill="#55b066"/>
+</svg>

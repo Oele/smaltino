@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- An orange cat. -->
+  <rect width="512" height="512" fill="#bfe0ee"/>
+  <path d="M136 150 L160 60 L230 130z" fill="#e8873a"/>
+  <path d="M376 150 L352 60 L282 130z" fill="#e8873a"/>
+  <path d="M155 135 L168 92 L205 128z" fill="#f7c3b0"/>
+  <path d="M357 135 L344 92 L307 128z" fill="#f7c3b0"/>
+  <ellipse cx="256" cy="270" rx="160" ry="145" fill="#f19a4b"/>
+  <path d="M256 128 C240 160 240 180 256 200 C272 180 272 160 256 128z" fill="#d9762b"/>
+  <path d="M120 250 C150 245 175 250 190 262" stroke="#d9762b" stroke-width="12" fill="none" stroke-linecap="round"/>
+  <path d="M392 250 C362 245 337 250 322 262" stroke="#d9762b" stroke-width="12" fill="none" stroke-linecap="round"/>
+  <ellipse cx="256" cy="335" rx="80" ry="58" fill="#fbe3cf"/>
+  <ellipse cx="196" cy="262" rx="22" ry="28" fill="#2c3a2a"/>
+  <ellipse cx="316" cy="262" rx="22" ry="28" fill="#2c3a2a"/>
+  <circle cx="203" cy="252" r="7" fill="#fff"/><circle cx="323" cy="252" r="7" fill="#fff"/>
+  <path d="M242 312 H270 L256 328z" fill="#e5737c"/>
+  <path d="M256 328 C250 345 232 350 222 340 M256 328 C262 345 280 350 290 340" stroke="#7a4a2a" stroke-width="6" fill="none" stroke-linecap="round"/>
+  <g stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity=".9">
+    <path d="M170 320 L100 308"/><path d="M170 334 L102 338"/><path d="M342 320 L412 308"/><path d="M342 334 L410 338"/>
+  </g>
+</svg>

@@ -21,6 +21,9 @@ class Runner : AndroidJUnitRunner() {
     override fun onCreate(arguments: Bundle) {
         language = arguments.getString("smaltinoLanguage")
         proxy = arguments.getString("smaltinoProxy")
+        // The store screenshots (StoreShotsTest) read the time in a zone of their own, from the
+        // first moment: where their world was said in the morning.
+        arguments.getString("storeShotsZone")?.let { java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(it)) }
         super.onCreate(arguments)
     }
 

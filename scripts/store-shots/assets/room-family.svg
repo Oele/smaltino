@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A small house with a heart. -->
+  <rect width="512" height="512" fill="#fbd8b5"/>
+  <path d="M96 250 L256 112 L416 250" fill="none" stroke="#b5532e" stroke-width="34" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M136 240 L256 138 L376 240 V400 H136z" fill="#fff6ea"/>
+  <rect x="330" y="140" width="36" height="70" fill="#b5532e"/>
+  <path d="M256 330 C220 300 200 280 200 258 C200 238 216 226 232 226 C244 226 252 232 256 242 C260 232 268 226 280 226 C296 226 312 238 312 258 C312 280 292 300 256 330z" fill="#e2574c"/>
+  <rect x="136" y="392" width="240" height="14" fill="#d9a77d"/>
+</svg>

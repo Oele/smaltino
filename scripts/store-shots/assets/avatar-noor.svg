@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A leaf of a monstera. -->
+  <rect width="512" height="512" fill="#f6c9c4"/>
+  <circle cx="256" cy="256" r="200" fill="#f2b6ae"/>
+  <g transform="translate(256 270) rotate(-20)">
+    <path d="M0 210 L0 40" stroke="#2f6b3c" stroke-width="14" stroke-linecap="round"/>
+    <path d="M0 40 C-150 40 -190 -90 -120 -170 C-70 -225 40 -230 100 -180 C175 -115 150 40 0 40z" fill="#3c8a4b"/>
+    <g fill="#f2b6ae">
+      <path d="M-8 -10 C-60 -20 -110 -10 -150 0 C-120 -30 -60 -40 -8 -30z"/>
+      <path d="M-8 -60 C-60 -90 -110 -100 -150 -100 C-110 -130 -50 -110 -8 -80z"/>
+      <path d="M-8 -110 C-40 -150 -70 -180 -90 -200 C-50 -200 -20 -170 -8 -130z"/>
+      <path d="M8 -20 C60 -35 110 -30 150 -15 C120 -50 60 -55 8 -40z"/>
+      <path d="M8 -75 C55 -100 100 -110 140 -110 C105 -140 45 -125 8 -95z"/>
+      <path d="M8 -125 C35 -160 60 -185 80 -200 C40 -205 15 -175 8 -145z"/>
+    </g>
+    <path d="M0 40 L0 -205" stroke="#2f6b3c" stroke-width="8" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Mountains at sunset. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7a072"/><stop offset=".55" stop-color="#f6c38b"/><stop offset="1" stop-color="#fbe3b0"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#sky)"/>
+  <circle cx="300" cy="250" r="70" fill="#fff2cf"/>
+  <path d="M0 330 L120 210 L200 290 L290 180 L400 300 L460 250 L512 300 V512 H0z" fill="#b5657a"/>
+  <path d="M290 180 L320 214 L300 210 L282 228 L270 204z" fill="#f4e4ea" opacity=".85"/>
+  <path d="M0 380 L90 300 L170 370 L260 290 L360 380 L440 330 L512 370 V512 H0z" fill="#7b4467"/>
+  <path d="M0 440 L110 380 L220 440 L330 390 L430 440 L512 410 V512 H0z" fill="#4a2a4f"/>
+</svg>

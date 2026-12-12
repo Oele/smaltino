@@ -176,6 +176,11 @@ run_tests() {
     # can still run out of time waiting for it.
     [ -n "${SMALTINO_IOS_TEST:-}" ] || on_mac xcrun simctl shutdown "$name" 2> /dev/null || true
     simulator "$name"
+    # The store screenshots' status bar (scripts/store-shots/ios.sh): 9:41, full battery and signal.
+    if [ -n "${SMALTINO_IOS_STATUS_BAR:-}" ]; then
+        on_mac xcrun simctl status_bar "$name" override --time 9:41 --dataNetwork wifi --wifiMode active \
+            --wifiBars 3 --cellularMode active --cellularBars 4 --operatorName "" --batteryState charged --batteryLevel 100
+    fi
     # The whole photo library allowed to the app, every time: the panel behind the plus
     # (AttachPanel.swift) asks for it when it first opens, and iOS's question would stand over
     # whatever a test does there next. AttachPanelTests take it back to be asked themselves.
@@ -237,6 +242,7 @@ run_tests() {
         TEST_RUNNER_SMALTINO_APPLE="$([ "$server" = asaroton ] && echo "${SMALTINO_IOS_APPLE:-}")" \
         TEST_RUNNER_SMALTINO_PROXY="http://localhost:${proxy##*:}" \
         TEST_RUNNER_SMALTINO_A11Y="${SMALTINO_IOS_A11Y:-}" \
+        TEST_RUNNER_SMALTINO_STORE_SHOTS="${SMALTINO_STORE_SHOTS:-}" \
         xcodebuild test-without-building -xctestrun "$xctestrun" \
         -destination "platform=iOS Simulator,name=$name" -derivedDataPath "ios/build/run-$server" \
         -resultBundlePath "ios/build/results-$server.xcresult" -quiet "${workers[@]}" "${only[@]}" 2>&1 \

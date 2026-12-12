@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A sprout in a pot. -->
+  <rect width="512" height="512" fill="#f3e6c8"/>
+  <path d="M256 330 V210" stroke="#3f8f4f" stroke-width="16" stroke-linecap="round"/>
+  <path d="M256 250 C200 250 160 210 160 160 C215 160 256 195 256 250z" fill="#5bb36a"/>
+  <path d="M256 220 C300 220 350 185 352 130 C300 130 256 165 256 220z" fill="#3f9a50"/>
+  <path d="M160 320 H352 L330 430 H182z" fill="#c9693c"/>
+  <rect x="148" y="300" width="216" height="40" rx="10" fill="#b5532e"/>
+</svg>

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A sunflower on teal. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="75%"><stop offset="0" stop-color="#5fb7b0"/><stop offset="1" stop-color="#2d7d7a"/></radialGradient>
+    <radialGradient id="heart" cx="45%" cy="40%" r="60%"><stop offset="0" stop-color="#8a5a2b"/><stop offset="1" stop-color="#4a2c12"/></radialGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <path d="M256 330 C250 400 262 450 256 512" stroke="#3f7a2e" stroke-width="18" fill="none"/>
+  <path d="M256 430 C210 400 180 410 160 440 C200 455 235 450 256 430z" fill="#4f9a39"/>
+  <g transform="translate(256 236)">
+    <g fill="#f6c12e">
+      <ellipse rx="34" ry="92" transform="rotate(0) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(30) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(60) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(90) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(120) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(150) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(180) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(210) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(240) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(270) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(300) translate(0 -88)"/>
+      <ellipse rx="34" ry="92" transform="rotate(330) translate(0 -88)"/>
+    </g>
+    <g fill="#e9a514">
+      <ellipse rx="26" ry="70" transform="rotate(15) translate(0 -80)"/>
+      <ellipse rx="26" ry="70" transform="rotate(75) translate(0 -80)"/>
+      <ellipse rx="26" ry="70" transform="rotate(135) translate(0 -80)"/>
+      <ellipse rx="26" ry="70" transform="rotate(195) translate(0 -80)"/>
+      <ellipse rx="26" ry="70" transform="rotate(255) translate(0 -80)"/>
+      <ellipse rx="26" ry="70" transform="rotate(315) translate(0 -80)"/>
+    </g>
+    <circle r="70" fill="url(#heart)"/>
+    <g fill="#2f1a08" opacity=".55">
+      <circle cx="-25" cy="-20" r="6"/><circle cx="0" cy="-32" r="6"/><circle cx="25" cy="-20" r="6"/>
+      <circle cx="-34" cy="8" r="6"/><circle cx="-8" cy="-4" r="6"/><circle cx="18" cy="6" r="6"/><circle cx="38" cy="14" r="6"/>
+      <circle cx="-18" cy="30" r="6"/><circle cx="8" cy="34" r="6"/>
+    </g>
+  </g>
+</svg>

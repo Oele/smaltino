@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200">
+  <!-- The first tomatoes of the garden, in a bowl. -->
+  <defs>
+    <radialGradient id="red" cx="38%" cy="35%" r="70%"><stop offset="0" stop-color="#ff8a6a"/><stop offset=".5" stop-color="#e2412f"/><stop offset="1" stop-color="#9c2018"/></radialGradient>
+    <radialGradient id="yellow" cx="38%" cy="35%" r="70%"><stop offset="0" stop-color="#ffe59a"/><stop offset=".5" stop-color="#f6b62e"/><stop offset="1" stop-color="#b9780f"/></radialGradient>
+    <linearGradient id="table" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c79b6d"/><stop offset="1" stop-color="#8f6640"/></linearGradient>
+    <linearGradient id="bowl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4efe6"/><stop offset="1" stop-color="#cfc6b6"/></linearGradient>
+  </defs>
+  <rect width="1600" height="1200" fill="#dfe9d2"/>
+  <rect y="620" width="1600" height="580" fill="url(#table)"/>
+  <g stroke="#7d5735" stroke-width="4" opacity=".35"><path d="M0 760 H1600"/><path d="M0 920 H1600"/><path d="M0 1080 H1600"/></g>
+  <ellipse cx="800" cy="1010" rx="520" ry="70" fill="#6b4a2c" opacity=".35"/>
+  <g>
+    <circle cx="560" cy="640" r="150" fill="url(#red)"/>
+    <circle cx="800" cy="600" r="165" fill="url(#red)"/>
+    <circle cx="1040" cy="645" r="145" fill="url(#red)"/>
+    <circle cx="680" cy="720" r="110" fill="url(#yellow)"/>
+    <circle cx="930" cy="725" r="115" fill="url(#red)"/>
+    <g fill="#3f8a3c">
+      <path d="M800 440 l26 30 40 -8 -26 28 18 36 -40 -16 -18 34 -6 -38 -40 -6 34 -22z"/>
+      <path d="M560 495 l20 24 32 -6 -20 22 14 28 -32 -12 -14 26 -4 -30 -32 -4 26 -18z"/>
+      <path d="M1040 505 l20 24 32 -6 -20 22 14 28 -32 -12 -14 26 -4 -30 -32 -4 26 -18z"/>
+    </g>
+  </g>
+  <path d="M260 700 H1340 C1330 900 1100 1010 800 1010 C500 1010 270 900 260 700z" fill="url(#bowl)"/>
+  <path d="M260 700 H1340" stroke="#e9e2d4" stroke-width="16" stroke-linecap="round"/>
+  <path d="M330 760 C420 900 600 960 800 965" stroke="#3a7ab8" stroke-width="10" fill="none" opacity=".5"/>
+</svg>

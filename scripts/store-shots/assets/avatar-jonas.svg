@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A cup of coffee. -->
+  <rect width="512" height="512" fill="#efd9bd"/>
+  <ellipse cx="256" cy="390" rx="170" ry="40" fill="#d6b48e"/>
+  <g fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round" opacity=".9">
+    <path d="M206 190 C186 160 226 140 206 110"/>
+    <path d="M256 180 C236 150 276 130 256 95"/>
+    <path d="M306 190 C286 160 326 140 306 110"/>
+  </g>
+  <path d="M130 220 H382 V300 C382 360 330 395 256 395 C182 395 130 360 130 300z" fill="#2f6f8f"/>
+  <path d="M382 240 C440 240 440 330 375 330" fill="none" stroke="#2f6f8f" stroke-width="26"/>
+  <ellipse cx="256" cy="220" rx="126" ry="24" fill="#6b3f1d"/>
+  <path d="M236 216 C246 206 266 206 276 216 C266 226 246 226 236 216z" fill="#c8915c"/>
+  <path d="M160 260 V300 C160 330 180 352 210 362" stroke="#ffffff" stroke-width="10" fill="none" opacity=".25" stroke-linecap="round"/>
+</svg>

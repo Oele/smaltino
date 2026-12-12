@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- One blue and white tile. -->
+  <rect width="512" height="512" fill="#f7f3ea"/>
+  <g fill="none" stroke="#1f4f9c" stroke-width="18">
+    <rect x="26" y="26" width="460" height="460" rx="8"/>
+  </g>
+  <g fill="#1f4f9c">
+    <path d="M26 26 h90 a90 90 0 0 1 -90 90z"/><path d="M486 26 v90 a90 90 0 0 1 -90 -90z"/>
+    <path d="M26 486 v-90 a90 90 0 0 1 90 90z"/><path d="M486 486 h-90 a90 90 0 0 1 90 -90z"/>
+  </g>
+  <g transform="translate(256 256)">
+    <g fill="#2f6ad0">
+      <path d="M0 -170 C40 -110 40 -60 0 -30 C-40 -60 -40 -110 0 -170z"/>
+      <path d="M0 -170 C40 -110 40 -60 0 -30 C-40 -60 -40 -110 0 -170z" transform="rotate(90)"/>
+      <path d="M0 -170 C40 -110 40 -60 0 -30 C-40 -60 -40 -110 0 -170z" transform="rotate(180)"/>
+      <path d="M0 -170 C40 -110 40 -60 0 -30 C-40 -60 -40 -110 0 -170z" transform="rotate(270)"/>
+    </g>
+    <g fill="#f0b43a">
+      <path d="M0 -120 C25 -90 25 -70 0 -50 C-25 -70 -25 -90 0 -120z" transform="rotate(45)"/>
+      <path d="M0 -120 C25 -90 25 -70 0 -50 C-25 -70 -25 -90 0 -120z" transform="rotate(135)"/>
+      <path d="M0 -120 C25 -90 25 -70 0 -50 C-25 -70 -25 -90 0 -120z" transform="rotate(225)"/>
+      <path d="M0 -120 C25 -90 25 -70 0 -50 C-25 -70 -25 -90 0 -120z" transform="rotate(315)"/>
+    </g>
+    <circle r="34" fill="#1f4f9c"/><circle r="16" fill="#f0b43a"/>
+  </g>
+</svg>

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200">
+  <!-- A city of hills at sunset, over the river. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5a6fb0"/><stop offset=".45" stop-color="#e98a7a"/><stop offset=".72" stop-color="#f7c07a"/><stop offset="1" stop-color="#fbe2a8"/></linearGradient>
+    <linearGradient id="river" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f3b27a"/><stop offset="1" stop-color="#7a6fa0"/></linearGradient>
+    <radialGradient id="sun" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#fff7d6"/><stop offset=".6" stop-color="#ffe09a"/><stop offset="1" stop-color="#ffe09a" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1600" height="1200" fill="url(#sky)"/>
+  <circle cx="1060" cy="600" r="260" fill="url(#sun)"/>
+  <circle cx="1060" cy="600" r="90" fill="#fff4cf"/>
+  <rect y="640" width="1600" height="200" fill="url(#river)"/>
+  <g fill="#fff4cf" opacity=".5"><rect x="980" y="660" width="160" height="6" rx="3"/><rect x="1010" y="690" width="100" height="5" rx="3"/><rect x="1030" y="720" width="60" height="4" rx="2"/></g>
+  <path d="M0 640 L1600 640 L1600 610 C1300 600 1200 630 1000 620 C800 610 600 630 400 615 C250 605 100 620 0 615z" fill="#6c5a8c" opacity=".7"/>
+  <path d="M0 760 C200 700 420 690 620 720 C820 750 980 700 1200 710 C1380 718 1500 690 1600 700 V1200 H0z" fill="#8c4f5a"/>
+  <g>
+    <g fill="#f1d9b8"><rect x="80" y="690" width="120" height="110"/><rect x="230" y="680" width="100" height="120"/><rect x="360" y="700" width="140" height="100"/><rect x="540" y="690" width="110" height="110"/><rect x="690" y="705" width="130" height="95"/><rect x="860" y="690" width="100" height="110"/><rect x="1000" y="700" width="150" height="100"/><rect x="1190" y="690" width="110" height="110"/><rect x="1340" y="695" width="140" height="105"/></g>
+    <g fill="#c8583a"><path d="M70 690 L140 650 L210 690z"/><path d="M222 680 L280 645 L338 680z"/><path d="M352 700 L430 660 L508 700z"/><path d="M532 690 L595 652 L658 690z"/><path d="M682 705 L755 665 L828 705z"/><path d="M852 690 L910 652 L968 690z"/><path d="M992 700 L1075 658 L1158 700z"/><path d="M1182 690 L1245 650 L1308 690z"/><path d="M1332 695 L1410 655 L1488 695z"/></g>
+  </g>
+  <path d="M0 820 C240 780 480 790 700 810 C920 830 1150 790 1400 800 C1500 804 1560 798 1600 795 V1200 H0z" fill="#6e3d4f"/>
+  <g fill="#f6e4c6"><rect x="40" y="840" width="160" height="150"/><rect x="230" y="830" width="130" height="160"/><rect x="400" y="850" width="180" height="140"/><rect x="620" y="835" width="150" height="155"/><rect x="810" y="845" width="170" height="145"/><rect x="1020" y="830" width="140" height="160"/><rect x="1200" y="845" width="170" height="145"/><rect x="1410" y="835" width="160" height="155"/></g>
+  <g fill="#b9472e"><path d="M28 840 L120 788 L212 840z"/><path d="M218 830 L295 782 L372 830z"/><path d="M388 850 L490 795 L592 850z"/><path d="M608 835 L695 785 L782 835z"/><path d="M798 845 L895 792 L992 845z"/><path d="M1008 830 L1090 782 L1172 830z"/><path d="M1188 845 L1285 792 L1382 845z"/><path d="M1398 835 L1490 785 L1582 835z"/></g>
+  <g fill="#4a5a8a" opacity=".85">
+    <rect x="70" y="880" width="30" height="44" rx="4"/><rect x="140" y="880" width="30" height="44" rx="4"/><rect x="260" y="875" width="28" height="44" rx="4"/><rect x="310" y="875" width="28" height="44" rx="4"/><rect x="430" y="890" width="30" height="44" rx="4"/><rect x="510" y="890" width="30" height="44" rx="4"/><rect x="650" y="880" width="30" height="44" rx="4"/><rect x="715" y="880" width="30" height="44" rx="4"/><rect x="840" y="885" width="30" height="44" rx="4"/><rect x="920" y="885" width="30" height="44" rx="4"/><rect x="1050" y="875" width="28" height="44" rx="4"/><rect x="1110" y="875" width="28" height="44" rx="4"/><rect x="1230" y="885" width="30" height="44" rx="4"/><rect x="1310" y="885" width="30" height="44" rx="4"/><rect x="1440" y="880" width="30" height="44" rx="4"/><rect x="1510" y="880" width="30" height="44" rx="4"/>
+  </g>
+  <path d="M0 1010 C300 980 600 1000 900 990 C1200 980 1400 1000 1600 990 V1200 H0z" fill="#3e2a3c"/>
+  <g stroke="#3e2a3c" stroke-width="10" fill="none"><path d="M180 1010 V900"/><path d="M1380 1000 V880"/></g>
+  <g fill="#2f5a3a"><circle cx="180" cy="880" r="60"/><circle cx="140" cy="910" r="40"/><circle cx="1380" cy="860" r="66"/><circle cx="1430" cy="895" r="44"/></g>
+</svg>
