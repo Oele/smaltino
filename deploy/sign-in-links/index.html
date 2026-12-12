@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex">
+    <meta name="theme-color" content="#faf8f3">
+    <title>Open in Smaltino</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="stylesheet" href="/links.css">
+    <script src="/links.js" defer></script>
+  </head>
+  <body>
+    <!-- A link to a room, a message or a person, as matrix.to's after the host
+         (https://links.smaltino.org/#/%23pottery:example.org), where no app took it:
+         links.js reads the fragment, which never reaches this server, and points the
+         buttons at it. Without JavaScript the buttons lead to the web app's start,
+         the downloads and matrix.to. -->
+    <header>
+      <a class="wordmark" href="https://smaltino.org/">
+        <img src="/favicon.svg" width="32" height="32" alt="">
+        Smaltino
+      </a>
+    </header>
+    <main>
+      <h1 data-words="title">Open in Smaltino</h1>
+      <p id="what" data-words="nothing">This link does not say which room, message or person it leads to.</p>
+      <div class="actions">
+        <a class="primary" id="app" href="matrix:" hidden data-words="app">Open in the app</a>
+        <!-- The web app's address, as deploy/chat.cluephone.org.conf names its site. -->
+        <a class="primary" id="web" href="https://chat.cluephone.org/" data-words="web">Open in the web app</a>
+        <a class="secondary" id="get" href="https://smaltino.org/download/" data-words="get">Get Smaltino</a>
+        <a class="secondary" id="other" href="https://matrix.to/" data-words="other">Other apps</a>
+      </div>
+      <p class="note" data-words="note">Smaltino is an open source chat app for Matrix, for the web, Android and iOS. Another Matrix app opens this link too: choose Other apps.</p>
+    </main>
+  </body>
+</html>

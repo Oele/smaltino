@@ -1,16 +1,46 @@
-# Mobile sign-in at links.smaltino.org
+# links.smaltino.org: mobile sign-in and links to rooms
 
 The HTTPS callback for Smaltino's native apps is `https://links.smaltino.org/oauth`.
 When a browser reaches this address, nginx serves one line asking the user to start sign-in
 again in the app. It discards the query. The two public association files identify the apps
 that can receive this address on the device.
 
+The same host gives one shareable link to a room, a message or a person: matrix.to's
+fragment after this host's root, `https://links.smaltino.org/#/<identifier>`:
+
+| Link | Leads to |
+|---|---|
+| `https://links.smaltino.org/#/%23pottery:example.org` | the room with that address |
+| `https://links.smaltino.org/#/!roomid:example.org?via=example.org` | the room with that ID |
+| `https://links.smaltino.org/#/!roomid:example.org/$eventid?via=example.org` | a message in that room |
+| `https://links.smaltino.org/#/@ada:example.org` | a person |
+
+The identifier may also be written unencoded (`#/#pottery:example.org`), as matrix.to
+accepts. On a device with the app, Android (the distributed build, verified) and iOS (the
+opted-in Release build, universal link) open the link in the app. In a browser, the root
+serves a small static page ([index.html](index.html), [links.js](links.js),
+[links.css](links.css), [favicon.svg](favicon.svg)). Its script reads the fragment,
+which the browser never sends to the server, and offers "Open in the web app"
+(`https://chat.cluephone.org/#/<identifier>`, the web app's own route), "Get Smaltino"
+(`https://smaltino.org/download/`), "Other apps" (`https://matrix.to/#/<identifier>`)
+and, on Android and iOS, "Open in the app" (the `matrix:` URI). `scripts/test-links-page.cjs`
+tests how the page reads a link.
+
+Other forms the apps open from outside: `matrix:` URIs as the Matrix specification defines
+them (`matrix:r/pottery:example.org`, `matrix:roomid/roomid:example.org/e/eventid?via=example.org`,
+`matrix:u/ada:example.org`, with `action=join` or `action=chat`) on all three apps
+(the web app once the browser has been allowed to open them from its settings), and
+`https://matrix.to/#/…` on Android once the user allows that domain under "Open by default".
+
 ## Site setup
 
 1. Install the two files from `.well-known/` under `/var/www-smaltino-links/.well-known/`
-   on the host. Give nginx permission to traverse the directories and read the files
-   (for example 0755 for directories and 0644 for the two public files). Keep this
-   document root separate from the web client's publication directory.
+   on the host, and the page's four files (`index.html`, `links.js`, `links.css`,
+   `favicon.svg`) directly under `/var/www-smaltino-links/`. Give nginx permission to
+   traverse the directories and read the files (for example 0755 for directories and 0644
+   for the files). Keep this document root separate from the web client's publication
+   directory. The page names the web app by the site in
+   [chat.cluephone.org.conf](../chat.cluephone.org.conf); the page's test checks that.
 2. On cluephone.org, `stream.d/https.conf` selects the certificate for
    `links.smaltino.org` by SNI. It terminates TLS and forwards HTTP with a PROXY
    header to `127.0.0.1:10080`. The site includes the host's shared
@@ -29,12 +59,15 @@ that can receive this address on the device.
 curl -i https://links.smaltino.org/.well-known/assetlinks.json
 curl -i https://links.smaltino.org/.well-known/apple-app-site-association
 curl -i 'https://links.smaltino.org/oauth?code=example&state=example'
+curl -i https://links.smaltino.org/
+curl -i https://links.smaltino.org/links.js
 ```
 
 For a local check, `scripts/test-sign-in-links.sh` runs nginx with its stream module,
 temporary Unix sockets and a test certificate. It checks TLS termination, PROXY forwarding,
 the HTTP challenge, JSON types and contents, host and path matching, the browser
-response, the logs and the iOS build entitlements. It requires nginx, OpenSSL, curl, jq and Python 3.
+response, the page and its headers, the logs and the iOS build entitlements. It requires
+nginx, OpenSSL, curl, jq, Python 3 and Node.
 
 ## App identities and rollout
 
@@ -42,8 +75,12 @@ response, the logs and the iOS build entitlements. It requires nginx, OpenSSL, c
   APK distributed by this project. Verify the SHA-256 certificate digest with
   `apksigner verify --print-certs RELEASE.apk` and the package name with
   `aapt2 dump badging RELEASE.apk`. Android 15 and later can apply the site's dynamic
-  rule for the exact path `/oauth`. The app's verified intent filter must also restrict
-  the host and exact path for older devices. [Android website associations](https://developer.android.com/training/app-links/configure-assetlinks)
+  rules: the exact path `/oauth`, and the root `/` with a fragment that begins with `/`
+  (the links to rooms). The app's verified intent filters must also restrict
+  the host and exact paths for older devices. The same app also declares unverified
+  filters for `matrix:` and `https://matrix.to`. Android 12 and later verify each host
+  separately, so these filters do not affect this host. Android 11 and earlier verify all hosts together,
+  so there the links to rooms show the chooser, and sign-in already keeps the private scheme. [Android website associations](https://developer.android.com/training/app-links/configure-assetlinks)
   For the distributed Android build (`smaltino.home=https://chat.cluephone.org/`),
   the App Link and `https://smaltino.org/` are its OAuth redirect and public client URI.
   The public client URI identifies Smaltino on the server's consent screen.
@@ -71,8 +108,10 @@ response, the logs and the iOS build entitlements. It requires nginx, OpenSSL, c
   Check the `application-identifier` entitlement of
   `Payload/Smaltino.app` in a distribution export using
   `codesign -d --entitlements - Payload/Smaltino.app`.
-  The site lists the exact universal-link path under `applinks` and the same app under
-  `webcredentials` for the HTTPS web authentication session. The matching app capability,
+  The site lists the exact universal-link path `/oauth` and the root with a fragment that
+  begins with `/` (the links to rooms) under `applinks`, and the same app under
+  `webcredentials` for the HTTPS web authentication session. Apple's CDN caches the file:
+  a device picks up a change when the app is installed or updated after the CDN has it. The matching app capability,
   signing profile and entitlements for this host are needed before switching iOS sign-in.
   Set `SMALTINO_IOS_SIGN_IN_LINKS=1` for an opted-in Release build. Its main app requests
   `applinks:links.smaltino.org` and `webcredentials:links.smaltino.org`. On iOS 17.4

@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Serve the link site through isolated nginx Unix sockets and a throwaway TLS certificate.
+# Serve the link site through isolated nginx Unix sockets and a throwaway TLS certificate:
+# the sign-in's return, the association files, and the page for links to rooms, messages
+# and people (whose reading of a link scripts/test-links-page.cjs tests, run here first).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+node --test scripts/test-links-page.cjs
 site=links.smaltino.org
 files=$PWD/deploy/sign-in-links/.well-known
+page=(index.html links.js links.css favicon.svg)
 fixture=$(mktemp -d)
 pid=
 cleanup() {
@@ -13,6 +17,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$fixture/root" "$fixture/snippets" "$fixture/acme/.well-known/acme-challenge"
 cp -r "$files" "$fixture/root/"
+for name in "${page[@]}"; do cp "deploy/sign-in-links/$name" "$fixture/root/"; done
 printf 'challenge-response\n' > "$fixture/acme/.well-known/acme-challenge/test-token"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$site" -addext "subjectAltName=DNS:$site" \
     -keyout "$fixture/key.pem" -out "$fixture/cert.pem" > /dev/null 2>&1
@@ -77,14 +82,30 @@ relation=delegate_permission/common.handle_all_urls
 fingerprint=C5:C4:50:99:CC:F4:A4:42:53:95:DD:C3:A9:33:B7:31:7B:E4:D6:2C:77:FB:C4:5F:E9:3C:BB:B5:E5:E6:4E:DD
 # The older Android versions enforce this path in the app manifest. New versions can
 # also check the site's dynamic rule. Apple matches only the specified component.
+# Besides the sign-in's return, the links to rooms, messages and people: the root, with a
+# fragment as matrix.to's ("/" and at least one more character), which the page reads.
 jq -e --arg relation "$relation" --arg fingerprint "$fingerprint" '
     length == 1 and (.[0] | .relation == [$relation] and .target.namespace == "android_app" and
     .target.package_name == "net.oele.smaltino" and .target.sha256_cert_fingerprints == [$fingerprint] and
-    .relation_extensions[$relation].dynamic_app_link_components == [{"/": "/oauth"}])' \
+    .relation_extensions[$relation].dynamic_app_link_components == [{"/": "/oauth"}, {"/": "/", "#": "/?*"}])' \
     "$files/assetlinks.json" > /dev/null
 jq -e --arg id 'Y5U8QWXW6P.net.oele.smaltino' '
-    .applinks.details == [{"appIDs": [$id], "components": [{"/": "/oauth"}]}] and
+    .applinks.details == [{"appIDs": [$id], "components": [{"/": "/oauth"}, {"/": "/", "#": "/?*"}]}] and
     .webcredentials.apps == [$id]' "$files/apple-app-site-association" > /dev/null
+# The distributed Android build claims both, verified; Android 12 and later check each host
+# by itself, so the unverified matrix.to beside them changes nothing there.
+python3 - <<'PY'
+import xml.etree.ElementTree as ET
+
+ns = "{http://schemas.android.com/apk/res/android}"
+claimed = set()
+for intent in ET.parse("android/app/src/official/AndroidManifest.xml").iter("intent-filter"):
+    if intent.get(ns + "autoVerify") != "true":
+        continue
+    for data in intent.iter("data"):
+        claimed.add((data.get(ns + "scheme"), data.get(ns + "host"), data.get(ns + "path")))
+assert claimed == {("https", "links.smaltino.org", "/oauth"), ("https", "links.smaltino.org", "/")}, claimed
+PY
 
 # Only the opted-in, officially signed Release build requests the host's two capabilities.
 entitlements=(python3 scripts/ios-sign-in-entitlements.py)
@@ -123,8 +144,24 @@ for query in '' "?code=$marker&state=state" "?smaltino_sso=state&loginToken=$mar
     cmp "$fixture/expected" "$fixture/body.out"
     if grep -Fq "$marker" "$fixture/headers" "$fixture/body.out"; then exit 1; fi
 done
-for path in / /OAuth /oauth/ /oauth/extra /oauth.html /.well-known/ /.well-known/assetlinks.json.bak; do
+for path in /OAuth /oauth/ /oauth/extra /oauth.html /.well-known/ /.well-known/assetlinks.json.bak \
+    /index.html /r/pottery:example.org /links.json /README.md; do
     [ "$(request https "$path")" = 404 ]
+done
+
+# The page, whatever fragment the link had (the browser keeps it), and what it is made of.
+for path in / '/?via=example.org'; do
+    [ "$(request https "$path")" = 200 ]
+    grep -iq '^Content-Type: text/html' "$fixture/headers"
+    grep -iq "^Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self';" "$fixture/headers"
+    grep -iq $'^Referrer-Policy: no-referrer\r$' "$fixture/headers"
+    cmp "$fixture/body.out" deploy/sign-in-links/index.html
+done
+for kind in links.js:text/javascript links.css:text/css favicon.svg:image/svg+xml; do
+    [ "$(request https "/${kind%%:*}")" = 200 ]
+    grep -iq "^Content-Type: ${kind#*:}" "$fixture/headers"
+    grep -iq $'^X-Content-Type-Options: nosniff\r$' "$fixture/headers"
+    cmp "$fixture/body.out" "deploy/sign-in-links/${kind%%:*}"
 done
 [ "$(request http '/.well-known/acme-challenge/test-token')" = 200 ]
 cmp "$fixture/acme/.well-known/acme-challenge/test-token" "$fixture/body.out"

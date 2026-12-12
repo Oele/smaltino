@@ -58,6 +58,8 @@ scripts/check-i18n.py
 scripts/check-design.py
 # Every theme's words and edges stand out from their grounds (scripts/make-theme.sh made them so).
 scripts/check-theme.py
+# The page at links.smaltino.org reads a link to a room as the apps do (deploy/sign-in-links).
+node --test scripts/test-links-page.cjs
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 # The two sets of bindings offer the same calls, and the feature table answers for both clients.
