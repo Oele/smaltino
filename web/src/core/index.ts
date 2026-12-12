@@ -1444,6 +1444,11 @@ export class Client {
     return this.call("setIgnored", [userId, ignored]);
   }
 
+  /** The people the user ignores, by name; to be asked again after `setIgnored`. */
+  ignoredPeople(): Promise<Person[]> {
+    return this.call("ignoredPeople");
+  }
+
   /** Puts a room among the favourites, or takes it out. */
   setFavourite(roomId: string, favourite: boolean): Promise<void> {
     return this.call("setFavourite", [roomId, favourite]);

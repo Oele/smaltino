@@ -35,8 +35,15 @@ impl App {
     /// Tells the room that the user is typing, or has stopped. Call it as often as keys
     /// are pressed: the server is only told when it needs to know. A typing notice lapses
     /// by itself after a few seconds, and sending a message ends it.
+    ///
+    /// Not while the user keeps their typing to themselves (`Privacy::typing_notices`):
+    /// then nothing is sent, whatever the apps call. Only the end of a notice that went
+    /// out before that was chosen still goes (the SDK sends a stop only after a start).
     pub async fn set_typing(&self, room_id: &str, typing: bool) -> Result<()> {
         let room = self.room(room_id)?;
+        if typing && !crate::privacy::kept(&self.client).await.typing_notices {
+            return Ok(());
+        }
         settle(&room).await;
         room.typing_notice(typing).await?;
         Ok(())

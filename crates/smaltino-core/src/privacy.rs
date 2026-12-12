@@ -1,7 +1,8 @@
 //! What others are told of the user, and what the user is told of others: whether read
 //! receipts go out for everyone in the room to see (or privately, `m.read.private`, which
-//! only the user's own devices and server see), and whether others see the user online
-//! and when they were last active. Both are kept in the account's data
+//! only the user's own devices and server see), whether others see the user online
+//! and when they were last active, and whether they see the user typing. All three are kept
+//! in the account's data
 //! (`net.oele.smaltino.privacy`), so that every smaltino device of the account does the same;
 //! a change made on one is taken up by the others as it arrives.
 //!
@@ -60,6 +61,9 @@ pub struct Privacy {
     pub read_receipts: bool,
     /// Whether others see the user online, and when they were last active.
     pub presence: bool,
+    /// Whether others in a room see the user typing. Without, no typing notice goes out
+    /// (`App::set_typing`); the user still sees others typing.
+    pub typing_notices: bool,
 }
 
 impl Default for Privacy {
@@ -67,6 +71,7 @@ impl Default for Privacy {
         Self {
             read_receipts: true,
             presence: true,
+            typing_notices: true,
         }
     }
 }
@@ -79,6 +84,8 @@ struct PrivacyEventContent {
     read_receipts: bool,
     #[serde(default = "yes")]
     presence: bool,
+    #[serde(default = "yes")]
+    typing_notices: bool,
 }
 
 fn yes() -> bool {
@@ -90,6 +97,7 @@ impl From<PrivacyEventContent> for Privacy {
         Self {
             read_receipts: kept.read_receipts,
             presence: kept.presence,
+            typing_notices: kept.typing_notices,
         }
     }
 }
@@ -229,6 +237,7 @@ impl App {
         let content = PrivacyEventContent {
             read_receipts: privacy.read_receipts,
             presence: privacy.presence,
+            typing_notices: privacy.typing_notices,
         };
         self.client
             .account()
