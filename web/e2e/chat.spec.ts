@@ -8577,18 +8577,18 @@ test("a link from outside opens its room, message or person, also through the si
   const own = v.getByRole("dialog", { name: vera.name });
   await expect(own.getByRole("group", { name: vera.name })).toContainText(vera.userId);
   await expect(own.getByRole("button", { name: "Message" })).toHaveCount(0);
-  await own.getByRole("button", { name: "Close" }).click();
+  await own.locator(".dialog-actions").getByRole("button", { name: "Close" }).click();
   await expect(own).toHaveCount(0);
   // Someone nobody has.
   await open(`@nobody-${run}:${server}`);
   await expect(v.getByRole("dialog", { name: `nobody-${run}` })).toContainText("Nobody has that address.");
-  await v.getByRole("dialog", { name: `nobody-${run}` }).getByRole("button", { name: "Close" }).click();
+  await v.getByRole("dialog", { name: `nobody-${run}` }).locator(".dialog-actions").getByRole("button", { name: "Close" }).click();
 
   // A `matrix:` URI of a kind that leads nowhere: said, and nothing else opened.
   await open("matrix:x/pottery:example.org");
   const nowhere = v.getByRole("dialog", { name: "Matrix links" });
   await expect(nowhere).toContainText("This link does not lead to a room, a message or a person.");
-  await nowhere.getByRole("button", { name: "Close" }).click();
+  await nowhere.locator(".dialog-actions").getByRole("button", { name: "Close" }).click();
   expect(v.context().pages()).toHaveLength(1);
 
   // The settings say what opens here, and ask the browser for `matrix:` links: the HTML

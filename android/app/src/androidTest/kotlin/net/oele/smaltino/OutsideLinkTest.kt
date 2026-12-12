@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -63,7 +64,7 @@ class OutsideLinkTest : AppTest() {
         // A room she is not in, by matrix.to's link: what it is, and the way in.
         view("https://matrix.to/#/%23glaze-o-$run:$server")
         waitFor("the question", hasText("Join this room?"))
-        waitFor("what the room is", hasTestTag("room-preview") and hasText("Glaze $run", substring = true))
+        waitFor("what the room is", hasText("Glaze $run") and hasAnyAncestor(hasTestTag("room-preview")))
         shot("outside-link-join")
         app.onNodeWithText("Join").performClick()
         waitUntil("the question gone") { app.onAllNodes(hasText("Join this room?")).fetchSemanticsNodes().isEmpty() }
