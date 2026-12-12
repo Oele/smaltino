@@ -120,9 +120,8 @@ impl App {
             })
         });
         let mut from = further.as_ref().map(|f| f.from.clone());
-        let (mut ended, mut changed): (HashSet<String>, _) = further
-            .map(|f| (f.ended.into_iter().collect(), f.changed))
-            .unwrap_or_default();
+        let (mut ended, mut changed): (HashSet<String>, _) =
+            further.map_or_default(|f| (f.ended.into_iter().collect(), f.changed));
         let mut polls = Vec::new();
         let mut people: HashMap<OwnedUserId, Person> = HashMap::new();
         for _ in 0..PAGES {
