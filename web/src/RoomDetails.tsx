@@ -249,7 +249,7 @@ export function RoomInfoPanel({
                 {under}
               </button>
             )}
-            {topic && <p className="muted room-info-topic">{topic}</p>}
+            {topic && <FoldedTopic topic={topic} />}
             {/* What kind of room it is, in small marks as Element X's: encrypted or not, and
                 whether anyone may join. */}
             <span className="room-info-marks">
@@ -584,6 +584,43 @@ function PeoplePage({ client, details, onPerson }: { client: Client; details: Ro
       {!details.members_complete && <LoadingInline className="outset" words={t("Fetching the full list…")} />}
       {sought.trim() && groups.length === 0 && <EmptyState className="outset" text={t("Nobody here by that name.")} />}
     </section>
+  );
+}
+
+/**
+ * The room's topic under its name: a long one folded to its first lines (three, styles.css),
+ * with the way to the rest and back under it, as Element X has it. One that fits shows whole,
+ * with no way.
+ */
+function FoldedTopic({ topic }: { topic: string }) {
+  const [unfolded, setUnfolded] = useState(false);
+  // Whether it is longer than the lines it is folded to: measured as it is laid out folded,
+  // and again as the panel's width changes.
+  const [long, setLong] = useState(false);
+  const shown = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    setUnfolded(false);
+  }, [topic]);
+  useEffect(() => {
+    const element = shown.current;
+    if (!element || unfolded) return;
+    const measure = () => setLong(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const watching = new ResizeObserver(measure);
+    watching.observe(element);
+    return () => watching.disconnect();
+  }, [topic, unfolded]);
+  return (
+    <>
+      <p ref={shown} className={unfolded ? "muted room-info-topic" : "muted room-info-topic folded"}>
+        {topic}
+      </p>
+      {long && (
+        <button type="button" className="link room-info-topic-fold" aria-expanded={unfolded} onClick={() => setUnfolded((now) => !now)}>
+          {unfolded ? t("Show less") : t("Show more")}
+        </button>
+      )}
+    </>
   );
 }
 

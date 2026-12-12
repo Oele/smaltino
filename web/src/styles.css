@@ -982,6 +982,8 @@ audio.player { width: min(100%, 320px); }
 .room-info-head .avatar { width: 6rem; height: 6rem; font-size: 2.5rem; }
 .room-info-head h4 { margin: var(--space-xs) 0 0; font-size: 1.125rem; line-height: 1.5rem; overflow-wrap: anywhere; }
 .room-info-topic { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* A long topic: its first three lines, until "Show more" under it unfolds the rest. */
+.room-info-topic.folded { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .room-info-head .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
 .room-info-head .mark .icon { width: 0.875rem; height: 0.875rem; }
 /* Its address under its name, in the size of someone's Matrix ID under theirs: a click copies

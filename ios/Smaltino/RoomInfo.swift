@@ -183,6 +183,11 @@ struct RoomInfoView: View {
     /// Those who ask to join, and whether their list is open (Knocking.swift).
     @State private var asking = JoinRequests()
     @State private var requestsOpen = false
+    /// Whether a long topic is unfolded; and how high it is folded and whole, as last laid out
+    /// folded (unfolded, these stay as they were: the way back keeps its place).
+    @State private var topicUnfolded = false
+    @State private var topicFolded: CGFloat = 0
+    @State private var topicWhole: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var client: Client { session.client }
@@ -231,8 +236,7 @@ struct RoomInfoView: View {
                             .accessibilityIdentifier("info-address")
                         }
                         if let topic = info.details?.topic, !topic.isEmpty {
-                            Text(topic).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
-                                .accessibilityIdentifier("room-topic")
+                            foldedTopic(topic)
                         }
                         // What kind of room it is, as Element X's marks say it: encrypted or not,
                         // and whether anyone may join. Side by side; one under the other at the
@@ -333,6 +337,36 @@ struct RoomInfoView: View {
 
     /// The name of the line that says what went wrong, to go to it.
     private static let saidRow = "problem"
+
+    /// How many lines of a long topic show until "Show more" is touched.
+    private static let topicLines = 3
+
+    /// The room's topic under its name: a long one folded to its first lines, with the way to
+    /// the rest and back under it, as Element X has it. One that fits shows whole, with no way.
+    /// Whether it is long is measured by laying it out whole beside the folded one, unseen (not
+    /// by ViewThatFits, which kept this list's head laying itself out again: see the marks).
+    @ViewBuilder private func foldedTopic(_ topic: String) -> some View {
+        Text(topic).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
+            .lineLimit(topicUnfolded ? nil : Self.topicLines)
+            .background {
+                if !topicUnfolded {
+                    Text(topic).font(.bodyMedium).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topicWhole = $0 }
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !topicUnfolded { topicFolded = $0 } }
+            .accessibilityIdentifier("room-topic")
+        // (A point over: what is laid out whole may come out a fraction higher than the same lines folded.)
+        if topicWhole > topicFolded + 1 {
+            Button(topicUnfolded ? t("Show less") : t("Show more")) { topicUnfolded.toggle() }
+                .buttonStyle(.borderless)
+                .font(.labelLarge)
+                .accessibilityIdentifier("topic-fold")
+        }
+    }
 
     /// Whether what is said here is end-to-end encrypted, and whether anyone may join.
     @ViewBuilder private var marks: some View {

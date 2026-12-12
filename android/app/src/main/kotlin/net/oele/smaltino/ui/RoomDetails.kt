@@ -411,9 +411,7 @@ fun RoomDetailsScreen(
                                 .testTag("info-address"),
                         )
                     }
-                    details?.topic?.takeIf(String::isNotBlank)?.let {
-                        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                    }
+                    details?.topic?.takeIf(String::isNotBlank)?.let { FoldedTopic(it) }
                     // What kind of room it is, in small marks as Element X's and the web's:
                     // whether what is said here is end-to-end encrypted, and whether anyone may join.
                     FlowRow(
@@ -1383,6 +1381,34 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
             VideoViewer(client, viewed, backTo, onShare = { share(media) }, onSave = { save(media) }, onClose = { viewing = null })
         } else {
             PictureViewer(client, viewed, backTo, onShare = { share(media) }, onSave = { save(media) }, onClose = { viewing = null })
+        }
+    }
+}
+
+/** How many lines of a long topic the room's info shows until "Show more" is touched. */
+private const val TOPIC_LINES = 3
+
+/**
+ * The room's topic under its name: a long one folded to its first lines, with the way to the
+ * rest and back under it, as Element X has it. One that fits shows whole, with no way.
+ */
+@Composable
+private fun FoldedTopic(topic: String) {
+    var unfolded by rememberSaveable(topic) { mutableStateOf(false) }
+    // Whether it is longer than the lines it is folded to: known once it was laid out folded.
+    var long by remember(topic) { mutableStateOf(false) }
+    Text(
+        topic,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        maxLines = if (unfolded) Int.MAX_VALUE else TOPIC_LINES,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (!unfolded) long = it.hasVisualOverflow },
+        modifier = Modifier.testTag("info-topic"),
+    )
+    if (long) {
+        TextButton(onClick = { unfolded = !unfolded }, modifier = Modifier.testTag("topic-fold")) {
+            Text(if (unfolded) t("Show less") else t("Show more"))
         }
     }
 }
