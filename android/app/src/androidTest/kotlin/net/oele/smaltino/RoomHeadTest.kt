@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isOff
 import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.isSelected
@@ -69,6 +70,11 @@ class RoomHeadTest : AppTest() {
         app.onNodeWithTag("room-title").performClick()
         waitFor("the info of $room", hasText("Room info"))
         waitFor("its head", hasTestTag("head-share"))
+    }
+
+    private fun checkInvitation(room: String, name: String, userId: String) {
+        waitFor("the invitation's title", hasAnyAncestor(hasTestTag("invitation")) and isHeading() and hasText(room))
+        waitFor("who invited, by name and Matrix ID", hasTestTag("invited-by") and hasText(name) and hasText(userId))
     }
 
     @Test
@@ -184,7 +190,7 @@ class RoomHeadTest : AppTest() {
         signIn("ida$run", "ida-secret-1")
         waitFor("the invitation", hasText("Invitation from jon$run", substring = true))
         app.onNode(hasText("Invitation from jon$run", substring = true)).performClick()
-        waitFor("who asked, and that it is to talk", hasText("invited you to talk.", substring = true))
+        checkInvitation("jon$run", "jon$run", jons.userId())
         waitFor("the offer to join", hasText("Accept"))
         app.onNodeWithText("Accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -239,7 +245,7 @@ class RoomHeadTest : AppTest() {
         waitFor("this device vouching for itself", hasText("If you lose this device now, your message history is lost with it."))
         waitFor("the invitation", hasText("Invitation from jan$run", substring = true))
         app.onNode(hasText("Invitation from jan$run", substring = true)).performClick()
-        waitFor("who asked, and that it is to talk", hasText("invited you to talk.", substring = true))
+        checkInvitation("jan$run", "jan$run", jan.userId())
         waitFor("the offer to join", hasText("Accept"))
         app.onNodeWithText("Accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -397,7 +403,7 @@ class RoomHeadTest : AppTest() {
         runBlocking { ann.invite(room, ida) }
         waitFor("the invitation", hasText("Kiln log"))
         app.onNodeWithText("Kiln log").performClick()
-        waitFor("who asked", hasText("Ann Kiln invited you to Kiln log.", substring = true))
+        checkInvitation("Kiln log", "Ann Kiln", ann.userId())
         waitFor("the offer to join", hasText("Accept"))
         app.onNodeWithText("Accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
