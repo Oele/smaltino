@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use matrix_sdk::{
-    Room,
+    NotificationSettingsError, Room,
     notification_settings::RoomNotificationMode,
     ruma::{
         OwnedEventId,
@@ -27,6 +27,10 @@ const MODE_WAIT: Duration = Duration::from_secs(5);
 /// How long a choice of how much to hear is waited for to come back with sync, once the
 /// server has it. It comes within a second as a rule, and within a few on a server under load.
 const CHOICE_WAIT: Duration = Duration::from_secs(15);
+
+/// How long unmuting waits for the account's rules to come again after a step it took on
+/// rules that were behind the server's (`App::unmute_room`).
+const RULES_WAIT: Duration = Duration::from_secs(5);
 
 /// How much of a room the user is told about.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -288,11 +292,31 @@ impl App {
         let one_to_one = room.active_members_count() <= 2;
         // (Listened to before the change is asked for, as in `set_notifying`.)
         let mut brought = self.notification_settings().await.subscribe_to_changes();
-        self.client
-            .notification_settings()
-            .await
-            .unmute_room(room.room_id(), encrypted.into(), one_to_one.into())
-            .await?;
+        let mut tries = 0;
+        loop {
+            let settings = self.client.notification_settings().await;
+            match settings
+                .unmute_room(room.room_id(), encrypted.into(), one_to_one.into())
+                .await
+            {
+                Ok(()) => break,
+                // The SDK takes away the room's own rules as the rules it has stored have
+                // them, and those can be a step behind the server: muting it put its rule in
+                // and then took the one for how much was heard before away, and sync can bring
+                // the rules between the two. Taking that one away again fails (it is gone).
+                // Looked at again once the rules come: unmuted by then, or tried again.
+                Err(NotificationSettingsError::UnableToRemovePushRule) if tries < 5 => {
+                    tries += 1;
+                    let _ = timeout(brought.recv(), RULES_WAIT).await;
+                    if room.user_defined_notification_mode().await
+                        != Some(RoomNotificationMode::Mute)
+                    {
+                        break;
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
         let back = timeout(
             async {
                 loop {
