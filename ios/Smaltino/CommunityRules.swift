@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The project's addresses, as the web's CommunityRules.tsx and Android's CommunityRules.kt have them.
+/// The project's addresses, as the web's projectSite.ts and Android's CommunityRules.kt have them.
 enum ProjectSite {
     /// The community rules in full.
     static let rules = URL(string: "https://smaltino.org/terms/")!
@@ -15,7 +15,8 @@ enum ProjectSite {
 /// (what both app stores ask of an app where people write to each other). The agreement is
 /// kept with the account (the core's rules.rs), so that its other devices do not ask again.
 /// While that is asked (of this device, or of the server just after a sign-in), the app is
-/// starting. As on the web and Android.
+/// starting. Every iOS build asks, since every one goes through Apple's store, as Android's
+/// Google Play build does; the web app and Android's website build do not ask.
 struct AgreedToRules<Content: View>: View {
     let session: Session
     @ViewBuilder let content: () -> Content
