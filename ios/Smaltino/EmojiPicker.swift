@@ -1,6 +1,7 @@
 import CoreText
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 // Every emoji there is, to pick from: for a reaction, and for what is being written. As on
 // Android (ui/Emoji.kt) and the web: all of them in one list, group after group under its
@@ -303,7 +304,12 @@ struct EmojiBody: View {
         .task(id: adding) { if !adding { await readPacks() } }
         .onChange(of: seeking) { searching(seeking) }
         .sheet(isPresented: $adding) {
-            if let home { AddEmoji(session: home.session, roomId: home.roomId) }
+            if let home {
+                // A selection and the right to add it belong to this room and account alone.
+                AddEmoji(session: home.session, roomId: home.roomId,
+                         mayChangeEmojiPack: packs.contains { $0.roomId == home.roomId && $0.mayChange })
+                    .id(home.roomId).id(ObjectIdentifier(home.session))
+            }
         }
     }
 
@@ -453,9 +459,13 @@ func emojiName(_ said: String) -> String {
 struct AddEmoji: View {
     let session: Session
     let roomId: String
+    /// An emoji-only pack may be absent from the sticker packs asked for below.
+    let mayChangeEmojiPack: Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var choosing = false
+    @State private var choosingZip = false
+    @State private var zip: URL?
     @State private var chosen: [PhotosPickerItem] = []
     @State private var picture: Attachment?
     @State private var name = ""
@@ -467,6 +477,7 @@ struct AddEmoji: View {
     @State private var roomPack: ImagePack?
 
     private var written: String { emojiName(name) }
+    private var mayImport: Bool { mayChangeEmojiPack || roomPack != nil }
 
     var body: some View {
         NavigationStack {
@@ -501,6 +512,16 @@ struct AddEmoji: View {
                     SettingsHeader(t("As"), id: "as-head")
                 }
                 .raised()
+                if mayImport {
+                    Section {
+                        Button(t("Import ZIP"), action: chooseZip)
+                            .disabled(busy)
+                            .accessibilityIdentifier("emoji-zip-pick")
+                    } footer: {
+                        Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.")).formNote()
+                    }
+                    .raised()
+                }
                 if let problem {
                     Section { ErrorText(problem, id: "emoji-problem") }
                         .raised()
@@ -509,6 +530,9 @@ struct AddEmoji: View {
             .surfaces()
             .navigationTitle(t("Add emoji"))
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item: $zip) { url in
+                EmojiZipImport(session: session, roomId: roomId, url: url, finished: { dismiss() })
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(t("Cancel")) { dismiss() }.onGlass() }
                 ToolbarItem(placement: .confirmationAction) {
@@ -518,6 +542,10 @@ struct AddEmoji: View {
                         .accessibilityIdentifier("emoji-add")
                 }
             }
+        }
+        .fileImporter(isPresented: $choosingZip, allowedContentTypes: [.zip]) { result in
+            do { zip = try result.get() }
+            catch { problem = emojiZipReadError }
         }
         .photosPicker(isPresented: $choosing, selection: $chosen, maxSelectionCount: 1, matching: .images)
         .onChange(of: chosen) {
@@ -539,6 +567,24 @@ struct AddEmoji: View {
         .task {
             roomPack = (try? await session.client.imagePacks(roomId: roomId))?.first { $0.roomId == roomId && $0.mayChange }
         }
+    }
+
+    private func chooseZip() {
+        guard !busy, mayImport else { return }
+        problem = nil
+        #if DEBUG && targetEnvironment(simulator)
+        // The UI test supplies the file in place of the system Files picker.
+        if let fixture = ProcessInfo.processInfo.environment["SMALTINO_EMOJI_ZIP"],
+           let bytes = Data(base64Encoded: fixture) {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("Kiln emoji.zip")
+            do {
+                try bytes.write(to: url)
+                zip = url
+            } catch { problem = emojiZipReadError }
+            return
+        }
+        #endif
+        choosingZip = true
     }
 
     private func add() {

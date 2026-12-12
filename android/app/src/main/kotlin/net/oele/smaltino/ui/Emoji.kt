@@ -3,6 +3,7 @@ package net.oele.smaltino.ui
 import net.oele.smaltino.t
 import android.content.Context
 import android.graphics.Paint
+import android.net.Uri
 import androidx.emoji2.text.EmojiCompat
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -12,6 +13,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -305,7 +309,7 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
     // The room's own emoji, first, pack by pack, where there are any; asked again once one
     // was added.
     var added by remember { mutableStateOf(0) }
-    var adding by remember { mutableStateOf(false) }
+    var adding by remember(custom?.client, custom?.roomId) { mutableStateOf(false) }
     val packs by produceState(emptyList<ImagePack>(), custom?.client, custom?.roomId, added) {
         val asked = custom ?: return@produceState
         value = try {
@@ -371,10 +375,20 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
                 adding = false
                 custom.onAdding(false)
             }
-            AddEmoji(custom.client, custom.roomId, onAdded = {
-                done()
-                added++
-            }, onDismiss = done)
+            // A file returned by the picker and its preview belong to this room alone.
+            key(custom.client, custom.roomId) {
+                AddEmoji(
+                    custom.client,
+                    custom.roomId,
+                    mayChangeEmoji = packs.any { it.roomId == custom.roomId && it.mayChange },
+                    onAdded = {
+                        done()
+                        sought = ""
+                        added++
+                    },
+                    onDismiss = done,
+                )
+            }
         }
     }
     if (found == null) {
@@ -489,8 +503,9 @@ private fun emojiName(said: String): String =
  * room's, for everyone in it, where they may change the room's pack; an emoji only, or a
  * sticker as well. Its name is what is written between colons. As on the web.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDismiss: () -> Unit) {
+private fun AddEmoji(client: Client, roomId: String, mayChangeEmoji: Boolean, onAdded: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var picture by remember { mutableStateOf<Attachment?>(null) }
@@ -524,8 +539,18 @@ private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDism
             }
         }
     }
+    var zip by remember { mutableStateOf<Uri?>(null) }
+    val pickingZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (!busy && zip == null) zip = uri
+    }
+    val selected = zip
+    if (selected != null) {
+        EmojiZipDialog(client, roomId, selected, onAdded, onCancel = { zip = null })
+        return
+    }
     val written = emojiName(name)
     fun add() {
+        if (busy || zip != null) return
         val shown = picture ?: return
         busy = true
         problem = null
@@ -554,8 +579,18 @@ private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDism
         title = { Text(t("Add emoji")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                OutlinedButton(onClick = { picking.launch("image/*") }, modifier = Modifier.testTag("emoji-picture-pick")) {
-                    Text(picture?.filename ?: t("Picture"))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    OutlinedButton(onClick = { picking.launch("image/*") }, modifier = Modifier.testTag("emoji-picture-pick")) {
+                        Text(picture?.filename ?: t("Picture"))
+                    }
+                    // A room with only an emoji pack may have no sticker pack in imagePacks.
+                    if (roomPack != null || mayChangeEmoji) {
+                        OutlinedButton(
+                            onClick = { pickingZip.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
+                            enabled = !busy,
+                            modifier = Modifier.testTag("emoji-zip-pick"),
+                        ) { Text(t("Import ZIP")) }
+                    }
                 }
                 // How it is written, as the field's help.
                 TextInput(

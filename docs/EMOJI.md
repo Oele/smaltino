@@ -1,0 +1,29 @@
+# Import custom emoji from a ZIP
+
+In a room where you can edit emoji packs, open the emoji picker beside the
+message box. Choose **Add emoji → Import ZIP**. Pick a ZIP containing pictures
+you have permission to share, such as a collection from Slack. You need the
+actual image files. A list of links or emoji names alone won't work.
+
+Check the pictures, their names and the number of skipped files. Edit the
+pack name if you like. You can cancel here without uploading any pictures.
+
+Choose **Import** to make a new pack for everyone in the room. **Pack pictures
+are unencrypted**, even in an encrypted room. The server can see them.
+After import, open the emoji picker or type a name such as `:party-cat:`.
+
+## Preparing the archive
+
+- Put PNG, GIF, JPEG or WebP images anywhere in the ZIP, including inside
+  subfolders. Animated GIFs keep their animation. Smaltino skips hidden files,
+  unsupported formats and unreadable images.
+- Use pictures up to 1 MiB and 1024 pixels on each side. The ZIP can be up to
+  16 MiB and contain up to 1,000 emoji in at most 2,048 entries. If you hit the
+  size limits, split the collection into smaller ZIPs. The reader also bounds
+  decompressed data and total pixels.
+- The file name becomes the emoji name. For example, `Party Cat.gif` becomes
+  `:Party_Cat:`. Smaltino adds `_2`, `_3` and so on for names already in use.
+  The preview shows the names that will be imported.
+- A large collection may appear as several numbered packs to fit the server's
+  message size limit. If the connection drops during import, check which packs
+  appeared before trying again. Reimporting the same files creates new emoji.

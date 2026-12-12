@@ -15,13 +15,13 @@ use std::{
 
 use smaltino_core::{
     AccountState, Announcement, App, Attachment, CallHandle, CallSfu, CallUpdate, Commanded,
-    Device, EventSource, Gif, Hearing, History, IdentityChange, IdentityReset, ImagePack,
-    JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention, MessageVersion, Notifying,
-    PackImage, PackUse, Parental, Person, Pins, Presence, Privacy, PublicRoom, QrStep, Ring, Role,
-    RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPreview, RoomSettings, RoomSources,
-    RoomThread, SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper,
-    SignInWays, SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending, TimelineChange,
-    TimelineHandle, TimelineItem, Verification,
+    Device, EmojiZipPreview, EventSource, Gif, Hearing, History, IdentityChange, IdentityReset,
+    ImagePack, JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention, MessageVersion,
+    Notifying, PackImage, PackUse, Parental, Person, Pins, Presence, Privacy, PublicRoom, QrStep,
+    Ring, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPreview, RoomSettings,
+    RoomSources, RoomThread, SearchAbilities, SearchFilter, SearchResults, Security, Session,
+    SessionKeeper, SignInWays, SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending,
+    TimelineChange, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::runtime::Runtime;
 
@@ -2136,6 +2136,30 @@ impl Client {
     /// `:name:`, or reacted with.
     pub async fn emoticon_packs(&self, room_id: String) -> Result<Vec<ImagePack>, ClientError> {
         in_runtime(async { Ok(self.app.emoticon_packs(&room_id).await?) }).await
+    }
+
+    pub async fn preview_emoji_zip(
+        &self,
+        room_id: String,
+        bytes: Vec<u8>,
+    ) -> Result<EmojiZipPreview, ClientError> {
+        in_runtime(async { Ok(self.app.preview_emoji_zip(&room_id, &bytes).await?) }).await
+    }
+
+    pub async fn import_emoji_zip(
+        &self,
+        room_id: String,
+        pack_name: String,
+        bytes: Vec<u8>,
+        names: Vec<String>,
+    ) -> Result<u32, ClientError> {
+        in_runtime(async {
+            Ok(self
+                .app
+                .import_emoji_zip(&room_id, &pack_name, &bytes, &names)
+                .await?)
+        })
+        .await
     }
 
     /// Uploads a picture into a pack of a room; resolves to the name it got there.

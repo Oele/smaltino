@@ -7589,6 +7589,167 @@ test("an emoji of one's own is added from the emoji", async ({ browser }) => {
   await expect(picker.getByRole("button", { name: /Send sticker: glaze_kiln/ })).toHaveCount(0);
 });
 
+test("a Slack emoji ZIP is previewed locally and imported once for everyone in the room", async ({ browser }) => {
+  const run = runId();
+  const owner = await register(`potter${run}`);
+  const member = await register(`glazer${run}`);
+  const roomName = `Kiln ${run}`;
+  const room = await createPlainRoom(await apiToken(owner), roomName, [member]);
+  await joinRoom(await apiToken(member), room);
+  const openEmoji = async (user: User) => {
+    const page = await openPage(browser);
+    await signIn(page, user);
+    await openRow(page, roomName);
+    await page.getByRole("button", { name: "Emoji", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+    await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+    return { page, picker };
+  };
+  const { page, picker } = await openEmoji(owner);
+  const openZip = async () => {
+    await picker.getByRole("button", { name: "Add emoji", exact: true }).click();
+    await page.getByRole("dialog", { name: "Add emoji" }).getByRole("button", { name: "Import ZIP" }).click();
+  };
+  const dialog = page.getByRole("dialog", { name: "Import ZIP" });
+  const file = dialog.getByLabel("ZIP file");
+  const zip = resolve("../tests/fixtures/emoji.zip");
+  const confirm = dialog.getByRole("button", { name: "Import", exact: true });
+  const pack = dialog.getByLabel("Pack name");
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  let uploads = 0;
+  await page.context().route(/\/media\/v3\/upload(?:\?|$)/, async (route) => {
+    if (route.request().method() === "POST") {
+      uploads++;
+      await held;
+    }
+    return route.continue();
+  });
+  try {
+    await openZip();
+    await file.setInputFiles(zip);
+    await expect(pack).toHaveValue("emoji");
+    await expect(dialog).toContainText("Ready to import 2 emoji. Skipped 1.");
+    await expect(dialog).toContainText("The pictures are not encrypted.");
+    const preview = dialog.getByRole("list", { name: "Emoji preview" });
+    for (const name of [":wave:", ":party-cat:"]) {
+      const picture = preview.getByRole("listitem").filter({ hasText: name }).locator("img");
+      await expect(picture).toHaveAttribute("src", /^data:image\/(png|gif);base64,/);
+      await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+    }
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await openZip();
+    await file.setInputFiles(zip);
+    await expect(confirm).toBeEnabled();
+    // A bad replacement invalidates the previous selection.
+    await file.setInputFiles({ name: "broken.zip", mimeType: "application/zip", buffer: Buffer.from("not a ZIP") });
+    await expect(dialog).toContainText("Could not read the ZIP");
+    await expect(confirm).toBeDisabled();
+    await expect(preview).toHaveCount(0);
+    await file.setInputFiles(zip);
+    await pack.fill("  ");
+    await expect(confirm).toBeDisabled();
+    await pack.fill("🎉".repeat(81));
+    await expect(confirm).toBeDisabled();
+    await expect(dialog).toContainText("Use up to 80 characters.");
+    await pack.fill("🎉".repeat(80));
+    await expect(confirm).toBeEnabled();
+    await pack.fill("  Workshop  ");
+    expect(uploads).toBe(0);
+    await confirm.click();
+    await expect.poll(() => uploads).toBeGreaterThan(0);
+    await page.keyboard.press("Escape");
+    await expect(confirm).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.getByRole("group", { name: "Workshop" }).getByRole("button", { name: ":wave:" })).toBeVisible();
+  expect(uploads).toBe(2);
+  // A second member can use the emoji but cannot create room packs.
+  const other = await openEmoji(member);
+  const cat = other.picker.getByRole("group", { name: "Workshop" }).getByRole("button", { name: ":party-cat:" });
+  await expect(cat.locator("img")).toBeVisible();
+  await cat.click();
+  await expect(composer(other.page)).toHaveValue(":party-cat:");
+  await other.picker.getByRole("button", { name: "Add emoji", exact: true }).click();
+  const adding = other.page.getByRole("dialog", { name: "Add emoji" });
+  await expect(adding.getByRole("radio", { name: /Everyone in this room/ })).toBeDisabled();
+  await expect(adding.getByRole("button", { name: "Import ZIP" })).toHaveCount(0);
+});
+
+test("a Slack emoji ZIP in an emoji-only room pack needs a new preview after an upload fails", async ({ browser }) => {
+  const owner = await register(`potter${runId()}`);
+  const token = await apiToken(owner);
+  const room = await createPlainRoom(token, "Workshop");
+  // The default pack does not appear among the room's stickers.
+  await sendState(token, room, "m.room.image_pack", "", {
+    pack: { display_name: "Pottery", usage: ["emoticon"] },
+    images: { clay: { url: await uploadPng(token, readFileSync(PICTURE)) } },
+  });
+  const page = await openPage(browser);
+  await signIn(page, owner);
+  await openRow(page, "Workshop");
+  await page.context().route(/\/media\/v3\/upload(?:\?|$)/, (route) =>
+    route.fulfill({ status: 413, headers: { "access-control-allow-origin": "*" }, json: { errcode: "M_TOO_LARGE", error: "Upload rejected" } }),
+  );
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  await expect(picker.getByRole("button", { name: ":clay:" })).toBeVisible();
+  await picker.getByRole("button", { name: "Add emoji", exact: true }).click();
+  await page.getByRole("button", { name: "Import ZIP" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import ZIP" });
+  await dialog.getByLabel("ZIP file").setInputFiles(resolve("../tests/fixtures/emoji.zip"));
+  const confirm = dialog.getByRole("button", { name: "Import", exact: true });
+  await confirm.click();
+  await expect(dialog.getByRole("alert")).toContainText("Check the room’s emoji before trying again.");
+  await expect(confirm).toBeDisabled();
+  await expect(dialog.getByLabel("ZIP file")).toHaveValue("");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.getByRole("button", { name: ":clay:" })).toBeVisible();
+});
+
+test("a large emoji pack only fetches pictures near the visible rows or found in a search", async ({ browser }) => {
+  const owner = await register(`potter${runId()}`);
+  const token = await apiToken(owner);
+  const room = await createPlainRoom(token, "Workshop");
+  const tile = await uploadPng(token, readFileSync(PICTURE));
+  const glaze = await uploadPng(token, readFileSync(STICKER));
+  const images = Object.fromEntries(Array.from({ length: 240 }, (_, i) => [`tile${i}`, { url: tile }]));
+  await sendState(token, room, "m.room.image_pack", "tiles", {
+    pack: { display_name: "Tiles", usage: ["emoticon"] },
+    images: { ...images, yellow: { url: glaze } },
+  });
+  const page = await openPage(browser);
+  await signIn(page, owner);
+  await openRow(page, "Workshop");
+  let fetched = 0;
+  const mediaId = glaze.split("/").at(-1);
+  page.context().on("request", (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname.endsWith(`/${mediaId}`)) fetched++;
+  });
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  const yellow = picker.getByRole("button", { name: ":yellow:" });
+  await expect(picker.getByRole("button", { name: ":tile0:" }).locator("img")).toBeVisible();
+  await expect(yellow).toBeAttached();
+  await expect(yellow.locator("img")).toHaveCount(0);
+  expect(fetched).toBe(0);
+  await picker.getByLabel("Search emoji").fill("yellow");
+  await expect(yellow.locator("img")).toBeVisible();
+  expect(fetched).toBe(1);
+  await picker.getByLabel("Search emoji").clear();
+  await yellow.scrollIntoViewIfNeeded();
+  await expect(yellow.locator("img")).toBeVisible();
+  await yellow.click();
+  await expect(composer(page)).toHaveValue(":yellow:");
+});
+
 // A photo larger than 2048 pixels goes smaller, saved again as JPEG, unless that is
 // switched off; then it goes as it is.
 test("photos are sent smaller, unless switched off", async ({ browser }) => {

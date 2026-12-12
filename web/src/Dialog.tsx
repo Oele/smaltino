@@ -13,11 +13,14 @@ import { ErrorText } from "./ErrorText";
 export function Dialog({
   title,
   onClose,
+  busy = false,
   role,
   children,
 }: {
   title: string;
   onClose: () => void;
+  /** While a write is in flight that cannot be cancelled, keep its progress visible. */
+  busy?: boolean;
   /** `alertdialog` for a question that wants an answer before anything else. */
   role?: "alertdialog";
   children: ReactNode;
@@ -38,20 +41,23 @@ export function Dialog({
       ref={ref}
       role={role}
       aria-label={title}
+      onCancel={(event) => {
+        if (busy) event.preventDefault();
+      }}
       // Only its own closing: that of a dialog opened from within it (a picture by itself)
       // passes by here as well.
       onClose={(event) => {
-        if (event.target === ref.current) onClose();
+        if (!busy && event.target === ref.current) onClose();
       }}
       onClick={(event) => {
         // A click on the backdrop lands on the dialog element itself.
-        if (event.target === ref.current) onClose();
+        if (!busy && event.target === ref.current) onClose();
       }}
     >
       <div className="dialog-body">
         <header>
           <h2>{title}</h2>
-          <IconButton icon="close" label={t("Close")} onClick={onClose} />
+          <IconButton icon="close" label={t("Close")} onClick={onClose} disabled={busy} />
         </header>
         {children}
       </div>

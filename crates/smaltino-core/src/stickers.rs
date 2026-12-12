@@ -13,10 +13,15 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use matrix_sdk::ruma::{
-    OwnedMxcUri, OwnedRoomId, RoomId, UInt,
+    OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
     api::client::state::{get_state_event_for_key, get_state_events},
     events::{
-        AnyMessageLikeEventContent, GlobalAccountDataEventType, StateEventType, room::ImageInfo,
+        AnyMessageLikeEventContent, AnyStateEvent, GlobalAccountDataEventType, StateEventType,
+        room::{
+            ImageInfo,
+            create::RoomCreateEventContent,
+            power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, RoomPowerLevelsSource},
+        },
         sticker::StickerEventContent,
     },
     serde::Raw,
@@ -26,6 +31,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{App, Error, Result, timeline::TimelineHandle};
+
+mod emoji_zip;
+pub use emoji_zip::{EmojiZipImage, EmojiZipPreview};
 
 const PACK: &str = "m.room.image_pack";
 const PACK_BEFORE: &str = "im.ponies.room_emotes";
@@ -210,6 +218,44 @@ fn pack_name(wanted: &str) -> Result<String> {
     Ok(name)
 }
 
+/// A newly created room can be opened before sync has delivered its creator and
+/// power levels. Use the same state snapshot for the permission and the packs.
+fn can_edit_packs(state: &[Raw<AnyStateEvent>], user: &UserId) -> bool {
+    let mut created = None;
+    let mut levels = RoomPowerLevelsSource::None;
+    for event in state {
+        match event.get_field::<String>("type").ok().flatten().as_deref() {
+            Some("m.room.create") => {
+                if let Ok(Some(sender)) = event.get_field::<OwnedUserId>("sender")
+                    && let Ok(Some(content)) = event.get_field::<RoomCreateEventContent>("content")
+                {
+                    created = Some((sender, content));
+                }
+            }
+            Some("m.room.power_levels") => {
+                let Ok(Some(content)) = event.get_field::<RoomPowerLevelsEventContent>("content")
+                else {
+                    return false;
+                };
+                levels = content.into();
+            }
+            _ => {}
+        }
+    }
+    let Some((sender, content)) = created else {
+        return false;
+    };
+    let Some(rules) = content.room_version.rules() else {
+        return false;
+    };
+    let mut creators = vec![sender];
+    if rules.authorization.explicitly_privilege_room_creators {
+        creators.extend(content.additional_creators);
+    }
+    RoomPowerLevels::new(levels, &rules.authorization, creators)
+        .user_can_send_state(user, StateEventType::from(PACK))
+}
+
 /// Reads the packs, with the client of the account.
 pub(crate) struct Packs<'a>(pub(crate) &'a matrix_sdk::Client);
 
@@ -283,6 +329,10 @@ impl Packs<'_> {
     /// even before it has been made. Asked of the server each time: packs are not part of
     /// what sync brings.
     pub(crate) async fn of_room(&self, room_id: &str, usage: &str) -> Result<Vec<ImagePack>> {
+        Ok(self.with_permissions(room_id, usage).await?.0)
+    }
+
+    async fn with_permissions(&self, room_id: &str, usage: &str) -> Result<(Vec<ImagePack>, bool)> {
         let here = <&RoomId>::try_from(room_id)?.to_owned();
         let everywhere = self.everywhere().await;
         let is_everywhere = |room: &RoomId, key: &str| {
@@ -315,7 +365,10 @@ impl Packs<'_> {
                 }
             }
         }
-        let may_change = self.may_change_packs(&here).await;
+        let may_change = self
+            .0
+            .user_id()
+            .is_some_and(|user| can_edit_packs(&state.room_state, user));
         // Only stickers are added to a pack from here.
         let may_add = may_change && usage == STICKER;
         for (key, content) in &own {
@@ -378,7 +431,7 @@ impl Packs<'_> {
         if usage == STICKER || !mine.images.is_empty() {
             packs.insert(0, mine);
         }
-        Ok(packs)
+        Ok((packs, may_change))
     }
 
     /// The user's own pack, kept with the account: always there, and first among the
@@ -696,9 +749,35 @@ impl TimelineHandle {
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::ruma::{events::AnyStateEvent, serde::Raw, user_id};
     use serde_json::json;
 
-    use super::{EMOTICON, STICKER, pack_name, read_everywhere, read_pack};
+    use super::{EMOTICON, STICKER, can_edit_packs, pack_name, read_everywhere, read_pack};
+
+    #[test]
+    fn a_new_room_uses_the_permissions_in_the_pack_response_even_before_sync() {
+        let owner = user_id!("@owner:example.org");
+        let member = user_id!("@member:example.org");
+        let create = |version: &str| {
+            Raw::<AnyStateEvent>::from_json_string(
+                json!({
+                    "type": "m.room.create", "sender": owner, "state_key": "",
+                    "content": { "room_version": version }
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let levels = Raw::<AnyStateEvent>::from_json_string(json!({
+            "type": "m.room.power_levels", "state_key": "",
+            "content": {"users": {"@member:example.org": 50}, "events": {"m.room.image_pack": 60}}
+        }).to_string()).unwrap();
+        assert!(can_edit_packs(&[create("12"), levels.clone()], owner));
+        assert!(!can_edit_packs(&[create("12"), levels.clone()], member));
+        assert!(!can_edit_packs(&[create("11"), levels.clone()], owner));
+        assert!(can_edit_packs(&[create("11")], owner));
+        assert!(!can_edit_packs(&[levels], member));
+    }
 
     #[test]
     fn a_pack_gives_its_pictures_for_stickers() {

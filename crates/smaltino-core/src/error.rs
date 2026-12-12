@@ -171,6 +171,12 @@ pub enum Error {
     NoSuchPack,
     #[error("a sticker needs a name of letters or digits")]
     StickerNeedsAName,
+    #[error("cannot read this emoji archive or it is too large")]
+    BadEmojiZip,
+    #[error("check the emoji preview again before importing")]
+    EmojiPreviewChanged,
+    #[error("you cannot add emoji to this room")]
+    CannotAddEmoji,
     #[error("not signed in")]
     NotSignedIn,
 }

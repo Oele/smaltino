@@ -1,7 +1,7 @@
 import { t } from "./i18n";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Client, ImagePack, PackImage, PackUse } from "./core";
+import type { Client, EmojiZipPreview, ImagePack, PackImage, PackUse } from "./core";
 import type { EmojiGroup } from "./emoji-data";
 import { drawnOnly } from "./emojiDrawn";
 import { Sticker } from "./PackPicture";
@@ -124,6 +124,35 @@ export const EDGE = 8;
  */
 export type CustomEmoji = { client: Client; roomId: string; onPick: (image: PackImage) => void };
 
+/** One observer for a picker's whole list. A large pack should not start hundreds of
+ * downloads when the picker opens. Fetch the visible rows and a couple on either side. */
+function watchEmoji() {
+  const waiting = new WeakMap<Element, () => void>();
+  let observer: IntersectionObserver | undefined;
+  return (node: Element, show: () => void) => {
+    observer ??= new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) if (entry.isIntersecting) waiting.get(entry.target)?.();
+      },
+      { root: node.closest(".emoji-list"), rootMargin: "80px 0px" },
+    );
+    waiting.set(node, show);
+    observer.observe(node);
+    return () => {
+      observer?.unobserve(node);
+      waiting.delete(node);
+    };
+  };
+}
+
+function EmojiPicture({ client, image, watch }: { client: Client; image: PackImage; watch: ReturnType<typeof watchEmoji> }) {
+  const [shown, setShown] = useState(typeof IntersectionObserver === "undefined");
+  const wait = useCallback((node: HTMLSpanElement | null) => {
+    if (node) return watch(node, () => setShown(true));
+  }, [watch]);
+  return shown ? <Sticker client={client} image={image} /> : <span ref={wait} className="sticker-waiting" aria-hidden="true" />;
+}
+
 /**
  * Every emoji there is, to pick one from: all of them in one list that scrolls, group after
  * group under its name, those picked most often first, as WhatsApp has them; the row above has a sign for each group, which goes to it and is
@@ -198,12 +227,13 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
     </div>
   );
   // The room's own, by their names as they are written.
+  const watch = useMemo(watchEmoji, []);
   const ownGrid = (images: PackImage[]) =>
     client && (
       <div className="emoji-grid">
         {images.map((image) => (
           <button key={`${image.name} ${image.url}`} type="button" className="custom-emoji" title={`:${image.name}:`} aria-label={`:${image.name}:`} onClick={() => custom?.onPick(image)}>
-            <Sticker client={client} image={image} />
+            <EmojiPicture client={client} image={image} watch={watch} />
           </button>
         ))}
       </div>
@@ -259,8 +289,10 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
       </div>
       {adding && client && roomId && (
         <AddEmoji
+          key={`${client.userId} ${roomId}`}
           client={client}
           roomId={roomId}
+          mayChangeEmoji={packs.some((pack) => pack.room_id === roomId && pack.may_change)}
           onAdded={() => {
             setAdding(false);
             setAdded((n) => n + 1);
@@ -329,12 +361,15 @@ function emojiName(said: string): string {
     .slice(0, 100);
 }
 
+type EmojiRoom = { client: Client; roomId: string; onAdded: () => void; onClose: () => void };
+
 /**
  * A picture made an emoji of one's own: the user's own, with them in every room, or the
  * room's, for everyone in it, where they may change the room's pack; an emoji only, or a
  * sticker as well. Its name is what is written between colons.
  */
-function AddEmoji({ client, roomId, onAdded, onClose }: { client: Client; roomId: string; onAdded: () => void; onClose: () => void }) {
+function AddEmoji({ client, roomId, mayChangeEmoji, onAdded, onClose }: EmojiRoom & { mayChangeEmoji: boolean }) {
+  const [zip, setZip] = useState(false);
   const [picture, setPicture] = useState<{ mime: string; bytes: Uint8Array; width?: number; height?: number }>();
   const [name, setName] = useState("");
   const [forWhom, setForWhom] = useState<"mine" | "room">("mine");
@@ -386,6 +421,10 @@ function AddEmoji({ client, roomId, onAdded, onClose }: { client: Client; roomId
       setBusy(false);
     }
   };
+  // An emoji-only pack may be absent from imagePacks, which lists stickers. A ZIP
+  // creates a new pack and only needs permission to change the room's packs.
+  const mayImport = !!roomPack || mayChangeEmoji;
+  if (zip && mayImport) return <ImportEmojiZip client={client} roomId={roomId} onAdded={onAdded} onClose={onClose} />;
   return (
     <Dialog title={t("Add emoji")} onClose={onClose}>
       <form
@@ -438,6 +477,11 @@ function AddEmoji({ client, roomId, onAdded, onClose }: { client: Client; roomId
         </fieldset>
         {problem && <ErrorText text={problem} assertive />}
         <span className="dialog-actions">
+          {mayImport && (
+            <Button kind="text" disabled={busy} onClick={() => setZip(true)}>
+              {t("Import ZIP")}
+            </Button>
+          )}
           <Button kind="text" onClick={onClose}>
             {t("Cancel")}
           </Button>
@@ -446,6 +490,101 @@ function AddEmoji({ client, roomId, onAdded, onClose }: { client: Client; roomId
           </Button>
         </span>
       </form>
+    </Dialog>
+  );
+}
+
+/** Only the selected ZIP is read locally. Nothing goes to the room until the preview is accepted. */
+function ImportEmojiZip({ client, roomId, onAdded, onClose }: EmojiRoom) {
+  const [zip, setZip] = useState<{ bytes: Uint8Array; preview: EmojiZipPreview }>();
+  const [name, setName] = useState("");
+  const [reading, setReading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const input = useRef<HTMLInputElement>(null);
+  const title = name.trim();
+  const tooLong = [...title].length > 80;
+  const ready = !!zip?.preview.images.length && !!title && !tooLong && !reading && !sending && !problem;
+  // Avoid rebuilding every data URL on each keystroke in the name field.
+  const pictures = useMemo(
+    () => zip?.preview.images.map((image) => (
+      <li key={image.name}>
+        <img alt="" loading="lazy" src={`data:${image.mime};base64,${image.base64}`} />
+        <bdi>:{image.name}:</bdi>
+      </li>
+    )),
+    [zip],
+  );
+  const pick = async (file: File | undefined) => {
+    setZip(undefined);
+    setProblem(undefined);
+    if (!file) return;
+    const unreadable = t("Could not read the ZIP. Check the format and size (up to 16 MiB).");
+    if (file.size > 16 * 1024 * 1024) return setProblem(unreadable);
+    setReading(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const preview = await client.previewEmojiZip(roomId, bytes);
+      setName(file.name.replace(/\.zip$/i, "").trim() || t("Emoji"));
+      setZip({ bytes, preview });
+      if (!preview.images.length) setProblem(t("No usable pictures in this ZIP."));
+    } catch {
+      setProblem(unreadable);
+    } finally {
+      setReading(false);
+    }
+  };
+  const add = async () => {
+    if (!ready || !zip) return;
+    setSending(true);
+    try {
+      await client.importEmojiZip(roomId, title, zip.bytes, zip.preview.images.map((image) => image.name));
+      // The room may have changed while importing. Never close another room's dialog.
+      if (input.current) onAdded();
+    } catch {
+      // Some packs may already have reached the room. A retry needs a fresh preview.
+      setZip(undefined);
+      if (input.current) input.current.value = "";
+      setProblem(t("Could not finish importing. Check the room’s emoji before trying again."));
+      setSending(false);
+    }
+  };
+  return (
+    <Dialog title={t("Import ZIP")} onClose={onClose} busy={sending}>
+      <div className="stack add-emoji-form">
+        <label>
+          {t("ZIP file")}
+          <input
+            ref={input}
+            type="file"
+            accept=".zip,application/zip,application/x-zip-compressed"
+            disabled={reading || sending}
+            onChange={(e) => void pick(e.target.files?.[0])}
+          />
+        </label>
+        <p>{t("PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.")}</p>
+        {reading && <LoadingInline words={t("Reading ZIP…")} />}
+        {zip && <p role="status">{t("Ready to import {count} emoji. Skipped {skipped}.", { count: zip.preview.images.length, skipped: zip.preview.skipped })}</p>}
+        {zip && zip.preview.images.length > 0 && (
+          <>
+            <ul className="emoji-zip-preview" aria-label={t("Emoji preview")}>
+              {pictures}
+            </ul>
+            <TextInput label={t("Pack name")} value={name} onChange={setName} error={tooLong ? t("Use up to 80 characters.") : undefined} disabled={sending} />
+            <p>{t("These emoji are for everyone in this room. The pictures are not encrypted. The server can see them.")}</p>
+          </>
+        )}
+        {sending && <LoadingInline words={t("Importing emoji…")} />}
+        {problem && <ErrorText text={problem} assertive />}
+        <span className="dialog-actions">
+          <Button kind="text" onClick={onClose} disabled={sending}>
+            {t("Cancel")}
+          </Button>
+          <Button kind="text" onClick={() => void add()} disabled={!ready}>
+            {t("Import")}
+          </Button>
+        </span>
+      </div>
     </Dialog>
   );
 }
@@ -488,7 +627,8 @@ export function useEscape(onClose: () => void) {
   close.current = onClose;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      // A modal opened by the picker handles Escape itself, including while importing.
+      if (e.key !== "Escape" || document.querySelector(".emoji-picker dialog[open]")) return;
       e.stopPropagation();
       close.current();
     };

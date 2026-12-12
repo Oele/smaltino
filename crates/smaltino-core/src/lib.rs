@@ -131,7 +131,7 @@ pub use settings::{History, Joining, Levels, RoomSettings};
 pub use several::{NotSent, Outgoing, SentTo};
 pub use sources::{AccountDataSource, EventSource, RoomSources, StateSource};
 pub use status::Status;
-pub use stickers::{ImagePack, PackImage, PackUse};
+pub use stickers::{EmojiZipImage, EmojiZipPreview, ImagePack, PackImage, PackUse};
 pub use subscription::{Callback, Subscription};
 pub use tending::{Notifying, Tending};
 pub use theme_choice::ThemeChoice;

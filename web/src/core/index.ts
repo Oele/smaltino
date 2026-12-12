@@ -40,6 +40,7 @@ import type { Notifying } from "./generated/Notifying";
 import type { Gif } from "./generated/Gif";
 import type { History } from "./generated/History";
 import type { ImagePack } from "./generated/ImagePack";
+import type { EmojiZipPreview } from "./generated/EmojiZipPreview";
 import type { Joining } from "./generated/Joining";
 import type { Levels } from "./generated/Levels";
 import type { Role } from "./generated/Role";
@@ -160,6 +161,7 @@ export type {
   Gif,
   History,
   ImagePack,
+  EmojiZipPreview,
   Joining,
   Levels,
   RoomSettings,
@@ -1283,6 +1285,14 @@ export class Client {
   /** The packs of emoji of one's own (custom emoji) that can be written in a room, as `:name:`, or reacted with. */
   emoticonPacks(roomId: string): Promise<ImagePack[]> {
     return this.call("emoticonPacks", [roomId]);
+  }
+
+  previewEmojiZip(roomId: string, bytes: Uint8Array): Promise<EmojiZipPreview> {
+    return this.call("previewEmojiZip", [roomId, bytes]);
+  }
+
+  importEmojiZip(roomId: string, packName: string, bytes: Uint8Array, names: string[]): Promise<number> {
+    return this.call("importEmojiZip", [roomId, packName, bytes, names]);
   }
 
   /** Uploads a picture into a pack of a room; resolves to the name it got there. */

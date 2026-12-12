@@ -195,6 +195,7 @@ final class PickerTests: RoomTest {
         tap(element("add-emoji"), until: element("emoji-picture-pick"), "the question")
         XCTAssertFalse(app.buttons["emoji-add"].isEnabled, "nothing to add yet")
         XCTAssertFalse(app.buttons["emoji-room"].isEnabled, "the room's pack is Sol's to change")
+        XCTAssertFalse(element("emoji-zip-pick").exists, "only those who may change the room's pack can import a ZIP")
         chooseLibraryPhoto(after: element("emoji-picture-pick"))
         try await eventually("the picture, named") { self.element("emoji-picture-pick").label.hasPrefix("IMG_") }
         write("Glaze Kiln", in: "emoji-name")
@@ -238,6 +239,53 @@ final class PickerTests: RoomTest {
             let images = try await sol.state("im.ponies.room_emotes", in: roomId)?["images"] as? [String: Any]
             let image = images?["lid"] as? [String: Any]
             return (image?["url"] as? String)?.hasPrefix("mxc://") == true && image?["usage"] == nil && images?["blobcat"] != nil
+        }
+    }
+
+    /// A ZIP from Files, checked and named before any emoji are added to the room.
+    func testEmojiZipForTheRoom() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "clay\(run)"
+        let mine = try await lab.register(me, "clay-secret-1", signedIn: true)
+        let room = "Clay works \(run)"
+        let roomId = try await mine.createRoom(named: room, invite: [])
+        try await mine.send("the kiln is cooling", to: roomId)
+
+        let zip = try XCTUnwrap(Bundle(for: PickerTests.self).url(forResource: "emoji", withExtension: "zip"))
+        app.launchEnvironment["SMALTINO_EMOJI_ZIP"] = try Data(contentsOf: zip).base64EncodedString()
+        signIn(lab, me, "clay-secret-1")
+        touch(app.buttons["room \(room)"], until: message("the kiln is cooling"), "the room")
+        touch(element("emoji-button"), until: element("add-emoji"), "the emoji picker")
+        touch(element("add-emoji"), until: element("emoji-picture-pick"), "the question")
+        let pick = element("emoji-zip-pick")
+        reach(pick, "the room's owner can import a ZIP")
+        let name = element("emoji-zip-name")
+        touch(pick, until: name, "the preview of the new pack")
+        XCTAssertEqual(name.value as? String, "Kiln emoji", "the file's name without its extension")
+        XCTAssertTrue(showing("Ready to import 2 emoji. Skipped 1.").exists)
+        XCTAssertTrue(showing("The pictures are not encrypted.").exists)
+        XCTAssertTrue(app.staticTexts[":wave:"].exists)
+        XCTAssertTrue(app.staticTexts[":party-cat:"].exists)
+        shot("emoji-zip-preview")
+        let before = try await mine.events(in: roomId)
+        XCTAssertFalse(before.contains { ["m.room.image_pack", "im.ponies.room_emotes"].contains($0["type"] as? String ?? "") })
+
+        write(" set", in: "emoji-zip-name")
+        element("emoji-zip-import").tap()
+        XCTAssertTrue(app.buttons[":wave:"].waitForExistence(timeout: 60), "the new room emoji in the picker")
+        XCTAssertTrue(app.buttons[":party-cat:"].exists)
+        XCTAssertTrue(app.staticTexts["Kiln emoji set"].exists, "under the chosen pack name")
+        try await eventually("both pictures saved in a named room pack") {
+            try await mine.events(in: roomId).contains { event in
+                guard let key = event["state_key"] as? String, !key.isEmpty,
+                      let content = event["content"] as? [String: Any],
+                      let pack = content["pack"] as? [String: Any], pack["display_name"] as? String == "Kiln emoji set",
+                      let images = content["images"] as? [String: [String: Any]] else { return false }
+                return images.count == 2 && ["wave", "party-cat"].allSatisfy {
+                    (images[$0]?["url"] as? String)?.hasPrefix("mxc://") == true
+                }
+            }
         }
     }
 

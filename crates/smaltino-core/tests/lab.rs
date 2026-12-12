@@ -8184,6 +8184,95 @@ async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
     assert_eq!(room_packs(&bente, &room).await, []);
 }
 
+/// Preview and confirmation use current permissions and names. Other members can
+/// immediately use the pictures in the new pack, including the original animated GIF.
+#[tokio::test(flavor = "multi_thread")]
+async fn emoji_zip_creates_a_new_room_pack_after_confirmation() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (anna, ben) = (format!("anna{run}"), format!("ben{run}"));
+    register(&lab, &anna, "anna-secret-1").await;
+    let ben_id = register(&lab, &ben, "ben-secret-1").await;
+    let (owner, _a, _rooms) = syncing(&store, &lab, &anna, "anna-secret-1").await;
+    let (member, _b, mut rooms) = syncing(&store, &lab, &ben, "ben-secret-1").await;
+    let room = owner
+        .create_room(Some("Emoji club"), &[ben_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    member.join_room(&room).await.unwrap();
+    wait_until_known(&owner, &member).await;
+
+    let zip = include_bytes!("../../../tests/fixtures/emoji.zip");
+    let preview = owner.preview_emoji_zip(&room, zip).await.unwrap();
+    let names = preview
+        .images
+        .iter()
+        .map(|image| image.name.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["wave", "party-cat"]);
+    assert_eq!(preview.skipped, 1);
+    assert!(matches!(
+        member.import_emoji_zip(&room, "Slack", zip, &names).await,
+        Err(Error::CannotAddEmoji)
+    ));
+    assert!(
+        owner
+            .import_emoji_zip(&room, "  ", zip, &names)
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .import_emoji_zip(&room, &"🐱".repeat(81), zip, &names)
+            .await
+            .is_err()
+    );
+    assert_eq!(member.emoticon_packs(&room).await.unwrap(), []);
+
+    assert_eq!(
+        owner
+            .import_emoji_zip(&room, " Slack ", zip, &names)
+            .await
+            .unwrap(),
+        2
+    );
+    assert!(matches!(
+        owner.import_emoji_zip(&room, "Again", zip, &names).await,
+        Err(Error::EmojiPreviewChanged)
+    ));
+    let next = owner.preview_emoji_zip(&room, zip).await.unwrap();
+    assert_eq!(next.images[0].name, "wave_2");
+    assert_eq!(next.images[1].name, "party-cat_2");
+    let packs = member.emoticon_packs(&room).await.unwrap();
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].name, "Slack");
+    assert_ne!(packs[0].key, "");
+    assert_eq!(room_packs(&member, &room).await, []);
+    for image in &preview.images {
+        let stored = packs[0]
+            .images
+            .iter()
+            .find(|p| p.name == image.name)
+            .unwrap();
+        assert_eq!(stored.mime.as_deref(), Some(image.mime.as_str()));
+        let source = serde_json::json!({"url": stored.url}).to_string();
+        assert_eq!(
+            member.media(&source).await.unwrap(),
+            STANDARD.decode(&image.base64).unwrap()
+        );
+    }
+}
+
 /// A picture in a room's pack is an emoji of the room's own: written as `:name:`, it
 /// arrives as that picture (with the name in the plain text), and a reaction with it is
 /// that picture too. A name that is no emoji stays as written.

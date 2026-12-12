@@ -1,6 +1,9 @@
 package net.oele.smaltino
 
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.net.URLEncoder
 import androidx.compose.ui.test.captureToImage
@@ -64,6 +67,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import android.content.Context
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.test.platform.app.InstrumentationRegistry
@@ -209,6 +214,71 @@ class FilesTest : AppTest() {
         waitFor("the emoji among the room's own", hasContentDescription(":glaze_kiln:"))
         app.onNode(hasContentDescription(":glaze_kiln:")).performClick()
         waitFor("its name in the box", hasTestTag("composer") and hasText(":glaze_kiln:"))
+    }
+
+    /** A ZIP is previewed locally. Only confirmation creates the named room pack. */
+    @Test
+    fun importEmojiZipFromThePicker() {
+        register("zip$run", "zip-secret-1")
+        signIn("zip$run", "zip-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val client = (account.stage.value as Stage.SignedIn).client
+        val room = runBlocking { client.createRoom("Kiln", emptyList(), true, null) }
+        waitFor("the room in the list", hasText("Kiln"))
+        app.onNodeWithText("Kiln").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        touchUntil("the picker's tabs", hasContentDescription("Emoji"), hasTestTag("tab-Emoji"))
+        app.onNodeWithTag("tab-Emoji").performClick()
+        waitFor("the way to add emoji", hasTestTag("add-emoji"))
+        app.onNodeWithTag("add-emoji").performClick()
+        waitFor("a ZIP for the room", hasTestTag("emoji-zip-pick"))
+        val file = File(cache, "shared/Slack.zip")
+        file.parentFile!!.mkdirs()
+        ZipOutputStream(file.outputStream()).use { zip ->
+            fun entry(path: String, bytes: ByteArray) {
+                zip.putNextEntry(ZipEntry(path))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            entry("./wave.png", picture(32, 32))
+            entry("custom/party-cat.png", picture(24, 24))
+            entry("README.txt", "Slack".toByteArray())
+        }
+        val context = instrumentation.targetContext
+        answer(Intent.ACTION_OPEN_DOCUMENT, FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+        fun preview() {
+            app.onNodeWithTag("emoji-zip-pick").performClick()
+            waitFor("the pack named for the ZIP", hasTestTag("emoji-zip-name") and hasText("Slack"))
+        }
+        preview()
+        waitFor("the upload warning", hasText("The pictures are not encrypted.", substring = true))
+        waitFor("what can be imported", hasText("Ready to import 2 emoji. Skipped 1."))
+        waitFor("the first name", hasText(":party-cat:"))
+        waitFor("the second name", hasText(":wave:"))
+        waitUntil("both thumbnails decoded") { app.onAllNodes(hasTestTag("emoji-zip-picture")).fetchSemanticsNodes().size == 2 }
+        app.onNodeWithText("Cancel").performClick()
+        waitFor("back at Add emoji", hasTestTag("emoji-zip-pick"))
+        assertTrue(runBlocking { client.emoticonPacks(room) }.none { it.roomId == room })
+        preview()
+        // The document need not still be there when the user confirms.
+        assertTrue(file.delete())
+        app.onNodeWithTag("emoji-zip-name").performTextReplacement("   ")
+        app.onNodeWithTag("emoji-zip-import").assertIsNotEnabled()
+        val fullName = "🍵".repeat(80)
+        app.onNodeWithTag("emoji-zip-name").performTextReplacement(" $fullName ")
+        app.onNodeWithTag("emoji-zip-import").assertIsEnabled()
+        app.onNodeWithTag("emoji-zip-name").performTextReplacement("${fullName}a")
+        waitFor("the length limit", hasText("Use up to 80 characters."))
+        app.onNodeWithTag("emoji-zip-import").assertIsNotEnabled()
+        app.onNodeWithTag("emoji-zip-name").performTextReplacement("  Firing  ")
+        app.onNodeWithTag("emoji-zip-import").performClick()
+        waitFor("the new room pack", hasText("Firing"))
+        val pack = runBlocking { client.emoticonPacks(room) }.single { it.roomId == room }
+        assertEquals("Firing", pack.name)
+        assertEquals(setOf("wave", "party-cat"), pack.images.map { it.name }.toSet())
+        waitFor("the emoji ready to use", hasContentDescription(":wave:"))
+        app.onNodeWithContentDescription(":wave:").performClick()
+        waitFor("its name in the box", hasTestTag("composer") and hasText(":wave:"))
     }
 
     /** A JPEG of the given size, as a camera makes one. */

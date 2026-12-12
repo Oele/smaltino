@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.22"
+# Read room emoji entirely in memory. Only stored and deflated ZIP entries
+# and these raster image formats are supported, on native and WebAssembly.
+zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 eyeball = "0.8"
 futures-util = "0.3"
 # (unstable-msc4354: the sticky events of each room, among them who is in its call; in

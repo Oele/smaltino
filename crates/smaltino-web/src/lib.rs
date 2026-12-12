@@ -1747,6 +1747,36 @@ impl Client {
         to_js(&self.app.emoticon_packs(&room_id).await.map_err(js_error)?)
     }
 
+    #[wasm_bindgen(js_name = previewEmojiZip)]
+    pub async fn preview_emoji_zip(
+        &self,
+        room_id: String,
+        bytes: Vec<u8>,
+    ) -> Result<JsValue, JsError> {
+        to_js(
+            &self
+                .app
+                .preview_emoji_zip(&room_id, &bytes)
+                .await
+                .map_err(js_error)?,
+        )
+    }
+
+    #[wasm_bindgen(js_name = importEmojiZip)]
+    pub async fn import_emoji_zip(
+        &self,
+        room_id: String,
+        pack_name: String,
+        bytes: Vec<u8>,
+        names: JsValue,
+    ) -> Result<u32, JsError> {
+        let names: Vec<String> = serde_wasm_bindgen::from_value(names).map_err(shape_error)?;
+        self.app
+            .import_emoji_zip(&room_id, &pack_name, &bytes, &names)
+            .await
+            .map_err(js_error)
+    }
+
     /// Uploads a picture into a pack of a room; resolves to the name it got there.
     #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen(js_name = addToPack)]

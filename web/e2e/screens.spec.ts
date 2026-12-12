@@ -316,6 +316,40 @@ test("screenshots at 200 % text", async ({ browser }) => {
   await screens(browser, true);
 });
 
+// In the usual walk the member on the narrow screen cannot add packs. Here the owner
+// opens the same preview at every size and can cancel before anything is uploaded.
+for (const [screen, large] of [["desktop", false], ["narrow", false], ["narrow", true]] as const) {
+  test(`emoji ZIP preview on a ${screen} screen${large ? " at 200 % text" : ""}`, async ({ page }) => {
+    const desktop = screen === "desktop";
+    const walk: Walk = { large, twice: new Set([page]), found: [] };
+    await page.setViewportSize(desktop ? { width: 1200, height: 760 } : { width: 390, height: large ? 1100 : 780 });
+    await page.emulateMedia({ reducedMotion: "reduce", colorScheme: desktop ? "light" : "dark" });
+    if (large) await twiceTheText(page);
+    watched(page, walk);
+    const owner = await register(`potter${runId()}`);
+    await createEncryptedRoom(await apiToken(owner), "Workshop", []);
+    await signIn(page, owner.name, owner.password);
+    if (large) await expect(page.locator("html")).toHaveAttribute("data-large-text");
+    await page.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Workshop/ }).click();
+    await page.getByRole("button", { name: "Emoji", exact: true }).click();
+    await page.getByRole("button", { name: "Add emoji", exact: true }).click();
+    const open = page.getByRole("button", { name: "Import ZIP" });
+    await expect(open).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/add-emoji-${screen}.png` });
+    await open.click();
+    const dialog = page.getByRole("dialog", { name: "Import ZIP" });
+    await expect(dialog.getByLabel("ZIP file")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/choose-emoji-zip-${screen}.png` });
+    await dialog.getByLabel("ZIP file").setInputFiles("../tests/fixtures/emoji.zip");
+    await expect(dialog.getByRole("button", { name: "Import", exact: true })).toBeEnabled();
+    await expect(dialog.getByRole("listitem")).toHaveCount(2);
+    await page.screenshot({ path: `${SHOTS}/emoji-zip-${screen}.png` });
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(walk.found).toEqual([]);
+  });
+}
+
 async function screens(browser: Browser, large: boolean) {
   const walk: Walk = { large, twice: new Set(), found: [] };
   // At twice the size of text, the device's: there words run out of room first. (A desktop's

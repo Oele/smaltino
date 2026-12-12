@@ -1146,6 +1146,15 @@ button.icon-button.back { display: none; }
 /* (The emoji picker: under "Pickers", below.) */
 /* (The picture's label, over the browser's own button for a file.) */
 :where(.add-emoji-form) label:not(.list-row) { display: grid; gap: var(--space-xs); font: var(--md-sys-typescale-body-small); color: var(--md-sys-color-on-surface-variant); }
+.add-emoji-form { grid-template-columns: minmax(0, 1fr); }
+.add-emoji-form .dialog-actions { flex-wrap: wrap; }
+.add-emoji-form input[type="file"] { min-width: 0; }
+.emoji-zip-preview {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: var(--space-s);
+  max-height: min(14rem, 32dvh); overflow-y: auto; margin: 0; padding: 0; list-style: none;
+}
+.emoji-zip-preview li { display: flex; align-items: center; gap: var(--space-s); overflow-wrap: anywhere; font: var(--md-sys-typescale-body-medium); }
+.emoji-zip-preview img { flex: none; width: 2rem; height: 2rem; object-fit: contain; }
 /* One in a message: as high as a line, as wide as its shape asks. */
 .text img[data-mxc] { height: 1.5em; width: auto; max-width: 4.5em; vertical-align: -0.375em; }
 /* A message of emoji and nothing else: three times the size of words, as Element shows one,
@@ -2016,7 +2025,8 @@ button.me .avatar { flex: none; width: 2rem; height: 2rem; font-size: 0.875rem; 
 }
 .emoji-search { display: flex; gap: var(--space-xs); align-items: center; }
 .emoji-search > .search-field { flex: 1; }
-.emoji-groups { display: flex; justify-content: space-between; padding-bottom: var(--space-xs); border-bottom: 1px solid var(--md-sys-color-outline-variant); }
+/* Several room packs may put the last tabs past the edge. */
+.emoji-groups { display: flex; justify-content: space-between; overflow-x: auto; scrollbar-width: none; padding-bottom: var(--space-xs); border-bottom: 1px solid var(--md-sys-color-outline-variant); }
 .emoji-groups button, .emoji-grid button { padding: 0; border-radius: var(--radius-s); background: none; font-family: inherit; line-height: 1; }
 .emoji-groups button { width: 2rem; height: 2rem; font-size: 1.125rem; }
 .emoji-groups button:hover, .emoji-grid button:hover, .emoji-grid button:focus-visible { background: var(--hover); }
@@ -2631,7 +2641,6 @@ body { letter-spacing: var(--interface-spacing, normal); }
 :root[data-large-text] .drafting-words span { -webkit-line-clamp: 3; line-clamp: 3; }
 /* (The groups of emoji scroll sideways, each as wide as it is, as tabs that share the width do:
    at this size they reached past the panel's edge.) */
-:root[data-large-text] .emoji-groups { overflow-x: auto; scrollbar-width: none; }
 :root[data-large-text] .emoji-groups button { flex: none; }
 /* (Over a picture looked at, the tools go under the way back where they do not fit beside it,
    and to more lines than one where they do not fit on one: they reached past the window's
