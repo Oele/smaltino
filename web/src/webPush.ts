@@ -122,7 +122,7 @@ async function keepWords(): Promise<void> {
     incoming: t("Incoming call"),
     // What a message is, in one line, where the core words it (format.ts, `oneLine`).
     lines: {
-      "[Voice message]": `[${t("Voice message")}]`,
+      "Voice message": t("Voice message"),
       "Message deleted": t("Message deleted"),
       "Waiting for this message": t("Waiting for this message"),
       "Room updated": t("Room updated"),

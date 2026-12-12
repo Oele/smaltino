@@ -27,6 +27,9 @@ final class SoundTests: AppTest {
         signIn(lab, me, "xan-secret-1")
         let row = app.buttons["room \(room)"]
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the room")
+        // In the list of rooms it is named plainly, as a call is ("[Voice message]" before).
+        try await eventually("the voice message in the list") { row.label.contains("You: Voice message") }
+        XCTAssertFalse(row.label.contains("[Voice message]"), row.label)
         let play = app.buttons["sound-play"]
         tap(row, until: play, "the voice message")
         // What it is, said to who cannot see it: a voice message, of five seconds.

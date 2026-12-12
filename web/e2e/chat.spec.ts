@@ -2109,6 +2109,10 @@ test("names, pictures and files", async ({ browser }) => {
   await voice.getByRole("button", { name: "Playback speed: 1×" }).click();
   await expect(voice.getByRole("button", { name: "Playback speed: 1.5×" })).toBeVisible();
   await expect.poll(() => voice.locator("audio").evaluate((audio: HTMLAudioElement) => audio.playbackRate)).toBe(1.5);
+  // In the list of rooms it is named plainly, as a call is ("[Voice message]" before).
+  const rooms = a.getByRole("navigation", { name: "Rooms" }).locator("button.room-row");
+  await expect(rooms.filter({ hasText: /: Voice message/ })).toHaveCount(1);
+  await expect(rooms.filter({ hasText: "[Voice message]" })).toHaveCount(0);
 });
 
 // Answering a message, correcting one's own, reacting and deleting, as the other side sees it.

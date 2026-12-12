@@ -239,7 +239,9 @@ impl EventBody {
             },
             Self::LiveLocation { .. } => "[Live location]".into(),
             Self::Emote { text, .. } => format!("* {text}"),
-            Self::Media { voice: true, .. } => "[Voice message]".into(),
+            // Plainly, as the other one-liners that say what a message is ("Call"):
+            // there is no name or caption to follow it, as a picture's follows its kind.
+            Self::Media { voice: true, .. } => "Voice message".into(),
             Self::Media {
                 media,
                 text,

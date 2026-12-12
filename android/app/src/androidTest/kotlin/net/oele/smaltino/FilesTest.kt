@@ -1097,6 +1097,9 @@ class FilesTest : AppTest() {
         }
         waitFor("the voice message here", hasContentDescription("Voice message", substring = true))
         odas.close()
+        // In the list of rooms it is named plainly, as a call is: "[Voice message]" before.
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the voice message in the list", hasText("You: Voice message"))
     }
 
     /**

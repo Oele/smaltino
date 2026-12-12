@@ -15,8 +15,7 @@ func localpart(_ userId: String) -> String {
 /// same few forms every time; what a person wrote is left as it is.
 func oneLine(_ text: String) -> String {
     switch text {
-    case "[Voice message]": return "[\(t("Voice message"))]"
-    case "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message": return t(text)
+    case "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message": return t(text)
     case "[Location]": return "[\(t("Location"))]"
     default: break
     }

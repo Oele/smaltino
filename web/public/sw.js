@@ -72,7 +72,7 @@ const ENGLISH = {
   nameIn: "{name} in {room}",
   incoming: "Incoming call",
   lines: {
-    "[Voice message]": "[Voice message]",
+    "Voice message": "Voice message",
     "Message deleted": "Message deleted",
     "Waiting for this message": "Waiting for this message",
     "Room updated": "Room updated",

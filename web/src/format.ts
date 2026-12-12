@@ -271,7 +271,7 @@ export function oneLine(text: string): string {
 }
 
 const ONE_LINERS: Record<string, () => string> = {
-  "[Voice message]": () => `[${t("Voice message")}]`,
+  "Voice message": () => t("Voice message"),
   "Message deleted": () => t("Message deleted"),
   "Waiting for this message": () => t("Waiting for this message"),
   "Room updated": () => t("Room updated"),

@@ -286,8 +286,7 @@ fun fileSize(bytes: Long): String = when {
  */
 fun oneLine(text: String): String {
     when (text) {
-        "[Voice message]" -> return "[${t("Voice message")}]"
-        "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message" -> return t(text)
+        "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message" -> return t(text)
     }
     for ((kind, name) in listOf("image" to "picture", "video" to "video", "audio" to "sound", "file" to "file")) {
         if (text.startsWith("[$kind] ")) return "[${t(name)}] ${text.removePrefix("[$kind] ")}"
