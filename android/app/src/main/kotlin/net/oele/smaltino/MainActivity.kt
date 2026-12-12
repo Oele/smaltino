@@ -71,7 +71,6 @@ import net.oele.smaltino.ui.AccountScreen
 import net.oele.smaltino.ui.NewChatScreen
 import net.oele.smaltino.ui.Starting
 import net.oele.smaltino.core.Membership
-import net.oele.smaltino.ui.NewVersion
 import net.oele.smaltino.ui.RoomDetailsScreen
 import net.oele.smaltino.ui.RoomScreen
 import net.oele.smaltino.ui.ErrorText
@@ -160,7 +159,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 is Stage.SignedIn -> key(now.client) { Chat(account, now.client) }
                             }
                             // Over whatever screen is open.
-                            NewVersion(Modifier.align(Alignment.TopCenter))
+                            Built.updates?.Offer(Modifier.align(Alignment.TopCenter))
                         }
                     }
                 }
@@ -188,7 +187,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        Updater.seen(true)
+        Built.updates?.seen(true)
         AppLock.came()
         // A place shared as it changes goes on after a restart: followed again, while the
         // app is on screen, as Android lets that begin.
@@ -229,16 +228,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        Updater.front(true)
+        Built.updates?.front(true)
     }
 
     override fun onPause() {
-        Updater.front(false)
+        Built.updates?.front(false)
         super.onPause()
     }
 
     override fun onStop() {
-        Updater.seen(false)
+        Built.updates?.seen(false)
         AppLock.left()
         super.onStop()
     }

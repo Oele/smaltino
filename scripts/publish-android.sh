@@ -60,8 +60,8 @@ if [ -s ~/.config/smaltino/google-services.json ] && [ -s ~/.config/smaltino/pus
 fi
 (cd android && ./gradlew --console=plain -q -Psmaltino.abis=arm64-v8a "-Psmaltino.versionCode=$code" \
     "-Psmaltino.versionName=$name" "-Psmaltino.updates=$url" "-Psmaltino.keystore=$key" \
-    "-Psmaltino.giphy=$(tr -d '[:space:]' < ~/.config/smaltino/giphy.key 2>/dev/null || true)" "${push[@]}" assembleRelease)
-apk=android/app/build/outputs/apk/release/app-release.apk
+    "-Psmaltino.giphy=$(tr -d '[:space:]' < ~/.config/smaltino/giphy.key 2>/dev/null || true)" "${push[@]}" assembleWebsiteRelease)
+apk=android/app/build/outputs/apk/website/release/app-website-release.apk
 sync "$apk"
 signer=$(PATH="$HOME/android-sdk/jdk/bin:$PATH" "$(ls -d "$HOME"/android-sdk/build-tools/*/ | tail -1)apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate DN: //p')
 [ "$signer" = "CN=smalt, O=Oele" ] || { echo "publish-android: signed by '$signer', not by smaltino's key" >&2; exit 1; }

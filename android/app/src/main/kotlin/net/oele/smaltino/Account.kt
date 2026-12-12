@@ -794,7 +794,9 @@ class Account(context: Context, private val notifier: Notifier) {
         }
     }
 
-    private fun follow() = StayConnected.follow(context, signedIn = clients.isNotEmpty())
+    private fun follow() {
+        Built.staying?.follow(context, signedIn = clients.isNotEmpty())
+    }
 
     /**
      * Who is signed in and who is on screen is only ever changed on the main thread, where

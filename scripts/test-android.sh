@@ -11,7 +11,12 @@
 #       scripts/test-android.sh restarts
 #
 # Build first: scripts/build-android.sh (for an emulator, `--dev --only x86_64` is enough
-# and quick). The device must be there already; this script starts none. The two emulators
+# and quick).
+#
+# Which of the app's two builds is tested (android/app/build.gradle.kts): the website one,
+# which updates itself, or with SMALTINO_ANDROID_FLAVOR=play Google Play's. Each has tests
+# of its own besides the shared ones (src/androidTestWebsite, src/androidTestPlay). The
+# play build's results are kept as SERVER-play.xml and so on, beside the website build's. The device must be there already; this script starts none. The two emulators
 # the tests run on here, with no window: scripts/android-emulators.sh start.
 #
 # On which device:
@@ -42,6 +47,15 @@ if [ -z "${JAVA_HOME:-}" ] && [ -x "$ANDROID_HOME/jdk/bin/java" ]; then
     export JAVA_HOME="$ANDROID_HOME/jdk"
 fi
 adb=$ANDROID_HOME/platform-tools/adb
+
+flavor=${SMALTINO_ANDROID_FLAVOR:-website}
+case "$flavor" in
+    website) Flavor=Website; suffix= ;;
+    play) Flavor=Play; suffix=-play ;;
+    *) echo "SMALTINO_ANDROID_FLAVOR: website or play, not $flavor" >&2; exit 2 ;;
+esac
+apk=android/app/build/outputs/apk/$flavor/debug/app-$flavor-debug.apk
+test_apk=android/app/build/outputs/apk/androidTest/$flavor/debug/app-$flavor-debug-androidTest.apk
 
 if [ $# -gt 0 ]; then
     servers=("$@")
@@ -182,8 +196,8 @@ revive() {
         # (Under the build folder's lock: another run may be building the APKs just now.)
         exec 9> android/app/build/test-android.lock
         flock 9
-        "$adb" install -r -t android/app/build/outputs/apk/debug/app-debug.apk > /dev/null \
-            && "$adb" install -r -t android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > /dev/null \
+        "$adb" install -r -t "$apk" > /dev/null \
+            && "$adb" install -r -t "$test_apk" > /dev/null \
             || { exec 9>&-; return 1; }
         exec 9>&-
     fi
@@ -217,10 +231,10 @@ mkdir -p "$kept"
 # builds and installs, as runs on other devices share the build folder; where nothing
 # changed, Gradle is done in seconds.
 put_on_device() {
-    (cd android && ./gradlew --console=plain -q "-Psmaltino.abis=$abi" assembleDebug assembleDebugAndroidTest)
+    (cd android && ./gradlew --console=plain -q "-Psmaltino.abis=$abi" "assemble${Flavor}Debug" "assemble${Flavor}DebugAndroidTest")
     installed=1
-    "$adb" install -r -t android/app/build/outputs/apk/debug/app-debug.apk > /dev/null
-    "$adb" install -r -t android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > /dev/null
+    "$adb" install -r -t "$apk" > /dev/null
+    "$adb" install -r -t "$test_apk" > /dev/null
 }
 # (The lock is this script's, not for what it starts: Gradle's daemon lives on after it.)
 exec 9> android/app/build/test-android.lock
@@ -248,7 +262,7 @@ quoted() {
 }
 last_ok=
 instrument() {
-    local name=$1 ok=1 before=0 rest=() others=()
+    local name=$1$suffix ok=1 before=0 rest=() others=()
     shift
     # (One that died since the last run, between runs, is started again first.)
     alive || revive || true
@@ -286,7 +300,7 @@ instrument() {
         # (Which ones, in the file alone.)
         [ -z "${rest[0]:-}" ] || tr , '\n' <<< "${rest[0]}" >> "$kept/$name.died"
         if [ -n "${rest[0]:-}" ]; then
-            SMALTINO_ANDROID_RERUN=1 instrument "$name-rerun" "${others[@]}" -e class "${rest[0]}"
+            SMALTINO_ANDROID_RERUN=1 instrument "${name%"$suffix"}-rerun" "${others[@]}" -e class "${rest[0]}"
             ok=$last_ok
         else
             ok=1

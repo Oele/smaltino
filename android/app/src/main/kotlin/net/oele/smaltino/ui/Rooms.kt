@@ -91,7 +91,7 @@ import net.oele.smaltino.core.Hearing
 import net.oele.smaltino.RoomListListener
 import net.oele.smaltino.Push
 import net.oele.smaltino.SmaltinoApplication
-import net.oele.smaltino.StayConnected
+import net.oele.smaltino.Built
 import net.oele.smaltino.core.DeviceTrust
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.Person
@@ -284,8 +284,8 @@ fun RoomsScreen(
             val decisions by notifier.changes.collectAsStateWithLifecycle()
             val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                 // Hearing of messages later takes being woken for them, or else staying
-                // connected: that only where the phone is not woken through push.
-                if (granted && !Push.works) StayConnected.want(asking, true)
+                // connected (where the build can): that only where the device is not woken through push.
+                if (granted && !Push.works) Built.staying?.want(asking, true)
                 notifier.want(granted)
             }
             val undecided = remember(decisions) { !notifier.decided() && !notifier.allowed() }

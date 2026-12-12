@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android's location button (androidx.core.locationbutton) takes its colour from
+         AppCompat's ?colorPrimary as it is made, which the app's own theme (a platform one)
+         does not have: without this, making it fails. Its colours are the theme's, set right
+         after (AndroidPlaceButton.kt). -->
+    <style name="ThemeOverlay.Smaltino.LocationButton" parent="">
+        <item name="colorPrimary">@android:color/black</item>
+    </style>
+</resources>

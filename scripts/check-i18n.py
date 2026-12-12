@@ -25,6 +25,12 @@ def swift() -> list[Path]:
     return [source for folder in folders for source in sorted((ROOT / "ios" / folder).rglob("*.swift"))]
 
 
+def kotlin() -> list[Path]:
+    """The Kotlin of the Android app: what both builds share, and what each has alone (website, play)."""
+    folders = ("main", "website", "play")
+    return [source for folder in folders for source in sorted((ROOT / "android" / "app" / "src" / folder).rglob("*.kt"))]
+
+
 def used() -> dict[str, str]:
     """Each text that is used, with one place where it is."""
     found: dict[str, str] = {}
@@ -32,8 +38,7 @@ def used() -> dict[str, str]:
         for number, line in enumerate(source.read_text().splitlines(), 1):
             for match in USED.finditer(line):
                 found.setdefault(json.loads(match.group(1)), f"{source.relative_to(ROOT)}:{number}")
-    kotlin = ROOT / "android" / "app" / "src" / "main" / "kotlin"
-    for source in sorted(kotlin.rglob("*.kt")):
+    for source in kotlin():
         for number, line in enumerate(source.read_text().splitlines(), 1):
             for match in USED.finditer(line):
                 # Kotlin writes a dollar sign in a text as \\$, which JSON does not know.
@@ -85,7 +90,7 @@ def compared(texts: dict[str, str]) -> list[str]:
     found = []
     sources = (
         sorted((ROOT / "web" / "src").glob("*.ts*"))
-        + sorted((ROOT / "android" / "app" / "src" / "main" / "kotlin").rglob("*.kt"))
+        + kotlin()
         + swift()
     )
     for source in sources:

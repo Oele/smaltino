@@ -2,13 +2,17 @@
 # Builds the Android app with the core inside it, from nothing:
 #   android/app/generated/jniLibs/  smaltino-ffi compiled for each Android target
 #   android/app/generated/kotlin/   its Kotlin bindings
-#   android/app/build/outputs/apk/debug/app-debug.apk
+#   android/app/build/outputs/apk/website/debug/app-website-debug.apk
 #
-#   scripts/build-android.sh [--dev] [--only ABI]
+#   scripts/build-android.sh [--dev] [--only ABI] [--flavor website|play]
 #
 # --dev gives a faster, larger, unoptimised build of the core. --only builds it for one
 # processor instead of all that android/gradle.properties names: x86_64 is all an emulator
 # on this machine needs, arm64-v8a all a phone needs.
+#
+# --flavor says which of the app's two builds (android/app/build.gradle.kts): `website`, the
+# APK on the project's own site, which updates itself (the default), or `play`, Google
+# Play's (outputs/apk/play/debug/app-play-debug.apk). SMALTINO_ANDROID_FLAVOR says the same.
 #
 # Needed:
 #   - the Rust targets aarch64-linux-android and x86_64-linux-android (rustup target add)
@@ -25,14 +29,21 @@ cd "$(dirname "$0")/.."
 trap 'timing_note $?' EXIT
 profile=release
 only=
+flavor=${SMALTINO_ANDROID_FLAVOR:-website}
 while [ $# -gt 0 ]; do
     case "$1" in
         --dev) profile=dev ;;
         --only) only=${2:?--only needs a processor, such as x86_64}; shift ;;
-        *) echo "usage: $0 [--dev] [--only ABI]" >&2; exit 2 ;;
+        --flavor) flavor=${2:?--flavor needs website or play}; shift ;;
+        *) echo "usage: $0 [--dev] [--only ABI] [--flavor website|play]" >&2; exit 2 ;;
     esac
     shift
 done
+case "$flavor" in
+    website) task=assembleWebsiteDebug ;;
+    play) task=assemblePlayDebug ;;
+    *) echo "--flavor: website or play, not $flavor" >&2; exit 2 ;;
+esac
 
 # android/gradle.properties says what the core is built for, and Gradle reads it too.
 property() { sed -n "s/^$1=//p" android/gradle.properties; }
@@ -90,9 +101,9 @@ if [ "$profile" = release ]; then
         version+=("-Psmaltino.firebase=$HOME/.config/smaltino/google-services.json" "-Psmaltino.push=$(tr -d '[:space:]' < ~/.config/smaltino/push-url)")
     fi
 fi
-(cd android && ./gradlew --console=plain -q "-Psmaltino.abis=$(IFS=,; echo "${abis[*]}")" "${version[@]}" assembleDebug)
+(cd android && ./gradlew --console=plain -q "-Psmaltino.abis=$(IFS=,; echo "${abis[*]}")" "${version[@]}" "$task")
 
 for abi in "${abis[@]}"; do
     ls -l "$generated/jniLibs/$abi/libsmaltino_ffi.so" | awk -v abi="$abi" '{printf "%s: %.1f MB\n", abi, $5/1048576}'
 done
-ls -l android/app/build/outputs/apk/debug/app-debug.apk | awk '{printf "apk: %.1f MB\n", $5/1048576}'
+ls -l "android/app/build/outputs/apk/$flavor/debug/app-$flavor-debug.apk" | awk '{printf "apk: %.1f MB\n", $5/1048576}'

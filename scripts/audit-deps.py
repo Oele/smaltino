@@ -18,8 +18,9 @@ ours (vendor/README.md), so this audits a copy of Cargo.lock in which they count
 published crates they are.
 
 android, ios: osv.dev is told package names and versions, nothing else. The Gradle part runs
-`gradlew :app:dependencies` for the release build (what publish-android.sh ships), with the
-environment build-android.sh sets up.
+`gradlew :app:dependencies` for the release builds of both flavors (the website one that
+publish-android.sh ships, and Google Play's that publish-play.sh ships), with the environment
+build-android.sh sets up.
 """
 
 import json
@@ -69,17 +70,20 @@ def android_list() -> list[tuple[str, str, str]]:
     env.setdefault("ANDROID_HOME", str(pathlib.Path.home() / "android-sdk"))
     if "JAVA_HOME" not in env and (pathlib.Path(env["ANDROID_HOME"]) / "jdk/bin/java").exists():
         env["JAVA_HOME"] = str(pathlib.Path(env["ANDROID_HOME"]) / "jdk")
-    out = subprocess.run(["./gradlew", "--console=plain", "-q", ":app:dependencies",
-                          "--configuration", "releaseRuntimeClasspath"],
-                         cwd=ROOT / "android", env=env, capture_output=True, text=True)
-    if out.returncode:
-        sys.stderr.write(out.stdout + out.stderr)
-        sys.exit(2)
     found = set()
     # "+--- group:name:requested -> resolved (*)", "\--- group:name -> resolved" (from a BOM),
     # or "+--- group:name:version".
     line_re = re.compile(r"[+\\]--- ([\w.\-]+):([\w.\-]+)(?::([\w.\-+]+))?(?: -> ([\w.\-+]+))?")
-    for line in out.stdout.splitlines():
+    lines = []
+    for flavor in ("website", "play"):
+        out = subprocess.run(["./gradlew", "--console=plain", "-q", ":app:dependencies",
+                              "--configuration", f"{flavor}ReleaseRuntimeClasspath"],
+                             cwd=ROOT / "android", env=env, capture_output=True, text=True)
+        if out.returncode:
+            sys.stderr.write(out.stdout + out.stderr)
+            sys.exit(2)
+        lines += out.stdout.splitlines()
+    for line in lines:
         match = line_re.search(line)
         if match and not line.rstrip().endswith("(n)"):
             group, name, requested, resolved = match.groups()

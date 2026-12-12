@@ -35,8 +35,10 @@ class LeftSignedIn : AppTest() {
         val asked = InstrumentationRegistry.getArguments().getString("smaltinoLeave")
         assumeTrue("asked for with -e smaltinoLeave 1", asked != null)
         val password = "left-secret-1"
-        // Whatever an earlier run left it at.
-        StayConnected.want(instrumentation.targetContext, false)
+        // Whatever an earlier run left it at. (Only the website build can stay connected.)
+        val staying = Built.staying
+        assumeTrue("staying connected is in this build", asked != "stay" || staying != null)
+        staying?.want(instrumentation.targetContext, false)
         val user = register("stay$run", password)
         register("peer$run", password)
         val other = peer("peer$run", password)
@@ -49,7 +51,7 @@ class LeftSignedIn : AppTest() {
             accountTab("settings")
             waitFor("the choice", hasTestTag("stay-on"))
             app.onNodeWithTag("stay-on").performScrollTo().performClick()
-            waitUntil("the service") { StayConnected.running.value }
+            waitUntil("the service") { staying?.running?.value == true }
             app.onNodeWithContentDescription("Back to rooms").performClick()
             waitFor("the invitation in the list", hasText("Harbour"))
         }

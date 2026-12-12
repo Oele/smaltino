@@ -62,6 +62,7 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import net.oele.smaltino.Built
 import net.oele.smaltino.Client
 import net.oele.smaltino.LocationSharing
 import net.oele.smaltino.Timeline
@@ -271,10 +272,14 @@ object Whereabouts {
     /** For the tests: where the device is said to be, without asking Android or the user. */
     @Volatile var forTests: Here? = null
 
-    fun allowed(context: Context): Boolean =
+    /** For the tests: whether the app is said to be allowed to know the place, whatever Android says. */
+    @Volatile var allowedForTests: Boolean? = null
+
+    fun allowed(context: Context): Boolean = allowedForTests ?: (
         forTests != null ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        )
 
     /** Where the device is now, or null when that cannot be found within half a minute. */
     @SuppressLint("MissingPermission") // asked for before, and checked by `allowed`
@@ -309,6 +314,11 @@ private val WORLD = Sight(30.0, 10.0, 2.0)
  * the device is once that is found (Android asks the user first). "Send my location" sends
  * where the device is; moving the map puts the pin elsewhere, and "Send this place" sends
  * that. Words to go with it may be added.
+ *
+ * In Google Play's build (Distribution.kt) Android is not asked as the sheet opens: where the
+ * place is not allowed yet, Android's location button stands in the place of "Send my
+ * location", and pressed it finds the place and sends it, once. Sharing the place as it
+ * changes asks Android the usual way, when its button is pressed.
  */
 @Composable
 fun LocationSheet(client: Client, roomId: String, timeline: Timeline, replyTo: String?, onSent: () -> Unit, onDone: () -> Unit) {
@@ -323,36 +333,13 @@ fun LocationSheet(client: Client, roomId: String, timeline: Timeline, replyTo: S
     var words by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    // Android's location button, where the build has it; and whether Android lets the app
+    // know where the device is (until then that button stands in the place of "Send my location").
+    val button = Built.placeButton
+    var permitted by remember { mutableStateOf(Whereabouts.allowed(context)) }
+    // What a button that had to wait for the place does once it is found.
+    var whenFound by remember { mutableStateOf<((Here) -> Unit)?>(null) }
 
-    fun locate() {
-        finding = true
-        unknown = null
-        scope.launch {
-            val found = Whereabouts.find(context)
-            finding = false
-            if (found == null) {
-                unknown = t("Where you are could not be found: move the map to the place.")
-            } else {
-                here = found
-                sight = Sight(found.latitude, found.longitude, PLACE_ZOOM)
-            }
-        }
-    }
-    val asking = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        if (granted.values.any { it }) {
-            locate()
-        } else {
-            unknown = t("Where you are is not known: smaltino was not allowed to ask. Move the map to the place, or allow it in Android's settings.")
-        }
-    }
-    // Asked at once: the user chose to send a place.
-    LaunchedEffect(Unit) {
-        if (Whereabouts.allowed(context)) {
-            locate()
-        } else {
-            asking.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-        }
-    }
     fun send(latitude: Double, longitude: Double, accuracy: Double?, whereIAm: Boolean) {
         busy = true
         problem = null
@@ -366,6 +353,55 @@ fun LocationSheet(client: Client, roomId: String, timeline: Timeline, replyTo: S
                 problem = e.message
                 busy = false
             }
+        }
+    }
+    fun share(at: Here) {
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                LocationSharing.start(context, client, roomId, lasting, at)
+                onSent()
+                onDone()
+            } catch (e: Exception) {
+                problem = e.message
+                busy = false
+            }
+        }
+    }
+    fun locate() {
+        finding = true
+        unknown = null
+        scope.launch {
+            val found = Whereabouts.find(context)
+            finding = false
+            val next = whenFound
+            whenFound = null
+            if (found == null) {
+                unknown = t("Where you are could not be found: move the map to the place.")
+            } else {
+                here = found
+                sight = Sight(found.latitude, found.longitude, PLACE_ZOOM)
+                next?.invoke(found)
+            }
+        }
+    }
+    fun refused() {
+        whenFound = null
+        unknown = t("Where you are is not known: smaltino was not allowed to ask. Move the map to the place, or allow it in Android's settings.")
+    }
+    val asking = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        permitted = Whereabouts.allowed(context)
+        if (granted.values.any { it }) locate() else refused()
+    }
+    fun ask() = asking.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    // Asked at once: the user chose to send a place. (Where Android's location button is, only
+    // when a button is pressed.)
+    LaunchedEffect(Unit) {
+        if (Whereabouts.allowed(context)) {
+            locate()
+        } else if (button == null) {
+            ask()
         }
     }
 
@@ -420,20 +456,17 @@ fun LocationSheet(client: Client, roomId: String, timeline: Timeline, replyTo: S
                             tag = { "share-for-$it" },
                         )
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                            // (Not allowed yet where the location button is: Android is asked now.)
+                            val waiting = button != null && !permitted && here == null
                             OutlinedButton(
-                                enabled = !busy && here != null,
+                                enabled = !busy && !finding && (here != null || waiting),
                                 onClick = {
-                                    busy = true
-                                    problem = null
-                                    scope.launch {
-                                        try {
-                                            LocationSharing.start(context, client, roomId, lasting, here)
-                                            onSent()
-                                            onDone()
-                                        } catch (e: Exception) {
-                                            problem = e.message
-                                            busy = false
-                                        }
+                                    val at = here
+                                    if (at != null) {
+                                        share(at)
+                                    } else {
+                                        whenFound = ::share
+                                        ask()
                                     }
                                 },
                                 modifier = Modifier.testTag("share-live"),
@@ -447,11 +480,32 @@ fun LocationSheet(client: Client, roomId: String, timeline: Timeline, replyTo: S
                             onClick = { send(sight.latitude, sight.longitude, null, false) },
                             modifier = Modifier.testTag("send-place"),
                         ) { Text(t("Send this place")) }
-                        Button(
-                            enabled = !busy && here != null,
-                            onClick = { here?.let { send(it.latitude, it.longitude, it.accuracy, true) } },
-                            modifier = Modifier.testTag("send-my-location"),
-                        ) { Text(t("Send my location")) }
+                        if (button != null && !permitted && here == null && !finding) {
+                            // Pressed, the place is found and sent: what "Send my location" does.
+                            val sendWhenFound = { at: Here -> send(at.latitude, at.longitude, at.accuracy, true) }
+                            button.Show(
+                                Modifier.testTag("location-button"),
+                                ask = {
+                                    whenFound = sendWhenFound
+                                    ask()
+                                },
+                                allowed = { granted ->
+                                    permitted = Whereabouts.allowed(context)
+                                    if (granted) {
+                                        whenFound = sendWhenFound
+                                        locate()
+                                    } else {
+                                        refused()
+                                    }
+                                },
+                            )
+                        } else {
+                            Button(
+                                enabled = !busy && here != null,
+                                onClick = { here?.let { send(it.latitude, it.longitude, it.accuracy, true) } },
+                                modifier = Modifier.testTag("send-my-location"),
+                            ) { Text(t("Send my location")) }
+                        }
                     }
                 }
             }

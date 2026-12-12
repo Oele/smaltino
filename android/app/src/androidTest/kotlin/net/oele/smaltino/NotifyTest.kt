@@ -87,7 +87,7 @@ class NotifyTest : AppTest() {
     @After
     fun notStaying() {
         // Not left on for the tests that follow.
-        StayConnected.want(context, false)
+        Built.staying?.want(context, false)
         Resting.after = 30_000
     }
 
@@ -841,22 +841,30 @@ class NotifyTest : AppTest() {
 
     /**
      * "Stay connected" is a service that Android leaves running, with a notification that
-     * says so, for as long as the user wants it and is signed in.
+     * says so, for as long as the user wants it and is signed in. Google Play's build has
+     * none (Distribution.kt): no choice of it, and notifications switched on bring none.
      */
     @Test
     fun stayingConnectedLastsWhileWantedAndSignedIn() {
+        val staying = Built.staying
+        fun running() = staying?.running?.value == true
         fun saysSo() = shown().any { it.first == "smaltino stays connected" }
         register("quin$run", "quin-secret-1")
         signIn("quin$run", "quin-secret-1")
         waitFor("an empty room list", hasText("No conversations yet."))
-        assertFalse("not asked for, not there", StayConnected.running.value || saysSo())
+        assertFalse("not asked for, not there", running() || saysSo())
 
         app.onNodeWithContentDescription("Account").performClick()
         accountTab("settings")
-        waitFor("the choice", hasTestTag("stay-on"))
         // Whether push works, said plainly: a test build has none, and so no test of it.
         waitFor("what push does here", hasTestTag("push"))
-        waitFor("no push in this build", hasText("This version of smaltino has no push: staying connected is what brings notifications."))
+        if (staying != null) {
+            waitFor("the choice", hasTestTag("stay-on"))
+            waitFor("no push in this build", hasText("This version of smaltino has no push: staying connected is what brings notifications."))
+        } else {
+            waitFor("no push in this build", hasText("This version of smaltino has no push: nothing is announced while it is not on screen."))
+            assertTrue("no choice to stay connected", app.onAllNodes(hasTestTag("stay-on") or hasTestTag("stay-off")).fetchSemanticsNodes().isEmpty())
+        }
         assertTrue("no test without push", app.onAllNodes(hasTestTag("push-test")).fetchSemanticsNodes().isEmpty())
         // What is heard of across the account: groups only for mentions and keywords, and a
         // keyword of one's own; kept on the server, where another device of the account
@@ -946,28 +954,37 @@ class NotifyTest : AppTest() {
         // that can then be switched off by itself.
         app.onNodeWithTag("notify-off").performScrollTo().performClick()
         waitFor("notifications, off", hasTestTag("notify-on"))
-        assertFalse("still not staying connected", StayConnected.running.value)
+        assertFalse("still not staying connected", running())
+        if (staying == null) {
+            // Google Play's build: off is off, and on brings nothing else with it.
+            waitFor("what off means", hasText("Off: nothing is announced."))
+            app.onNodeWithTag("notify-on").performScrollTo().performClick()
+            waitFor("notifications, on", hasTestTag("notify-off"))
+            assertTrue("still no choice to stay connected", app.onAllNodes(hasTestTag("stay-on") or hasTestTag("stay-off")).fetchSemanticsNodes().isEmpty())
+            assertFalse("not staying connected", saysSo())
+            return
+        }
         app.onNodeWithTag("notify-on").performScrollTo().performClick()
         waitFor("staying connected, switched on with them", hasTestTag("stay-off"))
-        waitUntil("the service, with the notifications") { StayConnected.running.value }
+        waitUntil("the service, with the notifications") { running() }
         app.onNodeWithTag("stay-off").performScrollTo().performClick()
-        waitUntil("the service gone again") { !StayConnected.running.value }
+        waitUntil("the service gone again") { !running() }
         waitFor("the choice again", hasTestTag("stay-on"))
         app.onNodeWithTag("stay-on").performScrollTo().performClick()
-        waitUntil("the service") { StayConnected.running.value }
+        waitUntil("the service") { running() }
         waitUntil("the notification that says so") { saysSo() }
 
         app.onNodeWithTag("stay-off").performScrollTo().performClick()
-        waitUntil("the service gone") { !StayConnected.running.value }
+        waitUntil("the service gone") { !running() }
         waitUntil("its notification gone") { !saysSo() }
 
         // Signing out ends it too: there is nobody left to stay connected for.
         app.onNodeWithTag("stay-on").performScrollTo().performClick()
-        waitUntil("the service again") { StayConnected.running.value }
+        waitUntil("the service again") { running() }
         accountTab("profile")
         signOutHere()
         waitFor("the sign-in form", hasText("Sign in"))
-        waitUntil("the service gone with the account") { !StayConnected.running.value }
+        waitUntil("the service gone with the account") { !running() }
         waitUntil("its notification gone with the account") { !saysSo() }
     }
 }

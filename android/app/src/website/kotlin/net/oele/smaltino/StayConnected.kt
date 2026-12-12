@@ -93,21 +93,21 @@ class StayConnected : Service() {
         }
     }
 
-    companion object {
+    companion object : Staying {
         private const val CHANNEL = "connection"
         private const val NOTIFICATION = 1
         private const val WANTED = "stay-connected"
 
         /** Whether the service is up, for screens and tests. */
-        val running = MutableStateFlow(false)
+        override val running = MutableStateFlow(false)
 
         private fun settings(context: Context) = context.getSharedPreferences("smaltino", Context.MODE_PRIVATE)
 
         /** Whether the user asked for this. */
-        fun wanted(context: Context): Boolean = settings(context).getBoolean(WANTED, false)
+        override fun wanted(context: Context): Boolean = settings(context).getBoolean(WANTED, false)
 
         /** The user's word on it, acted on at once. */
-        fun want(context: Context, stay: Boolean) {
+        override fun want(context: Context, stay: Boolean) {
             settings(context).edit().putBoolean(WANTED, stay).apply()
             follow(context, signedIn(context))
         }
@@ -116,7 +116,7 @@ class StayConnected : Service() {
         private fun signedIn(context: Context): Boolean = Account.kept(context)
 
         /** Starts or stops the service, to match what the user asked for and whether someone is signed in. */
-        fun follow(context: Context, signedIn: Boolean) {
+        override fun follow(context: Context, signedIn: Boolean) {
             val service = Intent(context, StayConnected::class.java)
             if (signedIn && wanted(context)) {
                 try {

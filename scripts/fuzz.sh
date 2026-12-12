@@ -58,10 +58,10 @@ android() {
     abi=$("$adb" shell getprop ro.product.cpu.abi | tr -d '\r')
     local build="$logs/android-build.log"
     scripts/build-android.sh --dev --only "$abi" > "$build" 2>&1 \
-        && (cd android && ./gradlew --console=plain -q "-Psmaltino.abis=$abi" assembleDebugAndroidTest) >> "$build" 2>&1 \
+        && (cd android && ./gradlew --console=plain -q "-Psmaltino.abis=$abi" assembleWebsiteDebugAndroidTest) >> "$build" 2>&1 \
         || { echo "fuzz android: the build FAILED, see $build"; failed=1; return; }
-    "$adb" install -r -t android/app/build/outputs/apk/debug/app-debug.apk > /dev/null
-    "$adb" install -r -t android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > /dev/null
+    "$adb" install -r -t android/app/build/outputs/apk/website/debug/app-website-debug.apk > /dev/null
+    "$adb" install -r -t android/app/build/outputs/apk/androidTest/website/debug/app-website-debug-androidTest.apk > /dev/null
     local port=${url##*:}
     "$adb" reverse "tcp:$port" "tcp:$port" > /dev/null
     for n in $(seq "$rounds"); do

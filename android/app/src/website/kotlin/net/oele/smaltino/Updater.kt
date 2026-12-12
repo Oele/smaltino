@@ -11,6 +11,8 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
@@ -39,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
+import net.oele.smaltino.ui.NewVersion
 import org.json.JSONObject
 
 /**
@@ -61,7 +64,7 @@ import org.json.JSONObject
  * offered or this one is installed. A build without an address, such as a developer's or a
  * test's, does none of this.
  */
-object Updater {
+object Updater : Updates {
     /** A version the site has that is newer than this one. */
     data class Offer(val code: Int, val name: String, val file: String, val sha256: String)
 
@@ -137,7 +140,7 @@ object Updater {
     }
 
     /** Looks now and from time to time, for as long as the app runs. */
-    fun start(context: Context) {
+    override fun start(context: Context) {
         app = context.applicationContext
         if (!enabled) return
         scope.launch {
@@ -154,7 +157,7 @@ object Updater {
     }
 
     /** The app has come on screen, or has left it: said by its window. */
-    fun seen(now: Boolean) {
+    override fun seen(now: Boolean) {
         onScreen = now
         if (now) nudges.update { it + 1 }
     }
@@ -164,7 +167,7 @@ object Updater {
      * pauses). Android's question is a window of its own over the app's: back in front, the
      * question is gone, answered or put away, and "Install now" stands again.
      */
-    fun front(now: Boolean) {
+    override fun front(now: Boolean) {
         inFront = now
         synchronized(lock) {
             val asking = progress.value as? Progress.Asking ?: return
@@ -175,6 +178,9 @@ object Updater {
             }
         }
     }
+
+    @Composable
+    override fun Offer(modifier: Modifier) = NewVersion(modifier)
 
     /** Asks the site what its newest version is. Returns whether it could be asked. */
     suspend fun look(): Boolean = withContext(Dispatchers.IO) {

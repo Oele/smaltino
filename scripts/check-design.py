@@ -17,7 +17,7 @@ what is written, which is what a reviewer reads):
            margin and gap declarations and in border radii; 50% is a full radius, other
            percentages and units are not sizes of the scale and are passed over. In
            web/src/**/*.tsx: the same properties in `style={{ … }}` (a number is px).
-  Android  in android/app/src/main/**/*.kt: `N.dp` inside padding(…), absolutePadding(…),
+  Android  in android/app/src/{main,website,play}/**/*.kt: `N.dp` inside padding(…), absolutePadding(…),
            PaddingValues(…), spacedBy(…) and Spacer(…); and inside RoundedCornerShape(…),
            where a bare number or `percent = N` is a percentage (50 is full).
   iOS      in ios/Smaltino/**/*.swift: numbers inside .padding(…), and after `spacing:` and
@@ -267,7 +267,9 @@ def sources():
     web = ROOT / "web" / "src"
     yield from ((path, css) for path in sorted(web.rglob("*.css")))
     yield from ((path, tsx) for path in sorted(web.rglob("*.tsx")))
-    yield from ((path, kotlin) for path in sorted((ROOT / "android" / "app" / "src" / "main").rglob("*.kt")))
+    # The app's own code: what both builds share (main) and what each has alone (website, play).
+    for folder in ("main", "website", "play"):
+        yield from ((path, kotlin) for path in sorted((ROOT / "android" / "app" / "src" / folder).rglob("*.kt")))
     for path in sorted((ROOT / "ios" / "Smaltino").rglob("*.swift")):
         yield path, swift if path.name in ROLE_FILES else swift_all
 

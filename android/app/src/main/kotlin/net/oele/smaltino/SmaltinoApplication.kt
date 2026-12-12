@@ -28,7 +28,7 @@ class SmaltinoApplication : Application() {
         account = Account(this, notifier)
         Resting.start(this)
         UnifiedPushing.start(this)
-        Updater.start(this)
+        Built.updates?.start(this)
     }
 
     /**

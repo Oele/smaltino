@@ -15,8 +15,8 @@ on the emulator `auto`, against the lab asaroton. docs/ANDROID-AUTO-LAB.md says 
 Opt-in: it runs only where `auto` (emulator-5558, or AUTO_SERIAL) is up with Android Auto
 on it, and says "skipped" and why otherwise (exit 0). The head unit is started where it is
 not running. smaltino is put on `auto` where it is not there, from
-android/app/build/outputs/apk/debug/app-debug.apk (scripts/build-android.sh --dev --only
-x86_64) or the APK in SMALTINO_AUTO_APK, and signed in anew for each run as a new lab user;
+android/app/build/outputs/apk/website/debug/app-website-debug.apk (scripts/build-android.sh --dev
+--only x86_64) or the APK in SMALTINO_AUTO_APK, and signed in anew for each run as a new lab user;
 the other party is a second lab user, through the server's API.
 
     AUTO_D_DELAY=SECONDS     how long after the answer (the tap on "Send") case d's message
@@ -49,7 +49,7 @@ ADB = os.path.join(SDK, "platform-tools", "adb")
 SERIAL = os.environ.get("AUTO_SERIAL", "emulator-5558")
 PACKAGE = "net.oele.smaltino"
 GEARHEAD = "com.google.android.projection.gearhead"
-APK = os.environ.get("SMALTINO_AUTO_APK", os.path.join(ROOT, "android/app/build/outputs/apk/debug/app-debug.apk"))
+APK = os.environ.get("SMALTINO_AUTO_APK", os.path.join(ROOT, "android/app/build/outputs/apk/website/debug/app-website-debug.apk"))
 PATIENCE = float(os.environ.get("AUTO_PATIENCE", "30"))
 D_DELAY = float(os.environ.get("AUTO_D_DELAY", "4"))
 LAB = os.path.join(ROOT, ".lab", "auto")

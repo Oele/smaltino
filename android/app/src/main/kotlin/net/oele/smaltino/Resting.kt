@@ -61,7 +61,7 @@ object Resting : Application.ActivityLifecycleCallbacks {
     private fun mayRest(): Boolean {
         val inCall = Calls.state.value?.let { !it.over } == true
         val ringing = Ringing.rings.value.any { it.ring.rings }
-        return inFront == 0 && awake == 0 && !inCall && !ringing && !StayConnected.wanted(app) &&
+        return inFront == 0 && awake == 0 && !inCall && !ringing && Built.staying?.wanted(app) != true &&
             LocationSharing.shares.value.isEmpty()
     }
 

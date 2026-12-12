@@ -117,7 +117,7 @@ import net.oele.smaltino.Language
 import net.oele.smaltino.NotificationShows
 import net.oele.smaltino.Push
 import net.oele.smaltino.SmaltinoApplication
-import net.oele.smaltino.StayConnected
+import net.oele.smaltino.Built
 import net.oele.smaltino.core.Device
 import net.oele.smaltino.core.EmailAddresses
 import net.oele.smaltino.core.DeviceTrust
@@ -291,8 +291,11 @@ fun AccountScreen(
                         var through by remember { mutableStateOf(0) }
                         WokenThrough { through++ }
                         key(through) { PushStatus(client) }
-                        Divider()
-                        StayingConnected()
+                        // (Only in the build that has it: Google Play's has none.)
+                        if (Built.staying != null) {
+                            Divider()
+                            StayingConnected()
+                        }
                         Divider()
                         HearingSettings(client)
                         Divider()
@@ -1170,12 +1173,13 @@ private fun Notifications() {
     // Wanted, and Android does not let smaltino show them: refused when asked, or switched off
     // for this app in Android's own settings.
     val blocked = remember(decisions) { notifier.decided() && notifier.wanted() && !notifier.allowed() }
-    // Asking for notifications is asking to hear of messages later. Where the phone is
+    // Asking for notifications is asking to hear of messages later. Where the device is
     // woken through push that is all it takes; elsewhere it takes staying connected, which
-    // is then switched on along with them. It can be switched off by itself.
+    // is then switched on along with them (in the build that has it). It can be switched off
+    // by itself.
     val woken by Push.registered.collectAsStateWithLifecycle()
     fun turnOn() {
-        if (!Push.works) StayConnected.want(context, true)
+        if (!Push.works) Built.staying?.want(context, true)
         notifier.want(true)
     }
     fun openAndroidSettings() {
@@ -1199,7 +1203,11 @@ private fun Notifications() {
         if (on) {
             t("New messages and invitations are announced while smaltino is not on screen.")
         } else {
-            if (Push.built && woken) t("Off: nothing is announced.") else t("Off: nothing is announced. Turning this on also turns on Stay connected, which it needs.")
+            if (Push.built && woken || Built.staying == null) {
+                t("Off: nothing is announced.")
+            } else {
+                t("Off: nothing is announced. Turning this on also turns on Stay connected, which it needs.")
+            }
         },
         on,
         "notify",
@@ -1304,6 +1312,8 @@ private fun PushStatus(client: Client) {
     val woken by Push.registered.collectAsStateWithLifecycle()
     var check by remember(client) { mutableStateOf<Push.Check?>(null) }
     LaunchedEffect(client, woken) { check = Push.check(context, client) }
+    // Where push fails, what else brings notifications: staying connected, in the build that has it.
+    val staying = Built.staying != null
     var test by remember(client) { mutableStateOf<Push.Test?>(null) }
     var testing by remember { mutableStateOf(false) }
     Column(Modifier.testTag("push")) {
@@ -1312,11 +1322,27 @@ private fun PushStatus(client: Client) {
             Modifier.outset(),
             supporting = when (check) {
                 null -> t("Looking whether push works…")
-                Push.Check.NOT_BUILT -> t("This version of smaltino has no push: staying connected is what brings notifications.")
-                Push.Check.NO_TOKEN -> t("No push on this device: Google's push service gave smaltino no token, as is to be expected without Google Play services. Staying connected brings notifications instead.")
-                Push.Check.NOT_KNOWN -> t("The homeserver does not know this device, so it cannot wake it. smaltino tells it again at its next start; until then, staying connected brings notifications.")
+                Push.Check.NOT_BUILT -> if (staying) {
+                    t("This version of smaltino has no push: staying connected is what brings notifications.")
+                } else {
+                    t("This version of smaltino has no push: nothing is announced while it is not on screen.")
+                }
+                Push.Check.NO_TOKEN -> if (staying) {
+                    t("No push on this device: Google's push service gave smaltino no token, as is to be expected without Google Play services. Staying connected brings notifications instead.")
+                } else {
+                    t("No push on this device: Google's push service gave smaltino no token. Until it does, nothing is announced while smaltino is not on screen.")
+                }
+                Push.Check.NOT_KNOWN -> if (staying) {
+                    t("The homeserver does not know this device, so it cannot wake it. smaltino tells it again at its next start; until then, staying connected brings notifications.")
+                } else {
+                    t("The homeserver does not know this device, so it cannot wake it. smaltino tells it again at its next start.")
+                }
                 Push.Check.UNKNOWN -> t("The homeserver could not be asked whether it knows this device.")
-                Push.Check.WORKS -> t("Push works: the homeserver wakes smaltino through Google's push service when something arrives. Staying connected is not needed.")
+                Push.Check.WORKS -> if (staying) {
+                    t("Push works: the homeserver wakes smaltino through Google's push service when something arrives. Staying connected is not needed.")
+                } else {
+                    t("Push works: the homeserver wakes smaltino through Google's push service when something arrives.")
+                }
             },
             wrap = true,
         )
@@ -1370,7 +1396,12 @@ private fun WokenThrough(onChange: () -> Unit) {
         val way: @Composable (String, Boolean, String, () -> Unit) -> Unit = { said, here, tag, pick ->
             ListRow(said, Modifier.outset().testTag(tag), leading = Leading.Radio(here, pick), wrap = true)
         }
-        way(if (Push.built) t("Google's push service") else t("Nothing: staying connected"), chosen == null, "woken-google") {
+        val google = when {
+            Push.built -> t("Google's push service")
+            Built.staying != null -> t("Nothing: staying connected")
+            else -> t("Nothing")
+        }
+        way(google, chosen == null, "woken-google") {
             if (chosen != null) {
                 UnifiedPushing.stop(context)
                 chosen = null
@@ -1403,7 +1434,9 @@ private fun DistributorStatus(client: Client, distributor: String) {
             Modifier.outset(),
             supporting = when {
                 !ready -> t("Waiting for {name} to give smaltino an address to be woken at…", "name" to name)
+                known == true && Built.staying == null -> t("Push works: the homeserver wakes smaltino through {name} when something arrives.", "name" to name)
                 known == true -> t("Push works: the homeserver wakes smaltino through {name} when something arrives. Staying connected is not needed.", "name" to name)
+                known == false && Built.staying == null -> t("The homeserver does not know this device, so it cannot wake it. smaltino tells it again at its next start.")
                 known == false -> t("The homeserver does not know this device, so it cannot wake it. smaltino tells it again at its next start; until then, staying connected brings notifications.")
                 else -> t("The homeserver could not be asked whether it knows this device.")
             },
@@ -1414,17 +1447,18 @@ private fun DistributorStatus(client: Client, distributor: String) {
 
 /**
  * Whether the app goes on running after the user has left it, which is what it takes to
- * announce anything later than some minutes after: see [StayConnected].
+ * announce anything later than some minutes after: StayConnected.kt, in the website build.
  */
 @Composable
 private fun StayingConnected() {
     val context = LocalContext.current
+    val staying = Built.staying ?: return
     // Looked at again when the switch for notifications is turned, which turns this one on.
     val notifier = (context.applicationContext as SmaltinoApplication).notifier
     val decisions by notifier.changes.collectAsStateWithLifecycle()
-    var wanted by remember(decisions) { mutableStateOf(StayConnected.wanted(context)) }
+    var wanted by remember(decisions) { mutableStateOf(staying.wanted(context)) }
     fun want(stay: Boolean) {
-        StayConnected.want(context, stay)
+        staying.want(context, stay)
         wanted = stay
     }
     val woken by Push.registered.collectAsStateWithLifecycle()

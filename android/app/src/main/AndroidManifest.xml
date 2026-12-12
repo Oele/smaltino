@@ -7,24 +7,17 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Asked for when the user first records a voice message. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- For "Stay connected": a service that keeps the app running in the background, begun
-         again after the phone is started. See StayConnected.kt. -->
+    <!-- Services that Android leaves running, with a notification: a call (InCall), a place
+         shared as it changes (LocationService), and in the website build "Stay connected"
+         (src/website/AndroidManifest.xml). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Calls: the camera (the microphone is asked for above), and a service that tells
          Android a call is going on, so that it goes on while something else is on screen. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Where the device is, asked for only when the user chooses to send their location. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <!-- The device's recent photos and videos, at the top of the attach panel (AttachPanel.kt):
-         asked for the first time the panel opens, never at the start. With Android 14 the user
-         may allow some of them only; before 13 it is the storage, as it was then. Nothing leaves
-         the device unless it is picked and sent. -->
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- (The device's photos and videos are the website build's to read: src/website.) -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
@@ -35,12 +28,7 @@
     <!-- Following the place while it is shared as it changes (LocationSharing.kt). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- To hand a newer version of itself to Android, which asks the user: Updater.kt. -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Whether the network costs nothing (Wi-Fi, Ethernet), over which a newer version is
-         fetched ahead, unasked: Updater.kt. -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- (Updating itself and staying connected are the website build's: src/website.) -->
 
     <!-- No backups: the app's files hold the access token and the keys to the user's
          messages, which belong on this device only. From Android 12 on, the app's data is
@@ -129,30 +117,11 @@
             android:name=".LocationService"
             android:exported="false"
             android:foregroundServiceType="location" />
-        <service
-            android:name=".StayConnected"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps the connection to the user's own Matrix homeserver open to announce new messages; the app has no push service." />
-        </service>
         <!-- "Decline" on the notification of a ring. -->
         <receiver android:name=".Ringing$Declined" android:exported="false" />
         <!-- "Reply" and "Mark as read" on the notification of a message. -->
         <receiver android:name=".Notifier$Answered" android:exported="false" />
         <receiver android:name=".Notifier$Read" android:exported="false" />
-        <receiver
-            android:name=".StayConnected$Again"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
-        <receiver
-            android:name=".Updater$Answer"
-            android:exported="false" />
         <!-- A message's file, shared with another app, is read through this. -->
         <provider
             android:name="androidx.core.content.FileProvider"

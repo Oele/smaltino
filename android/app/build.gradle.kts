@@ -92,7 +92,34 @@ android {
         release {
             // As it is built, without shrinking: the bindings are called by name from the core.
             isMinifyEnabled = false
-            if (keystore != null) signingConfig = signingConfigs.getByName("own")
+            if (keystore != null) {
+                signingConfig = signingConfigs.getByName("own")
+            } else if (providers.gradleProperty("smaltino.debugSigned").orNull == "1") {
+                // A release build to try out, signed with the debug key every developer has:
+                // never one to publish (the publish scripts check who signed what they send).
+                signingConfig = signingConfigs.getByName("debug")
+            }
+        }
+    }
+
+    // Two builds of the same app, with the same name and key, each able to update the other.
+    // What differs is said by the object `Built` in each one's folder (src/website, src/play;
+    // Distribution.kt), and by what each one's manifest adds to the shared one or takes from it.
+    flavorDimensions += "distribution"
+    productFlavors {
+        // The APK on the project's own site (scripts/publish-android.sh): it fetches and offers
+        // its newer versions itself (Updater.kt), can stay connected where there is no push
+        // (StayConnected.kt), and shows the device's recent photos in the attach panel.
+        create("website") {
+            dimension = "distribution"
+            isDefault = true
+        }
+        // The app in Google Play (scripts/publish-play.sh), as Play's rules have it: Play
+        // updates it, its devices have Google's push, photos are picked through Android's
+        // own picker without the permission to read them all, and one's place is sent once
+        // through Android's location button.
+        create("play") {
+            dimension = "distribution"
         }
     }
 
@@ -167,6 +194,13 @@ dependencies {
     // (zxing-android-embedded, which needs no Google services). Both Apache-2.0.
     implementation("com.google.zxing:core:3.5.4")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
+    // Google Play's build only: Android's photo picker inside the attach panel (Android 14 with
+    // the SDK extension 15 on). The Views library, in an AndroidView: its Compose half needs a
+    // compileSdk of 37.1, which the SDK here does not have.
+    "playImplementation"("androidx.photopicker:photopicker-embedded:1.0.0-beta01")
+    // And Android's location button, for sending one's place once (Android 17 draws it; before
+    // that it is the library's own button, which asks as the app always did).
+    "playImplementation"("androidx.core.locationbutton:locationbutton:1.0.0-alpha01")
 
     // Tests that run the app on a device or emulator against a lab homeserver.
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
@@ -180,6 +214,8 @@ dependencies {
     // Answers what Android itself asks on the screen, outside the app: whether it may capture
     // the screen (CallsTest).
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    // Stands in for Android's embedded photo picker in Google Play's build.
+    "androidTestPlayImplementation"("androidx.photopicker:photopicker-embedded-testing:1.0.0-beta01")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
