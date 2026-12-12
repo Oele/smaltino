@@ -5261,7 +5261,7 @@ test("as on Android: a message's ground at a device's width, the list's badges, 
     expect(await badge.evaluate(painted), `the badge, ${scheme}`).toMatchObject({ fill: colours.primary, ink: colours.onPrimary, edge: "none", round: true, weight: "600", high: 20 });
   }
   await sendRaw(his, roomId, { msgtype: "m.text", body: `${ada.name}: tea at four?`, "m.mentions": { user_ids: [ada.userId] } });
-  await expect(badge).toHaveText("2");
+  await expect(badge).toHaveText("@2");
   await expect(badge).toHaveClass(/\bmention\b/);
   for (const [scheme, colours] of [["dark", dark], ["light", light]] as const) {
     await a.emulateMedia({ colorScheme: scheme });
@@ -6093,7 +6093,7 @@ test("the list's + makes a space, and a room in it that the space's members may 
   const b = await openPage(browser);
   await signIn(b, bea);
   await expandSection(b, "Invites");
-  await b.getByRole("region", { name: "Invites" }).getByRole("button", { name: new RegExp(`Pottery club ${run}`) }).click();
+  await b.getByRole("region", { name: "Invites" }).getByRole("button", { name: new RegExp(`^Pottery club ${run}`) }).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
   const hers = b.getByRole("group", { name: "Spaces" });
   await hers.getByRole("button", { name: `Pottery club ${run}` }).click();
