@@ -13,8 +13,10 @@ import { PictureRulesContext } from "./pictures";
  * it keeps its height as its first message comes. Its name in weight 600 while something in
  * it waits to be read, as in Element. At its end when that was, and under it a call going on
  * in it and how much waits to be read, side by side, as on Android; a room marked as unread
- * with nothing new in it has a dot there instead of a number, as on iOS. `current`: the one
- * that is open, lit as chosen.
+ * with nothing new in it has a dot there instead of a number, as on iOS. A count of what names
+ * the user is red and begins with "@", so that it reads apart from a plain count without its
+ * colour (as Element X marks one); a room the user muted has a bell struck through first.
+ * `current`: the one that is open, lit as chosen.
  */
 export function RoomRow({ client, room, current, onSelect }: { client: Client; room: RoomSummary; current?: boolean; onSelect: () => void }) {
   const pictureRules = useContext(PictureRulesContext);
@@ -35,17 +37,28 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
   const calling = room.in_call.length > 0;
   // Marked as unread, with nothing new in it to count.
   const dotted = unread === 0 && room.marked_unread;
-  // A call going on, then what waits: as on Android, side by side under the time.
+  const muted = room.is_muted;
+  const named = room.unread_mentions > 0;
+  // Muted, a call going on, then what waits: as on Android, side by side under the time.
   const marks =
-    calling || unread > 0 || dotted ? (
+    muted || calling || unread > 0 || dotted ? (
       <span className="room-marks">
+        {muted && (
+          <span className="muted-mark" role="img" title={t("Muted")} aria-label={t("Muted")}>
+            <Icon name="muted" />
+          </span>
+        )}
         {calling && (
           <span className="in-call" role="img" title={inCallLine(room.in_call, client.userId)} aria-label={t("A call is going on")}>
             <Icon name="call" />
           </span>
         )}
         {unread > 0 && (
-          <span className={room.unread_mentions > 0 ? "badge mention" : "badge"} aria-label={t("{unread} unread", { unread })}>
+          <span
+            className={named ? "badge mention" : "badge"}
+            aria-label={named ? t("{unread} unread, with a mention of you", { unread }) : t("{unread} unread", { unread })}
+          >
+            {named && "@"}
             {unread > 99 ? "99+" : unread}
           </span>
         )}
@@ -62,6 +75,8 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
       aria-current={current ? "page" : undefined}
       headline={name}
       supporting={said || undefined}
+      // Who invited, by their Matrix ID too, which a look-alike name cannot borrow (as on iOS).
+      thirdLine={invited ? room.inviter?.user_id : undefined}
       // (What was said last: three lines of it at an accessibility size of text. Who invited
       // the user, or that they asked to join, wraps whole.)
       preview={!invited && room.membership !== "knocked" && !!room.latest}
