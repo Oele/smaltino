@@ -32,7 +32,35 @@ them (`matrix:r/pottery:example.org`, `matrix:roomid/roomid:example.org/e/eventi
 (the web app once the browser has been allowed to open them from its settings), and
 `https://matrix.to/#/…` on Android once the user allows that domain under "Open by default".
 
-## Site setup
+## Upgrade the existing sign-in site
+
+Run [install-links.py](../../scripts/install-links.py) on the nginx host with
+Python 3.9 or later. The script works as a standalone file. It downloads the
+six site files and the nginx configuration from a pinned GitHub commit and
+checks each SHA-256 digest. If you have the matching checkout on the host,
+add `--deploy ./deploy` to read those files locally.
+
+```sh
+sudo /usr/bin/python3 -I ./install-links.py          # preview
+sudo /usr/bin/python3 -I ./install-links.py --apply  # install and verify
+```
+
+The script finds the active site using `nginx -T` and keeps the sites-enabled
+symlink intact. It expects the original sign-in site or the updated version.
+If a managed file differs, review the local edits before proceeding. The web
+directories must be root-owned and only root may have write access. The script
+leaves the stream frontend, certificates, ACME and shared snippets alone.
+
+The installer saves replaced files under `/var/backups/smaltino-links-*`,
+tests nginx and reloads the service with systemd if the configuration changed.
+The host must be able to reach its own public HTTPS address. On failure it
+restores the previous files and reports the backup path if recovery fails.
+Repeat the HTTPS checks from another machine with
+`python3 -I ./install-links.py --check`. The checks cover the six public
+responses and the sign-in callback. Opening a room on a phone still requires
+a device test.
+
+## Manual site setup
 
 1. Install the two files from `.well-known/` under `/var/www-smaltino-links/.well-known/`
    on the host, and the page's four files (`index.html`, `links.js`, `links.css`,

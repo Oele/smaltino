@@ -4,6 +4,8 @@
 # and people (whose reading of a link scripts/test-links-page.cjs tests, run here first).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -I scripts/test-install-links.py
+python3 -I scripts/test-links-http.py
 node --test scripts/test-links-page.cjs
 site=links.smaltino.org
 files=$PWD/deploy/sign-in-links/.well-known

@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Upgrade the existing links.smaltino.org sign-in site. Preview unless passed --apply."""
+import argparse
+import fcntl
+import hashlib
+import http.client
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+HOST = "links.smaltino.org"
+CONF = HOST + ".conf"
+SITE = "sign-in-links"
+ROOT = Path("/var/www-smaltino-links")
+ANDROID = ".well-known/assetlinks.json"
+APPLE = ".well-known/apple-app-site-association"
+TYPES = {
+    "links.js": "text/javascript",
+    "links.css": "text/css",
+    "favicon.svg": "image/svg+xml",
+    "index.html": "text/html",
+    ANDROID: "application/json",
+    APPLE: "application/json",
+}
+# This script can be copied to the host on its own. Only install these reviewed bytes,
+# whether from the checkout or fetched from the public repository.
+SOURCE = "https://raw.githubusercontent.com/Oele/smaltino/f8462013d84bc1ccf00f614d12654134ab9e71f4/deploy/"
+SHA256 = {
+    CONF: "b3771b80d5114b6e9b3fb45e54b40414ad46efde61bd6bc77ecfa316326b93e3",
+    "index.html": "19cf12a1d26edc8380e4e0bf42a8061775a6acd7ff86966da839345b921ccd73",
+    "links.js": "7adb9952c1096fe5b882e569a9484ece0a7c5cf976abe484493d88d11b1e372a",
+    "links.css": "79a52d90738606d03fcb05fc1bf7897a49354cac3f07bfbc9598f704d46b654c",
+    "favicon.svg": "bda4db384674f76cf1109d689b846875e9cd7937593c8c2b3d82d01e0a96a3d3",
+    APPLE: "9f4b75f3d26af900b1bf7e1d7d5ce3d921eda37f8d4670ddc1f9bb8167a69893",
+    ANDROID: "6a004c83e7e4c0dbb3c8e71a8c6c3f322302d771de96f31eeea789442b123797",
+}
+# The sign-in-only site. Never replace local edits or another app's associations.
+PREVIOUS = {
+    CONF: "bf74a95f27c54e4aa316eb8a8043b6f307895650f69ccd0cf9a21f6df0982c33",
+    ANDROID: "6419ec34d16852cc7557d4887430bc6ab62fa9ebf784d9c8d5f146b9f03c3df5",
+    APPLE: "03d0d6dad7f46786f812ff0429e4efd462663483be96bd1f70b008b2044017d6",
+}
+
+
+def fetch(url):
+    """Require a direct, bounded HTTPS response. Never follow a callback redirect."""
+    parts = urlsplit(url)
+    connection = http.client.HTTPSConnection(parts.netloc, timeout=10)
+    try:
+        connection.request("GET", parts.path + ("?" + parts.query if parts.query else ""))
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"{parts.netloc}{parts.path}: HTTP {response.status}")
+        if parts.path == "/oauth" and "no-store" not in response.getheader("Cache-Control", ""):
+            raise RuntimeError("Missing no-store on /oauth")
+        body = response.read(65537)
+        if len(body) > 65536:
+            raise RuntimeError(f"Oversized response for {parts.path}")
+        return body, response.getheader("Content-Type", "").partition(";")[0].strip().lower()
+    finally:
+        connection.close()
+
+
+def stage(deploy, local):
+    for name, digest in SHA256.items():
+        relative = Path(name) if name == CONF else Path(SITE) / name
+        data = (local / relative).read_bytes() if local else fetch(SOURCE + str(relative))[0]
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise RuntimeError(f"SHA-256 mismatch for {relative}")
+        dest = deploy / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+
+
+def verify(deploy):
+    for name, media in TYPES.items():
+        path = "/" if name == "index.html" else "/" + name
+        if fetch("https://" + HOST + path) != ((deploy / SITE / name).read_bytes(), media):
+            raise RuntimeError(f"Unexpected content or type at {path}")
+    if fetch(f"https://{HOST}/oauth?code=example&state=example") != (
+            b"Open Smaltino and start signing in again.\n", "text/plain"):
+        raise RuntimeError("Unexpected sign-in callback response")
+    print(f"HTTPS OK: {HOST}, all six files and /oauth")
+
+
+def find_site(dump):
+    # The HTTP and HTTPS server blocks both belong to the same included file.
+    sections = re.split(r"^# configuration file (/.+):$", dump, flags=re.M)
+    paths = {Path(path) for path, body in zip(sections[1::2], sections[2::2])
+             if re.search(r"^\s*server_name\s+links\.smaltino\.org\s*;", body, re.M)}
+    if len(paths) != 1:
+        raise RuntimeError(f"Expected one active nginx site for {HOST}, found {len(paths)}")
+    return paths.pop()
+
+
+def nginx_test():
+    subprocess.run(["nginx", "-t"], check=True)
+
+
+def reload_nginx():
+    subprocess.run(["systemctl", "reload", "nginx"], check=True)
+
+
+def replace(source, target, mode, owner=None):
+    """Rename on the target filesystem, including for restores from /var/backups."""
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".links-", delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(source.read_bytes())
+            out.flush()
+            if owner:
+                os.fchown(out.fileno(), owner.st_uid, owner.st_gid)
+            os.fchmod(out.fileno(), mode)
+            os.fsync(out.fileno())
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def install(deploy, root, conf, backup_dir, apply):
+    conf = conf.resolve(strict=True)  # Keep the sites-enabled symlink.
+    directories = {}
+    for folder in (root, root / ".well-known"):
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            raise RuntimeError(f"Expected a real directory at {folder}")
+        if folder.exists():
+            info = folder.stat()
+            if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                raise RuntimeError(f"Unsafe owner or write permissions on {folder}")
+            if stat.S_IMODE(info.st_mode) != 0o755:
+                directories[folder] = stat.S_IMODE(info.st_mode)
+        else:
+            directories[folder] = None
+
+    changes = {}
+    for name in [*TYPES, CONF]:
+        path = conf if name == CONF else root / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise RuntimeError(f"Unexpected file at {path}")
+        old = path.stat() if path.exists() else None
+        mode = stat.S_IMODE(old.st_mode) if name == CONF else 0o644
+        if old:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if digest not in (PREVIOUS.get(name), SHA256[name]):
+                raise RuntimeError(f"Local changes at {path}, refusing to overwrite")
+            if digest == SHA256[name] and stat.S_IMODE(old.st_mode) == mode:
+                continue
+        source = deploy / CONF if name == CONF else deploy / SITE / name
+        changes[path] = (source, mode, old)
+
+    print(f"Active site: {conf}")
+    for path in [*directories, *changes]:
+        print("Update", path)
+    if not apply:
+        print("Preview only. Run with --apply to install and check HTTPS.")
+        return
+    if not changes and not directories:
+        verify(deploy)
+        return
+
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix="smaltino-links-", dir=backup_dir))
+    print("Backup:", backup, flush=True)
+    saved = {}
+    for path, (_, _, old) in changes.items():
+        if old:
+            saved[path] = backup / (CONF if path == conf else path.name)
+            shutil.copy2(path, saved[path])
+    applied, made = [], []
+    reloading = False
+    try:
+        for folder, mode in directories.items():
+            if mode is None:
+                folder.mkdir()
+            made.append(folder)
+            folder.chmod(0o755)
+        for path, (source, mode, old) in changes.items():
+            applied.append(path)
+            replace(source, path, mode, old if path == conf else None)
+        nginx_test()
+        if conf in changes:
+            reloading = True
+            reload_nginx()
+        # systemctl may return before the new workers serve the first request.
+        for attempt in range(3):
+            try:
+                verify(deploy)
+                break
+            except (OSError, http.client.HTTPException, RuntimeError):
+                if attempt == 2:
+                    raise
+                time.sleep(1)
+    except BaseException as failure:
+        # A failed write must not prevent restoration of the other files. The
+        # original inode is still there if the atomic rename never took place.
+        errors = []
+        for path in reversed(applied):
+            old = changes[path][2]
+            try:
+                if not old:
+                    path.unlink(missing_ok=True)
+                elif not path.exists() or not os.path.samestat(old, path.stat()):
+                    replace(saved[path], path, stat.S_IMODE(old.st_mode), old)
+            except OSError as error:
+                errors.append(f"{path}: {error}")
+        for folder in reversed(made):
+            try:
+                if directories[folder] is None:
+                    folder.rmdir()
+                else:
+                    folder.chmod(directories[folder])
+            except OSError as error:
+                errors.append(f"{folder}: {error}")
+        if reloading and not errors:
+            try:
+                nginx_test()
+                reload_nginx()
+            except (OSError, subprocess.CalledProcessError) as error:
+                errors.append(str(error))
+        if errors:
+            raise RuntimeError(f"{failure}. Incomplete rollback. Backup {backup}: " +
+                               ", ".join(errors)) from failure
+        print("Previous site restored.", file=sys.stderr)
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="install, test nginx, reload and verify")
+    mode.add_argument("--check", action="store_true", help="only check public HTTPS from any machine")
+    parser.add_argument("--deploy", type=Path, help="read pinned files from a local deploy/ directory")
+    args = parser.parse_args()
+    if not args.check and os.geteuid() != 0:
+        parser.error("Run the preview and --apply as root on the nginx host.")
+    with tempfile.TemporaryDirectory() as tmp:
+        deploy = Path(tmp)
+        stage(deploy, args.deploy)
+        if args.check:
+            verify(deploy)
+            return
+        os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+        lock = os.open("/etc/nginx", os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            dump = subprocess.check_output(["nginx", "-T"], text=True, errors="replace")
+            install(deploy, ROOT, find_site(dump), Path("/var/backups"), args.apply)
+        finally:
+            os.close(lock)
+
+
+def interrupted(signum, frame):
+    # Give the rollback a chance to finish even if the SSH session disappears.
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, interrupted)
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("install-links: interrupted")
+    except (OSError, http.client.HTTPException, RuntimeError, subprocess.CalledProcessError) as error:
+        sys.exit(f"install-links: {error}")
