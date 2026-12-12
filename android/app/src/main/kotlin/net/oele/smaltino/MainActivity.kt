@@ -518,10 +518,12 @@ private fun Chat(signedIn: Account, client: Client) {
                         scope.launch {
                             try {
                                 // A room that lets in only those who ask is asked; it opens as asked for.
-                                val room = if (askingToJoin) {
-                                    client.knock(asked.address, reasonToJoin.trim().ifEmpty { null })
-                                } else {
-                                    client.join(asked.address)
+                                val room = carriedThrough {
+                                    if (askingToJoin) {
+                                        client.knock(asked.address, reasonToJoin.trim().ifEmpty { null })
+                                    } else {
+                                        client.join(asked.address)
+                                    }
                                 }
                                 joining = null
                                 asked.eventId?.let {

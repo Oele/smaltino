@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import kotlinx.coroutines.launch
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.t
@@ -36,7 +37,8 @@ fun Replaced(client: Client, roomId: String, onOpenRoom: (String) -> Unit) {
                     problem = null
                     scope.launch {
                         try {
-                            onOpenRoom(client.followUpgrade(roomId))
+                            // (A join: to its end, wherever the user goes meanwhile.)
+                            onOpenRoom(carriedThrough { client.followUpgrade(roomId) })
                         } catch (e: ClientException) {
                             problem = e.message
                             busy = false

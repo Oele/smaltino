@@ -1,5 +1,6 @@
 package net.oele.smaltino.ui
 
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.t
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,7 +104,8 @@ fun NewChatScreen(
         addressProblem = null
         scope.launch {
             try {
-                onOpened(make())
+                // (To its end: a room made halfway, or joined halfway, is worse than none.)
+                onOpened(carriedThrough { make() })
             } catch (_: ClientException.AddressTaken) {
                 addressProblem = t("Another room has this address. Choose another.")
                 busy = false

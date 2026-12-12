@@ -1,6 +1,7 @@
 package net.oele.smaltino.ui
 
 import androidx.compose.animation.AnimatedContent
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.t
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -633,9 +634,12 @@ fun RoomDetailsScreen(
                 DangerTextButton(onClick = {
                     asking = null
                     attempt(then = onLeft) {
-                        client.leaveRoom(room.id)
-                        // What lay ready to be sent there is no longer kept.
-                        Drafts.left(context, client.userId(), room.id)
+                        // (To its end: the room closes as it is left.)
+                        carriedThrough {
+                            client.leaveRoom(room.id)
+                            // What lay ready to be sent there is no longer kept.
+                            Drafts.left(context, client.userId(), room.id)
+                        }
                     }
                 }) { Text(t("Leave")) }
             },
@@ -664,7 +668,7 @@ fun RoomDetailsScreen(
             },
             onMessage = {
                 looking = null
-                attempt { onOpenRoom(client.startDirectChat(member.userId)) }
+                attempt { onOpenRoom(carriedThrough { client.startDirectChat(member.userId) }) }
             },
             onVerify = {
                 looking = null
@@ -756,7 +760,7 @@ fun PersonOverlay(
         onDismiss = onDismiss,
         onBan = { reason -> attempt { client.banMember(room.id, userId, reason) } },
         onUnban = { attempt { client.unbanMember(room.id, userId) } },
-        onMessage = { attempt { onOpenRoom(client.startDirectChat(userId)) } },
+        onMessage = { attempt { onOpenRoom(carriedThrough { client.startDirectChat(userId) }) } },
         onVerify = { attempt(then = onVerifying) { client.requestVerificationOfPerson(userId) } },
         onRemove = { attempt { client.removeMember(room.id, userId) } },
         onReported = {

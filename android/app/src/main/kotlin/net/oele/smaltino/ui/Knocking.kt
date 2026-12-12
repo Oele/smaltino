@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.launch
+import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.JoinRequestsListener
@@ -65,7 +66,8 @@ fun AskedToJoin(client: Client, room: RoomSummary, onWithdrawn: () -> Unit) {
                 busy = true
                 scope.launch {
                     try {
-                        client.leaveRoom(room.id)
+                        // (To its end: the room is no longer asked for, and this page goes.)
+                        carriedThrough { client.leaveRoom(room.id) }
                         onWithdrawn()
                     } catch (e: ClientException) {
                         problem = e.message
