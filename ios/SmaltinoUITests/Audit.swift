@@ -53,9 +53,12 @@ import XCTest
 //   the web, and the audit tries a larger usual size too: there "Their messages carry a
 //   warning until you withdraw the verification or verify them again." needs three (it
 //   passed with a limit of three; at AX1 to AX5 the states lab shows all of it). The room's
-//   name in the bar over a conversation (or "Thread" over a thread): one line at every size,
-//   the bar one row at the accessibility sizes too (the owner's choice, 2026-12-11); held, it
-//   is shown large and whole. And a line of who came and went in a conversation
+//   name in the bar over a conversation (or "Thread" over a thread), and the line under it:
+//   one line at every size, the bar one row at the accessibility sizes too (the owner's
+//   choice, 2026-12-11), cut short there on purpose; passed over only where the whole stays to
+//   be had: the words found are not cut short themselves, and the title's label, which
+//   VoiceOver reads, holds them (`barTitle`); held, it is shown large, and the room's info
+//   shows the name whole (LargeTextBarTests). And a line of who came and went in a conversation
 //   (NarrationLine, MessageLook.swift; known by the small picture at its start, as an
 //   identifier on it made the app crash in a loop of layout under the tests' queries), whose
 //   words have no limit of lines at any size: at AX5 the audit finds such a line of two lines
@@ -359,8 +362,9 @@ final class AuditScene {
             if isNarration(item.frame) {
                 return "a line of who came and went: no limit of lines at any size (MessageLook.swift), found cut off at AX5 where the pictures show it whole; its lines measured by ActionsLookTests"
             }
-            if ["room-title", "thread-title"].contains(item.identifier), Self.matches(item.frame, heldInNavigation) {
-                return "the room's name in the bar over a conversation: one line at every size, the bar one row (RoomTitle.swift); held, it is shown large and whole"
+            if let title = barTitle(holding: item) {
+                return "the name in the bar over a conversation, cut short on purpose: one line at every size, the bar one row (RoomTitle.swift); "
+                    + "whole to VoiceOver in \(title.identifier)'s label (“\(title.label.prefix(60))”), held shown large, whole in the room's info (LargeTextBarTests)"
             }
             if item.identifier == "banner-words" {
                 return "a banner's words: two lines below the accessibility sizes, as on Android and the web, which a long one fills at the larger usual size the audit also tries; whole at those sizes (LargeText.swift)"
@@ -382,6 +386,23 @@ final class AuditScene {
             if item.identifier == "room-address-server" { return "the server's part of a new room's address, shown and said as it is" }
         default:
             break
+        }
+        return nil
+    }
+
+    /// The title of a conversation or a thread in the bar over it (RoomTitle.swift, ThreadView.swift)
+    /// that `item` is, or whose words it is: there the name is cut short on one line on purpose,
+    /// the bar one row at every size of text. Only where its whole stays to be had: `item`'s
+    /// words are not themselves cut short (no ellipsis), and the title's label, which VoiceOver
+    /// reads, holds them. Nil where that is not so, or where `item` is something else.
+    private func barTitle(holding item: XCUIElementSnapshot) -> XCUIElement? {
+        guard Self.matches(item.frame, heldInNavigation) else { return nil }
+        let words = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, !words.hasSuffix("…"), !words.hasSuffix("...") else { return nil }
+        for id in ["room-title", "thread-title"] {
+            let title = app.navigationBars.descendants(matching: .any).matching(identifier: id).firstMatch
+            guard title.exists, title.frame.insetBy(dx: -1, dy: -1).contains(item.frame), title.label.contains(words) else { continue }
+            return title
         }
         return nil
     }

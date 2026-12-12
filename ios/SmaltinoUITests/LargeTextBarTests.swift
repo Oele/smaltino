@@ -5,7 +5,10 @@ import XCTest
 /// begin, the words the whole width (ListRow.swift); and the bar over a conversation is one
 /// row: the way back, the room's picture, its name on one line, and "More", which holds the
 /// call, the reading view, the search and the room's info, each of which works from there
-/// (RoomBarButtons.swift). Pictures: `large-switches`, `large-bar`, `large-bar-more`.
+/// (RoomBarButtons.swift). A long name is cut short in the bar on purpose, and stays whole
+/// where it can be had: in the title's label, which VoiceOver reads, and in the room's info
+/// (what the accessibility audit counts on to pass the cut over: Audit.swift, `barTitle`).
+/// Pictures: `large-switches`, `large-bar`, `large-bar-more`.
 /// As Android's RoomBarTest and ListRowTest, and the web's chat.spec.ts.
 final class LargeTextBarTests: RoomTest {
     /// smaltino's accent by day, the colour of a switch that is on.
@@ -74,7 +77,7 @@ final class LargeTextBarTests: RoomTest {
         }
         XCTAssertTrue(back.maxX <= title.frame.minX + 1 && title.frame.maxX <= more.frame.minX + 1,
                       "back, the name, More, in that order: \(back), \(title.frame), \(more.frame)")
-        XCTAssertTrue(title.label.contains(room), "the room's name: \(title.label)")
+        XCTAssertTrue(title.label.contains(room), "the room's whole name, to VoiceOver: \(title.label)")
         XCTAssertFalse(title.label.contains("2 people"), "no line under the name: \(title.label)")
         for id in ["call-start", "reading-view", "room-search"] {
             XCTAssertFalse(app.buttons[id].exists, "\(id): not in the bar, but in \"More\"")
@@ -108,6 +111,7 @@ final class LargeTextBarTests: RoomTest {
         tap(more, until: items[3], "\"More\" again")
         items[3].tap()
         XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the room's info")
+        XCTAssertEqual(element("room-name").label, room, "the room's whole name in its info")
         self.back()
         XCTAssertTrue(more.waitForExistence(timeout: 30), "the conversation again")
         touch(title, until: element("people-row"), "the room's info, from its name")

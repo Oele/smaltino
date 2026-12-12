@@ -640,8 +640,10 @@ final class LookAlikeTests: FurnitureTest {
 
     /// With the device's text large and the app's largest on top of it, the conversation
     /// keeps its shape: every message within the screen, one's own still on the right, the
-    /// box and its buttons on the screen; the room's name under the bar, at an accessibility
-    /// size. Kept as pictures, light and dark, and the room list before it.
+    /// box and its buttons on the screen; the bar over it one row at an accessibility size,
+    /// the room's name on one line in it and "More" beside it (the owner's choice,
+    /// 2026-12-11: RoomTitle.swift, LargeTextBarTests). Kept as pictures, light and dark,
+    /// and the room list before it.
     func testAtTheLargestTextAConversationKeepsItsShape() async throws {
         let lab = try Lab()
         let (me, room, _, _) = try await conversation(lab, Lab.run)
@@ -652,14 +654,18 @@ final class LookAlikeTests: FurnitureTest {
         reach(sizes, "the sizes of text")
         sizes.buttons["Largest"].tap()
         closeAccount()
-        // (An accessibility size, AX2: the rooms' names and the banner's words wrap, and the
-        // room's name and the line under it stand under the bar: LargeText.swift.)
+        // (An accessibility size, AX2: the rooms' names and the banner's words wrap
+        // (LargeText.swift); the bar over a conversation stays one row.)
         shot("alike-largest-rooms")
         tap(app.buttons["room \(room)"], until: message("the last word"), "the conversation")
         let window = app.windows.firstMatch.frame
         let title = element("room-title")
-        XCTAssertGreaterThanOrEqual(title.frame.minY, app.navigationBars.firstMatch.frame.maxY - 1,
-                                    "the room's name under the bar, where it wraps: \(title.frame)")
+        let bar = app.navigationBars.firstMatch.frame
+        XCTAssertTrue(title.frame.minY >= bar.minY - 1 && title.frame.maxY <= bar.maxY + 1,
+                      "the room's name in the bar's one row: \(title.frame), the bar \(bar)")
+        XCTAssertTrue(title.label.contains(room), "the whole name, to VoiceOver: \(title.label)")
+        XCTAssertTrue(app.buttons["room-more"].exists, "\"More\" beside it")
+        XCTAssertFalse(element("title-band").exists, "no band under the bar")
         let last = message("the last word")
         try await eventually("Bo's last word within the screen") { last.frame.minX >= 0 && last.frame.maxX <= window.maxX }
         for id in ["attach", "emoji-button", "record"] {
