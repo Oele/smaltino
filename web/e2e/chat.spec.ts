@@ -9059,7 +9059,7 @@ test("a message found far back is gone to at once, and the latest is one click a
 // A link to a message far back in a long room, followed from that room: the message is on
 // screen within about a second (the room opened around it, by the server's /context), and
 // "Back to the latest" is there at once: the room as it goes on stayed open meanwhile, with
-// what it had loaded. Each took some twelve seconds before (December 2026).
+// what it had loaded. A reader reported twelve seconds in each direction (December 2026).
 test("a link to a message far back is followed quickly, and the latest is back at once", async ({ browser }) => {
   test.setTimeout(180_000);
   const run = runId();
@@ -9081,6 +9081,14 @@ test("a link to a message far back is followed quickly, and the latest is back a
   await row(z, `Ledger ${run}`).click();
   const link = messages(z).getByRole("link", { name: toTarget });
   await expect(link).toBeInViewport();
+  await expect(composer(z)).toBeEnabled();
+
+  // Only opening the live conversation needs a fresh read marker. A jump should
+  // never have to wait for the server to answer that request again.
+  let markerReads = 0;
+  z.context().on("request", (request) => {
+    if (request.method() === "GET" && decodeURIComponent(new URL(request.url()).pathname).endsWith(`/rooms/${roomId}/account_data/m.fully_read`)) markerReads++;
+  });
 
   const began = Date.now();
   await link.click();
@@ -9091,12 +9099,15 @@ test("a link to a message far back is followed quickly, and the latest is back a
   console.log(`gone to the linked message in ${there} ms`);
   await expect(z.getByText("You are looking at older messages.")).toBeVisible();
   await expect(messages(z).getByText(`where was it? ${toTarget}`)).toHaveCount(0);
+  const incoming = "the folder is on the shelf";
+  await sendRaw(token, roomId, { msgtype: "m.text", body: incoming });
 
   const back = Date.now();
   await z.getByRole("button", { name: "Back to the latest" }).click();
   await expect(link).toBeInViewport();
   const returned = Date.now() - back;
   console.log(`back at the latest in ${returned} ms`);
+  await expect(messages(z).getByText(incoming, { exact: true })).toBeInViewport();
   await expect(z.getByText("You are looking at older messages.")).toHaveCount(0);
   await expect(composer(z)).toBeEnabled();
   // (Generous for a busy machine: about one second and at once, as a rule.)
@@ -9107,11 +9118,14 @@ test("a link to a message far back is followed quickly, and the latest is back a
   const again = Date.now();
   await link.click();
   await expect(target).toBeInViewport();
+  await expect(target).toHaveClass(/found/);
   const twice = Date.now() - again;
   console.log(`gone to it again in ${twice} ms`);
   expect(twice, "going to the linked message again").toBeLessThan(4000);
   await z.getByRole("button", { name: "Back to the latest" }).click();
   await expect(link).toBeInViewport();
+  await expect(composer(z)).toBeEnabled();
+  expect(markerReads).toBe(0);
 });
 
 // Answering a message far back where it was found: the box comes in the banner's place, with

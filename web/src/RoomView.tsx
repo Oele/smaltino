@@ -1008,8 +1008,7 @@ function Conversation({
   const [at, setAt] = useState<string>();
   // The room as it goes on, open for as long as the conversation is: also while a part of it
   // around an older message is looked at (`at`), so that the way back to the latest is there
-  // at once, with what was loaded and what came meanwhile. (It was closed for that part, and
-  // opened anew on the way back: seconds, every time.)
+  // at once, with what was loaded and what came meanwhile.
   const [liveItems, setLiveItems] = useState<TimelineItem[]>([]);
   const [live, setLive] = useState<Timeline>();
   // That part, while it is looked at.
@@ -1194,11 +1193,13 @@ function Conversation({
   // leaving the room: the line above what is new stands where it stood, back at the latest
   // (as on Android and iOS).
   useEffect(() => {
+    // Drop this view on the way back too. Otherwise the next jump can briefly render
+    // the previous messages and ask their closed timeline to load another page.
+    setAround(undefined);
+    setAroundItems((previous) => previous.length ? [] : previous);
     if (at === undefined) return;
     let closed = false;
     let opened: Timeline | undefined;
-    setAround(undefined);
-    setAroundItems([]);
     setProblem(undefined);
     client.openTimeline(roomId, (next) => !closed && setAroundItems(next), thread, at).then(
       (t) => {
