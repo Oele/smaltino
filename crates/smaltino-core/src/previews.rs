@@ -7,7 +7,10 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use matrix_sdk::ruma::{api::client::authenticated_media::get_media_preview, time::Instant};
+use matrix_sdk::{
+    config::RequestConfig,
+    ruma::{api::client::authenticated_media::get_media_preview, time::Instant},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,6 +35,10 @@ impl Known {
 
     fn put(&mut self, url: String, preview: Option<LinkPreview>, now: Instant) {
         self.0.insert(url, (preview, now));
+    }
+
+    fn forget(&mut self, url: &str) {
+        self.0.remove(url);
     }
 }
 
@@ -268,7 +275,12 @@ impl App {
             return Ok(known);
         }
         let request = get_media_preview::v1::Request::new(url.clone());
-        let found = match self.client.send(request).await {
+        // Not tried again and again for minutes: a card waits for it (a box's, too).
+        let asked = self
+            .client
+            .send(request)
+            .with_request_config(RequestConfig::short_retry());
+        let found = match asked.await {
             Ok(answer) => answer
                 .data
                 .and_then(|data| serde_json::from_str::<Value>(data.get()).ok())
@@ -283,6 +295,21 @@ impl App {
             .expect("not poisoned")
             .put(url, found.clone(), Instant::now());
         Ok(found)
+    }
+
+    /// As [`App::link_preview`], but the homeserver is asked anew, whatever it answered
+    /// before: for the user who tries again where it gave none.
+    pub async fn link_preview_again(
+        &self,
+        room_id: &str,
+        text: &str,
+        html: Option<&str>,
+        sealed_too: bool,
+    ) -> Result<Option<LinkPreview>> {
+        if let Some(url) = previewed_link(text, html) {
+            self.previews.lock().expect("not poisoned").forget(&url);
+        }
+        self.link_preview(room_id, text, html, sealed_too).await
     }
 }
 

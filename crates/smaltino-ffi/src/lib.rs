@@ -1602,6 +1602,24 @@ impl Client {
         .await
     }
 
+    /// As `link_preview`, but the homeserver is asked anew, whatever it answered before:
+    /// for the user who tries again where it gave none.
+    pub async fn link_preview_again(
+        &self,
+        room_id: String,
+        text: String,
+        html: Option<String>,
+        sealed_too: bool,
+    ) -> Result<Option<LinkPreview>, ClientError> {
+        in_runtime(async {
+            Ok(self
+                .app
+                .link_preview_again(&room_id, &text, html.as_deref(), sealed_too)
+                .await?)
+        })
+        .await
+    }
+
     /// Finds the messages that say `text` and pass `filter` in all the rooms of the
     /// account. The homeserver is asked about the rooms it can read and no others; this
     /// device searches the rest. `more` is what an earlier answer gave for the rest of the

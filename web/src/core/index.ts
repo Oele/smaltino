@@ -1714,6 +1714,11 @@ export class Client {
     return (await this.call<LinkPreview | null>("linkPreview", [roomId, text, html, sealedToo])) ?? undefined;
   }
 
+  /** As `linkPreview`, but the homeserver is asked anew, whatever it answered before: for the user who tries again. */
+  async linkPreviewAgain(roomId: string, text: string, html: string | null, sealedToo: boolean): Promise<LinkPreview | undefined> {
+    return (await this.call<LinkPreview | null>("linkPreviewAgain", [roomId, text, html, sealedToo])) ?? undefined;
+  }
+
   /** Searches the homeserver's user directory by part of a name or ID. */
   searchPeople(query: string, limit = 8): Promise<Person[]> {
     return this.call("searchPeople", [query, limit]);

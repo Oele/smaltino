@@ -16,7 +16,7 @@
 //! card names the host that link leads to whatever the preview says (`LinkPreview::host`),
 //! and it opens that link, never an address the preview gives.
 
-use std::{io::Cursor, time::Duration};
+use std::{collections::HashMap, io::Cursor, sync::Arc, time::Duration};
 
 use matrix_sdk::{
     Client, Room,
@@ -28,13 +28,17 @@ use matrix_sdk::{
     },
     timeout::timeout,
 };
-use matrix_sdk_ui::timeline::EventTimelineItem;
+use matrix_sdk::{
+    ruma::{OwnedTransactionId, events::AnyMessageLikeEventContent},
+    send_queue::LocalEchoContent,
+};
+use matrix_sdk_ui::{eyeball_im::Vector, timeline::EventTimelineItem};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
     EventBody, LinkPreview,
-    previews::{links_in, read_with, said, shown_links},
+    previews::{first_link, links_in, read_with, said, shown_links},
 };
 
 /// The proposal's name for the previews of a message.
@@ -88,8 +92,10 @@ pub enum BundledPreview {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OutgoingPreview {
-    /// The sender took the card away: readers' apps show none.
-    Removed,
+    /// The sender took the card of the link `url` away: readers' apps show none. Only
+    /// while that is still the message's first link: a message whose first link is another
+    /// says nothing of previews (an edit keeps what it said).
+    Removed { url: String },
     /// This preview goes along: as the sender's homeserver gave it (`App::link_preview`),
     /// or as the message had it before an edit. Its `url` must be a link in the message's
     /// words, or nothing goes.
@@ -98,23 +104,76 @@ pub enum OutgoingPreview {
 
 /// The preview of a message as the timeline holds it, whose words and formatting are
 /// `body`: from the event as it came (its latest edit, where it was edited).
-pub(crate) fn of(event: &EventTimelineItem, body: &EventBody) -> BundledPreview {
+/// One of the user's own still on its way (or that could not be sent) has its content from
+/// `sending`: what the user sent along is theirs to see at once.
+pub(crate) fn of(event: &EventTimelineItem, body: &EventBody, sending: &Sending) -> BundledPreview {
     let (EventBody::Text { text, html }
     | EventBody::Emote { text, html }
     | EventBody::Notice { text, html }) = body
     else {
         return BundledPreview::Absent;
     };
-    let Some(raw) = event.latest_json() else {
-        return BundledPreview::Absent;
+    let content = match event.latest_json() {
+        // (Most messages have none: they are not read through for it.)
+        Some(raw) if raw.json().get().contains("previews\"") => content_of(raw),
+        Some(_) => None,
+        None => sending.content(event).cloned(),
     };
-    // (Most messages have none: they are not read through for it.)
-    if !raw.json().get().contains("previews\"") {
-        return BundledPreview::Absent;
-    }
-    match content_of(raw) {
+    match content {
         Some(content) => of_content(&content, text, html.as_deref()),
         None => BundledPreview::Absent,
+    }
+}
+
+/// The content of the user's own messages that the timeline shows before the server has
+/// them (local echoes, also one that could not be sent), by their transaction: the timeline
+/// holds no JSON of those, the send queue does. Only of those with previews.
+#[derive(Debug, Default)]
+pub(crate) struct Sending(HashMap<OwnedTransactionId, Option<Arc<Value>>>);
+
+impl Sending {
+    /// Reads from the room's send queue those among `items` it does not have yet, and
+    /// forgets those no longer there.
+    pub(crate) async fn learn(
+        &mut self,
+        room: &Room,
+        items: &Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+    ) {
+        let waiting: Vec<OwnedTransactionId> = items
+            .iter()
+            .filter_map(|item| item.as_event())
+            .filter(|event| event.is_local_echo())
+            .filter_map(|event| event.transaction_id().map(ToOwned::to_owned))
+            .collect();
+        self.0.retain(|id, _| waiting.contains(id));
+        if waiting.iter().all(|id| self.0.contains_key(id)) {
+            return;
+        }
+        let echoes = match room.send_queue().subscribe().await {
+            Ok((echoes, _)) => echoes,
+            Err(_) => Vec::new(),
+        };
+        for id in waiting {
+            let content = echoes
+                .iter()
+                .find(|echo| echo.transaction_id == id)
+                .and_then(|echo| match &echo.content {
+                    LocalEchoContent::Event {
+                        serialized_event, ..
+                    } => Some(serialized_event.raw().0),
+                    _ => None,
+                })
+                .filter(|raw| raw.json().get().contains("previews\""))
+                .and_then(|raw: &Raw<AnyMessageLikeEventContent>| {
+                    raw.deserialize_as::<Value>().ok()
+                })
+                .map(Arc::new);
+            self.0.insert(id, content);
+        }
+    }
+
+    fn content(&self, event: &EventTimelineItem) -> Option<&Value> {
+        self.0.get(event.transaction_id()?)?.as_deref()
     }
 }
 
@@ -262,8 +321,13 @@ async fn entries(
     before: Option<&Value>,
 ) -> Option<Vec<Value>> {
     let had = before.map(new_content).and_then(listed);
+    // A card taken away of a link the message no longer begins with is no choice of this one.
+    let choice = choice.filter(|choice| match choice {
+        OutgoingPreview::Removed { url } => first_link(text).as_deref() == Some(url.as_str()),
+        OutgoingPreview::Bundle { .. } => true,
+    });
     match choice {
-        Some(OutgoingPreview::Removed) => Some(Vec::new()),
+        Some(OutgoingPreview::Removed { .. }) => Some(Vec::new()),
         Some(OutgoingPreview::Bundle { preview }) => {
             let (written, _) = links_in(text).find(|(_, link)| *link == preview.url)?;
             // The preview the message had: as it was.

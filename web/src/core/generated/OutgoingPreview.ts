@@ -6,4 +6,4 @@ import type { LinkPreview } from "./LinkPreview";
  * (`None` where one is asked for), the message says nothing of previews, and readers' apps
  * ask their homeservers as before.
  */
-export type OutgoingPreview = { "type": "removed" } | { "type": "bundle", preview: LinkPreview, };
+export type OutgoingPreview = { "type": "removed", url: string, } | { "type": "bundle", preview: LinkPreview, };

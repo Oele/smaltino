@@ -1183,7 +1183,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 is_own: event.is_own(),
                 // (Of the body, before it is moved in.)
                 emoji_only: crate::emoji_only::emoji_only(&body),
-                link_preview: crate::bundled::of(event, &body),
+                link_preview: crate::bundled::of(event, &body, &known.sending),
                 body,
                 edited,
                 send_state: event.send_state().map(|state| match state {
@@ -1357,6 +1357,7 @@ pub(crate) struct Known {
     people: HashMap<OwnedUserId, Person>,
     origins: Origins,
     calls: CallItems,
+    sending: crate::bundled::Sending,
 }
 
 /// The rendered rows of one open timeline. The SDK replaces an item's `Arc` on every edit,
@@ -1392,6 +1393,7 @@ impl Views {
             self.rows.clear();
         }
         known.calls.learn(room, items).await;
+        known.sending.learn(room, items).await;
     }
 
     fn render(&mut self, kept: Vec<&Arc<SdkItem>>) -> Vec<Arc<TimelineItem>> {
