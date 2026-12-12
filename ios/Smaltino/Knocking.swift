@@ -14,9 +14,11 @@ final class JoinRequestsHeard: JoinRequestsListener, @unchecked Sendable {
 
 /// A room that is opened from the list, a notification or a link, as it stands for the
 /// user: while they asked to join it, what happens next and the way to withdraw; once they
-/// are let in from there, the invitation that letting in is, to be accepted; else `room`,
-/// the room itself. A room asked for that is gone again (refused, or withdrawn elsewhere)
-/// leads back to the list (`back`), as on Android.
+/// are let in from there, the invitation that letting in is, to be accepted; an invitation
+/// otherwise, what the room is and who invited, to be answered (Invitation.swift); else
+/// `room`, the room itself (an invitation accepted here too). A room asked for, or invited to,
+/// that is gone again (refused, withdrawn or declined elsewhere) leads back to the list
+/// (`back`), as on Android.
 struct AskedOrRoom<Room: View>: View {
     let session: Session
     let roomId: String
@@ -24,6 +26,8 @@ struct AskedOrRoom<Room: View>: View {
     @ViewBuilder let room: () -> Room
     /// Whether the user stood as asking to join while this was shown.
     @State private var asked = false
+    /// Whether the user stood as invited while this was shown.
+    @State private var invited = false
 
     /// The room as the list has it (only its own changes heard here, not every change of the
     /// list, which would have the conversation in it evaluated again: `RoomWatch`).
@@ -35,16 +39,20 @@ struct AskedOrRoom<Room: View>: View {
                 AskedToJoin(session: session, room: summary, withdrawn: back)
             } else if asked, let summary, summary.membership == .invited {
                 LetInHere(session: session, room: summary, declined: back)
+            } else if let summary, summary.membership == .invited {
+                InvitationView(session: session, room: summary, back: back)
             } else {
                 room()
             }
         }
         .onChange(of: summary?.membership, initial: true) { _, now in
             if now == .knocked { asked = true }
+            if now == .invited { invited = true }
         }
-        // Asked for, and then no longer in the list at all: refused, or withdrawn elsewhere.
-        .task(id: asked && summary == nil) {
-            guard asked && summary == nil else { return }
+        // Asked for or invited to, and then no longer in the list at all: refused, or
+        // withdrawn or declined elsewhere.
+        .task(id: (asked || invited) && summary == nil) {
+            guard (asked || invited) && summary == nil else { return }
             // (Not at once: the list can be without it for a moment as it changes.)
             try? await Task.sleep(for: .seconds(2))
             if !Task.isCancelled && summary == nil { back() }

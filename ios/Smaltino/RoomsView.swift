@@ -306,11 +306,12 @@ private struct UnreadOnIcon: ViewModifier {
 
 /// One room in a list of rooms (the room list, the search's conversations): its picture, its
 /// name, in weight 600 while something waits in it, and what was said last under it; at its
-/// end the time, and under it a call going on and what is unread side by side, counted in a
-/// badge (red where the user was named). A row of two lines (`ListRow`), also while nothing
-/// is said in it yet. A touch does `open`. As on Android (ui/Rooms.kt, `RoomRow`) and the web
-/// (RoomRow.tsx). `chosen`: the one that is open beside the list, lit as chosen (in the
-/// secondary container, as on the web).
+/// end the time, and under it, side by side, a bell struck through where the user muted it,
+/// a call going on, and what is unread, counted in a badge (red, and "@" before the count,
+/// where the user was named: it reads apart from a plain count, as Element X has it). A row
+/// of two lines (`ListRow`), also while nothing is said in it yet. A touch does `open`. As on
+/// Android (ui/Rooms.kt, `RoomRow`) and the web (RoomRow.tsx). `chosen`: the one that is open
+/// beside the list, lit as chosen (in the secondary container, as on the web).
 struct RoomRow: View {
     let session: Session
     let room: RoomSummary
@@ -336,18 +337,31 @@ struct RoomRow: View {
     /// The time, and the marks under it, where there is any of them.
     private var trailing: Trailing {
         let time = room.latest.map { recency($0.timestamp) }
-        guard time != nil || calling || waiting else { return .none }
-        return .meta(time, badge: calling || waiting ? AnyView(marks) : nil)
+        let marked = calling || waiting || room.isMuted
+        guard time != nil || marked else { return .none }
+        return .meta(time, badge: marked ? AnyView(marks) : nil)
     }
 
-    /// A call going on, and what waits to be read, side by side: the row stays two lines high
-    /// with both.
+    /// Muted, a call going on, and what waits to be read, side by side: the row stays two
+    /// lines high with all of them.
     private var marks: some View {
         HStack(spacing: Space.xs) {
+            if room.isMuted {
+                // (A drawing, not words, as small as the badge beside it, in the colour of the
+                // time over it: nothing of the room is heard, as the user chose.)
+                Image(systemName: "bell.slash")
+                    .font(.bodySmall)
+                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .accessibilityLabel(t("Muted"))
+                    .accessibilityIdentifier("muted")
+            }
             InCallMark(room: room)
             if unread > 0 {
-                Badge(text: unread > 99 ? "99+" : "\(unread)", named: room.unreadMentions > 0)
-                    .accessibilityLabel(t("{unread} unread", ["unread": unread]))
+                let count = unread > 99 ? "99+" : "\(unread)"
+                let named = room.unreadMentions > 0
+                Badge(text: named ? "@\(count)" : count, named: named)
+                    .accessibilityLabel(named ? t("{unread} unread, with a mention of you", ["unread": unread])
+                                              : t("{unread} unread", ["unread": unread]))
             } else if room.markedUnread {
                 // (Marked as unread with nothing new in it: iOS's dot, as Mail has it.)
                 Circle().fill(Theme.primary).frame(width: 10, height: 10)
@@ -364,7 +378,7 @@ struct RoomRow: View {
 }
 
 /// A count in a small round badge: in the theme's colour, red where someone was named (as on
-/// Android).
+/// Android; a room's row then puts "@" before the count).
 struct Badge: View {
     let text: String
     var named = false
@@ -381,12 +395,15 @@ struct Badge: View {
 
 /// A room the user is invited to: a row (`ListRow`), its name in weight 600 and who the
 /// invitation is from under it, as Android's and the web's list has it; under that, their
-/// Matrix ID, which a look-alike name cannot borrow (as the web and Android show it under the
-/// words of an opened invitation), cut short in its middle where it is long, and copied with a
-/// long press; and under its words the choice to join or not.
+/// Matrix ID, which a look-alike name cannot borrow, cut short in its middle where it is long;
+/// and under its words the choice to join or not, as Element X has it (each answer named with
+/// the room's name to VoiceOver). A touch on the row does `open`: the invitation, with what
+/// the room is and who invited (`InvitationView`), as on Android and the web.
 struct InvitationRow: View {
     let session: Session
     let room: RoomSummary
+    /// Opens the invitation (none where it is already open).
+    var open: (() -> Void)?
     let joined: () -> Void
     @State private var busy = false
     @State private var problem: String?
@@ -396,10 +413,11 @@ struct InvitationRow: View {
     var body: some View {
         let name = room.name.isEmpty ? t("Unnamed room") : room.name
         VStack(alignment: .leading, spacing: 0) {
-            // (Its picture only where the account lets invitations show one: PictureRules.swift.)
+            // (Its picture only where the account lets invitations show one: PictureRules.swift.
+            // Who invited is copied from the opened invitation, where the row is no button.)
             ListRow(name, supporting: from, thirdLine: room.inviter?.userId, thirdLineCut: .middle,
                     leading: .picture(session, id: room.id, name: name, mxc: Shown.shared.invitationPicture(room.avatarUrl)),
-                    density: .twoLine, emphasized: true, selectable: true)
+                    density: .twoLine, emphasized: true, selectable: open == nil, action: open)
                 .accessibilityIdentifier("invitation \(room.name)")
             VStack(alignment: .leading, spacing: Space.s) {
                 answers
@@ -439,20 +457,26 @@ struct InvitationRow: View {
                     .font(.bodySmall)
                     .lines(1)
                     .minimumScaleFactor(0.8)
+                    .accessibilityLabel(t("Decline and ignore: {name}", ["name": named]))
                     .accessibilityIdentifier("decline-ignore \(room.name)")
             }
             Spacer(minLength: 0)
             // (Not danger: the room can invite again. The way out, in words, before the answer.)
             Button { answer(join: false) } label: { Text(t("Decline")).touchArea() }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(t("Decline: {name}", ["name": named]))
                 .accessibilityIdentifier("decline \(room.name)")
             Button(t("Accept")) { answer(join: true) }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.account == .suspended)
+                .accessibilityLabel(t("Accept: {name}", ["name": named]))
                 .accessibilityIdentifier("accept \(room.name)")
         }
         .disabled(busy)
     }
+
+    /// The room's name, as the row shows it: what each answer is about, to VoiceOver.
+    private var named: String { room.name.isEmpty ? t("Unnamed room") : room.name }
 
     private var inviterName: String? { room.inviter.map { $0.displayName ?? localpart($0.userId) } }
 

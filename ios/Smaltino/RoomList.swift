@@ -273,9 +273,19 @@ struct RoomListView<Notices: View>: View {
                     LoadingRows(shape: .twoLine, count: 8, words: t("Loading your conversations…")).stateRow()
                 }
                 // Nothing to show: said at the list's top, where rooms would be (the empty list
-                // itself is a page, below).
+                // itself is a page, below). Where a filter left nothing, as a page there too, with
+                // the way out of it, as Element X has it: "Show all" (the space chosen stays).
                 if let hint = hint(nothing: shown.isEmpty), hint != t("No conversations yet.") {
-                    EmptyState(text: hint).stateRow()
+                    if state.filter != .all {
+                        EmptyState(text: hint, size: .page, symbol: "line.3.horizontal.decrease.circle",
+                                   action: (t("Show all"), { state.filter = .all }), id: "rooms-filtered-none")
+                            // (Its button drawn as one, in the accent: a row's own would be the
+                            // row's words, the whole row touched.)
+                            .buttonStyle(.borderless)
+                            .stateRow()
+                    } else {
+                        EmptyState(text: hint).stateRow()
+                    }
                 }
                 if state.filter != .all {
                     ForEach(shown) { room in row(room) }
@@ -433,15 +443,16 @@ struct RoomListView<Notices: View>: View {
         return state.space != nil ? t("You are in none of this space's rooms yet.") : t("No conversations yet.")
     }
 
-    /// One room of the list: an invitation with its answers, or a room that opens at a
-    /// touch and offers what can be done about it after a long press.
+    /// One room of the list: an invitation with its answers, which opens at a touch (what the
+    /// room is, who invited: `InvitationView`); or a room that opens at a touch and offers what
+    /// can be done about it after a long press.
     @ViewBuilder private func row(_ room: RoomSummary) -> some View {
         if room.membership == .invited {
-            InvitationRow(session: session, room: room) {
+            InvitationRow(session: session, room: room, open: { path.append(room.id) }, joined: {
                 // A space is no conversation to open: it is chosen above the list, once
                 // the list has it.
                 if room.isSpace { state.awaited = room.id } else { path.append(room.id) }
-            }
+            })
         } else {
             // (A button rather than a link: without the link's arrow at the row's end, the
             // time and what is unread stand at the edge, as on Android. No lines between the
