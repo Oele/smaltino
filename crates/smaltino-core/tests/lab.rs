@@ -19831,7 +19831,8 @@ async fn links_from_outside_lead_where_they_name_also_before_the_first_sync() {
         key: None,
     };
     let run = common::run();
-    let (ada, bea) = (format!("ada{run}"), format!("bea{run}"));
+    // (Names no other test of this program registers: they all share `run`.)
+    let (ada, bea) = (format!("linka{run}"), format!("linko{run}"));
     let ada_id = register(&lab, &ada, "ada-secret-1").await;
     let bea_id = register(&lab, &bea, "bea-secret-1").await;
     let server = ada_id.server_name().to_owned();
