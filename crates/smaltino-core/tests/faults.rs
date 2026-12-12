@@ -2417,6 +2417,38 @@ async fn a_ring_that_arrives_before_its_key_rings_when_the_key_comes() {
     assert!(ring.rings, "a conversation of two is rung, not merely told");
 }
 
+/// The room can echo our membership before the join request returns. The call
+/// reports changes to the member list, so it need not send that list again when
+/// the status becomes Joined. Wait for both observations in either order.
+async fn joined_member(
+    call: &mut vermiculatum_matrix_sdk::Call,
+    user_id: &str,
+) -> vermiculatum::Member {
+    use futures_util::StreamExt;
+    use vermiculatum::{call::Event, upkeep::Status};
+
+    tokio::time::timeout(TIMEOUT, async {
+        let mut joined = false;
+        let mut own = None;
+        while let Some(event) = call.events().next().await {
+            match event {
+                Event::Status(Status::Joined) => joined = true,
+                Event::Status(Status::Failed(kind)) => panic!("call failed: {kind:?}"),
+                Event::Members(members) => {
+                    own = members.into_iter().find(|m| m.user_id == user_id);
+                }
+                _ => {}
+            }
+            if joined && let Some(member) = own {
+                return member;
+            }
+        }
+        panic!("call ended before joining");
+    })
+    .await
+    .expect("joined and in the member list")
+}
+
 /// The one who called is in the call by a sticky membership (MSC4354, as Element X sends
 /// it) that this device cannot read, its key held back; this device joins their call, and
 /// they hang up with a leave it can read. The call here then sees itself alone, as if it had
@@ -2426,9 +2458,8 @@ async fn a_ring_that_arrives_before_its_key_rings_when_the_key_comes() {
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn a_call_joined_beside_a_membership_it_cannot_read_rings_nobody_when_that_one_leaves() {
-    use futures_util::StreamExt;
     use matrix_sdk::room::MessagesOptions;
-    use vermiculatum::{Format, Slot, call::Event, upkeep::Status};
+    use vermiculatum::{Format, Slot};
     let Some(lab) = lab_url() else { return };
     if !common::advertises(&lab, "org.matrix.msc4354").await {
         eprintln!("SKIPPED: this homeserver has no sticky events");
@@ -2469,24 +2500,7 @@ async fn a_call_joined_beside_a_membership_it_cannot_read_rings_nobody_when_that
                 return;
             }
         };
-    let member_id = tokio::time::timeout(TIMEOUT, async {
-        let mut joined = false;
-        while let Some(event) = xenas.events().next().await {
-            match event {
-                Event::Status(Status::Joined) => joined = true,
-                Event::Status(Status::Failed(kind)) => panic!("xena's call failed: {kind:?}"),
-                Event::Members(members) if joined => {
-                    if let Some(own) = members.iter().find(|m| m.user_id == xena_id.as_str()) {
-                        return own.member_id.clone();
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("xena's call ended");
-    })
-    .await
-    .expect("xena's membership out");
+    let member_id = joined_member(&mut xenas, xena_id.as_str()).await.member_id;
     assert!(
         held_soon(&proxy, &key).await,
         "the key to her membership was not held back"
@@ -2578,8 +2592,7 @@ struct BesideUnreadable {
 }
 
 async fn beside_unreadable(names: (&str, &str)) -> Option<BesideUnreadable> {
-    use futures_util::StreamExt;
-    use vermiculatum::{Format, Slot, call::Event, upkeep::Status};
+    use vermiculatum::{Format, Slot};
     let lab = lab_url()?;
     if !common::advertises(&lab, "org.matrix.msc4354").await {
         eprintln!("SKIPPED: this homeserver has no sticky events");
@@ -2615,24 +2628,7 @@ async fn beside_unreadable(names: (&str, &str)) -> Option<BesideUnreadable> {
                 return None;
             }
         };
-    let member_id = tokio::time::timeout(TIMEOUT, async {
-        let mut joined = false;
-        while let Some(event) = xenas.events().next().await {
-            match event {
-                Event::Status(Status::Joined) => joined = true,
-                Event::Status(Status::Failed(kind)) => panic!("xena's call failed: {kind:?}"),
-                Event::Members(members) if joined => {
-                    if let Some(own) = members.iter().find(|m| m.user_id == xena_id.as_str()) {
-                        return own.member_id.clone();
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("xena's call ended");
-    })
-    .await
-    .expect("xena's membership out");
+    let member_id = joined_member(&mut xenas, xena_id.as_str()).await.member_id;
     assert!(
         held_soon(&proxy, &key).await,
         "the key to her membership was not held back"
@@ -3024,8 +3020,7 @@ fn members(all: &[CallUpdate]) -> Option<Vec<String>> {
 /// and also after a sync without a position had seen both, 2026-12-12).
 #[tokio::test(flavor = "multi_thread")]
 async fn who_joins_a_call_beside_more_in_one_answer_is_in_it() {
-    use futures_util::StreamExt;
-    use vermiculatum::{Format, Slot, call::Event, upkeep::Status};
+    use vermiculatum::{Format, Slot};
     let Some(lab) = lab_url() else { return };
     if !common::advertises(&lab, "org.matrix.msc4354").await {
         eprintln!("SKIPPED: this homeserver has no sticky events");
@@ -3061,24 +3056,7 @@ async fn who_joins_a_call_beside_more_in_one_answer_is_in_it() {
     let mut xenas = vermiculatum_matrix_sdk::join(&at_xena, Slot::room_call(), Some(config))
         .await
         .expect("xena in the call");
-    let membership = tokio::time::timeout(TIMEOUT, async {
-        let mut joined = false;
-        while let Some(event) = xenas.events().next().await {
-            match event {
-                Event::Status(Status::Joined) => joined = true,
-                Event::Status(Status::Failed(kind)) => panic!("xena's call failed: {kind:?}"),
-                Event::Members(members) if joined => {
-                    if let Some(own) = members.iter().find(|m| m.user_id == xena_id.as_str()) {
-                        return own.event_id.clone();
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("xena's call ended");
-    })
-    .await
-    .expect("xena's membership out");
+    let membership = joined_member(&mut xenas, xena_id.as_str()).await.event_id;
     let said = say(&xena, &room, "there you are").await;
 
     // The two come to yuri in one answer, and his call has her in it.
@@ -3133,8 +3111,7 @@ async fn who_joins_a_call_beside_more_in_one_answer_is_in_it() {
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn own_membership_and_anothers_in_one_answer_show_her_from_the_first_list() {
-    use futures_util::StreamExt;
-    use vermiculatum::{Format, Slot, call::Event, upkeep::Status};
+    use vermiculatum::{Format, Slot};
     let Some(lab) = lab_url() else { return };
     if !common::advertises(&lab, "org.matrix.msc4354").await {
         eprintln!("SKIPPED: this homeserver has no sticky events");
@@ -3198,24 +3175,7 @@ async fn own_membership_and_anothers_in_one_answer_show_her_from_the_first_list(
     let mut xenas = vermiculatum_matrix_sdk::join(&at_xena, Slot::room_call(), Some(config))
         .await
         .expect("xena in the call");
-    let hers = tokio::time::timeout(TIMEOUT, async {
-        let mut joined = false;
-        while let Some(event) = xenas.events().next().await {
-            match event {
-                Event::Status(Status::Joined) => joined = true,
-                Event::Status(Status::Failed(kind)) => panic!("xena's call failed: {kind:?}"),
-                Event::Members(members) if joined => {
-                    if let Some(own) = members.iter().find(|m| m.user_id == xena_id.as_str()) {
-                        return own.event_id.clone();
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("xena's call ended");
-    })
-    .await
-    .expect("xena's membership out");
+    let hers = joined_member(&mut xenas, xena_id.as_str()).await.event_id;
 
     // The two come to him in one answer.
     proxy.remove(waiting).await;
