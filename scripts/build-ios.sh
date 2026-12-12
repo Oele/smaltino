@@ -5,9 +5,10 @@
 #   ios/generated/lib/PLATFORM/libsmaltino_notify.a  smaltino-notify: the core's one call
 #                                              for the extension for notifications
 #   ios/generated/include/                     the C side of their bindings, one module map
-#   ios/generated/swift/                       the app's Swift side of them, Build.swift, and
-#                                              the words iOS itself says for the app
-#                                              (LANGUAGE.lproj)
+#   ios/generated/swift/                       the app's Swift side of them, Build.swift, the
+#                                              words iOS itself says for the app
+#                                              (LANGUAGE.lproj), and licences.json (the
+#                                              open-source licences, scripts/licences.py)
 #   ios/generated/notify/                      the extension's Swift side of them
 #   ios/build/                                 Xcode's: the app, for the simulator
 #   ~/src/smaltino.packages-HASH/              the Swift packages the app is built with (per Package.resolved)
@@ -135,6 +136,11 @@ EOF
 # the push gateway names by their English (`loc-key`) and iOS looks up in the bundle, in
 # the device's language. Made from the same tables the app's own words come from.
 python3 scripts/ios-strings.py "$generated/swift"
+
+# What the app holds that others made, with their licences, for its "Open-source licences"
+# page (Licences.swift): from the crates the core is built from and Package.resolved, made
+# anew with every build. In generated/swift, which the app takes whole: so it is in the bundle.
+python3 scripts/licences.py ios "$generated/swift/licences.json"
 
 # The Swift packages, at the versions ios/Smaltino.xcodeproj/project.xcworkspace/
 # xcshareddata/swiftpm/Package.resolved names (it is in git: scripts/ios.sh would delete it

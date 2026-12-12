@@ -172,7 +172,8 @@ final class TrustTests: AppTest {
         XCTAssertTrue(question.waitForExistence(timeout: 30), "the question about the key")
         shot("signout-key-needed-light")
         element("sign-out-check").tap()
-        let field = app.textFields["sign-out-key"]
+        // (Hidden as it is typed, as a password is: a secure field, until its eye shows it.)
+        let field = app.secureTextFields["sign-out-key"]
         XCTAssertTrue(field.waitForExistence(timeout: 10), "the field for the key")
         field.tap()
         field.typeText(String(key.dropLast()) + (key.hasSuffix("a") ? "b" : "a"))

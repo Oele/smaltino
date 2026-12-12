@@ -105,12 +105,11 @@ private struct ChangePassword: View {
               answer: SheetAnswer(title: busy ? t("Saving…") : t("Change password"), id: "password-change",
                                   enabled: !(busy || old.isEmpty || password.isEmpty || password != again), action: change)) {
             Section {
-                SecureField(t("Current password"), text: $old)
-                    .focused($typing)
+                // (Each with its eye, to see what was typed: Fields.swift.)
+                Field(t("Current password"), text: $old, id: "password-old", kind: .password, row: true, focus: $typing)
                     .focusedAtOnce($typing)
-                    .accessibilityIdentifier("password-old")
-                SecureField(t("New password"), text: $password).accessibilityIdentifier("password-new")
-                SecureField(t("New password again"), text: $again).accessibilityIdentifier("password-again")
+                Field(t("New password"), text: $password, id: "password-new", kind: .password, row: true)
+                Field(t("New password again"), text: $again, id: "password-again", kind: .password, row: true)
             } footer: {
                 // (Under the field it is about: the section's footer.)
                 if !again.isEmpty && again != password {
@@ -153,7 +152,7 @@ private struct DeleteAccount: View {
     var body: some View {
         Asked(title: t("Delete your account?"), cancel: cancel) {
             Text(t("This cannot be undone: nobody can sign in to it again, and its name cannot be used again. What you sent stays with those who received it."))
-            SecureField(t("Password"), text: $password).accessibilityIdentifier("delete-password")
+            Field(t("Password"), text: $password, id: "delete-password", kind: .password, row: true)
             // (A row the whole of which turns it, its words where the field's begin.)
             ListRow(t("Also ask the server to forget what you sent"), trailing: .toggle(erase, change: { erase = $0 }), highlight: .card, wrap: true)
                 .accessibilityIdentifier("delete-erase")
@@ -316,7 +315,7 @@ private struct AddEmail: View {
                     .focused($typingCode)
                     .focusedAtOnce($typingCode)
                     .accessibilityIdentifier("email-code")
-                SecureField(t("Password"), text: $password).accessibilityIdentifier("email-password")
+                Field(t("Password"), text: $password, id: "email-password", kind: .password, row: true)
                 if again { Quiet(t("Another mail is on its way.")) }
                 Button(t("Send again")) {
                     attempt({ try await session.client.sendEmailCode(address: address) }) { again = true }

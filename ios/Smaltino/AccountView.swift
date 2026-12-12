@@ -69,6 +69,12 @@ struct AccountView: View {
                             .accessibilityIdentifier("about-help")
                         LinkFact(t("Community rules"), "smaltino.org/terms", symbol: "book", to: ProjectSite.rules)
                             .accessibilityIdentifier("about-rules")
+                        LinkFact(t("Privacy policy"), "smaltino.org/privacy", symbol: "hand.raised", to: ProjectSite.privacy)
+                            .accessibilityIdentifier("about-privacy")
+                        // What the app holds that others made, and under which licences (Licences.swift).
+                        ListRow(t("Open-source licences"), leading: .icon("doc.text"), trailing: .chevron(), density: .oneLine,
+                                highlight: .card) { page = .licences }
+                            .accessibilityIdentifier("about-licences")
                     } header: {
                         SectionHeader(t("About"), tone: .primary, inCards: true).accessibilityIdentifier("about-head")
                     }
@@ -82,6 +88,7 @@ struct AccountView: View {
                 switch page {
                 case .settings: SettingsView(session: session)
                 case .devices: DevicesView(session: session)
+                case .licences: LicencesView()
                 }
             }
             .toolbar {
@@ -239,7 +246,7 @@ struct AccountView: View {
 
 /// The pages behind the account's that slide in.
 private enum AccountPage: Hashable, Identifiable {
-    case settings, devices
+    case settings, devices, licences
     var id: Self { self }
 }
 
@@ -360,15 +367,12 @@ private struct SignOutKeySheet: View {
                     }
                     Section {
                         if checking {
-                            TextField(t("Recovery key"), text: $key)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .focused($typing)
+                            // Hidden as it is typed, until its eye shows it (Fields.swift).
+                            Field(t("Recovery key"), text: $key, id: "sign-out-key", kind: .key(lines: 3), row: true, focus: $typing)
                                 .disabled(right == true)
                                 .onSubmit(check)
                                 .onChange(of: key) { right = nil }
                                 .onAppear { typing = true }
-                                .accessibilityIdentifier("sign-out-key")
                         }
                         if right == true {
                             Text(t("That is your recovery key.")).accessibilityIdentifier("sign-out-key-right")

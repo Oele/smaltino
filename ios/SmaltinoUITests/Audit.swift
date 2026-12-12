@@ -442,6 +442,10 @@ final class AuditScene {
         // person away (Fields.swift, Attachments.swift, NewChat.swift).
         ("-clear", "touchArea"),
         ("xmark.circle.fill", "touchArea"),
+        // The eye of a field that hides what is typed (Fields.swift); stopping ignoring someone
+        // (IgnoredPeople.swift).
+        ("-reveal", "touchArea"),
+        ("unignore-", "touchArea"),
         // Fields in a form: the row about them (Fields.swift, Devices.swift).
         ("lock-new-code", "the row about it"),
         ("lock-new-code-again", "the row about it"),
