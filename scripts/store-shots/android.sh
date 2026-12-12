@@ -46,9 +46,9 @@ if [ "${1:-}" = --on-emulator ]; then
     "$adb" shell 'input keyevent KEYCODE_WAKEUP; svc power stayon true; wm dismiss-keyguard
         settings put secure show_ime_with_hard_keyboard 0
         am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS' > /dev/null 2>&1 || true
-    (cd android && ./gradlew --console=plain -q -Psmaltino.abis=x86_64 assembleDebug assembleDebugAndroidTest)
-    "$adb" install -r -t android/app/build/outputs/apk/debug/app-debug.apk > /dev/null
-    "$adb" install -r -t android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > /dev/null
+    (cd android && ./gradlew --console=plain -q -Psmaltino.abis=x86_64 assembleWebsiteDebug assembleWebsiteDebugAndroidTest)
+    "$adb" install -r -t android/app/build/outputs/apk/website/debug/app-website-debug.apk > /dev/null
+    "$adb" install -r -t android/app/build/outputs/apk/androidTest/website/debug/app-website-debug-androidTest.apk > /dev/null
     "$adb" shell 'pm clear net.oele.smaltino; pm clear net.oele.smaltino.test' > /dev/null
     "$adb" reverse "tcp:$port" "tcp:$port" > /dev/null
     "$adb" shell "rm -f $said; rm -rf $shots"
