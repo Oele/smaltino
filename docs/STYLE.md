@@ -59,9 +59,12 @@ At those sizes:
 - What stands beside words never squeezes them to a letter or two a line. A button at the
   end of a row moves under the row's words, where they begin: on Android and the web where
   beside them a word of the row would break, on iOS unless each of the row's lines fits
-  beside it unwrapped. On the web a setting's switch and a theme's swatch do too, as they
-  grow with the text there (beside “Effects” the switch left “E”, “ff”); Android's and iOS's
-  keep their size. So does whatever else stands at a row's end in words, a room's time and
+  beside it unwrapped. A setting's switch stands under its words always, in all three, where
+  they begin, its words the whole width (the owner's choice, 2026-12-11): beside it, words
+  that fitted stood in a narrow column, one setting's switch beside its words where the next
+  one's stood under them, and on the web, where the switch grows with the text, beside
+  “Effects” it left “E”, “ff”. On the web a theme's swatch goes under where beside it a word
+  would break, as it grows with the text there. So does whatever else stands at a row's end in words, a room's time and
   badge or someone's role: on the web and Android where beside it a word of the row would
   break, on iOS at every accessibility size, the smallest of which, AX1, is already 1.65
   times the usual text (beside its time “Mosaic workshop” was “Mosa”, “ic”, “works”, “hop”
@@ -102,7 +105,7 @@ At those sizes:
   card of what is answered or corrected, over the words, is no higher than 104 points at
   those sizes, its words scrolling within it, cut through the middle of a line so that it
   shows there is more: at AX5, with the keyboard up and a room's name of three lines in the
-  band under the bar, a name of two lines over its message left 27 points of the box's words
+  band that then stood under the bar, a name of two lines over its message left 27 points of the box's words
   in sight (the card's × under its words, 5), and now 54 are.
 - Tabs that share the width scroll sideways instead, each as wide as its name (the
   account's on Android, as the web's already do; the web's groups of emoji too).
@@ -131,10 +134,16 @@ At those sizes:
   At 200 % a desktop's window of 1200 shows one pane at a time, as one of 600 does at the
   usual size: laid out by the browser's 16 px, the list took more than half of it and left
   the conversation a few words to a line.
-- The room's name and the line under it wrap too. The bar over a conversation keeps its
-  height on iOS and Android, so they move to a band of their own under it. On the web the
-  bar grows: they take a line of their own in it, under its buttons. Other bars' titles
-  keep one line.
+- The bar over a conversation is one row, in all three, as at the usual sizes (the owner's
+  choice, 2026-12-11): the way back, the room's picture, its name on one line, cut short
+  where it is long, and “More” (⋯) at its end. “More” holds what the bar holds at the usual
+  sizes, in its order: the pinned messages (Android and the web, where the bar has them),
+  the call, the reading view (ticked where it is on) and the search; and the room's info,
+  apart, at its end. The line under the name is left out; the name still leads to the room's
+  info. On iOS the bar's text is at most at iOS's largest usual size, as iOS's own bars cap
+  theirs; held, the name is shown large and whole. (The name and the line under it wrapped,
+  in a band under the bar on iOS and Android and on a line of their own in the bar on the
+  web: bar and band took a third of a device's screen.) Other bars' titles keep one line.
 - A preview of what was said keeps three lines: a room's last message in the room list, a
   thread in the room's threads and under its message, and the message a reply quotes (over
   the message box too, while the answer is written, whose heading wraps). The whole is a
