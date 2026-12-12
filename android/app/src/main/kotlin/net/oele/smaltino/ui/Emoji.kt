@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.size
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.backOnMain
 import net.oele.smaltino.core.ImagePack
 import net.oele.smaltino.core.PackImage
 import net.oele.smaltino.core.PackUse
@@ -312,11 +313,12 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
     var adding by remember(custom?.client, custom?.roomId) { mutableStateOf(false) }
     val packs by produceState(emptyList<ImagePack>(), custom?.client, custom?.roomId, added) {
         val asked = custom ?: return@produceState
-        value = try {
+        val loaded = try {
             asked.client.emoticonPacks(asked.roomId).filter { it.images.isNotEmpty() }
         } catch (_: ClientException) {
             emptyList()
         }
+        backOnMain { value = loaded }
     }
     // Those picked before this picker opened.
     val account = custom?.client
@@ -514,13 +516,15 @@ private fun AddEmoji(client: Client, roomId: String, mayChangeEmoji: Boolean, on
     var usage by remember { mutableStateOf(PackUse.EMOJI) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
-    // The room's pack the user may add to, if there is one.
+    // The answer can come on a core thread while the dialog is first being composed.
+    // Publish it on the main thread so the picker sees the permission change.
     val roomPack by produceState<ImagePack?>(null, client, roomId) {
-        value = try {
+        val editable = try {
             client.imagePacks(roomId).firstOrNull { it.roomId == roomId && it.mayChange }
         } catch (_: ClientException) {
             null
         }
+        backOnMain { value = editable }
     }
     val picking = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -567,10 +571,12 @@ private fun AddEmoji(client: Client, roomId: String, mayChangeEmoji: Boolean, on
                         usage,
                     )
                 }
-                onAdded()
+                backOnMain { onAdded() }
             } catch (e: ClientException) {
-                problem = e.message
-                busy = false
+                backOnMain {
+                    problem = e.message
+                    busy = false
+                }
             }
         }
     }

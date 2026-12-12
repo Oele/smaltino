@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.backOnMain
 import net.oele.smaltino.core.EmojiZipPreview
 import net.oele.smaltino.t
 
@@ -87,13 +88,15 @@ internal fun EmojiZipDialog(client: Client, roomId: String, uri: Uri, onAdded: (
         try {
             val (suggested, bytes) = withContext(Dispatchers.IO) { readZip(resolver, uri) }
             val preview = withContext(Dispatchers.Default) { client.previewEmojiZip(roomId, bytes) }
-            if (preview.images.isEmpty()) problem = t("No usable pictures in this ZIP.")
-            name = suggested
-            ready = PreparedZip(bytes, preview)
+            backOnMain {
+                if (preview.images.isEmpty()) problem = t("No usable pictures in this ZIP.")
+                name = suggested
+                ready = PreparedZip(bytes, preview)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            problem = t("Could not read the ZIP. Check the format and size (up to 16 MiB).")
+            backOnMain { problem = t("Could not read the ZIP. Check the format and size (up to 16 MiB).") }
         }
     }
 
@@ -109,10 +112,12 @@ internal fun EmojiZipDialog(client: Client, roomId: String, uri: Uri, onAdded: (
                 withContext(Dispatchers.Default) {
                     client.importEmojiZip(roomId, title, selected.bytes, selected.preview.images.map { it.name })
                 }
-                onAdded()
+                backOnMain { onAdded() }
             } catch (_: ClientException) {
-                problem = t("Could not finish importing. Check the room’s emoji before trying again.")
-                importing = false
+                backOnMain {
+                    problem = t("Could not finish importing. Check the room’s emoji before trying again.")
+                    importing = false
+                }
             }
         }
     }
@@ -175,7 +180,7 @@ internal fun EmojiZipDialog(client: Client, roomId: String, uri: Uri, onAdded: (
 @Composable
 private fun PreviewImage(base64: String) {
     val picture by produceState<ImageBitmap?>(null, base64) {
-        value = withContext(Dispatchers.Default) {
+        val decoded = withContext(Dispatchers.Default) {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -184,6 +189,7 @@ private fun PreviewImage(base64: String) {
             }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
         }
+        backOnMain { value = decoded }
     }
     Box(Modifier.size(32.dp)) {
         picture?.let { Image(it, contentDescription = null, modifier = Modifier.matchParentSize().testTag("emoji-zip-picture")) }

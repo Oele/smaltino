@@ -231,7 +231,12 @@ class FilesTest : AppTest() {
         app.onNodeWithTag("tab-Emoji").performClick()
         waitFor("the way to add emoji", hasTestTag("add-emoji"))
         app.onNodeWithTag("add-emoji").performClick()
-        waitFor("a ZIP for the room", hasTestTag("emoji-zip-pick"))
+        waitFor("a ZIP for the room", hasTestTag("emoji-zip-pick")) {
+            runCatching {
+                val packs = runBlocking { client.imagePacks(room) }
+                "editable pack in this room: ${packs.any { it.roomId == room && it.mayChange }}"
+            }.getOrElse { "reading packs failed: ${it.javaClass.simpleName}" }
+        }
         val file = File(cache, "shared/Slack.zip")
         file.parentFile!!.mkdirs()
         ZipOutputStream(file.outputStream()).use { zip ->
@@ -391,6 +396,12 @@ class FilesTest : AppTest() {
         app.onNodeWithTag("tab-Emoji").performClick()
         waitFor("the room's own emoji, first", hasContentDescription(":blobcat:"))
         shot("picker-own-emoji")
+        // A member can use these emoji but cannot import a pack for everyone.
+        app.onNodeWithTag("add-emoji").performClick()
+        waitFor("a picture just for me", hasTestTag("emoji-picture-pick"))
+        app.onNodeWithTag("emoji-zip-pick").assertDoesNotExist()
+        app.onNodeWithText("Cancel").performClick()
+        waitFor("back to the room's emoji", hasContentDescription(":blobcat:"))
         app.onNode(hasContentDescription(":blobcat:")).performClick()
         waitFor("its name in the box", hasTestTag("composer") and hasText(":blobcat:"))
         app.onNodeWithTag("composer").performTextReplacement(":blobcat: fresh glaze")
