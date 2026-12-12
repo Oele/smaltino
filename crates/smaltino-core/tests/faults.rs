@@ -5507,12 +5507,44 @@ async fn what_the_send_queue_puts_in_the_cache_knows_the_copy_being_sent() {
     .await;
     let (on_items, mut items) = channel::<Vec<TimelineItem>>();
     let timeline = hedda.open_timeline(&room, on_items).await.unwrap();
-    // (The send queue puts nothing into a room's cache that holds nothing yet.)
+    let room_id = <&matrix_sdk::ruma::RoomId>::try_from(room.as_str()).unwrap();
+    let (cache, _handles) = hedda
+        .client()
+        .event_cache()
+        .unwrap()
+        .room(room_id)
+        .await
+        .unwrap();
+    // The send queue puts nothing into a room's cache that holds nothing yet, so the cache
+    // holds these first words before the message goes. That the server has taken them says
+    // nothing of the cache: with the machine busy the sync's first answer for the room came
+    // after both were sent, the send queue put in neither, and the message never came, its
+    // answer held (6 runs in 6, 2026-12-12).
     timeline.send_text("the warp is on").await.unwrap();
     wait_for(&mut items, "the first words sent", |i| {
         is_sent(i, "the warp is on")
     })
     .await;
+    let started = std::time::Instant::now();
+    loop {
+        let events = cache.events().await.unwrap();
+        let held = events.iter().any(|event| {
+            event
+                .raw()
+                .get_field::<serde_json::Value>("content")
+                .ok()
+                .flatten()
+                .is_some_and(|content| content["body"] == "the warp is on")
+        });
+        if held {
+            break;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the first words never in the cache"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     let held = proxy
         .add(&json!({
@@ -5530,14 +5562,6 @@ async fn what_the_send_queue_puts_in_the_cache_knows_the_copy_being_sent() {
         })
     })
     .await;
-    let room_id = <&matrix_sdk::ruma::RoomId>::try_from(room.as_str()).unwrap();
-    let (cache, _handles) = hedda
-        .client()
-        .event_cache()
-        .unwrap()
-        .room(room_id)
-        .await
-        .unwrap();
     let started = std::time::Instant::now();
     let in_the_cache = loop {
         let events = cache.events().await.unwrap();
