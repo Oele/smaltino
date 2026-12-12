@@ -240,10 +240,11 @@ export function PersonPanel({
           text={t("They are reported to those who run your server. They are not told.")}
           action={t("Report")}
           onConfirm={async () => {
-            await client.reportPerson(userId, why);
+            const taken = await client.reportPerson(userId, why);
             setReporting(false);
             setWhy("");
-            setSaid(t("Reported."));
+            // A server older than Matrix 1.14 takes no reports of people: one of their messages then.
+            setSaid(taken ? t("Reported.") : t("Your server does not take reports of people. Report one of their messages instead."));
           }}
           onCancel={() => setReporting(false)}
         >

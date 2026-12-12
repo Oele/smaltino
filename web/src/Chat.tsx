@@ -15,7 +15,7 @@ import { MatrixLinks } from "./MessageText";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { ShortcutsDialog, withMod } from "./Shortcuts";
-import { PictureRulesContext, SHOW_EVERYTHING } from "./pictures";
+import { NOTHING_CHOSEN, PictureRulesContext } from "./pictures";
 import { showTheme } from "./appearance";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
@@ -148,7 +148,7 @@ export function Chat({
   const [spaceAsked, setSpaceAsked] = useState(0);
   const [askingAgain, setAskingAgain] = useState(false);
   // How the user wants pictures, kept with the account: known to every screen.
-  const [pictureRules, setPictureRules] = useState<PictureRules>(SHOW_EVERYTHING);
+  const [pictureRules, setPictureRules] = useState<PictureRules>(NOTHING_CHOSEN);
   useEffect(() => client.onPictureRules(setPictureRules), [client]);
   // The theme is the account's: shown as it is kept, and as it changes on another device.
   useEffect(() => client.onThemeChoice(showTheme), [client]);

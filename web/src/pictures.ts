@@ -6,10 +6,10 @@ import { KnownRooms } from "./known-rooms";
 // whether pictures and videos in conversations show by themselves, and whether invitations
 // show pictures. Known to every screen; kept up to date by the chat (Chat.tsx).
 
-/** Nothing kept: everything shown. */
-export const SHOW_EVERYTHING: PictureRules = { media: "always", invite_pictures: true };
+/** Nothing kept (and until the account's rules are known): pictures shown by themselves in private rooms only, as the core has it (pictures.rs). */
+export const NOTHING_CHOSEN: PictureRules = { media: "private_rooms", invite_pictures: true };
 
-export const PictureRulesContext = createContext<PictureRules>(SHOW_EVERYTHING);
+export const PictureRulesContext = createContext<PictureRules>(NOTHING_CHOSEN);
 
 /**
  * Whether a picture or video in the room `roomId` waits to be asked for: not one's own,

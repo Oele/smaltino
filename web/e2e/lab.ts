@@ -39,15 +39,38 @@ async function call<T>(method: string, path: string, body?: unknown, token?: str
   return (await response.json()) as T;
 }
 
-export async function register(name: string): Promise<User> {
+/**
+ * Makes an account. It has agreed to the community rules (as the apps keep that, in the
+ * account's data), so that the app shows its rooms at once, as for anyone who agreed before;
+ * with `agreed: false`, the app asks first (CommunityRules.tsx). Agreeing takes a sign-in of
+ * its own, ended at once: the account has no device left of it.
+ */
+export async function register(name: string, { agreed = true }: { agreed?: boolean } = {}): Promise<User> {
   const password = `${name}-secret`;
-  const { user_id } = await call<{ user_id: string }>("POST", "/register", {
+  const { user_id, access_token } = await call<{ user_id: string; access_token?: string }>("POST", "/register", {
     username: name,
     password,
-    inhibit_login: true,
+    inhibit_login: !agreed,
     auth: { type: "m.login.dummy" },
   });
+  if (agreed && access_token) await agreeToRules(LAB, user_id, access_token);
   return { name, password, userId: user_id };
+}
+
+/** The account data the apps keep the agreement to the community rules in (the core's rules.rs). */
+export const RULES_TYPE = "net.oele.smaltino.rules";
+
+/** Has the account agree to the community rules, as the app does, and signs that device out. */
+async function agreeToRules(server: string, userId: string, token: string) {
+  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+  const put = await fetch(`${server}/_matrix/client/v3/user/${encodeURIComponent(userId)}/account_data/${RULES_TYPE}`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ version: 1 }),
+  });
+  if (!put.ok) throw new Error(`agreeing to the rules: ${put.status} ${await put.text()}`);
+  const out = await fetch(`${server}/_matrix/client/v3/logout`, { method: "POST", headers, body: "{}" });
+  if (!out.ok) throw new Error(`signing out after agreeing: ${out.status} ${await out.text()}`);
 }
 
 /** Signs in over the API as a separate, keyless device and returns its access token. */
@@ -63,10 +86,11 @@ export async function registerOnOauthLab(name: string): Promise<User> {
   const response = await fetch(`${OAUTH_LAB}/_matrix/client/v3/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: name, password, inhibit_login: true, auth: { type: "m.login.dummy" } }),
+    body: JSON.stringify({ username: name, password, auth: { type: "m.login.dummy" } }),
   });
   if (!response.ok) throw new Error(`register on the OAuth lab: ${response.status} ${await response.text()}`);
-  const { user_id } = (await response.json()) as { user_id: string };
+  const { user_id, access_token } = (await response.json()) as { user_id: string; access_token?: string };
+  if (access_token) await agreeToRules(OAUTH_LAB!, user_id, access_token);
   return { name, password, userId: user_id };
 }
 

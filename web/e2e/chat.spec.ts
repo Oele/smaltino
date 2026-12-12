@@ -797,6 +797,116 @@ test("reporting someone and a room, and declining an invitation with ignoring", 
   await expect(about.getByRole("button", { name: "Stop ignoring" })).toBeVisible();
 });
 
+// The community rules come once per account, after the first sign-in and before the rooms
+// (CommunityRules.tsx): no tolerance for objectionable content or abusive users, how to
+// report and ignore, that the server's moderators get reports, and the rules in full. Agreed,
+// it is kept with the account: a new start of the page and another browser do not ask again.
+// The way back is signing out.
+test("the community rules are agreed to once per account, before the rooms", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`ann${run}`, { agreed: false });
+  const a = await openPage(browser);
+  await openSignInForm(a);
+  await a.getByLabel("Server").fill(LAB);
+  await a.getByLabel("Username").fill(ann.name);
+  await a.getByLabel("Password").fill(ann.password);
+  await a.getByRole("button", { name: "Sign in" }).click();
+  const rules = a.getByRole("region", { name: "Community rules" });
+  await expect(rules).toBeVisible();
+  await expect(rules.getByRole("heading", { name: "Be kind" })).toBeVisible();
+  await expect(rules.getByRole("listitem")).toHaveText([
+    "smaltino has no tolerance for objectionable content or abusive users.",
+    "You can report messages, people and rooms, and ignore people: you then no longer see what they write.",
+    "Reports go to the moderators of your server, who decide what to do.",
+  ]);
+  await expect(rules.getByRole("link", { name: "Read the full community rules" })).toHaveAttribute("href", "https://smaltino.org/terms/");
+  await expect(a.getByRole("navigation", { name: "Rooms" })).toHaveCount(0);
+  await rules.getByRole("button", { name: "I agree" }).click();
+  await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  // Kept with the account, for its other devices.
+  const token = await apiToken(ann);
+  expect(await accountData(token, ann.userId, "net.oele.smaltino.rules")).toMatchObject({ version: 1 });
+  // Not asked again: after a new start of the page, nor in another browser.
+  await a.reload();
+  await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await expect(rules).toHaveCount(0);
+  const elsewhere = await openPage(browser);
+  await signIn(elsewhere, ann);
+  await expect(elsewhere.getByRole("region", { name: "Community rules" })).toHaveCount(0);
+
+  // Not agreed: the way back is signing out, to the form.
+  const bea = await register(`bea${run}`, { agreed: false });
+  const b = await openPage(browser);
+  await openSignInForm(b);
+  await b.getByLabel("Server").fill(LAB);
+  await b.getByLabel("Username").fill(bea.name);
+  await b.getByLabel("Password").fill(bea.password);
+  await b.getByRole("button", { name: "Sign in" }).click();
+  await b.getByRole("region", { name: "Community rules" }).getByRole("button", { name: "Sign out" }).click();
+  await expect(b.getByLabel("Server")).toBeVisible();
+  await expect(b.getByRole("navigation", { name: "Rooms" })).toHaveCount(0);
+});
+
+// Where to turn, as both app stores ask an app to say in it: under About in the account's
+// profile, a mail to the project, its help and the community rules, beside the version.
+test("About says where to write, where help is, and the rules", async ({ browser }) => {
+  const run = runId();
+  const cas = await register(`cas${run}`);
+  const page = await openPage(browser);
+  await signIn(page, cas);
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  const about = page.locator(".about");
+  await expect(about).toContainText("Version");
+  const contact = about.getByRole("link", { name: /^Contact\s*hello@smaltino\.org$/ });
+  const help = about.getByRole("link", { name: /^Help\s*smaltino\.org\/help$/ });
+  const rules = about.getByRole("link", { name: /^Community rules\s*smaltino\.org\/terms$/ });
+  await expect(contact).toHaveAttribute("href", "mailto:hello@smaltino.org");
+  await expect(help).toHaveAttribute("href", "https://smaltino.org/help/");
+  await expect(rules).toHaveAttribute("href", "https://smaltino.org/terms/");
+  // A page of the site opens in a tab of its own; the mail in the mail program.
+  await expect(help).toHaveAttribute("target", "_blank");
+  await expect(rules).toHaveAttribute("target", "_blank");
+  await expect(contact).not.toHaveAttribute("target", "_blank");
+});
+
+// The server's room directory leaves out a room whose name, topic or address marks it as
+// for adults ("NSFW", "18+", ... as a word of its own: the core's directory.rs), until the
+// user asks for those in the settings (kept with the account); by its address it is found
+// all the same.
+test("the room directory leaves out rooms marked as adult, unless asked", async ({ browser }) => {
+  const run = runId();
+  const dot = await register(`dot${run}`);
+  const eli = await register(`eli${run}`);
+  const token = await apiToken(dot);
+  await createPublicRoom(token, `Glaze ${run} NSFW`, `glaze-nsfw-${run}`, "Glazes");
+  await createPublicRoom(token, `Glaze ${run} night`, `glaze-night-${run}`, "Chat 18+");
+  await createPublicRoom(token, `Glaze ${run} club`, `glaze-club-${run}`, "Buckets of glaze");
+  test.skip(!(await listsPublicRoom(token, `Glaze ${run} club`)), "this server lists no public rooms");
+  const e = await openPage(browser);
+  await signIn(e, eli);
+  const listed = e.getByRole("list", { name: "Public rooms" }).getByRole("listitem");
+  await startNew(e, "Join a room");
+  await e.getByLabel("Room name or address").fill(`Glaze ${run}`);
+  await expect(listed).toHaveCount(1);
+  await expect(listed).toContainText(`Glaze ${run} club`);
+  await e.keyboard.press("Escape");
+
+  await e.getByTitle("Account", { exact: true }).click();
+  await e.getByRole("tab", { name: "Settings" }).click();
+  const adult = e.getByRole("switch", { name: "Show rooms marked as adult in the directory" });
+  await expect(adult).not.toBeChecked();
+  await expect(e.locator(".adult-rooms")).toContainText("left out of the server's room directory");
+  await adult.check();
+  await expect(e.locator(".adult-rooms")).toContainText("also shows rooms marked as for adults");
+  // Kept with the account, for its other devices.
+  expect(await accountData(await apiToken(eli), eli.userId, "net.oele.smaltino.directory")).toEqual({ adult_rooms: true });
+  await e.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await startNew(e, "Join a room");
+  await e.getByLabel("Room name or address").fill(`Glaze ${run}`);
+  await expect(listed).toHaveCount(3);
+});
+
 // The account's password changed after the one it has (a wrong one refused), and the
 // account deleted after its password, asked once more: the page goes back to signing in.
 test("a password is changed, and the account deleted", async ({ browser }) => {
@@ -4052,7 +4162,19 @@ async function signInAtMas(page: Page, name: string, password: string) {
   await popup.locator('input[name="password"]').fill(password);
   await popup.locator('button[type="submit"]').first().click();
   await popup.getByRole("button", { name: "Continue" }).click();
+  // (An account the authentication service made, which has not agreed to the community rules.)
+  await agreeIfAsked(page);
   await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible({ timeout: 60_000 });
+}
+
+/**
+ * Agrees to the community rules where the app asks them first: of an account made elsewhere
+ * than by lab.ts's `register` (at an authentication service), which has not agreed yet.
+ */
+async function agreeIfAsked(page: Page) {
+  const agree = page.getByRole("button", { name: "I agree" });
+  await expect(page.getByRole("navigation", { name: "Rooms" }).or(agree)).toBeVisible({ timeout: 60_000 });
+  if (await agree.isVisible()) await agree.click();
 }
 
 /** The session a page keeps for the account it shows (core/accounts.ts), as the core wrote it. */
@@ -6925,7 +7047,8 @@ test("pictures wait to be asked for, as the settings say", async ({ browser }) =
   await a.getByTitle("Account", { exact: true }).click();
   await a.getByRole("tab", { name: "Settings" }).click();
   const choice = a.getByRole("radiogroup", { name: "Show pictures and videos" });
-  await expect(choice.getByRole("radio", { name: "Always" })).toHaveAttribute("aria-checked", "true");
+  // As an account comes: in private rooms only.
+  await expect(choice.getByRole("radio", { name: "In private rooms" })).toHaveAttribute("aria-checked", "true");
   await choice.getByRole("radio", { name: "Never" }).click();
   await expect(choice.getByRole("radio", { name: "Never" })).toHaveAttribute("aria-checked", "true");
   await a.getByRole("button", { name: "Close" }).click();
@@ -12925,8 +13048,10 @@ test("settings are rows: a switch the whole row turns, what does something red w
   await action(profile.getByRole("button", { name: "Change password" }), cardEdge);
   await action(profile.getByRole("button", { name: "Delete account" }), cardEdge, true);
   const about = profile.locator("section.about");
-  const facts = about.locator(".list-row");
+  // (The facts; under them the links of where to turn, each a row in a link.)
+  const facts = about.locator(":scope > .list-row");
   await expect(facts.locator(".list-row-headline")).toHaveText(["Account", "This device", "Version"]);
+  await expect(about.locator(":scope > a.link-row .list-row-headline")).toHaveText(["Contact", "Help", "Community rules"]);
   for (const fact of await facts.all()) {
     expect((await box(fact)).height).toBeGreaterThan(72 - 1);
     near((await box(fact.locator(".list-row-headline"))).x, cardEdge, "a fact's words");
@@ -14700,7 +14825,9 @@ test("signing in at the server's own page, and staying signed in as the tokens a
   await page.locator('button[type="submit"]').first().click();
   // It asks whether this app may act for the account.
   await page.getByRole("button", { name: "Continue" }).click();
-  // Back at smaltino: the window is gone, and the app is signed in.
+  // Back at smaltino: the window is gone, and the app is signed in (a new account agrees to
+  // the community rules first).
+  await agreeIfAsked(a);
   await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible({ timeout: 60_000 });
   await expect.poll(() => page.isClosed()).toBe(true);
   await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(name);
@@ -14768,6 +14895,7 @@ test("signing in the older way through a browser: single sign-on", async ({ brow
   await page.getByRole("button", { name: "Continue" }).click();
   // (The homeserver's own question, whether to go on to the app that asked.)
   await page.getByRole("link", { name: /continue/i }).click({ timeout: 30_000 }).catch(() => undefined);
+  await agreeIfAsked(a);
   await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible({ timeout: 60_000 });
   // (Under the name the homeserver made of what the service said: the lab's business.)
   const shown = await a.getByTitle("Account", { exact: true }).locator(".me-name").innerText();

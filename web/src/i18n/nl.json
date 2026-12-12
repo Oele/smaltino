@@ -1328,5 +1328,18 @@
   "Not sent: you may not send there, or you left it.": "Niet verzonden: je mag daar niet verzenden, of je ging weg.",
   "Not sent: the conversation is gone or was replaced.": "Niet verzonden: het gesprek is weg of vervangen.",
   "Show the pinned messages": "Vastgemaakte berichten tonen",
-  "Favourite": "Favoriet"
+  "Favourite": "Favoriet",
+  "Community rules": "Communityregels",
+  "Be kind": "Wees vriendelijk",
+  "smaltino has no tolerance for objectionable content or abusive users.": "smaltino tolereert geen aanstootgevende inhoud en geen gebruikers die anderen lastigvallen of kwetsen.",
+  "You can report messages, people and rooms, and ignore people: you then no longer see what they write.": "Je kunt berichten, mensen en kamers melden, en mensen negeren: dan zie je niet meer wat ze schrijven.",
+  "Reports go to the moderators of your server, who decide what to do.": "Meldingen gaan naar de moderators van je server, die beslissen wat er gebeurt.",
+  "Read the full community rules": "Alle communityregels lezen",
+  "I agree": "Ik ga akkoord",
+  "Contact": "Contact",
+  "Help": "Hulp",
+  "Show rooms marked as adult in the directory": "Kamers voor volwassenen tonen in de kamerlijst",
+  "On: the server's room directory also shows rooms marked as for adults.": "Aan: de kamerlijst van de server toont ook kamers die voor volwassenen zijn gemarkeerd.",
+  "Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory.": "Uit: kamers met NSFW, 18+ of iets dergelijks in hun naam, onderwerp of adres staan niet in de kamerlijst van de server.",
+  "Your server does not take reports of people. Report one of their messages instead.": "Je server neemt geen meldingen van personen aan. Meld in plaats daarvan een van hun berichten."
 }

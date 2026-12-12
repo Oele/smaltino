@@ -1133,6 +1133,16 @@ export class Client {
     return this.call("publicRooms", [sought, server]);
   }
 
+  /** Whether the room directory shows rooms marked for adults, kept with the account. */
+  adultRoomsShown(): Promise<boolean> {
+    return this.call("adultRoomsShown");
+  }
+
+  /** Shows rooms marked for adults in the directory, or leaves them out, on every device. */
+  setAdultRoomsShown(shown: boolean): Promise<void> {
+    return this.call("setAdultRoomsShown", [shown]);
+  }
+
   /** How a room is run, and what of that the user may change. */
   roomSettings(roomId: string): Promise<RoomSettings> {
     return this.call("roomSettings", [roomId]);
@@ -1361,9 +1371,22 @@ export class Client {
     return this.call("deleteAccount", [password, erase]);
   }
 
-  /** Reports someone to those who run the homeserver, with why. */
-  reportPerson(userId: string, reason: string): Promise<void> {
+  /**
+   * Reports someone to those who run the homeserver, with why. Resolves to false where the
+   * server does not take reports of people (before Matrix 1.14).
+   */
+  reportPerson(userId: string, reason: string): Promise<boolean> {
     return this.call("reportPerson", [userId, reason]);
+  }
+
+  /** Whether the user has agreed to the community rules on this account. */
+  rulesAgreed(): Promise<boolean> {
+    return this.call("rulesAgreed");
+  }
+
+  /** Agrees to the community rules, on this device and with the account. */
+  agreeToRules(): Promise<void> {
+    return this.call("agreeToRules");
   }
 
   /** Reports a whole room to those who run the homeserver, with why. */

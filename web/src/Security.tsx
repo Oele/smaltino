@@ -17,10 +17,11 @@ import { statusLine, useStatus } from "./presence";
 import { LinkDeviceDialog } from "./QrSignIn";
 import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
-import type { IconName } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 import { Banner } from "./Banner";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
+import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./CommunityRules";
 import { SectionHeader } from "./SectionHeader";
 import { chooseSendSmaller, readFile, sendSmaller } from "./media";
 import { canMakeVideosSmaller } from "./video";
@@ -863,6 +864,10 @@ export function SecurityDialog({
             <Fact label={t("Account")} value={client.userId} />
             <Fact label={t("This device")} value={client.deviceId} />
             <Fact label={t("Version")} value={import.meta.env.VITE_SMALTINO_VERSION ?? "dev"} />
+            {/* Where to turn, as both app stores ask an app to say in it; the same on Android and iOS. */}
+            <LinkRow icon="mail" label={t("Contact")} value={CONTACT_ADDRESS} href={`mailto:${CONTACT_ADDRESS}`} />
+            <LinkRow icon="help" label={t("Help")} value="smaltino.org/help" href={HELP_PAGE} />
+            <LinkRow icon="book" label={t("Community rules")} value="smaltino.org/terms" href={RULES_PAGE} />
           </Part>
           {/* Signing out at the foot of who one is, as on Android; the account itself under it. */}
           <button type="button" className="outlined sign-out" onClick={() => void askToSignOut()} disabled={weighing}>
@@ -895,6 +900,7 @@ export function SecurityDialog({
             <PreviewSwitch />
             <MapSwitch />
             <PictureChoices client={client} />
+            <AdultRoomsSwitch client={client} />
             <SmallerSwitch />
           </div>
           <div className="setting-part">
@@ -970,6 +976,19 @@ function Part({ title, rows, className, children, ...card }: { title?: string; r
 /** What is known, as Android's settings say what a device is: a row of what it is and its value, which can be selected and copied. */
 function Fact({ label, value }: { label: string; value: string }) {
   return <ListRow className="outset" headline={label} supporting={value} wrap />;
+}
+
+/**
+ * A row that leads out of the app, to a page of the project's site or a mail to it: a link
+ * (a mail program opens for `mailto:`, a page in a tab of its own), with what it is and where.
+ */
+function LinkRow({ icon, label, value, href }: { icon: IconName; label: string; value: string; href: string }) {
+  const page = !href.startsWith("mailto:");
+  return (
+    <a className="link-row" href={href} target={page ? "_blank" : undefined} rel={page ? "noopener noreferrer" : undefined}>
+      <ListRow className="outset" leading={{ icon }} headline={label} supporting={value} trailing={{ meta: <Icon name="open" /> }} />
+    </a>
+  );
 }
 
 const TRUST = { verified: t("Verified"), unverified: t("Not verified"), unknown: t("No encryption") };
@@ -1290,6 +1309,47 @@ function PictureChoices({ client }: { client: Client }) {
         means={rules.invite_pictures ? t("On: an invitation shows the picture of the room and of who invited you.") : t("Off: an invitation shows initials, not pictures, which someone you do not know could choose.")}
         on={rules.invite_pictures}
         onChange={(on) => act(client.setInvitePictures(on))}
+      />
+      {problem && <ErrorText text={problem} assertive />}
+    </>
+  );
+}
+
+/**
+ * Whether the server's room directory shows rooms marked as for adults (NSFW, 18+ and the
+ * like in their name, topic or address: the core's directory.rs): off unless chosen, kept
+ * with the account.
+ */
+function AdultRoomsSwitch({ client }: { client: Client }) {
+  const [shown, setShown] = useState<boolean>();
+  const [problem, setProblem] = useState<string>();
+  useEffect(() => {
+    let current = true;
+    void client.adultRoomsShown().then((known) => current && setShown(known));
+    return () => {
+      current = false;
+    };
+  }, [client]);
+  if (shown === undefined) return <LoadingInline />;
+  return (
+    <>
+      <SettingSwitch
+        className="adult-rooms"
+        title={t("Show rooms marked as adult in the directory")}
+        means={
+          shown
+            ? t("On: the server's room directory also shows rooms marked as for adults.")
+            : t("Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory.")
+        }
+        on={shown}
+        onChange={(on) => {
+          setShown(on);
+          setProblem(undefined);
+          client.setAdultRoomsShown(on).catch((e) => {
+            setShown(!on);
+            setProblem(e instanceof Error ? e.message : String(e));
+          });
+        }}
       />
       {problem && <ErrorText text={problem} assertive />}
     </>

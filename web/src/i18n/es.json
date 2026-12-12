@@ -1328,5 +1328,18 @@
   "Not sent: you may not send there, or you left it.": "No enviado: no puedes enviar ahí, o la has dejado.",
   "Not sent: the conversation is gone or was replaced.": "No enviado: la conversación ya no existe o se reemplazó.",
   "Show the pinned messages": "Mostrar los mensajes fijados",
-  "Favourite": "Favorito"
+  "Favourite": "Favorito",
+  "Community rules": "Normas de la comunidad",
+  "Be kind": "Sé amable",
+  "smaltino has no tolerance for objectionable content or abusive users.": "smaltino no tolera el contenido ofensivo ni a los usuarios abusivos.",
+  "You can report messages, people and rooms, and ignore people: you then no longer see what they write.": "Puedes denunciar mensajes, personas y salas, e ignorar a personas: así dejas de ver lo que escriben.",
+  "Reports go to the moderators of your server, who decide what to do.": "Las denuncias llegan a los moderadores de tu servidor, que deciden qué hacer.",
+  "Read the full community rules": "Leer todas las normas de la comunidad",
+  "I agree": "Acepto",
+  "Contact": "Contacto",
+  "Help": "Ayuda",
+  "Show rooms marked as adult in the directory": "Mostrar en el directorio las salas para adultos",
+  "On: the server's room directory also shows rooms marked as for adults.": "Activado: el directorio de salas del servidor también muestra las salas marcadas para adultos.",
+  "Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory.": "Desactivado: las salas con NSFW, 18+ o algo parecido en su nombre, tema o dirección no aparecen en el directorio de salas del servidor.",
+  "Your server does not take reports of people. Report one of their messages instead.": "Tu servidor no acepta denuncias de personas. Denuncia uno de sus mensajes en su lugar."
 }
