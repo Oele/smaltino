@@ -102,9 +102,11 @@ struct SettingsView: View {
         switch Look.shared.brightness {
         case .light: false
         case .dark, .black: true
-        // (As the device is set: what the window would be without a scheme that is dark only.)
+        // (As the device is set: what the window would be without a scheme that is dark only.
+        // The device's window, not the car's screen, which may be the first scene.)
         case .system:
-            (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.traitCollection.userInterfaceStyle == .dark
+            UIApplication.shared.connectedScenes.lazy.compactMap { $0 as? UIWindowScene }.first?
+                .screen.traitCollection.userInterfaceStyle == .dark
         }
     }
 
