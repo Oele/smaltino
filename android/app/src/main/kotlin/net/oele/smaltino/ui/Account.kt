@@ -268,6 +268,8 @@ fun AccountScreen(
                         LinkFact(Drawing.Mail, t("Contact"), CONTACT_ADDRESS, "mailto:$CONTACT_ADDRESS", "about-contact")
                         LinkFact(Drawing.Help, t("Help"), "smaltino.org/help", HELP_PAGE, "about-help")
                         LinkFact(Drawing.Book, t("Community rules"), "smaltino.org/terms", RULES_PAGE, "about-rules")
+                        LinkFact(Drawing.Lock, t("Privacy policy"), "smaltino.org/privacy", PRIVACY_PAGE, "about-privacy")
+                        LicencesRow()
                     }
                     OutlinedButton(
                         enabled = !leaving && !weighing,
@@ -862,7 +864,7 @@ private fun Fact(label: String, value: String) {
  * to it (in the mail app): what it is, and where.
  */
 @Composable
-private fun LinkFact(drawing: Drawing, label: String, value: String, uri: String, tag: String) {
+internal fun LinkFact(drawing: Drawing, label: String, value: String, uri: String, tag: String) {
     val opener = LocalUriHandler.current
     ListRow(
         label,
@@ -1880,6 +1882,18 @@ private fun PrivacySettings(client: Client) {
         now.presence,
         "online-status",
     ) { change(now.copy(presence = it)) }
+    Setting(
+        t("Send typing notifications"),
+        if (now.typingNotices) {
+            t("On: others in a room see when you are typing.")
+        } else {
+            t("Off: others do not see when you are typing. You still see when they are.")
+        },
+        now.typingNotices,
+        "typing-notices",
+    ) { change(now.copy(typingNotices = it)) }
+    // Who is kept out, with the rest of what is shared with whom, as Element has it.
+    IgnoredPeopleRow(client)
     problem?.let { ErrorText(it) }
 }
 
@@ -2005,8 +2019,10 @@ private fun Recover(client: Client, attempt: Attempt) {
         label = t("Recovery key"),
         placeholder = "EsTc 5oNy …",
         supporting = t("You got it when you set up recovery, here or in another Matrix app such as Element. It may be called a security key there."),
-        kind = FieldKind.Lines(3, monospaced = true),
-        // As a password is typed: no capitals, no corrections, nothing learnt. But readable.
+        // Hidden as a password is, until its eye shows it, over three lines as it was written down.
+        kind = FieldKind.Lines(3, monospaced = true, hidden = true),
+        reveal = t("Show recovery key") to t("Hide recovery key"),
+        // As a password is typed: no capitals, no corrections, nothing learnt.
         keyboard = KeyboardOptions(
             capitalization = KeyboardCapitalization.None,
             autoCorrectEnabled = false,

@@ -135,6 +135,10 @@ enum class Drawing(private val lines: String) {
     // recovery key; a device of one's own, to verify with; once more from the start, for a new
     // identity; and up, to a newer version of a room.
     Key(circle(7.5f, 15.5f, 4.5f) + "M10.7 12.3 21 2M17 6l3 3M14.5 8.5l2 2"),
+    // What a hidden field holds, shown or hidden again (Fields.kt): an eye, and the eye struck
+    // through, as the web's.
+    Eye("M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" + circle(12f, 12f, 3f)),
+    EyeOff("M9.9 5.2A9.6 9.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.4 3.3M14.1 14.1a3 3 0 0 1-4.2-4.2M17.5 17.5A10 10 0 0 1 12 19c-6.4 0-10-7-10-7a17 17 0 0 1 4.5-5.5M2 2l20 20"),
     Device("M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2"),
     Again("M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"),
     Upgrade("M12 19V5M5 12l7-7 7 7"),

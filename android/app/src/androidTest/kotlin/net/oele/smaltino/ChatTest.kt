@@ -1753,7 +1753,7 @@ class ChatTest : AppTest() {
         waitFor("read receipts off", hasTestTag("read-receipts-on"))
         app.onNodeWithTag("online-status-off").performScrollTo().performClick()
         waitFor("online status off", hasText("Off: you appear offline to others."))
-        val quiet = Privacy(readReceipts = false, presence = false)
+        val quiet = Privacy(readReceipts = false, presence = false, typingNotices = true)
         waitUntil("kept with the account") { runBlocking { account.everyone().single().privacy() } == quiet }
         val gone = System.currentTimeMillis() + 70_000
         var seen: Presence? = null
