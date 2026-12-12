@@ -23,8 +23,10 @@ update the other (`android/app/build.gradle.kts`): the APK on the project's own 
 It has no updater (Play updates it) and no "Stay connected" (its devices have Google's
 push; UnifiedPush stays); it does not read the device's photos and videos, and so the top
 of the attach panel is Android's own photo picker (in the panel where Android 14 has the
-SDK extension 15, else a tile beside the camera that opens it); and a place is sent once
-through Android's location button. Where a row differs, its Android cell says so.
+SDK extension 15, else a tile beside the camera that opens it); a place is sent once
+through Android's location button; and, as a store build, it asks each account to agree to
+the community rules once (the website build, like the web app, does not). Where a row
+differs, its Android cell says so.
 
 | Feature | Web | Android | iOS |
 |---|---|---|---|
@@ -33,7 +35,7 @@ through Android's location button. Where a row differs, its Android cell says so
 | Stay signed in across restarts | yes | yes | yes |
 | What is kept on the device encrypted at rest: the session sealed by the system's keystore, the store (conversations, people, keys) encrypted with a key of its own | does not apply: a browser would keep the key in the same profile as the store, which hides nothing from someone who reads its files | yes, for sign-ins since 2026-11-19 | yes: the session and the store's key in iOS's keychain, for this device only |
 | Sign out | yes | yes | yes |
-| The community rules, once per account, after the first sign-in and before the rooms (and once after the update for an account signed in before): no tolerance for objectionable content or abusive users, reporting and ignoring, reports going to the server's moderators, the rules in full at smaltino.org/terms; "I agree", or sign out. Kept with the account (`net.oele.smaltino.rules`) and on the device; one made offline reaches the account by itself later | yes | yes | yes |
+| In the store builds only (iOS, and Android's Google Play build): the community rules, once per account, after the first sign-in and before the rooms (and once after the update for an account signed in before): no tolerance for objectionable content or abusive users, reporting and ignoring, reports going to the server's moderators, the rules in full at smaltino.org/terms; "I agree", or sign out. Kept with the account (`net.oele.smaltino.rules`) and on the device; one made offline reaches the account by itself later. The rules belong to the server and its community; the stores count a chat app as user-generated content and require an agreement in the app, so only the store builds ask. Every build links the rules under About | does not apply: the web app does not ask; the rules are linked under About | yes: Google Play's build only; the website build does not ask (`Built.asksRules`) | yes: every iOS build goes through Apple's store |
 | A sign-in the server no longer takes ends there: nothing more is asked with it. Signed out by the server (the device deleted elsewhere): the account is let go of, with its store, and the sign-in form says why, with the way back to another account here. Ended with the device kept (a "soft logout"): the form asks that account's password again (or sends it to the server's own page), and signing in again is as the same device, with its keys and what it holds; or "Sign out instead". Not for a server out of reach or failing for a while (5xx, 429), which signs nobody out. Other accounts stay as they were | yes | yes | yes |
 | Signing out warns when encrypted messages would be lost, as Element does: on the account's only device without recovery, that they are lost for good ("Set up recovery" leads to making a key and back to the question); with another device left, that they stay readable there only; with a recovery key, whether the user has it, which is checked in the question itself without being used. Nothing is asked where no conversation is encrypted | yes | yes | yes: the two warnings as alerts, the recovery key on a sheet of its own |
 | Change the password, or delete the account, each after the password; for an account that signs in at its server's own page, the way to that page instead ("Manage account") | yes | yes | yes: "Manage account" is built and not tested (no lab account signs in that way) |

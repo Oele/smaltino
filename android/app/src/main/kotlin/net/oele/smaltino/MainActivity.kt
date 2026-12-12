@@ -158,9 +158,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 is Stage.SignedOut -> key(now.again, now.unread) { SignInScreen(account, now.notice, now.back, now.again, now.unread) }
                                 // Another account is another app as far as the screens go: nothing
                                 // that was remembered for the one holds for the other.
-                                // The community rules first, where the account has not agreed to them (ui/CommunityRules.kt).
+                                // In a store's build, the community rules first, where the account has not
+                                // agreed to them (ui/CommunityRules.kt, Distribution.kt).
                                 is Stage.SignedIn -> key(now.client) {
-                                    AgreedToRules(now.client, onSignOut = account::signOut) { Chat(account, now.client) }
+                                    if (Built.asksRules) {
+                                        AgreedToRules(now.client, onSignOut = account::signOut) { Chat(account, now.client) }
+                                    } else {
+                                        Chat(account, now.client)
+                                    }
                                 }
                             }
                             // Over whatever screen is open.

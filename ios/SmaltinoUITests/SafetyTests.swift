@@ -1,10 +1,11 @@
 import XCTest
 
 /// What both app stores ask of an app where people write to each other, as the web's and
-/// Android's tests have it: the community rules agreed to once per account before the rooms;
-/// where to write and where help is, under About; and the server's room directory without the
-/// rooms marked as for adults unless asked. (Reporting messages, people and rooms, and
-/// ignoring people: MessageActionTests, PersonTests, RoomInfoTests.)
+/// Android's tests have it: the community rules agreed to once per account before the rooms
+/// (asked by the store builds alone: iOS, and Android's Google Play build); where to write and
+/// where help is, under About; and the server's room directory without the rooms marked as
+/// for adults unless asked. (Reporting messages, people and rooms, and ignoring people:
+/// MessageActionTests, PersonTests, RoomInfoTests.)
 final class SafetyTests: AppTest {
     /// Signs in through the form, without waiting for the rooms: the rules come first.
     private func signInToRules(_ lab: Lab, _ name: String, _ password: String) {

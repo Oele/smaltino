@@ -1473,18 +1473,6 @@ impl Client {
             .map_err(js_error)
     }
 
-    /// Resolves to whether the user has agreed to the community rules on this account.
-    #[wasm_bindgen(js_name = rulesAgreed)]
-    pub async fn rules_agreed(&self) -> bool {
-        self.app.rules_agreed().await
-    }
-
-    /// Agrees to the community rules, on this device and with the account.
-    #[wasm_bindgen(js_name = agreeToRules)]
-    pub async fn agree_to_rules(&self) -> Result<(), JsError> {
-        self.app.agree_to_rules().await.map_err(js_error)
-    }
-
     /// Reports a whole room to those who run the homeserver, with why.
     #[wasm_bindgen(js_name = reportRoom)]
     pub async fn report_room(&self, room_id: String, reason: String) -> Result<(), JsError> {

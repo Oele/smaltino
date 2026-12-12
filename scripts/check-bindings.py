@@ -52,6 +52,10 @@ ONLY_MOBILE = {
     # What another app shared, sent to the conversations chosen; a browser receives nothing
     # from "Share" (forwarding, which the web has, is Timeline::forward_to_rooms).
     ("Client", "send_to_rooms"): "what another app shares, sent to several conversations",
+    # The community rules agreed to in the app: the stores require it of a chat app, so only
+    # the store builds ask (iOS, Android's Google Play build); the web app links the rules.
+    ("Client", "rules_agreed"): "the community rules, asked in the store builds only",
+    ("Client", "agree_to_rules"): "the community rules, asked in the store builds only",
 }
 
 # The clients a row of the feature table answers for, in the order of its columns.

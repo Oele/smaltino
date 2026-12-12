@@ -114,12 +114,6 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 .account-locked h1 { font-size: 1.5rem; letter-spacing: 0; color: var(--md-sys-color-on-surface); }
 .account-locked .empty-state-icon { margin-bottom: 0; }
 .locked-reason { color: var(--md-sys-color-on-surface-variant); }
-/* The community rules before the rooms (CommunityRules.tsx): the sign-in's column, its title
-   in the text's colour, what holds said in a few lines, the link to all of it, then the answers. */
-.rules h1 { font-size: 1.75rem; letter-spacing: 0; color: var(--md-sys-color-on-surface); }
-.rules h2 { font-size: 1.25rem; font-weight: 500; color: var(--accent); }
-.rules-points { display: grid; gap: var(--space-m); padding-inline-start: var(--space-l); }
-.rules-link { color: var(--accent); }
 
 /* Shell: room list beside the open room; one pane at a time on narrow screens. */
 /* The list is as wide as the user made it (Chat.tsx, --list-width), or as wide as suits the window.
