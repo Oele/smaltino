@@ -1379,16 +1379,6 @@ export class Client {
     return this.call("reportPerson", [userId, reason]);
   }
 
-  /** Whether the user has agreed to the community rules on this account. */
-  rulesAgreed(): Promise<boolean> {
-    return this.call("rulesAgreed");
-  }
-
-  /** Agrees to the community rules, on this device and with the account. */
-  agreeToRules(): Promise<void> {
-    return this.call("agreeToRules");
-  }
-
   /** Reports a whole room to those who run the homeserver, with why. */
   reportRoom(roomId: string, reason: string): Promise<void> {
     return this.call("reportRoom", [roomId, reason]);

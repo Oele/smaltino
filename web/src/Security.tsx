@@ -21,7 +21,7 @@ import { Icon, type IconName } from "./Icon";
 import { Banner } from "./Banner";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
-import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./CommunityRules";
+import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./projectSite";
 import { SectionHeader } from "./SectionHeader";
 import { chooseSendSmaller, readFile, sendSmaller } from "./media";
 import { canMakeVideosSmaller } from "./video";

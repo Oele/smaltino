@@ -1,7 +1,6 @@
 import { t } from "./i18n";
 import { useEffect, useState } from "react";
 import { Chat } from "./Chat";
-import { CommunityRules } from "./CommunityRules";
 import { accounts, adding, Client, NotRestored, setAdding, signInAgain, type SignInAgain, switchTo, type Unread, unreadList } from "./core";
 import { Login } from "./Login";
 import { LoadingView } from "./Loading";
@@ -14,15 +13,10 @@ type Stage =
   // `again`: the account on screen is to sign in again as its device (`SignInAgain`);
   // `unread`: it could not be brought back from what was kept of it (`Unread`).
   | { name: "signed-out"; error?: string; again?: SignInAgain; unread?: Unread }
-  // Signed in, the community rules not agreed to yet on this account (CommunityRules.tsx).
-  | { name: "rules"; client: Client }
+  // Signed in: the rooms at once. The community rules are not asked for here: the stores
+  // require that of a chat app, so only the store builds ask (iOS, Android's Google Play
+  // build). The rules are the server's and its community's; About links them (projectSite.ts).
   | { name: "signed-in"; client: Client };
-
-/** Signed in: the rooms, or first the community rules where the account has not agreed to them. */
-async function entered(client: Client): Promise<Stage> {
-  const agreed = await client.rulesAgreed().catch(() => false);
-  return agreed ? { name: "signed-in", client } : { name: "rules", client };
-}
 
 /** Signs out from the page: this browser is no longer woken for the account, and the page starts again. */
 async function signOut(client: Client) {
@@ -58,7 +52,7 @@ export function App() {
       (client) => {
         if (!current()) return;
         if (client === "elsewhere") setStage({ name: "elsewhere" });
-        else if (client) void entered(client).then((stage) => current() && setStage(stage));
+        else if (client) setStage({ name: "signed-in", client });
         else {
           const again = signInAgain();
           // Or what was kept of the accounts cannot be read at all: kept as it is, all the same.
@@ -126,7 +120,7 @@ export function App() {
           error={stage.error}
           again={again}
           unread={unread}
-          onSignedIn={(client) => void entered(client).then(setStage)}
+          onSignedIn={(client) => setStage({ name: "signed-in", client })}
           back={back}
           onBack={() => {
             if (back) switchTo(back.userId);
@@ -153,14 +147,6 @@ export function App() {
         />
       );
     }
-    case "rules":
-      return (
-        <CommunityRules
-          client={stage.client}
-          onAgreed={() => setStage({ name: "signed-in", client: stage.client })}
-          onSignOut={() => signOut(stage.client)}
-        />
-      );
     case "signed-in":
       return (
         <Chat
