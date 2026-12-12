@@ -50,7 +50,8 @@ const val CONTACT_ADDRESS = "hello@smaltino.org"
  * (what both app stores ask of an app where people write to each other). The agreement is
  * kept with the account (the core's rules.rs), so that its other devices do not ask again.
  * Nothing is shown while that is being asked (of this device, or of the server just after a
- * sign-in). As on the web (CommunityRules.tsx) and iOS.
+ * sign-in). In Google Play's build alone (`asksRules`, Distribution.kt), as on iOS; the website
+ * build and the web app do not ask.
  */
 @Composable
 fun AgreedToRules(client: Client, onSignOut: suspend () -> Unit, content: @Composable () -> Unit) {

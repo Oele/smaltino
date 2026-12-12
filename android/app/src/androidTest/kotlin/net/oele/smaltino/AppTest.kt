@@ -456,9 +456,10 @@ abstract class AppTest {
             .put("auth", JSONObject().put("type", "m.login.dummy"))
         val made = JSONObject(send("POST", "/_matrix/client/v3/register", body, null, server))
         val userId = made.getString("user_id")
-        // Agreed to the community rules, as the app keeps that (in the account's data): the app
-        // shows the rooms at once, as for anyone who agreed before. Without, it asks first
-        // (ui/CommunityRules.kt). Agreeing takes a sign-in of its own, ended at once.
+        // Agreed to the community rules, as the app keeps that (in the account's data): Google
+        // Play's build shows the rooms at once, as for anyone who agreed before. Without, it
+        // asks first (ui/CommunityRules.kt; the website build never asks). Agreeing takes a
+        // sign-in of its own, ended at once.
         // (A server whose sign-ins are an authentication service's gives no token here: its
         // accounts are asked, as one made there is.)
         val token = made.optString("access_token")
