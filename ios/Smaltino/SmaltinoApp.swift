@@ -27,6 +27,13 @@ struct SmaltinoApp: App {
                 .modifier(FieldsLabForTests())
                 .environment(account)
                 .tint(Theme.primary)
+                // The app opened at an address: a link into Matrix, kept until it can be
+                // followed (OutsideLinks.swift), whether signed in yet or not; or the share
+                // extension's (ShareInbox.swift). One place for both: what is opened is
+                // handed to one of them by what it is.
+                .onOpenURL { url in
+                    if !OutsideLinks.shared.opened(url) { ShareInbox.shared.opened(url) }
+                }
         }
     }
 }

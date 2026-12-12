@@ -267,6 +267,9 @@ final class MessageWork {
                 joining = LinkedRoom(address: address, eventId: target?.eventId)
             } else if let user = target?.userId {
                 person(user)
+            } else if url.scheme?.lowercased() == "matrix" {
+                // (iOS would only hand it back to this app.)
+                conversation?.tell(t("This link does not lead to a room, a message or a person."))
             } else {
                 // Not a link the core knows what to do with after all: a page, then.
                 await UIApplication.shared.open(url)

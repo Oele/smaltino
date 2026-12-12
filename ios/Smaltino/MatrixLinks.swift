@@ -1,15 +1,21 @@
 import SwiftUI
 
-// Links that lead into Matrix rather than to a page (`https://matrix.to/#/…` and
-// `matrix:…`): to a room, or to a message in one. They are followed in the app: a room the
-// user is in is gone to, and the message in it; a room they are not in is joined after
-// asking, with what the server tells of it. Where such a link leads is the core's to say
-// (`linkTarget`); the following itself is `MessageWork.follow`. As on Android
+// Links that lead into Matrix rather than to a page (`https://matrix.to/#/…`, the project's
+// own `https://links.smaltino.org/#/…`, which are read as matrix.to's, and `matrix:…`): to a
+// room, to a message in one, or to a person. They are followed in the app: a room the user is
+// in is gone to, and the message in it; a room they are not in is joined after asking, with
+// what the server tells of it. Where such a link leads is the core's to say (`linkTarget`);
+// the following itself is `MessageWork.follow` in a conversation, and the rooms' screen's for
+// a link the app was opened at from outside (OutsideLinks.swift). As on Android
 // (MainActivity.kt, `follow`).
+
+/// The beginnings of links into Matrix on the web: matrix.to's, and the project's own.
+private let matrixLinkStarts = ["https://matrix.to/#/", "https://links.smaltino.org/#/", "https://links.smaltino.org#/"]
 
 /// Whether a link leads into Matrix rather than to a page.
 func intoMatrix(_ url: URL) -> Bool {
-    url.scheme == "matrix" || url.absoluteString.hasPrefix("https://matrix.to/#/")
+    let link = url.absoluteString
+    return url.scheme?.lowercased() == "matrix" || matrixLinkStarts.contains { link.hasPrefix($0) }
 }
 
 private struct FollowLinkKey: EnvironmentKey {

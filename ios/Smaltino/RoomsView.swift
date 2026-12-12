@@ -40,6 +40,12 @@ struct RoomsView: View {
     @State private var accounting = false
     /// What is being started from the "+", while its form is open.
     @State private var starting: Starting?
+    /// A room that a link from outside leads to and the user is not in, while joining it is
+    /// asked about; a person such a link names; and whether one that leads nowhere is being
+    /// said so (OutsideLinks.swift).
+    @State private var linkJoining: LinkedRoom?
+    @State private var linkedPerson: LinkedUser?
+    @State private var nowhere = false
 
     /// Whether the call has the whole screen: from when it is started or answered until the
     /// way back to its conversation is taken (Calls.swift).
@@ -143,8 +149,26 @@ struct RoomsView: View {
             searching = false
             path.wrappedValue = []
         }
-        .onOpenURL { ShareInbox.shared.opened($0) }
         .onAppear { ShareInbox.shared.look() }
+        // A link the app was opened at from outside (OutsideLinks.swift): followed once the
+        // list of rooms has come, as one in a message is.
+        .task(id: OutsideLinks.shared.waiting) {
+            guard OutsideLinks.shared.waiting != nil else { return }
+            await roomsCame()
+            // (Taken, the link no longer waits, which ends this task: it is followed in one of
+            // its own, which a sheet's coming and a toast's going are waited for in.)
+            guard !Task.isCancelled, let link = OutsideLinks.shared.take() else { return }
+            Task { await followOutside(link) }
+        }
+        .sheet(item: $linkJoining) { asked in LinkJoining(session: session, asked: asked) }
+        .sheet(item: $linkedPerson) { person in LinkedPerson(session: session, userId: person.userId) }
+        // (Said until it is closed, as on Android and the web: the user came from another app,
+        // and a toast could be gone before the app is in front.)
+        .alert(t("Matrix links"), isPresented: $nowhere) {
+            Button(t("Close"), role: .cancel) {}
+        } message: {
+            Text(t("This link does not lead to a room, a message or a person."))
+        }
         // Parental control holds (again): back to the list of what it allows.
         .onChange(of: ParentalControl.shared.locked) { _, locked in if locked { path.wrappedValue = [] } }
         .modifier(UnreadOnIcon(session: session))
@@ -159,6 +183,53 @@ struct RoomsView: View {
         }
         // Being called, over the list and the conversations alike (Ringing.swift).
         .overlay(alignment: .top) { RingingBar(session: session) }
+    }
+
+    /// Returns once the list of rooms has come (and, while it is still empty, a few seconds
+    /// more for the rooms of an account that was just signed in): a link is followed then, so
+    /// that a room the user is in is known to be one.
+    private func roomsCame() async {
+        var since: ContinuousClock.Instant?
+        while !Task.isCancelled {
+            if session.listed {
+                since = since ?? .now
+                if !session.rooms.isEmpty || ContinuousClock.now - since! > .seconds(5) { return }
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    /// Follows a link the app was opened at (OutsideLinks.swift). What lay over the list goes
+    /// first: the account's screen, the security, a form for something new.
+    private func followOutside(_ link: String) async {
+        let target = try? await session.client.linkTarget(link: link)
+        let covered = securing || accounting || starting != nil || linkJoining != nil || linkedPerson != nil || nowhere
+        securing = false
+        accounting = false
+        starting = nil
+        linkJoining = nil
+        linkedPerson = nil
+        nowhere = false
+        // (A sheet comes only once the one it takes the place of has gone.)
+        if covered { try? await Task.sleep(for: .milliseconds(700)) }
+        if let room = target?.roomId, target?.joined == true {
+            searching = false
+            if let event = target?.eventId {
+                LinkedMessage.keep(event, in: room)
+                // The room open already is opened anew, at the message.
+                if open == room {
+                    path.wrappedValue = []
+                    try? await Task.sleep(for: .milliseconds(700))
+                }
+            }
+            path.wrappedValue = [room]
+        } else if let address = target?.address {
+            linkJoining = LinkedRoom(address: address, eventId: target?.eventId)
+        } else if let user = target?.userId {
+            linkedPerson = LinkedUser(userId: user)
+        } else {
+            nowhere = true
+        }
     }
 
     /// An open conversation, in either place; `pages` pushes a page over it (`RoomPage`).

@@ -6,6 +6,8 @@
      - the address the app answers to (net.oele.smaltino.share:), which its extension for
        sharing (SmaltinoShare) opens once it has handed over what was shared
        (ShareInbox.swift);
+     - that it opens Matrix's own links (matrix:r/…, matrix:roomid/…, matrix:u/…) to rooms,
+       messages and people, from other apps and pages (OutsideLinks.swift);
      - that the app's notifications tell of people writing to the user, which iOS then
        shows with their pictures (the extension for notifications hands over who wrote as
        Apple's message intent: SmaltinoNotifications/NotificationFaces.swift);
@@ -70,6 +72,16 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>net.oele.smaltino.share</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>net.oele.smaltino.matrix</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>matrix</string>
 			</array>
 		</dict>
 	</array>
