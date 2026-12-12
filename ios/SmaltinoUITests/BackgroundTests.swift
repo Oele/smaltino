@@ -6,10 +6,7 @@ final class BackgroundTests: AppTest {
     /// What was said while the app was away is there when it comes back, in the conversation
     /// that was open and in the list of rooms; what is written after goes out; and so does
     /// what was sent with the last touch before the app left.
-    ///
-    /// That the app paused shows in what it did not do while away. A simulator does not
-    /// suspend an app that a test started, so without the pause it would go on syncing
-    /// there, and tell the room that the conversation on its screen was read.
+    /// This covers the usual pause. The second test keeps sync running while away.
     func testWhatWasSaidWhileTheAppWasAwayIsThereWhenItComesBack() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -87,6 +84,47 @@ final class BackgroundTests: AppTest {
         XCTAssertTrue(showing("the quay is closed today").waitForExistence(timeout: 60), "what Pim said, in the list of rooms")
         shot("back-in-the-rooms")
         tap(app.buttons["room \(room)"], until: message("the quay is closed today"), "the conversation, opened after coming back")
+    }
+
+    /// When sync continues in the background, as during a call, the open conversation
+    /// stays unread until the app comes back. No further message should be necessary.
+    func testWhatCameOutOfSightIsReadWhenTheAppIsBack() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "fenna\(run)"
+        try await lab.register(me, "fenna-secret-1")
+        let kees = try await lab.register("kees\(run)", "kees-secret-1", signedIn: true)
+        let myId = "@\(me):\(kees.userId.split(separator: ":", maxSplits: 1)[1])"
+        let room = "Lighthouse \(run)"
+        let roomId = try await kees.createRoom(named: room, invite: [myId])
+        try await kees.send("the light is on", to: roomId)
+
+        app.launchArguments.append("--no-pause")
+        signIn(lab, me, "fenna-secret-1")
+        expandSection("Invites")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
+        tap(accept, until: message("the light is on"), "Kees's message")
+        let seen = try await kees.send("can you see it?", to: roomId)
+        XCTAssertTrue(message("can you see it?").waitForExistence(timeout: 30), "what Kees says while the app is on screen")
+        try await eventually("Kees sees that it was read") {
+            try await kees.readers(of: seen, in: roomId).contains(myId)
+        }
+
+        // Out of sight, the core goes on and takes in what Kees says; nobody reads it.
+        try await leave()
+        let last = try await kees.send("a ship in the fog", to: roomId)
+        try await Task.sleep(for: .seconds(6))
+        let readWhileAway = try await kees.readers(of: last, in: roomId)
+        XCTAssertFalse(readWhileAway.contains(myId), "read while the app was out of sight")
+
+        // Back on screen: read now, with nothing new to bring.
+        app.activate()
+        XCTAssertTrue(message("a ship in the fog").waitForExistence(timeout: 30), "what Kees said while the app was away")
+        shot("back-while-syncing")
+        try await eventually("Kees sees that it was read, after the app came back") {
+            try await kees.readers(of: last, in: roomId).contains(myId)
+        }
     }
 
     /// Sends the app off the screen, and gives it the moment its pause takes.
