@@ -243,7 +243,8 @@ fun RoomDetailsScreen(
                             "files" -> t("Files")
                             "threads" -> t("Threads")
                             "developer" -> t("Developer tools")
-                            "settings" -> t("Room settings")
+                            "settings" -> t("Security & privacy")
+                            "roles" -> t("Roles & permissions")
                             else -> t("Room info")
                         },
                     )
@@ -263,8 +264,14 @@ fun RoomDetailsScreen(
             RoomFiles(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump)
             return@AnimatedContent
         }
-        if (shown == "settings") {
-            RoomSettingsPage(client, room.id, Modifier.padding(inner).consumeWindowInsets(inner), onOpenRoom = onOpenRoom)
+        if (shown == "settings" || shown == "roles") {
+            RoomSettingsPage(
+                client,
+                room.id,
+                Modifier.padding(inner).consumeWindowInsets(inner),
+                part = if (shown == "roles") SettingsPart.ROLES else SettingsPart.SECURITY,
+                onOpenRoom = onOpenRoom,
+            )
             return@AnimatedContent
         }
         if (shown == "threads") {
@@ -428,9 +435,11 @@ fun RoomDetailsScreen(
                 }
                 PageRow(Drawing.File, t("Files"), t("Show the files"), "files-row") { page = "files" }
                 PageRow(Drawing.Chat, t("Threads"), t("Show the threads"), "threads-row") { page = "threads" }
-                // How the room is run, for a room of more than two.
+                // How the room is run, for a room of more than two: on two pages, as Element X
+                // has them.
                 if (!room.isDirect && !locked) {
-                    PageRow(Drawing.Settings, t("Settings"), t("Show the settings"), "room-settings") { page = "settings" }
+                    PageRow(Drawing.Lock, t("Security & privacy"), t("Show who may join and read"), "room-settings") { page = "settings" }
+                    PageRow(Drawing.Shield, t("Roles & permissions"), t("Show who may do what"), "room-roles") { page = "roles" }
                 }
                 // With developer mode on: what the room is made of, read-only (Sources.kt).
                 if (Developer.on) {

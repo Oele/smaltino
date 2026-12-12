@@ -151,8 +151,8 @@ private struct LockPanel: View {
                     .accessibilityHint(t("Show the people"))
                     .accessibilityIdentifier("lock-people")
             } else if mayEncrypt && !ParentalControl.shared.locked {
-                ListRow(t("Room settings"), leading: .icon("gearshape"), trailing: .chevron(), density: .compact) { go(.settings) }
-                    .accessibilityHint(t("Show the settings"))
+                ListRow(t("Security & privacy"), leading: .icon("lock"), trailing: .chevron(), density: .compact) { go(.settings) }
+                    .accessibilityHint(t("Show who may join and read"))
                     .accessibilityIdentifier("lock-settings")
             }
         }

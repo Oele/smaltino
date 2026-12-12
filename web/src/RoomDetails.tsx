@@ -69,7 +69,7 @@ function groupsOf(members: Member[], banned: Banned[], sought: string): [string,
   return groups.filter(([, inIt]) => inIt.length > 0);
 }
 
-type Page = "info" | "people" | "files" | "settings" | "threads" | "developer";
+type Page = "info" | "people" | "files" | "settings" | "roles" | "threads" | "developer";
 /** A page the info can open on, rather than on the info itself: where the lock's panel leads (RoomLock.tsx). */
 export type InfoStart = "people" | "settings";
 
@@ -141,7 +141,15 @@ export function RoomInfoPanel({
   const developer = useDeveloperMode();
   const name = room.name || t("Unnamed room");
   const topic = details ? details.topic : room.topic;
-  const titles: Record<Page, string> = { info: t("Room info"), people: t("People"), files: t("Files"), settings: t("Room settings"), threads: t("Threads"), developer: t("Developer tools") };
+  const titles: Record<Page, string> = {
+    info: t("Room info"),
+    people: t("People"),
+    files: t("Files"),
+    settings: t("Security & privacy"),
+    roles: t("Roles & permissions"),
+    threads: t("Threads"),
+    developer: t("Developer tools"),
+  };
   // As on Android: everyone in it and invited, once all are known.
   const people = !details ? t("People") : !details.members_complete ? t("People (loading…)") : t("People ({size})", { size: details.members.length });
   // A conversation of two is about the other person, as Element X has it: their Matrix ID
@@ -261,9 +269,13 @@ export function RoomInfoPanel({
             {onThread && (
               <ListRow title={t("Show the threads")} headline={t("Threads")} leading={{ icon: "thread" }} trailing="chevron" onClick={() => setPage("threads")} />
             )}
-            {/* A conversation between two goes by the other person's name, and is not run. */}
+            {/* A conversation between two goes by the other person's name, and is not run.
+                How the room is run is on two pages, as Element X has them. */}
             {!room.is_direct && (
-              <ListRow title={t("Show the settings")} headline={t("Settings")} leading={{ icon: "settings" }} trailing="chevron" onClick={() => setPage("settings")} />
+              <>
+                <ListRow title={t("Show who may join and read")} headline={t("Security & privacy")} leading={{ icon: "lock" }} trailing="chevron" onClick={() => setPage("settings")} />
+                <ListRow title={t("Show who may do what")} headline={t("Roles & permissions")} leading={{ icon: "shield" }} trailing="chevron" onClick={() => setPage("roles")} />
+              </>
             )}
             {/* With developer mode on: what the room is made of, read-only (Sources.tsx). */}
             {developer && <ListRow title={t("Show the developer tools")} headline={t("Developer tools")} leading={{ icon: "code" }} trailing="chevron" onClick={() => setPage("developer")} />}
@@ -329,6 +341,7 @@ export function RoomInfoPanel({
       {page === "threads" && onThread && <ThreadsPage client={client} roomId={room.id} onThread={onThread} />}
       {/* How the room is run: the name, topic and picture are changed on its info, as on Android. */}
       {page === "settings" && <RoomSettingsSection client={client} roomId={room.id} onOpenRoom={onOpenRoom} />}
+      {page === "roles" && <RoomSettingsSection client={client} roomId={room.id} part="roles" />}
       {page === "developer" && <DeveloperPage client={client} roomId={room.id} />}
       </div>
     </aside>

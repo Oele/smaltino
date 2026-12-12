@@ -152,6 +152,8 @@ const DRAWINGS = {
       <path d="M12 8v4M12 16h.01" />
     </>
   ),
+  // The same shield bare, for who may do what in a room ("Roles & permissions").
+  shield: <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />,
   // What can be started from the list's "+": a room, a space (rooms
   // side by side), and joining one.
   minus: <path d="M5 12h14" />,

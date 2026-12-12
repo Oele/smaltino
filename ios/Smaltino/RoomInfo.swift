@@ -70,7 +70,7 @@ extension Notifying {
 
 /// The pages behind a room's info, each a row that leads to it.
 enum InfoPage: Hashable, Identifiable {
-    case people, files, threads, settings, developer
+    case people, files, threads, settings, roles, developer
     /// Someone looked at closely: the other person of a conversation of two.
     case person(String)
     var id: Self { self }
@@ -105,6 +105,7 @@ struct InfoPageView: View {
             case .files: RoomFilesPage(session: session, roomId: from.roomId)
             case .threads: RoomThreadsPage(session: session, roomId: from.roomId)
             case .settings: RoomSettingsPage(session: session, roomId: from.roomId)
+            case .roles: RoomSettingsPage(session: session, roomId: from.roomId, part: .roles)
             case .developer: RoomDeveloperTools(session: session, roomId: from.roomId)
             case .person(let userId): PersonPage(session: session, roomId: from.roomId, userId: userId, info: from.info) { back() }
             }
@@ -429,10 +430,14 @@ struct RoomInfoView: View {
                 .accessibilityIdentifier("files-row")
             row(t("Threads"), "bubble.left.and.bubble.right", trailing: .chevron()) { go(.threads) }
                 .accessibilityIdentifier("threads-row")
-            // How the room is run, for a room of more than two.
+            // How the room is run, for a room of more than two: on two pages, as Element X has them.
             if room?.isDirect != true && !ParentalControl.shared.locked {
-                row(t("Settings"), "gearshape", trailing: .chevron()) { go(.settings) }
+                row(t("Security & privacy"), "lock", trailing: .chevron()) { go(.settings) }
+                    .accessibilityHint(t("Show who may join and read"))
                     .accessibilityIdentifier("room-settings")
+                row(t("Roles & permissions"), "shield", trailing: .chevron()) { go(.roles) }
+                    .accessibilityHint(t("Show who may do what"))
+                    .accessibilityIdentifier("room-roles")
             }
             // With developer mode on: what the room is made of, read-only (Sources.swift).
             if DeveloperMode.shared.on {

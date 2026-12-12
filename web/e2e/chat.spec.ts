@@ -3378,12 +3378,12 @@ test("the lock before a room's name says whether it is encrypted, and what that 
   await open.click();
   const plain = i.getByRole("dialog", { name: "Not encrypted" });
   await expect(plain).toContainText("The server can read these messages.");
-  const settings = plain.getByRole("button", { name: "Room settings" });
+  const settings = plain.getByRole("button", { name: "Security & privacy" });
   await expect(settings).toBeVisible();
   await expect(plain.getByRole("button", { name: /switch/i })).toHaveCount(0);
   await themedShots(i, "lock-direct-panel");
   await settings.click();
-  const page = i.getByRole("complementary", { name: "Room settings" });
+  const page = i.getByRole("complementary", { name: "Security & privacy" });
   await expect(page.getByRole("button", { name: "Switch encryption on…" })).toBeVisible();
   await expect(page).toContainText("Not encrypted.");
   await page.getByRole("button", { name: "Close" }).click();
@@ -9296,6 +9296,8 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   await expect(z.locator(".room > header").getByRole("heading", { name })).toBeVisible();
   await say(z, "may I help run this?");
   const settingsOf = (page: Page) => roomInfo(page, "Settings");
+  // (What it takes to do each thing: on a page of its own, as Element X has it.)
+  const rolesOf = (page: Page) => roomInfo(page, "Roles");
   // Who may join and who may read: radio rows under their headers, each a sentence.
   const joining = (settings: Locator) => settings.getByRole("group", { name: "Who may join" });
   const reading = (settings: Locator) => settings.getByRole("group", { name: "Who may read what was said before" });
@@ -9304,8 +9306,11 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   const atZoe = await settingsOf(z);
   await expect(joining(atZoe).getByRole("radio", { name: "Anyone who has the address or finds the room" })).toBeChecked();
   for (const choice of await joining(atZoe).getByRole("radio").all()) await expect(choice).toBeDisabled();
-  await expect(atZoe.getByLabel("Invite people")).toBeDisabled();
+  await expect(atZoe.getByLabel("Invite people")).toHaveCount(0);
   await atZoe.getByRole("button", { name: "Close" }).click();
+  const rolesAtZoe = await rolesOf(z);
+  await expect(rolesAtZoe.getByLabel("Invite people")).toBeDisabled();
+  await rolesAtZoe.getByRole("button", { name: "Close" }).click();
 
   // Yke, whose room it is, changes it: each choice holds at once and is there on a new look.
   let atYke = await settingsOf(y);
@@ -9314,8 +9319,6 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   await expect(joining(atYke).getByRole("radio", { name: "Only people who are invited" })).toBeEnabled();
   await reading(atYke).getByRole("radio", { name: "Members, from when they joined" }).check();
   await expect(reading(atYke).getByRole("radio", { name: "Members, from when they joined" })).toBeEnabled();
-  await atYke.getByLabel("Invite people").selectOption("moderator");
-  await expect(atYke.getByLabel("Invite people")).toBeEnabled();
   await atYke.getByLabel("Room address").fill(`#wheel-moved-${run}:${server}`);
   await atYke.getByRole("button", { name: "Save address" }).click();
   await expect(atYke.getByRole("button", { name: "Save address" })).toHaveCount(0);
@@ -9324,12 +9327,18 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   await atYke.getByRole("alertdialog", { name: "Switch encryption on?" }).getByRole("button", { name: "Switch on" }).click();
   await expect(atYke.getByText("Encrypted end to end. That cannot be switched off.")).toBeVisible();
   await atYke.getByRole("button", { name: "Close" }).click();
+  let rolesAtYke = await rolesOf(y);
+  await rolesAtYke.getByLabel("Invite people").selectOption("moderator");
+  await expect(rolesAtYke.getByLabel("Invite people")).toBeEnabled();
+  await rolesAtYke.getByRole("button", { name: "Close" }).click();
   atYke = await settingsOf(y);
   await expect(joining(atYke).getByRole("radio", { name: "Only people who are invited" })).toBeChecked();
   await expect(reading(atYke).getByRole("radio", { name: "Members, from when they joined" })).toBeChecked();
-  await expect(atYke.getByLabel("Invite people")).toHaveValue("moderator");
   await expect(atYke.getByLabel("Room address")).toHaveValue(`#wheel-moved-${run}:${server}`);
   await atYke.getByRole("button", { name: "Close" }).click();
+  rolesAtYke = await rolesOf(y);
+  await expect(rolesAtYke.getByLabel("Invite people")).toHaveValue("moderator");
+  await rolesAtYke.getByRole("button", { name: "Close" }).click();
 
   // Zoe is made a moderator, from her own panel; then some of the room is hers to run.
   await messages(y).getByRole("button", { name: zoe.name }).first().click();
@@ -9340,12 +9349,14 @@ test("a room's settings and a member's role are changed by who may", async ({ br
     const now = await settingsOf(z);
     try {
       await expect(joining(now).getByRole("radio").first()).toBeEnabled({ timeout: 1000 });
-      // The levels themselves stay with the admins.
-      await expect(now.getByLabel("Invite people")).toBeDisabled();
     } finally {
       await now.getByRole("button", { name: "Close" }).click();
     }
   }).toPass({ timeout: 20_000 });
+  // The levels themselves stay with the admins.
+  const levelsAtZoe = await rolesOf(z);
+  await expect(levelsAtZoe.getByLabel("Invite people")).toBeDisabled();
+  await levelsAtZoe.getByRole("button", { name: "Close" }).click();
 });
 
 // A poll: asked with a command, voted in with a click, and ended by the one who asked.
@@ -13155,14 +13166,19 @@ test("settings are rows: a switch the whole row turns, what does something red w
   await dialog.getByRole("button", { name: "Close" }).click();
 
   // The room's settings: being listed a box the whole row ticks, switching encryption on a row
-  // with its drawing, both in line with the address's field; "Who may…" a header there too.
+  // with its drawing, both in line with the address's field; "Who may…" a header on the roles'
+  // page, in line with the same field's place.
   await row(a, `Kiln ${run}`).click();
   const roomSettings = await roomInfo(a, "Settings");
   const field = (await box(roomSettings.getByLabel("Room address"))).x;
   const listed = roomSettings.locator(".list-row").filter({ hasText: "Listed in the server's room directory" });
   await choice(listed, field, 56);
   await action(roomSettings.getByRole("button", { name: "Switch encryption on…" }), field);
-  await header(roomSettings, "Who may…", field);
+  await roomSettings.getByRole("button", { name: "Back to the room info" }).click();
+  await a.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^Roles & permissions/ }).click();
+  await header(a.getByRole("complementary", { name: "Roles & permissions" }), "Who may…", field);
+  await a.getByRole("button", { name: "Back to the room info" }).click();
+  await a.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^Security & privacy/ }).click();
   // To Bo, who may not change it, being listed is out of reach: faded, and not ticked by a click.
   const c = await openPage(browser);
   await signIn(c, bo);
@@ -14278,8 +14294,10 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   await expect(anyone).toBeChecked();
   await expect(anyone).toBeEnabled();
   await expect(settings.getByRole("group", { name: "Who may read what was said before" }).getByRole("radio")).toHaveCount(4);
+  await settings.getByRole("button", { name: "Close" }).first().click();
 
   // ── A select: who may invite, the field's look with a `down` at its end ─────────────────
+  settings = await roomInfo(i, "Roles");
   const inviting = settings.getByLabel("Invite people");
   // (The pointer out of the way: under it, the edge is the hover's.)
   await i.mouse.move(1, 1);

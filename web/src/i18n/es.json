@@ -639,7 +639,6 @@
   "Name and topic": "Nombre y tema",
   "Ban from room: {name}?": "¿Vetar en la sala: {name}?",
   "Picture of {name}": "Imagen de {name}",
-  "Room settings": "Ajustes de la sala",
   "Hear of new messages while smaltino is in the background?": "¿Recibir avisos de mensajes nuevos mientras smaltino está en segundo plano?",
   "Turn on": "Activar",
   "Loading your conversations…": "Cargando tus conversaciones…",
@@ -831,7 +830,6 @@
   "Save: {name}": "Guardar: {name}",
   "Show in conversation": "Mostrar en la conversación",
   "Show the files": "Mostrar los archivos",
-  "Show the settings": "Mostrar los ajustes",
   "{n} banned": "{n} vetados",
   "You will stop receiving its messages.": "Dejarás de recibir sus mensajes.",
   "Pause sound: {name}": "Pausar audio: {name}",
@@ -1341,5 +1339,9 @@
   "Show rooms marked as adult in the directory": "Mostrar en el directorio las salas para adultos",
   "On: the server's room directory also shows rooms marked as for adults.": "Activado: el directorio de salas del servidor también muestra las salas marcadas para adultos.",
   "Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory.": "Desactivado: las salas con NSFW, 18+ o algo parecido en su nombre, tema o dirección no aparecen en el directorio de salas del servidor.",
-  "Your server does not take reports of people. Report one of their messages instead.": "Tu servidor no acepta denuncias de personas. Denuncia uno de sus mensajes en su lugar."
+  "Your server does not take reports of people. Report one of their messages instead.": "Tu servidor no acepta denuncias de personas. Denuncia uno de sus mensajes en su lugar.",
+  "Security & privacy": "Seguridad y privacidad",
+  "Roles & permissions": "Roles y permisos",
+  "Show who may join and read": "Mostrar quién puede unirse y leer",
+  "Show who may do what": "Mostrar quién puede hacer qué"
 }

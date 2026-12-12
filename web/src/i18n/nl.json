@@ -639,7 +639,6 @@
   "Name and topic": "Naam en onderwerp",
   "Ban from room: {name}?": "Uit de kamer verbannen: {name}?",
   "Picture of {name}": "Afbeelding van {name}",
-  "Room settings": "Kamerinstellingen",
   "Hear of new messages while smaltino is in the background?": "Nieuwe berichten horen terwijl smaltino op de achtergrond staat?",
   "Turn on": "Aanzetten",
   "Loading your conversations…": "Je gesprekken laden…",
@@ -831,7 +830,6 @@
   "Save: {name}": "Opslaan: {name}",
   "Show in conversation": "In gesprek tonen",
   "Show the files": "Bestanden tonen",
-  "Show the settings": "Instellingen tonen",
   "{n} banned": "{n} verbannen",
   "You will stop receiving its messages.": "Je krijgt de berichten dan niet meer.",
   "Pause sound: {name}": "Geluid pauzeren: {name}",
@@ -1341,5 +1339,9 @@
   "Show rooms marked as adult in the directory": "Kamers voor volwassenen tonen in de kamerlijst",
   "On: the server's room directory also shows rooms marked as for adults.": "Aan: de kamerlijst van de server toont ook kamers die voor volwassenen zijn gemarkeerd.",
   "Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory.": "Uit: kamers met NSFW, 18+ of iets dergelijks in hun naam, onderwerp of adres staan niet in de kamerlijst van de server.",
-  "Your server does not take reports of people. Report one of their messages instead.": "Je server neemt geen meldingen van personen aan. Meld in plaats daarvan een van hun berichten."
+  "Your server does not take reports of people. Report one of their messages instead.": "Je server neemt geen meldingen van personen aan. Meld in plaats daarvan een van hun berichten.",
+  "Security & privacy": "Beveiliging en privacy",
+  "Roles & permissions": "Rollen en rechten",
+  "Show who may join and read": "Tonen wie mag deelnemen en lezen",
+  "Show who may do what": "Tonen wie wat mag"
 }
