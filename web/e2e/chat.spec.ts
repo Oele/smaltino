@@ -7342,6 +7342,83 @@ test("a status of one's own is set, seen by others and cleared", async ({ browse
   }).toPass({ timeout: 30_000 });
 });
 
+/**
+ * What the page's browser profile asks of the account's data one event at a time, and of
+ * profiles one field at a time, with the answers, by path. (Not a room's data: where the
+ * reader left a room is asked for at each opening of it on purpose, as sync does not bring
+ * a change of it back reliably, `left_at` in timeline.rs.)
+ */
+function askedOneByOne(page: Page): Map<string, number[]> {
+  const asked = new Map<string, number[]>();
+  page.context().on("response", (response) => {
+    const request = response.request();
+    const path = decodeURIComponent(new URL(request.url()).pathname);
+    if (request.method() !== "GET" || !/\/user\/[^/]+\/account_data\/|\/profile\/[^/]+\/[^/]+$/.test(path)) return;
+    asked.set(path, [...(asked.get(path) ?? []), response.status()]);
+  });
+  return asked;
+}
+
+/** Of what `asked` holds, what was asked for more than `times` times and not found. */
+function notFoundAgain(asked: Map<string, number[]>, times = 1): string[] {
+  return [...asked].filter(([, answers]) => answers.filter((s) => s === 404).length > times).map(([path, answers]) => `${path}: ${answers.join(" ")}`);
+}
+
+// What the server does not have is asked for once (production logs, December 2026: in a day,
+// 53 404s for the account's data, 26 for profile fields). Whether recovery is set up (its
+// default key, which an account without recovery does not have) the SDK asked at every start
+// and after every query of the account's own keys; now it does not ask again for what sync or
+// the server showed is not there. Someone's status (both its names) the screens ask
+// every minute; one that is not there is not asked again in the session until sync says their
+// profile changed (elsewhere for ten minutes). The same core on Android and iOS.
+test("a session asks once for account data and statuses that are not there", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const run = runId();
+  const ada = await register(`ada${run}`);
+  const bo = await register(`bo${run}`);
+  const dm = await fetch(`${LAB}/_matrix/client/v3/createRoom`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${await apiToken(ada)}`, "content-type": "application/json" },
+    body: JSON.stringify({ preset: "trusted_private_chat", is_direct: true, invite: [bo.userId] }),
+  });
+  expect(dm.status).toBe(200);
+  const b = await openPage(browser);
+  let asked = askedOneByOne(b);
+  await signIn(b, bo);
+  await expandSection(b, "Invites");
+  await row(b, ada.name).click();
+  await b.getByRole("button", { name: "Accept" }).click();
+  await expect(composer(b)).toBeEnabled();
+  // Her page, and the account's own status.
+  await b.locator(".room > header .title-button").click();
+  await b.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^People/ }).click();
+  await b.getByRole("list", { name: "People" }).getByRole("listitem").filter({ hasText: ada.userId }).click();
+  await expect(b.getByRole("complementary", { name: `About ${ada.name}` })).toBeVisible();
+  await b.getByTitle("Account", { exact: true }).click();
+  await b.getByRole("tab", { name: "Profile" }).click();
+  await expect(b.locator(".own-status")).toContainText("No status");
+  await b.getByRole("tab", { name: "Settings" }).click();
+  await b.getByRole("tab", { name: "Profile" }).click();
+  await b.keyboard.press("Escape");
+  // A minute and more: the screens ask again.
+  await b.waitForTimeout(65_000);
+  const statuses = (map: Map<string, number[]>) => [...map.keys()].filter((path) => /\/profile\//.test(path));
+  expect(statuses(asked).length, [...asked.keys()].join("\n")).toBeGreaterThanOrEqual(2);
+  expect(notFoundAgain(asked).filter((path) => !path.includes("m.secret_storage.default_key"))).toEqual([]);
+  // (Before the first sync the store knows nothing of recovery: asked then.)
+  expect(notFoundAgain(asked, 2)).toEqual([]);
+
+  // Started again: nothing of the account's data asked for that is not there; a status once.
+  asked = askedOneByOne(b);
+  await b.reload();
+  await expect(b.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await openRow(b, ada.name);
+  await expect(composer(b)).toBeEnabled();
+  await b.waitForTimeout(5000);
+  expect([...asked].filter(([path, answers]) => /\/account_data\//.test(path) && answers.includes(404))).toEqual([]);
+  expect(notFoundAgain(asked)).toEqual([]);
+});
+
 // Knocking: a room anyone may ask to join, found by its address; one asks, with why, and
 // sees that they asked; one in the room who may invite sees a bar, the list, and lets them
 // in; they take up the invitation.

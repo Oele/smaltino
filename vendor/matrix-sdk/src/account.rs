@@ -13,6 +13,12 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-12: what this client writes of the account's global
+// account data is noted until sync brings it back, and
+// `fetch_account_data_unless_synced_absent` asks the server for an event only where
+// neither sync nor the server already showed that there is none. See vendor/README.md and
+// vendor/matrix-sdk.patch in the smaltino repository.
 
 use futures_core::Stream;
 use futures_util::{StreamExt, stream};
@@ -1049,6 +1055,89 @@ impl Account {
         Ok(self.fetch_account_data(C::TYPE.into()).await?.map(Raw::cast_unchecked))
     }
 
+    /// (smaltino) As [`Self::fetch_account_data`], from the server, unless it is known that
+    /// the account has no such event, which is as good as asking; then `None`, without
+    /// asking (where the server would say "not found" again). Known, where this client has
+    /// not written one since sync last brought it, and
+    /// - sync showed it: the store has had the account's data from sync (it holds the push
+    ///   rules, which servers send with the rest) and holds no event of this type; or
+    /// - the server said so in this run, here or through sync (not found, or written
+    ///   empty, which is how account data is deleted), and nothing changed since
+    ///   (`ClientLocks::account_data_not_found`).
+    ///
+    /// An event that the store holds is asked for otherwise: the server may no longer have
+    /// it as the store does. The base client keeps no event that it cannot read, so that
+    /// one deleted by writing it empty, as the recovery does with its default key at a
+    /// reset of the identity, leaves the one before in the store.
+    ///
+    /// For what only looks: an event that another device wrote while this client was not
+    /// syncing is not there until sync brings it.
+    pub(crate) async fn fetch_account_data_unless_synced_absent(
+        &self,
+        event_type: GlobalAccountDataEventType,
+    ) -> Result<Option<Raw<AnyGlobalAccountDataEventContent>>> {
+        let key = event_type.to_string();
+        let locks = self.client.locks();
+        let _asking = locks.account_data_asking.lock().await;
+        let written_here = || {
+            locks
+                .account_data_written_here
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&key)
+        };
+        let not_found = || {
+            locks.account_data_not_found.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if !written_here()
+            && (not_found().contains(&key)
+                || (self.account_data_raw(event_type.clone()).await?.is_none()
+                    && self.account_data::<PushRulesEventContent>().await?.is_some()))
+        {
+            return Ok(None);
+        }
+        let fetched = self.fetch_account_data(event_type).await?;
+        // (Not what this client is writing just now: the answer may be from before it.)
+        if !written_here() {
+            if fetched.as_ref().is_none_or(|content| is_empty_content(content.json().get())) {
+                not_found().insert(key);
+            } else {
+                not_found().remove(&key);
+            }
+        }
+        Ok(fetched)
+    }
+
+    /// (smaltino) [`Self::fetch_account_data_unless_synced_absent`] for an event of
+    /// statically-known type.
+    pub(crate) async fn fetch_account_data_static_unless_synced_absent<C>(
+        &self,
+    ) -> Result<Option<Raw<C>>>
+    where
+        C: GlobalAccountDataEventContent + StaticEventContent<IsPrefix = ruma::events::False>,
+    {
+        Ok(self
+            .fetch_account_data_unless_synced_absent(C::TYPE.into())
+            .await?
+            .map(Raw::cast_unchecked))
+    }
+
+    /// (smaltino) Notes that this client writes a global account data event of this type:
+    /// until sync brings it back, the store may not have it as the server has it.
+    fn written_here(&self, event_type: &GlobalAccountDataEventType) {
+        let locks = self.client.locks();
+        locks
+            .account_data_written_here
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(event_type.to_string());
+        locks
+            .account_data_not_found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&event_type.to_string());
+    }
+
     /// Set the given account data event.
     ///
     /// # Examples
@@ -1086,6 +1175,7 @@ impl Account {
 
         let request = set_global_account_data::v3::Request::new(own_user.to_owned(), &content)?;
 
+        self.written_here(&content.event_type());
         Ok(self.client.send(request).await?)
     }
 
@@ -1097,6 +1187,7 @@ impl Account {
     ) -> Result<set_global_account_data::v3::Response> {
         let own_user = self.client.user_id().ok_or(Error::AuthenticationRequired)?;
 
+        self.written_here(&event_type);
         let request =
             set_global_account_data::v3::Request::new_raw(own_user.to_owned(), event_type, content);
 
@@ -1658,6 +1749,13 @@ fn get_raw_content<Ev, C>(raw: Option<Raw<Ev>>) -> Result<Option<Raw<C>>> {
         .map(|event| event.deserialize_as_unchecked::<GetRawContent<C>>())
         .transpose()?
         .map(|get_raw| get_raw.content))
+}
+
+/// (smaltino) Whether the content of an account data event, as JSON, is empty: how account
+/// data is deleted, as it cannot be otherwise (some servers then say it is not found).
+pub(crate) fn is_empty_content(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(json)
+        .is_ok_and(|content| content.is_empty())
 }
 
 #[cfg(test)]

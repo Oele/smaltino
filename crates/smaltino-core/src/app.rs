@@ -173,6 +173,9 @@ pub struct App {
     pub(crate) shared: Option<Arc<Shared>>,
     /// The kinds of account data sync has brought, for developer mode (`sources.rs`).
     pub(crate) account_data_seen: Arc<std::sync::Mutex<crate::sources::Seen>>,
+    /// The status fields the server said someone does not have (`status.rs`).
+    pub(crate) statuses_unset: Arc<crate::status::Unset>,
+    _statuses_unset: Subscription,
     /// How the server ended this device's sign-in, once it has (`session_end.rs`).
     pub(crate) ended: watch::Sender<Option<SessionEnd>>,
     _session_end: Subscription,
@@ -592,6 +595,7 @@ impl App {
         let presence = crate::privacy::watch(&client, &sync).await;
         let ringer = Ringer::new(&client, parental.rules(), full_rooms.clone());
         let account_data_seen = crate::sources::note_account_data(&client);
+        let (statuses_unset, statuses_unset_task) = crate::status::Unset::watch(&client);
         let (restrictions, restrictions_task) =
             crate::restricted::Restrictions::watch(&client).await;
         Ok(Self {
@@ -635,6 +639,8 @@ impl App {
             _brought: brought,
             shared,
             account_data_seen,
+            statuses_unset,
+            _statuses_unset: statuses_unset_task,
             ended,
             _session_end: session_end,
             rules_on_their_way: std::sync::Mutex::default(),

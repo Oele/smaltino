@@ -1188,3 +1188,66 @@ loaded, those overlap our count patch above, and its author lists open points.
 
 When it can go: when a release settles #7590 (`crates/smaltino-core/tests/thread_receipts.rs`
 measures it on the desktop).
+
+## matrix-sdk 0.20.0 + the recovery's state without asking again for what is not there
+
+Ours, added on 2026-12-12, in `src/encryption/recovery/mod.rs`, `src/account.rs`,
+`src/client/mod.rs` and `src/sync.rs` of `matrix-sdk/` (each says so at its top); about
+three hundred lines in `matrix-sdk.patch`. Not upstream: 0.20.0 asks the server each time
+(looked at on 2026-12-12); not reported.
+
+Why it is needed: the SDK works out whether the account's recovery is on (`RecoveryState`)
+at every start of a client, after every query of the account's own keys that brings its
+identity, whenever the backup's state changes, and when sync or another device sends
+something about secret storage. Each time it asked the server for the account's default
+key, `GET /user/{userId}/account_data/m.secret_storage.default_key`, and for an account
+without recovery, which has none, the server answered with a 404. In a day the production
+server answered 53 requests for single events of the account's data with a 404 (December
+2026); three minutes of a session in the web app and a reload asked for the default key
+ten times, on each lab server (none now).
+
+What it does: `Account::fetch_account_data_unless_synced_absent` asks the server for a
+global account data event, as `fetch_account_data` does, unless it is known that the
+account has none, which is as good as asking; then it gives none without asking. Known,
+where this client has not written one since sync last brought it, and either sync showed
+it (the store has had the account's data from sync, as it holds `m.push_rules`, which
+servers send with the rest, so not before the first sync of a new sign-in; and it holds no
+event of that type), or the server said so in this run, to a request here or through sync,
+and nothing changed since (`ClientLocks::account_data_not_found`). An event written empty
+counts as not there: account data cannot be deleted otherwise, and some servers (asaroton)
+then say it is not found, others (Synapse) give the empty content. `set_account_data` and
+`set_account_data_raw` note each type written (`ClientLocks::account_data_written_here`)
+and take it out of what is not there; `call_sync_response_handlers` takes each type that
+sync brings out of what was written here, and counts it as not there where it comes empty,
+as there where it does not, before the handlers run. Checks at the same time (at the start
+there are several) ask once: one asks at a time (`ClientLocks::account_data_asking`). The recovery's state is worked out
+with it (the default key, and where it matters whether backups were switched off on
+purpose, `m.key_backup` and its older name) when nothing was done here: at the start, from
+the event handlers, after a change of the backup's state or a query of keys. After
+something done here (switching recovery on or off, a new key, recovering, a reset) the
+server is asked, as before; and so it is before backups are switched on by themselves,
+which acts on the answer.
+
+An event that the store holds is asked for otherwise, as before, and not read from the
+store: the store may no longer have it as the server does. The base client keeps no event
+that it cannot read, and an event deleted by writing it empty, as the recovery does with
+the default key at a reset of the identity, cannot be read, so that the store keeps the key
+before it, for good. (A first version, on 2026-12-12, read the store's copy; after a reset
+of the identity recovery then seemed on, and the identity reset tests in `faults.rs`
+failed.) An account with recovery is therefore asked for its default key as often as
+before, and the server finds it; an account without recovery is not asked, nor, after the
+first request of a run, one whose recovery was taken away.
+
+`recovery_that_is_not_there_is_not_asked_for_again` in
+`crates/smaltino-core/tests/faults.rs` counts the requests: at most two at a sign-in, none
+after a new start and a query of the account's keys; recovery set up elsewhere is seen
+through sync; recovery taken away elsewhere (written empty) is off after a new start,
+asked for once then and not after a query of keys.
+`recovery_set_up_here_stays_set_up_until_sync_brings_it_back` delays the sync that brings
+back the default key this device wrote, has a query of keys happen meanwhile, and checks
+that the state stays on. The identity reset tests in `faults.rs` check that recovery is off
+after a reset. The web test "a session asks once for account data and statuses that are
+not there" counts a whole session in the browser.
+
+When it can go: when a release of matrix-sdk works the recovery's state out without asking
+for what sync showed is not there: when the tests above pass without this change.

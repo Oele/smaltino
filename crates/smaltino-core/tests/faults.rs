@@ -24,7 +24,8 @@ use serde_json::json;
 use smaltino_core::{
     Announcement, App, Attachment, CallHandle, CallStatus, CallUpdate, Device, DeviceTrust,
     EventBody, Hearing, Membership, Notifying, RecoveryStatus, Ring, RoomListHandle, RoomSummary,
-    SearchFilter, SendState, StoreConfig, SyncState, TimelineHandle, TimelineItem, Verification,
+    SearchFilter, Security, SendState, Status, StoreConfig, SyncState, TimelineHandle,
+    TimelineItem, Verification,
 };
 use tokio::sync::watch;
 
@@ -6889,4 +6890,404 @@ async fn an_agreement_made_offline_reaches_the_account_later() {
         there.expect("the agreement, in the account's data")["version"],
         1
     );
+}
+
+/// The account data the SDK asks for of the account itself, one event at a time
+/// (`GET /user/{userId}/account_data/{type}`), as the `path` of a proxy query.
+const GLOBAL_ACCOUNT_DATA: &str = r"/user/[^/]+/account_data/";
+
+/// How the recovery stands, on its own channel, and every state it reported.
+fn recovery_states(app: &App) -> (smaltino_core::Subscription, watch::Receiver<Vec<Security>>) {
+    let (on_change, states) = common::collecting::<Security>();
+    (app.subscribe_security(on_change), states)
+}
+
+/// The account data of an account without recovery: whether recovery is set up (its
+/// default key, `m.secret_storage.default_key`), which the SDK asked the server for at
+/// every start and after every query of the account's own keys. The server answered each
+/// time that there is none (a 404): 53 of them in a day at the production server
+/// (December 2026). Now the SDK does not ask where sync or the server showed that there is
+/// none, except before the first sync of a new sign-in; recovery set up elsewhere is seen
+/// through sync; and taken away elsewhere (deleted by writing it empty, which sync brings
+/// but the store does not keep), it is seen as gone at the next start, asked for once.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn recovery_that_is_not_there_is_not_asked_for_again() {
+    const QUIET: Duration = Duration::from_secs(5);
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("rena{}", common::run());
+    let password = "rena-secret-1";
+    let user = register(&lab, &name, password).await;
+    let (rena, rooms_sub, _rooms) = syncing(&store, proxy.url(), &name, password).await;
+    let (security_sub, mut security_now) = security(&rena);
+    wait_for(
+        &mut security_now,
+        "a new account: no recovery, backing up",
+        |s| {
+            s.filter(|s| s.recovery == RecoveryStatus::Disabled && s.backing_up)
+                .map(|_| ())
+        },
+    )
+    .await;
+    tokio::time::sleep(QUIET).await;
+    let ours = json!({ "method": "GET", "path": GLOBAL_ACCOUNT_DATA, "token": token(&rena) });
+    let signed_in = proxy.log(&ours).await;
+    let not_there = |passed: &[Passed]| -> Vec<String> {
+        passed
+            .iter()
+            .filter(|p| p.status == Some(404))
+            .map(|p| p.path.rsplit('/').next().unwrap_or_default().to_owned())
+            .collect()
+    };
+    eprintln!("signed in: {:?}", not_there(&signed_in));
+    // Before the first sync of a sign-in the store knows nothing: asked then (and after a
+    // query of the keys that came before that sync was in).
+    let default_keys = |passed: &[Passed]| {
+        passed
+            .iter()
+            .filter(|p| p.path.ends_with("/m.secret_storage.default_key"))
+            .count()
+    };
+    assert!(
+        default_keys(&signed_in) <= 2,
+        "signed in: the default key asked for again and again: {signed_in:#?}"
+    );
+
+    // Started again from what it keeps: nothing asked, and the same state.
+    let session = rena.session().clone();
+    rena.stop_sync().await;
+    drop((security_sub, rooms_sub));
+    drop(rena);
+    let rena = App::restore(session, None).await.unwrap();
+    rena.start_sync().await;
+    let (states_sub, mut states) = recovery_states(&rena);
+    wait_for(&mut states, "the state after the start", |all| {
+        all.last()
+            .filter(|s| s.recovery == RecoveryStatus::Disabled && s.backing_up)
+            .map(|_| ())
+    })
+    .await;
+    // A query of the account's own keys, which had the SDK work the state out anew: another
+    // device of the account signs in, and puts its keys up with its first sync.
+    let queried = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = App::login(&store_in(&other_dir), &lab, &name, password, "core test")
+        .await
+        .unwrap();
+    other.start_sync().await;
+    proxy
+        .wait_for(
+            "a query of the account's keys",
+            &json!({ "method": "POST", "path": "/keys/query", "token": token(&rena), "since": queried }),
+            |passed| (!passed.is_empty()).then_some(()),
+        )
+        .await;
+    tokio::time::sleep(QUIET).await;
+    other.stop_sync().await;
+    let other_device = api_login(&lab, &name, password).await;
+    let started_again = proxy
+        .log(&json!({
+            "method": "GET", "path": GLOBAL_ACCOUNT_DATA, "token": token(&rena),
+            "since": signed_in.last().map_or(0, |p| p.id),
+        }))
+        .await;
+    eprintln!("started again: {started_again:#?}");
+    assert_eq!(
+        not_there(&started_again),
+        Vec::<String>::new(),
+        "after the start, account data that is not there was asked for"
+    );
+
+    // Recovery set up elsewhere: its default key comes with sync, and the state follows.
+    let elsewhere = reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/user/{user}/account_data/m.secret_storage.default_key"
+        ))
+        .bearer_auth(&other_device)
+        .json(&json!({ "key": "elsewhere" }))
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(
+        elsewhere.status().is_success(),
+        "default key: {}",
+        elsewhere.status()
+    );
+    wait_for(&mut states, "recovery set up elsewhere, seen here", |all| {
+        all.last()
+            .filter(|s| s.recovery != RecoveryStatus::Disabled)
+            .map(|_| ())
+    })
+    .await;
+
+    // Taken away elsewhere, as a reset of the identity does: written empty (deleted; some
+    // servers then say it is not found). The store keeps the key before (the SDK keeps no
+    // event it cannot read): after a new start the server is asked, once, and recovery is
+    // off; a later query of the account's keys asks nothing.
+    let gone = reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/user/{user}/account_data/m.secret_storage.default_key"
+        ))
+        .bearer_auth(&other_device)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(gone.status().is_success(), "default key: {}", gone.status());
+    tokio::time::sleep(QUIET).await;
+    let session = rena.session().clone();
+    rena.stop_sync().await;
+    drop(states_sub);
+    drop(rena);
+    let restarted = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    let rena = App::restore(session, None).await.unwrap();
+    rena.start_sync().await;
+    let (_states_sub, mut states) = recovery_states(&rena);
+    wait_for(&mut states, "recovery taken away, seen as gone", |all| {
+        all.last()
+            .filter(|s| s.recovery == RecoveryStatus::Disabled)
+            .map(|_| ())
+    })
+    .await;
+    let queried = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    let third_dir = tempfile::tempdir().unwrap();
+    let third = App::login(&store_in(&third_dir), &lab, &name, password, "core test")
+        .await
+        .unwrap();
+    third.start_sync().await;
+    proxy
+        .wait_for(
+            "a query of the account's keys after the start",
+            &json!({ "method": "POST", "path": "/keys/query", "token": token(&rena), "since": queried }),
+            |passed| (!passed.is_empty()).then_some(()),
+        )
+        .await;
+    tokio::time::sleep(QUIET).await;
+    third.stop_sync().await;
+    assert_eq!(
+        states.borrow().last().map(|s| s.recovery),
+        Some(RecoveryStatus::Disabled),
+        "recovery came back after the start"
+    );
+    let after = proxy
+        .log(&json!({
+            "method": "GET", "path": "account_data/m\\.secret_storage\\.default_key",
+            "token": token(&rena), "since": restarted,
+        }))
+        .await;
+    assert!(
+        after.len() <= 1,
+        "the default key that is not there asked for again: {after:#?}"
+    );
+}
+
+/// Recovery set up on this device: the state says so at once and keeps saying so, also
+/// before sync brings back the default key that this device wrote (which the store does
+/// not have yet, so that sync seems to say there is none), and after a new start.
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_set_up_here_stays_set_up_until_sync_brings_it_back() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("ruud{}", common::run());
+    let password = "ruud-secret-1";
+    register(&lab, &name, password).await;
+    let (ruud, rooms_sub, _rooms) = syncing(&store, proxy.url(), &name, password).await;
+    let (states_sub, mut states) = recovery_states(&ruud);
+    wait_for(&mut states, "no recovery yet, backing up", |all| {
+        all.last()
+            .filter(|s| s.recovery == RecoveryStatus::Disabled && s.backing_up)
+            .map(|_| ())
+    })
+    .await;
+    // Sync brings the default key back only after a while; meanwhile another device of the
+    // account signs in, and the query of the account's keys that follows has the SDK work
+    // the state out anew. It must not go back.
+    let late = proxy
+        .add(&json!({
+            "action": "delay", "seconds": 20, "path": SYNC, "body": ROOM_LIST,
+            "response": "m\\.secret_storage\\.default_key", "token": token(&ruud),
+        }))
+        .await;
+    let from = states.borrow().len();
+    ruud.new_recovery_key().await.unwrap();
+    wait_for(&mut states, "recovery on", |all| {
+        all.last()
+            .filter(|s| s.recovery == RecoveryStatus::Enabled)
+            .map(|_| ())
+    })
+    .await;
+    let queried = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = App::login(&store_in(&other_dir), &lab, &name, password, "core test")
+        .await
+        .unwrap();
+    // (Its keys go up with its first sync: then the account's devices have changed.)
+    other.start_sync().await;
+    proxy
+        .wait_for(
+            "a query of the account's keys",
+            &json!({ "method": "POST", "path": "/keys/query", "token": token(&ruud), "since": queried }),
+            |passed| (!passed.is_empty()).then_some(()),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    other.stop_sync().await;
+    let since: Vec<RecoveryStatus> = states.borrow()[from..].iter().map(|s| s.recovery).collect();
+    let on = since
+        .iter()
+        .position(|r| *r == RecoveryStatus::Enabled)
+        .expect("on");
+    assert!(
+        since[on..].iter().all(|r| *r == RecoveryStatus::Enabled),
+        "recovery seemed to go off again: {since:?}"
+    );
+    proxy.remove(late).await;
+    drop(other);
+
+    // Brought back by sync, then started again: on, and nothing asked for that is not there.
+    wait_until_brought(&ruud, "m.secret_storage.default_key").await;
+    let session = ruud.session().clone();
+    ruud.stop_sync().await;
+    drop((states_sub, rooms_sub));
+    drop(ruud);
+    let before = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    let ruud = App::restore(session, None).await.unwrap();
+    ruud.start_sync().await;
+    let (_states_sub, mut states) = recovery_states(&ruud);
+    wait_for(&mut states, "on after the start", |all| {
+        all.last()
+            .filter(|s| s.recovery == RecoveryStatus::Enabled)
+            .map(|_| ())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let asked = proxy
+        .log(&json!({
+            "method": "GET", "path": GLOBAL_ACCOUNT_DATA, "token": token(&ruud), "since": before,
+        }))
+        .await;
+    assert!(
+        asked.iter().all(|p| p.status != Some(404)),
+        "asked after the start for what is not there: {asked:#?}"
+    );
+}
+
+/// Waits until the store holds the account's `event_type`, as sync brought it.
+async fn wait_until_brought(app: &App, event_type: &str) {
+    let started = std::time::Instant::now();
+    while app
+        .client()
+        .account()
+        .account_data_raw(event_type.into())
+        .await
+        .unwrap()
+        .is_none()
+    {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "sync never brought {event_type}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A status that someone does not have: the server answers "not found" for both its names.
+/// The screens that show it ask every minute, and the server answered each time with two
+/// 404s (26 in a day at the production server, December 2026). Asked once: then again
+/// when sync says their profile changed, where the server sends profiles along (asaroton);
+/// elsewhere after a while (stood in for here). One's own, after setting it here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_that_is_not_there_is_asked_for_once() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    // (Names no other test of this program takes: a second "tess" of the same run is refused.)
+    let (sem_name, toon_name) = (format!("sem{run}"), format!("toon{run}"));
+    let sem_id = register(&lab, &sem_name, "sem-secret-1").await;
+    let toon_id = register(&lab, &toon_name, "toon-secret-1").await;
+    let (sem, _sem_sub, _sem_rooms) = syncing(&store, proxy.url(), &sem_name, "sem-secret-1").await;
+    let (toon, _toon_sub, mut toon_rooms) =
+        syncing(&store, &lab, &toon_name, "toon-secret-1").await;
+    let room = toon
+        .create_room(Some("Atelier"), &[sem_id.to_string()], false, None)
+        .await
+        .unwrap();
+    sem.join_room(&room).await.unwrap();
+    wait_for(&mut toon_rooms, "sem in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    // Whether the server sends her profile along with his sync (MSC4262), which says when it
+    // changes: asaroton does, the lab's Synapse does not.
+    let mut told = false;
+    let looking = std::time::Instant::now();
+    while !told && looking.elapsed() < Duration::from_secs(10) {
+        told = sem
+            .client()
+            .state_store()
+            .get_global_profile(&toon_id)
+            .await
+            .unwrap()
+            .is_some();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    eprintln!("her profile sent along with sync: {told}");
+    let fields = |whose: &matrix_sdk::ruma::OwnedUserId| json!({ "method": "GET", "path": format!("/profile/{whose}/"), "token": token(&sem) });
+
+    // Toon has none: asked once, under both names.
+    for _ in 0..3 {
+        assert_eq!(sem.status_of(toon_id.as_str()).await.unwrap(), None);
+    }
+    let asked = proxy.log(&fields(&toon_id)).await;
+    assert_eq!(
+        asked.iter().map(|p| p.status).collect::<Vec<_>>(),
+        [Some(404), Some(404)],
+        "{asked:#?}"
+    );
+
+    // She sets one: seen where sync tells of it, else once the while is over.
+    let holiday = Status {
+        emoji: "🌴".to_owned(),
+        text: "On holiday".to_owned(),
+    };
+    toon.set_status(Some(holiday.clone())).await.unwrap();
+    if told {
+        let started = std::time::Instant::now();
+        while sem.status_of(toon_id.as_str()).await.unwrap() != Some(holiday.clone()) {
+            assert!(started.elapsed() < TIMEOUT, "her status never came");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    } else {
+        assert_eq!(sem.status_of(toon_id.as_str()).await.unwrap(), None);
+        assert_eq!(proxy.log(&fields(&toon_id)).await.len(), 2, "asked again");
+        sem.ask_statuses_again();
+        assert_eq!(
+            sem.status_of(toon_id.as_str()).await.unwrap(),
+            Some(holiday)
+        );
+    }
+
+    // His own: none, asked once; set here, it is asked for anew and found.
+    for _ in 0..3 {
+        assert_eq!(sem.status_of(sem_id.as_str()).await.unwrap(), None);
+    }
+    let own = proxy.log(&fields(&sem_id)).await;
+    assert_eq!(own.len(), 2, "his own, asked: {own:#?}");
+    let meeting = Status {
+        emoji: String::new(),
+        text: "In a meeting".to_owned(),
+    };
+    sem.set_status(Some(meeting.clone())).await.unwrap();
+    assert_eq!(sem.status_of(sem_id.as_str()).await.unwrap(), Some(meeting));
+    sem.set_status(None).await.unwrap();
+    assert_eq!(sem.status_of(sem_id.as_str()).await.unwrap(), None);
 }

@@ -39,7 +39,9 @@ export function presenceLine(presence: Presence | null | undefined, now = Date.n
 /**
  * Someone's status (their own emoji and words, MSC4426): undefined until known, null where
  * they have none. Asked again when sync says their profile changed (where the server says
- * so), and every minute while shown (where it does not).
+ * so), and every minute while shown (where it does not). (The core asks the server for a
+ * status that was not there once, until their profile changes, or for ten minutes where
+ * the server does not say so: `status.rs`.)
  */
 export function useStatus(client: Client, userId: string | undefined): Status | null | undefined {
   const [status, setStatus] = useState<Status | null>();

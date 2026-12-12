@@ -3,7 +3,9 @@ import SwiftUI
 // Others' statuses (MSC4426: an emoji and a few words of their own, public): shown on a
 // person's page, and under the name of a conversation of two. Asked when shown, again when
 // sync says their profile changed (where the server says so, MSC4262), and every minute
-// while shown (where it does not). As on Android (ui/Presence.kt, `statusOf`).
+// while shown (where it does not); the core asks the server for a status that was not
+// there once, until their profile changes, or for ten minutes where the server does not
+// say so (`status.rs`). As on Android (ui/Presence.kt, `statusOf`).
 
 final class ProfileChangesHeard: ProfileChangesListener, @unchecked Sendable {
     private let heard: @Sendable ([String]) -> Void
@@ -49,7 +51,8 @@ private struct StatusFollowing: ViewModifier {
 
 extension View {
     /// Keeps `status` to the status of `userId` (none for nobody), for as long as this is
-    /// shown: as it changes where the server tells, else within a minute.
+    /// shown: as it changes where the server tells, else within a minute (ten where it was
+    /// not there).
     func followingStatus(of userId: String?, in session: Session, into status: Binding<Status?>) -> some View {
         modifier(StatusFollowing(session: session, userId: userId, status: status))
     }

@@ -48,7 +48,9 @@ fun presenceLine(context: Context, presence: Presence?, now: Long = System.curre
 /**
  * Someone's status (their own emoji and words, MSC4426): null until known, or where they
  * have none. Asked again when sync says their profile changed (where the server says so),
- * and every minute while shown (where it does not). As on the web.
+ * and every minute while shown (where it does not). (The core asks the server for a status
+ * that was not there once, until their profile changes, or for ten minutes where the server
+ * does not say so: `status.rs`.) As on the web.
  */
 @Composable
 fun statusOf(client: Client, userId: String?, again: Int = 0): Status? {

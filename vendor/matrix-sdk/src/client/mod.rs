@@ -28,6 +28,11 @@
 //
 // Smaltino reconciles rooms left while the app was stopped in `archived_rooms`.
 // See vendor/README.md and vendor/matrix-sdk.patch.
+//
+// Changed for smaltino on 2026-12-12: the client notes which global account data it
+// wrote until sync brings it back (`account_data_written_here`), and which the server
+// said is not there (`account_data_not_found`), so that the recovery's checks need not ask
+// the server again for what is not there. Same places.
 
 #[cfg(feature = "unstable-msc4536")]
 use std::sync::OnceLock as StdOnceLock;
@@ -288,6 +293,21 @@ pub(crate) struct ClientLocks {
     /// Lock ensuring that only one method at a time might modify our backup.
     #[cfg(feature = "e2e-encryption")]
     pub(crate) backup_modify_lock: Mutex<()>,
+
+    /// (smaltino) The types of global account data that this client wrote and that
+    /// sync has not brought back since: the store may not have them as the server has
+    /// them. See [`Account::fetch_account_data_unless_synced_absent`].
+    pub(crate) account_data_written_here: StdMutex<BTreeSet<String>>,
+
+    /// (smaltino) The types of global account data that the server said, in this run, the
+    /// account does not have (not found, or written empty, which is how they are deleted),
+    /// and that nothing changed since. See
+    /// [`Account::fetch_account_data_unless_synced_absent`].
+    pub(crate) account_data_not_found: StdMutex<BTreeSet<String>>,
+
+    /// (smaltino) Held while [`Account::fetch_account_data_unless_synced_absent`] asks, so
+    /// that checks at the same time (at the start) ask once.
+    pub(crate) account_data_asking: Mutex<()>,
 
     /// Lock ensuring that we're going to attempt to upload backups for a single
     /// requester.

@@ -3400,7 +3400,9 @@ async fn read_receipts_and_presence_are_kept_to_oneself() {
 
 /// A status of one's own (MSC4426): set, read by someone in a room with one (and by
 /// oneself), changed, and taken away. Where the server sends profiles along with sync
-/// (asaroton), the change is told of; elsewhere it is asked for.
+/// (asaroton), the change is told of, and a status that was not there is asked for again
+/// then; elsewhere it is asked for, and one that was not there only after ten minutes
+/// (`faults.rs` counts that): here the core is told to forget that sooner.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_is_set_seen_and_taken_away() {
     let Some(lab) = lab_url() else { return };
@@ -3446,8 +3448,12 @@ async fn a_status_is_set_seen_and_taken_away() {
     let ask = |want: Option<Status>| {
         let noud = &noud;
         let mies_id = &mies_id;
+        let told = lab.contains("38008");
         async move {
             for _ in 0..100 {
+                if !told {
+                    noud.ask_statuses_again();
+                }
                 if noud.status_of(mies_id.as_str()).await.unwrap() == want {
                     return;
                 }

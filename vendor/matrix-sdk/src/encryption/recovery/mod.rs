@@ -11,6 +11,13 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-12: where nothing was done here that changed the
+// account data (at the start, and when sync, a backup or a key query says something
+// changed), the recovery's state is worked out anew without asking the server again for
+// an event that sync or the server showed is not there, the default key above all: for
+// an account without recovery the server answered every one of those requests with a
+// 404. See vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 //! The recovery module
 //!
@@ -98,7 +105,10 @@ use ruma::{
         GlobalAccountDataEventType,
         key_backup::KeyBackupEventContent,
         secret::{request::SecretName, send::ToDeviceSecretSendEvent},
-        secret_storage::{default_key::SecretStorageDefaultKeyEvent, secret::SecretEventContent},
+        secret_storage::{
+            default_key::{SecretStorageDefaultKeyEvent, SecretStorageDefaultKeyEventContent},
+            secret::SecretEventContent,
+        },
     },
     serde::Raw,
 };
@@ -596,8 +606,9 @@ impl Recovery {
         Ok(devices.devices().count() == 1)
     }
 
-    /// Did we correctly set up cross-signing and backups?
-    async fn all_known_secrets_available(&self) -> Result<bool> {
+    /// Did we correctly set up cross-signing and backups? (smaltino: `as_synced`, whether
+    /// account data known not to be there is taken as not there, without asking.)
+    async fn all_known_secrets_available(&self, as_synced: bool) -> Result<bool> {
         // Cross-signing state is fine if we have all the private cross-signing
         // keys, as indicated in the status.
         let cross_signing_complete = self
@@ -615,7 +626,7 @@ impl Recovery {
         if self.client.encryption().backups().are_enabled().await {
             Ok(true)
         } else {
-            self.are_backups_marked_as_disabled().await
+            self.are_backups_marked_as_disabled(as_synced).await
         }
     }
 
@@ -626,7 +637,7 @@ impl Recovery {
         Ok(self.client.inner.e2ee.encryption_settings.auto_enable_backups
             && !self.client.encryption().backups().are_enabled().await
             && !self.client.encryption().backups().fetch_exists_on_server().await?
-            && !self.are_backups_marked_as_disabled().await?)
+            && !self.are_backups_marked_as_disabled(false).await?)
     }
 
     pub(crate) async fn setup(&self) -> Result<()> {
@@ -636,7 +647,8 @@ impl Recovery {
         self.client.add_event_handler(Self::secret_send_event_handler);
         self.client.inner.e2ee.initialize_recovery_state_update_task(&self.client);
 
-        self.update_recovery_state().await?;
+        // (smaltino) Without asking for what is known not to be there (from the last run).
+        self.update_recovery_state_as_synced().await?;
 
         if self.should_auto_enable_backups().await? {
             info!("Trying to automatically enable backups");
@@ -672,18 +684,28 @@ impl Recovery {
     }
 
     /// Run a network request to figure whether backups have been disabled at
-    /// the account level.
-    async fn are_backups_marked_as_disabled(&self) -> Result<bool> {
-        if let Some(key_backup_content) =
-            self.client.account().fetch_account_data_static::<KeyBackupEventContent>().await?
-        {
+    /// the account level. (smaltino: `as_synced`, not for an event known not to be
+    /// there, `Account::fetch_account_data_unless_synced_absent`.)
+    async fn are_backups_marked_as_disabled(&self, as_synced: bool) -> Result<bool> {
+        let account = self.client.account();
+        let key_backup = if as_synced {
+            account
+                .fetch_account_data_static_unless_synced_absent::<KeyBackupEventContent>()
+                .await?
+        } else {
+            account.fetch_account_data_static::<KeyBackupEventContent>().await?
+        };
+        if let Some(key_backup_content) = key_backup {
             Ok(key_backup_content.deserialize().map(|event| !event.enabled).unwrap_or(false))
         } else {
-            Ok(self
-                .client
-                .account()
-                .fetch_account_data_static::<BackupDisabledContent>()
-                .await?
+            let disabled = if as_synced {
+                account
+                    .fetch_account_data_static_unless_synced_absent::<BackupDisabledContent>()
+                    .await?
+            } else {
+                account.fetch_account_data_static::<BackupDisabledContent>().await?
+            };
+            Ok(disabled
                 .map(|event| event.deserialize().map(|event| event.disabled).unwrap_or(false))
                 .unwrap_or(false))
         }
@@ -699,9 +721,25 @@ impl Recovery {
         Ok(())
     }
 
-    async fn check_recovery_state(&self) -> Result<RecoveryState> {
-        Ok(if self.client.encryption().secret_storage().is_enabled().await? {
-            if self.all_known_secrets_available().await? {
+    /// (smaltino) `as_synced`: whether account data known not to be there is taken
+    /// as not there, without asking the server
+    /// (`Account::fetch_account_data_unless_synced_absent`).
+    async fn check_recovery_state(&self, as_synced: bool) -> Result<RecoveryState> {
+        let secret_storage = if as_synced {
+            // As `SecretStorage::is_enabled` has it: a default key that does not
+            // deserialize (one "deleted" by writing it empty) is none.
+            self.client
+                .account()
+                .fetch_account_data_static_unless_synced_absent::<
+                    SecretStorageDefaultKeyEventContent,
+                >()
+                .await?
+                .is_some_and(|content| content.deserialize().is_ok())
+        } else {
+            self.client.encryption().secret_storage().is_enabled().await?
+        };
+        Ok(if secret_storage {
+            if self.all_known_secrets_available(as_synced).await? {
                 RecoveryState::Enabled
             } else {
                 RecoveryState::Incomplete
@@ -711,8 +749,21 @@ impl Recovery {
         })
     }
 
+    /// The state worked out with what the server has now: after something was done here
+    /// that changed the account data it depends on.
     async fn update_recovery_state(&self) -> Result<()> {
-        let new_state = self.check_recovery_state().await?;
+        self.update_recovery_state_with(false).await
+    }
+
+    /// (smaltino) The state worked out without asking for account data known not to be
+    /// there (`Account::fetch_account_data_unless_synced_absent`): for what happens without
+    /// anything being done here (the start, sync, a backup's state, a key query).
+    async fn update_recovery_state_as_synced(&self) -> Result<()> {
+        self.update_recovery_state_with(true).await
+    }
+
+    async fn update_recovery_state_with(&self, as_synced: bool) -> Result<()> {
+        let new_state = self.check_recovery_state(as_synced).await?;
         let old_state = self.client.inner.e2ee.recovery_state.set(new_state);
 
         if new_state != old_state {
@@ -723,7 +774,7 @@ impl Recovery {
     }
 
     async fn update_recovery_state_no_fail(&self) {
-        if let Err(e) = self.update_recovery_state().await {
+        if let Err(e) = self.update_recovery_state_as_synced().await {
             error!("Couldn't update the recovery state: {e:?}");
         }
     }

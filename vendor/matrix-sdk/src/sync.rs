@@ -11,6 +11,12 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-12: the global account data that sync brings is no
+// longer counted as written by this client and not brought back yet
+// (`account_data_written_here`), and is counted as not there where it comes empty
+// (`account_data_not_found`). See vendor/README.md and vendor/matrix-sdk.patch in the
+// smaltino repository.
 
 //! The SDK's representation of the result of a `/sync` request.
 
@@ -191,6 +197,36 @@ impl Client {
         let BaseSyncResponse { rooms, presence, account_data, to_device, notifications } = response;
 
         let timer = timer!(Level::DEBUG, "Run event handlers");
+
+        // (smaltino) What this client wrote is in the store as the server has it now (or,
+        // where the base client could not read it, not there); and what sync brings empty
+        // was deleted, that with something in it is there.
+        if !account_data.is_empty() {
+            let locks = self.locks();
+            let mut written_here = locks
+                .account_data_written_here
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut not_found = locks
+                .account_data_not_found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for event in account_data {
+                if let Ok(Some(event_type)) = event.get_field::<String>("type") {
+                    written_here.remove(&event_type);
+                    let empty = event
+                        .get_field::<Box<serde_json::value::RawValue>>("content")
+                        .ok()
+                        .flatten()
+                        .is_none_or(|content| crate::account::is_empty_content(content.get()));
+                    if empty {
+                        not_found.insert(event_type);
+                    } else {
+                        not_found.remove(&event_type);
+                    }
+                }
+            }
+        }
 
         self.handle_sync_events(HandlerKind::GlobalAccountData, None, account_data).await?;
         self.handle_sync_events(HandlerKind::Presence, None, presence).await?;
