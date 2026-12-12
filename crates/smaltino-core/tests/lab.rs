@@ -17129,7 +17129,7 @@ async fn the_history_of_an_encrypted_room_is_shared_with_whoever_is_invited() {
         key: None,
     };
     let run = common::run();
-    let (hilde_name, joost_name) = (format!("ezra{run}"), format!("jorn{run}"));
+    let (hilde_name, joost_name) = (format!("hildeshare{run}"), format!("joostshare{run}"));
     let hilde_id = register(&lab, &hilde_name, "ezra-secret-1").await;
     let joost_id = register(&lab, &joost_name, "jorn-secret-1").await;
     // Each signs in on a device of their own, which gives their account its identity: the
