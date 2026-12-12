@@ -3688,7 +3688,7 @@ test("with notifications on, the homeserver wakes the browser with no tab open (
     await signIn(b, ben);
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
-    await b.getByRole("switch", { name: "Notifications" }).check();
+    await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when smaltino is closed")).toBeVisible();
     // The homeserver keeps the subscription, to pass on with each knock at the gateway.
     const token = await apiToken(ben);
@@ -3891,7 +3891,7 @@ test("with notifications on, the homeserver wakes the browser with no tab open (
     await b.reload();
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
-    await b.getByRole("switch", { name: "Notifications" }).uncheck();
+    await b.getByRole("switch", { name: "Notifications", exact: true }).uncheck();
     letGo();
     await expect.poll(() => pushersOf(token)).toEqual([]);
     await expect.poll(() => b.evaluate(() => localStorage.getItem("test-push-subscription"))).toBeNull();
@@ -3957,7 +3957,7 @@ test("with no tab open, the service worker reads a pushed message, also an encry
     await signIn(b, ben);
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
-    await b.getByRole("switch", { name: "Notifications" }).check();
+    await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when smaltino is closed")).toBeVisible();
     const benToken = await apiToken(ben);
     await expect.poll(() => pushersOf(benToken)).toEqual([expect.objectContaining({ app_id: "net.oele.smaltino.web" })]);
@@ -4112,7 +4112,7 @@ test("with no tab open, the service worker's notifications show as much as is ch
     await signIn(b, ben);
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
-    await b.getByRole("switch", { name: "Notifications" }).check();
+    await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when smaltino is closed")).toBeVisible();
     await b.getByRole("button", { name: "Close" }).click();
     const benToken = await apiToken(ben);
@@ -4210,7 +4210,7 @@ test("with no tab open, a session whose token ran out is renewed by the service 
     await signInAtMas(b, benName, `${benName}-pw`);
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
-    await b.getByRole("switch", { name: "Notifications" }).check();
+    await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when smaltino is closed")).toBeVisible();
     const signedIn = await keptSession(b);
     expect(signedIn.renewals ?? 0).toBe(0);
@@ -4288,7 +4288,7 @@ test("the settings say whether push works, and a test notification comes back th
     await expect(testButton).toHaveCount(0);
 
     // On: the homeserver is asked whether it lists this browser's pusher, and it does.
-    await page.getByRole("switch", { name: "Notifications" }).check();
+    await page.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(push).toContainText(
       "Push works: the homeserver wakes this browser through its push service when something arrives, also while smaltino is closed.",
     );
@@ -4353,7 +4353,7 @@ test("the settings say whether push works, and a test notification comes back th
     await expect(result).toContainText("The push gateway could not be reached:");
 
     // Off again: no pusher, nothing to test.
-    await page.getByRole("switch", { name: "Notifications" }).uncheck();
+    await page.getByRole("switch", { name: "Notifications", exact: true }).uncheck();
     await expect(push).toContainText("Notifications are off, so the homeserver does not wake this browser.");
     await expect(testButton).toHaveCount(0);
     await expect(result).toHaveCount(0);
@@ -4413,7 +4413,7 @@ test("typing, how far the other has read, and notifications", async ({ browser }
   // He asks for notifications and turns to something else.
   await b.getByTitle("Account", { exact: true }).click();
   await b.getByRole("tab", { name: "Settings" }).click();
-  await b.getByRole("switch", { name: "Notifications" }).check();
+  await b.getByRole("switch", { name: "Notifications", exact: true }).check();
   await expect(b.getByText("This browser notifies you of new messages")).toBeVisible();
   // Unless he chooses otherwise conversations are set in Inter, as Element sets it (a size
   // smaller than Material's body, on closer lines, its letters a trace closer together),
@@ -7349,7 +7349,7 @@ test("a session asks once for account data and statuses that are not there", asy
   await signIn(b, bo);
   await expandSection(b, "Invites");
   await row(b, ada.name).click();
-  await b.getByRole("button", { name: "Accept" }).click();
+  await b.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(composer(b)).toBeEnabled();
   // Her page, and the account's own status.
   await b.locator(".room > header .title-button").click();
@@ -13865,10 +13865,12 @@ test("settings are rows: a switch the whole row turns, what does something red w
   await action(profile.getByRole("button", { name: "Change password" }), cardEdge);
   await action(profile.getByRole("button", { name: "Delete account" }), cardEdge, true);
   const about = profile.locator("section.about");
-  // (The facts; under them the links of where to turn, each a row in a link.)
-  const facts = about.locator(":scope > .list-row");
+  // The facts, the links out of the app, and the button that opens the licences here.
+  const facts = about.locator(":scope > div.list-row");
   await expect(facts.locator(".list-row-headline")).toHaveText(["Account", "This device", "Version"]);
-  await expect(about.locator(":scope > a.link-row .list-row-headline")).toHaveText(["Contact", "Help", "Community rules"]);
+  await expect(about.locator(":scope > a.link-row .list-row-headline")).toHaveText(["Contact", "Help", "Community rules", "Privacy policy"]);
+  await expect(about.locator(":scope > button.list-row .list-row-headline")).toHaveText(["Open-source licences"]);
+  await action(about.getByRole("button", { name: "Open-source licences", exact: true }), cardEdge);
   for (const fact of await facts.all()) {
     expect((await box(fact)).height).toBeGreaterThan(72 - 1);
     near((await box(fact.locator(".list-row-headline"))).x, cardEdge, "a fact's words");
@@ -14716,19 +14718,21 @@ test("fields are one outlined field and one search pill", async ({ browser }) =>
   const labelOf = (field: Locator) => field.evaluate((el) => (el.id ? getComputedStyle(document.querySelector(`label[for="${el.id}"]`)!).color : ""));
   /** An outlined field: 56 high, its label above it, an edge of 1 in the outline, `--radius-xs`. */
   const outlined = async (page: Page, field: Locator, what: string) => {
-    const seen = await box(field);
+    // A password's outline encloses both the input and the button that reveals it.
+    const edge = (await field.getAttribute("type")) === "password" ? field.locator("xpath=..") : field;
+    const seen = await box(edge);
     near(seen.height, 56, `${what}: its height`);
     const label = page.locator(`label[for="${await field.getAttribute("id")}"]`);
     await expect(label, `${what}: a label of its own`).toHaveCount(1);
     const above = await box(label);
     near(seen.y - bottom(above), 4, `${what}: its label 4 above it`);
     near(above.x, seen.x, `${what}: its label at its start`);
-    const look = await style(field);
+    const look = await style(edge);
     expect(look.borderWidth, `${what}: its edge`).toBe("1px");
     expect(look.radius, `${what}: its corners`).toBe("4px");
-    expect(look.font, `${what}: body-large`).toBe("16px");
+    expect((await style(field)).font, `${what}: body-large`).toBe("16px");
     expect(await label.evaluate((el) => getComputedStyle(el).fontSize), `${what}: its label in body-small`).toBe("12px");
-    return seen;
+    return { ...seen, edge };
   };
 
   // ── The sign-in page: three fields, at rest, hovered and focused ─────────────────────────
@@ -14788,11 +14792,11 @@ test("fields are one outlined field and one search pill", async ({ browser }) =>
   const red = await colour(i, "var(--md-sys-color-error)");
   expect(await error.evaluate((el) => getComputedStyle(el).color), "the error: in the error colour").toBe(red);
   await again.blur();
-  expect((await style(again)).border, "in error: its edge").toBe(red);
+  expect((await style(seenAgain.edge)).border, "in error: its edge").toBe(red);
   expect(await labelOf(again), "in error: its label").toBe(red);
   await again.focus();
-  expect((await style(again)).shadow, "in error and focused: the second pixel in the error colour").toContain("inset");
-  expect((await style(again)).border, "in error and focused: still the error's edge").toBe(red);
+  expect((await style(seenAgain.edge)).shadow, "in error and focused: the second pixel in the error colour").toContain("inset");
+  expect((await style(seenAgain.edge)).border, "in error and focused: still the error's edge").toBe(red);
   // Put right, it is an ordinary field again.
   await again.fill("a new secret");
   await expect(again).not.toHaveAttribute("aria-invalid");
@@ -18281,7 +18285,7 @@ test("calls missed in a room are counted in the service worker's notification, f
     await signIn(b, ben);
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
-    await b.getByRole("switch", { name: "Notifications" }).check();
+    await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when smaltino is closed")).toBeVisible();
     await b.goto("/");
     const annToken = await apiToken(ann);
@@ -18345,7 +18349,7 @@ test("a ring that is given up leaves only its missed call, not a message about i
     await signIn(b, ben);
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
-    await b.getByRole("switch", { name: "Notifications" }).check();
+    await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when smaltino is closed")).toBeVisible();
     await b.goto("/");
     const annToken = await apiToken(ann);
@@ -18405,7 +18409,7 @@ test("with no tab open, a ring whose caller gives up is a missed call at once, a
     await signIn(b, ben);
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
-    await b.getByRole("switch", { name: "Notifications" }).check();
+    await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when smaltino is closed")).toBeVisible();
     // Ann's room, which Ben is in, where either of them may say that they are in its call.
     const annToken = await apiToken(ann);
@@ -19198,7 +19202,7 @@ test("someone is invited from the info of a conversation of two", async ({ brows
   await signIn(t, tove);
   await expandSection(t, "Invites");
   await row(t, /Invitation from|Rosa|dmrosa/).first().click();
-  await t.getByRole("button", { name: "Accept" }).click();
+  await t.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(messages(r).getByText(`${tove.name} joined`)).toBeVisible({ timeout: 30_000 });
   await say(t, "thanks for asking me in");
   await expect(messages(r).getByText("thanks for asking me in")).toBeVisible({ timeout: 30_000 });
@@ -19222,7 +19226,7 @@ test("the other person of a conversation of two is verified from its info", asyn
   await i.getByRole("button", { name: otto.userId }).click();
   await expandSection(o, "Invites");
   await row(o, /Invitation from/).click();
-  await o.getByRole("button", { name: "Accept" }).click();
+  await o.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(messages(i).getByText(`${otto.name} joined`)).toBeVisible();
 
   const info = await roomInfo(i);
@@ -19353,7 +19357,7 @@ test("shared history: the room says so, and each message shared with a newcomer 
   await expect(toast(a)).toContainText(`Invited ${ben.name}.`);
   await expandSection(b, "Invites");
   await row(b, roomName).click();
-  await b.getByRole("button", { name: "Accept" }).click();
+  await b.getByRole("button", { name: "Accept", exact: true }).click();
   // What was said before he came: read, and marked as shared by Ann.
   const before = messages(b).getByRole("listitem").filter({ hasText: "fired at cone 6" });
   await expect(before).toBeVisible({ timeout: 60_000 });

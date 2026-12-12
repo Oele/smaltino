@@ -145,6 +145,8 @@ test("typing kept to oneself: the other sees nothing, and the choice outlasts a 
   await expect(settings.getByRole("switch", { name: "Send typing notifications" })).not.toBeChecked();
   await settings.getByRole("switch", { name: "Send typing notifications" }).click();
   await expect(settings.getByRole("switch", { name: "Send typing notifications" })).toBeChecked();
+  // The switch turns at once. The core only shares typing after the server accepts the change.
+  await expect.poll(async () => (await accountData(annToken, ann.userId, "net.oele.smaltino.privacy"))?.typing_notices).toBe(true);
   await a.getByRole("button", { name: "Close" }).click();
   await a.getByRole("navigation", { name: "Rooms" }).locator("button.room-row").filter({ hasText: "Quiet keys" }).click();
   await composer(a).pressSequentially("hel");
