@@ -106,13 +106,28 @@ const CUT_ON_PURPOSE = [
   ".link-card-words strong",
   ".link-card-about",
   ".room-seen-topic",
-  // The titles of the bars but the room's keep their line: a side panel's, the account's name in
-  // the list's, and the room's name over a picture looked at.
+  // The titles of the bars keep their line: a side panel's, the account's name in the list's, the
+  // room's name over a picture looked at, and the room's name in the bar over its conversation,
+  // which is one row there (the owner's choice, 2026-12-11).
   ".side-head h3",
   "button.me",
   ".me-name",
   ".viewer-back span",
+  ".room > header h2",
+  ".room > header .title-button",
 ].join(", ");
+
+/**
+ * Clicks the button `name` of the bar over the conversation; at an accessibility size of text,
+ * where the bar is one row and holds its buttons in its "More" (RoomView.tsx), the menu's item.
+ */
+async function barButton(page: Page, name: string): Promise<void> {
+  const header = page.locator(".room > header");
+  const button = header.getByRole("button", { name, exact: true });
+  if (await button.isVisible()) return button.click();
+  await header.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menu", { name: "More" }).getByRole("menuitem", { name, exact: true }).click();
+}
 
 /**
  * What waits on a choice of design at an accessibility size of text, which `largeTextFaults`
@@ -322,9 +337,10 @@ async function screens(browser: Browser, large: boolean) {
   await setRoomAddress(adaToken, ada.userId, mosaic, `mosaic${run}`);
 
   const a = await opened(await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 1200, height: 760 } })).newPage(), false);
-  // (At twice the size of text a device's window is taller than most: the room's bar and the
-  // message box, which grow with the text, left the conversation between them too little room
-  // to click in. Its width is a device's, as it is that which words run out of.)
+  // (At twice the size of text a device's window is taller than most: the message box, which
+  // grows with the text, and the room's bar, until it was one row there, left the conversation
+  // between them too little room to click in. Its width is a device's, as it is that which words
+  // run out of.)
   const device = { width: 390, height: large ? 1100 : 780 };
   const g = await opened(await (await browser.newContext({ reducedMotion: "reduce", viewport: device, colorScheme: "dark" })).newPage(), true);
   await a.goto("/");
@@ -490,7 +506,9 @@ async function screens(browser: Browser, large: boolean) {
   await a.getByRole("dialog", { name: "Name and topic" }).getByLabel("Topic").fill("Cobalt, grout and the border pattern");
   await a.screenshot({ path: `${SHOTS}/edit-room-desktop.png` });
   await a.getByRole("dialog", { name: "Name and topic" }).getByRole("button", { name: "Save" }).click();
-  await g.getByText(/Cobalt, grout/).waitFor();
+  // (On the device, in the line under the room's name: which is left out of the bar at twice the
+  // size of text, so there only come.)
+  await g.getByText(/Cobalt, grout/).waitFor({ state: large ? "attached" : "visible" });
   await info.getByText(/Cobalt, grout/).waitFor();
   await a.screenshot({ path: `${SHOTS}/details-desktop.png` });
   await info.getByRole("button", { name: /^People/ }).click();
@@ -514,9 +532,9 @@ async function screens(browser: Browser, large: boolean) {
 
   // At an accessibility size of text (textSize.ts: the page's text at 1.45 times the usual or
   // more; here twice, as the browser's own size of text would have it): what the design holds
-  // to a line or two wraps rather than being cut short, the room's name and the line under it
-  // in the bar too, a room's last message keeps three lines, and the settings keep their words
-  // whole within the dialog (docs/STYLE.md). (In the walk at the usual size: the one at twice
+  // to a line or two wraps rather than being cut short, a room's last message keeps three lines,
+  // the bar over a conversation is one row, and the settings keep their words whole within the
+  // dialog (docs/STYLE.md). (In the walk at the usual size: the one at twice
   // it measures each of its screens for these on its own.)
   if (!large) {
     const html = g.locator("html");
@@ -529,7 +547,11 @@ async function screens(browser: Browser, large: boolean) {
     expect(await cutShort(".list-row-headline"), "no room's name cut short").toEqual([]);
     await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
     await g.locator(".room > header h2").getByText("Mosaic workshop").waitFor();
-    expect(await cutShort(".room > header :is(h2, .title-button, .room-about)"), "the bar's words whole").toEqual([]);
+    // The bar over it one row, no higher than at the usual size: the name on one line, nothing
+    // under it, the bar's buttons in its "More".
+    expect((await g.locator(".room > header").boundingBox())!.height, "the bar one row").toBeLessThanOrEqual(65);
+    await expect(g.locator(".room > header .room-about")).toBeHidden();
+    await expect(g.locator(".room > header").getByRole("button", { name: "More", exact: true })).toBeVisible();
     // The message box keeps room for its words: they have a line of their own in it, the plus
     // and the emoji under them, and what it asks for fits on that line.
     const box = await g.locator(".composer textarea").evaluate((field: HTMLTextAreaElement) => {
@@ -645,8 +667,16 @@ async function screens(browser: Browser, large: boolean) {
   await poll(a).getByText("1 person voted.").waitFor();
   await a.screenshot({ path: `${SHOTS}/poll-desktop.png` });
   await g.screenshot({ path: `${SHOTS}/poll-phone-dark.png` });
-  // (What is pinned is asked again as something happens in the room: Grace has it since the poll.)
-  await pins(g).click();
+  // (What is pinned is asked again as something happens in the room: Grace has it since the poll.
+  // At twice the size of text the bar's "More" holds it, with the bar's other buttons.)
+  if (large) {
+    await g.locator(".room > header").getByRole("button", { name: "More", exact: true }).click();
+    await g.getByRole("menu", { name: "More" }).getByRole("menuitem", { name: "1 pinned message" }).waitFor();
+    await g.screenshot({ path: `${SHOTS}/room-more-phone-dark.png` });
+    await g.keyboard.press("Escape");
+    await g.getByRole("menu", { name: "More" }).waitFor({ state: "detached" });
+  }
+  await barButton(g, "1 pinned message");
   await pinned(g).getByRole("listitem").waitFor();
   await g.screenshot({ path: `${SHOTS}/pinned-phone-dark.png` });
   await pinned(g).getByRole("button", { name: "Close" }).click();
@@ -702,7 +732,7 @@ async function screens(browser: Browser, large: boolean) {
     await page.keyboard.press("Escape");
     await viewer.waitFor({ state: "detached" });
 
-    await page.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();
+    await barButton(page, "Search");
     const search = page.getByRole("complementary", { name: "Search" });
     await search.getByRole("searchbox").fill("cobalt");
     await search.getByRole("list", { name: "Results" }).getByRole("listitem").first().waitFor();

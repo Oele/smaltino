@@ -4585,6 +4585,141 @@ test("the browser's own size of text is the page's as it comes, the app's own on
   await expect(zoomed.getByRole("button", { name: "Back to rooms" })).toBeVisible();
 });
 
+// At an accessibility size of text, in a device's width (the owner's choice, 2026-12-11, the same
+// on Android and iOS; docs/STYLE.md, "Large text"): a setting's switch stands under its words,
+// where they begin, its words the whole width, also where their longest word would fit beside it;
+// and the bar over a conversation is one row (the way back, the room's picture, its name on one
+// line, "More"), whose menu holds the bar's buttons and the room's info, each doing what its
+// button does. At the usual size both are as they were.
+test("at an accessibility size a setting's switch stands under its words, and the room's bar is one row with its buttons in a menu", async ({ browser }) => {
+  const run = runId();
+  const ida = await register(`ida${run}`);
+  const jon = await register(`jon${run}`);
+  const token = await apiToken(ida);
+  const name = `Mosaic workshop of the north ${run}`;
+  const roomId = await createPlainRoom(token, name, [jon]);
+  await joinRoom(await apiToken(jon), roomId);
+  const kept = await sendRaw(token, roomId, { msgtype: "m.text", body: "The cobalt glass arrived this morning." });
+  await sendState(token, roomId, "m.room.pinned_events", "", { pinned: [kept] });
+  const page = await openPage(browser, undefined, { viewport: { width: 390, height: 780 } });
+  await signIn(page, ida);
+  const html = page.locator("html");
+  const header = page.locator(".room > header");
+  const more = header.getByRole("button", { name: "More", exact: true });
+
+  // At the usual size: the bar's buttons in it, no "More"; the switch of Effects beside its words.
+  await expect(html).not.toHaveAttribute("data-large-text");
+  await openRow(page, name);
+  await expect(messages(page).getByText("The cobalt glass arrived this morning.")).toBeVisible();
+  await expect(header.getByRole("button", { name: "Search", exact: true })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Reading view" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "1 pinned message" })).toBeVisible();
+  await expect(more).toBeHidden();
+  await page.getByRole("button", { name: "Back to rooms" }).click();
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Settings" }).click();
+  const settings = page.getByRole("tabpanel", { name: "Settings" });
+  const effects = settings.getByRole("switch", { name: "Effects", exact: true });
+  await effects.scrollIntoViewIfNeeded();
+  const [usualWords, usualSwitch] = await Promise.all([effects.locator(".list-row-text").boundingBox(), effects.locator(".list-row-switch").boundingBox()]);
+  expect(usualSwitch!.x, "the switch of Effects beside its words at the usual size").toBeGreaterThanOrEqual(usualWords!.x + usualWords!.width);
+
+  // Twice the size: every setting's switch under its words, where they begin, the words to the
+  // row's end; "Effects" and "Read receipts", which fit beside their switch, too.
+  await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
+  await expect(html).toHaveAttribute("data-large-text", "");
+  /** Where each switch in `within` stands against its words, measured in the page. */
+  const switches = (within: Locator) =>
+    within.getByRole("switch").evaluateAll((all) =>
+      all.map((row) => {
+        row.scrollIntoView({ block: "center" });
+        const words = row.querySelector(".list-row-text")!.getBoundingClientRect();
+        const drawn = row.querySelector(".list-row-switch")!.getBoundingClientRect();
+        const box = row.getBoundingClientRect();
+        const end = box.right - parseFloat(getComputedStyle(row).paddingInlineEnd);
+        return {
+          name: row.querySelector(".list-row-headline")!.textContent,
+          under: drawn.top >= words.bottom - 0.5,
+          where: Math.abs(drawn.left - words.left),
+          short: end - words.right,
+        };
+      }),
+    );
+  const turned = await switches(settings);
+  expect(turned.map((one) => one.name)).toEqual(expect.arrayContaining(["Effects", "Read receipts", "Online status", "Link previews in encrypted rooms"]));
+  for (const one of turned) {
+    expect(one.under, `${one.name}: the switch under its words`).toBe(true);
+    expect(one.where, `${one.name}: the switch where its words begin`).toBeLessThan(1);
+    expect(one.short, `${one.name}: its words to the row's end`).toBeLessThan(1);
+  }
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+
+  // The conversation's bar: one row, no higher than at the usual size; the way back, the
+  // picture, the name on one line (cut short: it is long), "More"; nothing under the name, and
+  // none of the bar's buttons but in the menu.
+  await openRow(page, name);
+  await expect(more).toBeVisible();
+  const bar = (await header.boundingBox())!;
+  expect(bar.height, "the bar as high as at the usual size").toBeLessThanOrEqual(65);
+  for (const part of [header.getByRole("button", { name: "Back to rooms" }), header.locator(".avatar"), header.locator(".title-button"), more]) {
+    const box = (await part.boundingBox())!;
+    expect(Math.abs(box.y + box.height / 2 - (bar.y + bar.height / 2)), "on the bar's one row").toBeLessThan(4);
+  }
+  const title = await header.locator(".title-button").evaluate((button) => ({
+    lines: button.getBoundingClientRect().height / parseFloat(getComputedStyle(button).lineHeight),
+    cut: button.scrollWidth > button.clientWidth,
+  }));
+  expect(title.lines, "the name on one line").toBeLessThan(1.5);
+  expect(title.cut, "a long name cut short").toBe(true);
+  await expect(header.locator(".room-about")).toBeHidden();
+  for (const button of ["Search", "Reading view", "Start a call", "1 pinned message"]) await expect(header.getByRole("button", { name: button, exact: true })).toBeHidden();
+
+  // Its menu: what is pinned, the call, the reading view, the search, and the room's info.
+  const menu = page.getByRole("menu", { name: "More" });
+  const pick = async (item: string) => {
+    await more.click();
+    await menu.getByRole(item === "Reading view" ? "menuitemcheckbox" : "menuitem", { name: item, exact: true }).click();
+    await expect(menu).toHaveCount(0);
+  };
+  await more.click();
+  await expect(menu.getByRole("menuitem").or(menu.getByRole("menuitemcheckbox"))).toHaveText(["1 pinned message", "Start a call", "Reading view", "Search", "Room info"]);
+  await expect(menu.getByRole("menuitemcheckbox", { name: "Reading view" })).toHaveAttribute("aria-checked", "false");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await pick("1 pinned message");
+  const pinned = page.getByRole("complementary", { name: "Pinned messages" });
+  await expect(pinned.getByText("The cobalt glass arrived this morning.")).toBeVisible();
+  await pinned.getByRole("button", { name: "Close" }).click();
+  await pick("Reading view");
+  await expect(page.locator(".messages.reading")).toHaveCount(1);
+  await more.click();
+  await expect(menu.getByRole("menuitemcheckbox", { name: "Reading view" })).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Escape");
+  await pick("Reading view");
+  await expect(page.locator(".messages.reading")).toHaveCount(0);
+  await pick("Search");
+  const search = page.getByRole("complementary", { name: "Search" });
+  await expect(search.getByRole("searchbox")).toBeVisible();
+  await search.getByRole("button", { name: "Close" }).click();
+  await pick("Room info");
+  const info = page.getByRole("complementary", { name: "Room info" });
+  await expect(info.getByRole("button", { name: /^People/ })).toBeVisible();
+  // Its Favourite: the switch under its word, where the words begin, after the star.
+  const favourite = await switches(info);
+  expect(favourite.map((one) => one.name)).toEqual(["Favourite"]);
+  expect(favourite[0]!.under, "Favourite: the switch under its word").toBe(true);
+  expect(favourite[0]!.where, "Favourite: the switch where its word begins").toBeLessThan(1);
+  await info.getByRole("button", { name: "Close" }).click();
+  await expect(info).toHaveCount(0);
+  // The name is still the way to the room's info.
+  await header.locator(".title-button").click();
+  await expect(info).toBeVisible();
+  await info.getByRole("button", { name: "Close" }).click();
+  // And the call: begun (or told that this homeserver has none).
+  await pick("Start a call");
+  await expect(page.locator(".in-call-bar")).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
+});
+
 // The theme is the account's (the design lead, 2026-11-28): smaltino's own with one of its
 // accents, or one of the known colour schemes, each in its own ground and accent, the
 // conversation in its colours too; chosen on one device, shown on every other.

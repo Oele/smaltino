@@ -295,6 +295,8 @@ export function RoomView({
   const warns = warnsUnencrypted(room);
   // The page of the room's info that the lock's panel leads to, rather than the info itself.
   const [infoAt, setInfoAt] = useState<{ page: InfoStart }>();
+  // The menu of the bar's buttons, at an accessibility size of text (see the bar).
+  const [barMenu, setBarMenu] = useState<MenuPoint>();
   const backToSearch = searching?.opened?.roomId === room.id &&
     (panel === "search-result" || (inThread !== undefined && inThread.eventId === searching.opened.eventId));
 
@@ -400,6 +402,62 @@ export function RoomView({
               }}
             />
           </span>
+        )}
+        {/* At an accessibility size of text (textSize.ts) the bar is one row: the way back, the
+            picture, the name on one line, and this, which holds the bar's buttons above and the
+            room's info, in their order (styles.css shows it there, and hides them); as Android
+            and iOS have it (docs/STYLE.md, "Large text"). Below that size it is not shown. */}
+        {joined && (
+          <IconButton
+            icon="more"
+            label={t("More")}
+            className="bar-more"
+            aria-haspopup="menu"
+            aria-expanded={barMenu !== undefined}
+            onClick={(event) => {
+              const box = event.currentTarget.getBoundingClientRect();
+              setBarMenu({ x: box.right, y: box.bottom, end: true, keys: event.detail === 0, from: event.currentTarget });
+            }}
+          />
+        )}
+        {barMenu && (
+          <ContextMenu
+            at={barMenu}
+            label={t("More")}
+            items={[
+              ...(pins && pins.messages.length > 0
+                ? [
+                    {
+                      label: pins.messages.length === 1 ? t("1 pinned message") : t("{n} pinned messages", { n: pins.messages.length }),
+                      icon: "pin" as const,
+                      onSelect: () => setSide("pinned"),
+                    },
+                  ]
+                : []),
+              ...(calls.state?.roomId !== room.id
+                ? [{ label: room.in_call.length > 0 ? t("Join the call") : t("Start a call"), icon: "call" as const, onSelect: () => calls.join(room) }]
+                : []),
+              { label: t("Reading view"), icon: "book", checked: reading, onSelect: () => setReading(!reading) },
+              {
+                label: t("Search"),
+                icon: "search",
+                onSelect: () => {
+                  if (!searching) onSearch(() => ({ everywhere: false, roomId: room.id, text: "", tab: "messages" }));
+                  setSide("search");
+                },
+              },
+              {
+                label: t("Room info"),
+                icon: "info",
+                apart: true,
+                onSelect: () => {
+                  setInfoAt(undefined);
+                  setSide("info");
+                },
+              },
+            ] satisfies MenuItem[]}
+            onClose={() => setBarMenu(undefined)}
+          />
         )}
       </header>
       {notices && <div className="room-notices">{notices}</div>}

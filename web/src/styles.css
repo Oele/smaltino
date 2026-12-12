@@ -2480,25 +2480,38 @@ body { letter-spacing: var(--interface-spacing, normal); }
 
 /* At an accessibility size of text: the page's text at 1.45 times the usual 16 px or more
    (textSize.ts marks the page), as Android's font scale of 1.45 and iOS's sizes AX1 to AX5
-   (docs/STYLE.md). Words the design holds to a line or two (a name, the room's name and the line
-   under it in the bar, which grows with them, a banner, a setting, a row of a list) wrap, as many
-   lines as they need, rather than being cut short: at that size a line holds a word or two.
-   A preview of what was said (a room's last message, a thread, what a reply quotes) keeps three
-   lines: the whole of it is a click away. The titles of the other bars (the account's, a side
-   panel's) keep their line, as on Android and iOS, whose bars do not grow. Below that size
-   nothing here applies. */
+   (docs/STYLE.md). Words the design holds to a line or two (a name, a banner, a setting, a row of
+   a list) wrap, as many lines as they need, rather than being cut short: at that size a line
+   holds a word or two. A preview of what was said (a room's last message, a thread, what a reply
+   quotes) keeps three lines: the whole of it is a click away. The bars' titles keep their line,
+   the room's name in the bar over its conversation too (below), as on Android and iOS, whose bars
+   do not grow. Below that size nothing here applies. */
 :root[data-large-text] :is(
   .list-row-headline, .list-row-supporting, .list-row-mark > span,
-  .room > header h2, .title-button, .room-about,
   .sender, .quote strong, .hit-room, .hit-from strong
 ) { white-space: normal; overflow-wrap: anywhere; }
 :root[data-large-text] :is(.list-row-supporting.two, .banner-text, .error-view .reason) { display: block; -webkit-line-clamp: none; line-clamp: none; }
 /* (A banner's actions no wider than the banner: their words wrap, as on Android and iOS.) */
 :root[data-large-text] .banner-actions { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
-/* (The room's picture, name and the line under it on a line of their own in the bar, under the
-   way back and the room's buttons, as Android and iOS have them in a band under theirs.) */
-:root[data-large-text] .room > header { flex-wrap: wrap; row-gap: var(--space-s); }
-:root[data-large-text] .room > header > .room-title { order: 1; flex-basis: 100%; }
+/* (The bar over a conversation one row, as at the usual sizes (the owner's choice, 2026-12-11; as
+   Android and iOS have it): the way back, the room's picture, its name on one line, cut short
+   with an ellipsis where it is long, and "More" (RoomView.tsx), a menu of the bar's buttons and
+   the room's info, in their place; the line under the name left out. Its buttons, picture and
+   spacing at their usual measures in px, as Android's and iOS's bars do not grow with the text;
+   the name at the size of the text. Grown with the text and wrapped, the bar took almost half of
+   a device's height: the way back alone, the buttons, then the picture and the name over two
+   lines and the line under it, and the conversation had the rest.) */
+.room > header > .bar-more { display: none; }
+:root[data-large-text] .room > header { gap: 4px; min-height: 64px; padding: 8px 4px; }
+:root[data-large-text] .room > header > .actions { display: none; }
+:root[data-large-text] .room > header > .bar-more { display: inline-flex; margin-inline-start: auto; }
+:root[data-large-text] .room > header button.icon-button { width: 48px; height: 48px; }
+:root[data-large-text] .room > header button.icon-button > .icon { width: 24px; height: 24px; }
+:root[data-large-text] .room > header .avatar { width: 32px; height: 32px; font-size: 14px; }
+:root[data-large-text] .room > header .room-heading { gap: 8px; }
+:root[data-large-text] .room > header .room-name-line { gap: 4px; }
+:root[data-large-text] .room > header .room-lock .icon { width: 16px; height: 16px; }
+:root[data-large-text] .room > header .room-about { display: none; }
 /* (The words of the message box on a line of their own in it, the plus and the emoji under them
    at its foot, at its start and its end: between the two, which grow with the text, the words
    had room for a letter or two. The card of what is answered stays over them all.) */
@@ -2549,7 +2562,8 @@ body { letter-spacing: var(--interface-spacing, normal); }
    instead, where they begin, 8 under them, as Android's and iOS's do: these grow with the text
    here, and beside a setting's words a switch left them a letter or two to a line ("E", "ff" of
    "Effects"), beside a room's name its time "Mosa", "ic", "works", "hop". Where the longest word
-   fits beside it, it stays there, as a small one (a ×) does. The row wraps it onto a line of its own where its
+   fits beside it, it stays there, as a small one (a ×) does; but a switch, which goes under its
+   words always (below). The row wraps it onto a line of its own where its
    words, as wide as their longest word (`min-content`, of words in a column: a grid of words
    that are cut short has none), and it do not fit side by side; it then stands the room of what
    is at the row's start further in (`--lead-room`), which the words give back on their own
@@ -2570,6 +2584,12 @@ body { letter-spacing: var(--interface-spacing, normal); }
   overflow-wrap: break-word;
 }
 :root[data-large-text] .list-row > :is(.list-row-control, .list-row-switch, .list-row-meta) { margin-inline-start: var(--lead-room); }
+/* (A setting's switch stands under its words always, where they begin, its words the whole width,
+   whether or not their longest word would fit beside it (the owner's choice, 2026-12-11; as
+   Android and iOS have it): beside it, words that did fit stood in a narrow column ("Link",
+   "previews", "in", "encrypted", "rooms"), and one row's switch stood beside its words where the
+   next one's stood under them.) */
+:root[data-large-text] .list-row:has(> .list-row-switch) > .list-row-text { width: 100%; }
 :root[data-large-text] :is(.list-row.preview .list-row-supporting, .quote-text, .thread-under .muted) {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; white-space: normal; overflow-wrap: anywhere;
 }
