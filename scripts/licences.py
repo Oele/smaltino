@@ -246,10 +246,15 @@ def main() -> None:
     platform, out = args
     libraries = {"web": npm, "android": lambda: android(flavor), "ios": swift}[platform]()
     order = lambda p: (p["name"].lower(), p["version"])  # noqa: E731
+
+    def once(parts):
+        # (A package installed twice, for two sets of its peers, is one part.)
+        return sorted({(p["name"], p["version"]): p for p in parts}.values(), key=order)
+
     listed = {
-        "core": sorted(core(platform), key=order),
-        "libraries": sorted(libraries, key=order),
-        "material": sorted((part(*m) for m in MATERIAL[platform]), key=order),
+        "core": once(core(platform)),
+        "libraries": once(libraries),
+        "material": once(part(*m) for m in MATERIAL[platform]),
     }
     unknown = [p["name"] for group in listed.values() for p in group if p["licence"] == "unknown"]
     if unknown:
