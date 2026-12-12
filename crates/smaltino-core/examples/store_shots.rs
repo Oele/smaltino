@@ -457,6 +457,8 @@ async fn main() {
             .unwrap_or_else(|e| panic!("{account} signs in: {e}"));
         app.start_sync().await;
         app.set_display_name(name).await.unwrap();
+        // Agreed to the community rules, so that the apps signed in as them go to the rooms.
+        app.agree_to_rules().await.unwrap();
         apps.push(app);
         stores.push(store);
     }

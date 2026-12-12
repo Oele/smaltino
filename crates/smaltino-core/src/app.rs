@@ -176,6 +176,9 @@ pub struct App {
     /// How the server ended this device's sign-in, once it has (`session_end.rs`).
     pub(crate) ended: watch::Sender<Option<SessionEnd>>,
     _session_end: Subscription,
+    /// The agreement to the community rules on its way to the account's data, where it
+    /// could not be written when it was made (`rules.rs`).
+    pub(crate) rules_on_their_way: std::sync::Mutex<Option<Subscription>>,
 }
 
 /// Puts the key of a message into the backup as soon as the message is sent.
@@ -634,6 +637,7 @@ impl App {
             account_data_seen,
             ended,
             _session_end: session_end,
+            rules_on_their_way: std::sync::Mutex::default(),
         })
     }
 

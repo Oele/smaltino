@@ -6800,3 +6800,80 @@ async fn a_server_that_takes_no_reports_of_people_says_so() {
         "taken by the server itself"
     );
 }
+
+/// An agreement to the community rules made while the account's data could not be written
+/// (offline) is kept on the device at once, without holding the user up, and reaches the
+/// account later by itself: not while the server cannot be reached, also not after a new
+/// start; as soon as it can be, without anything asked of the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agreement_made_offline_reaches_the_account_later() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("olga{}", common::run());
+    let olga = register(&lab, &name, "olga-secret-1").await;
+    let app = App::login(
+        &store_in(&dir),
+        proxy.url(),
+        &name,
+        "olga-secret-1",
+        "core test",
+    )
+    .await
+    .unwrap();
+    let token = token(&app);
+    // What the account's data says, asked of the server itself (not through the proxy).
+    let kept = || async {
+        let answer = reqwest::Client::new()
+            .get(format!(
+                "{lab}/_matrix/client/v3/user/{olga}/account_data/net.oele.smaltino.rules"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        if answer.status() == reqwest::StatusCode::NOT_FOUND {
+            None
+        } else {
+            Some(answer.json::<serde_json::Value>().await.unwrap())
+        }
+    };
+    let offline = proxy
+        .add(&json!({
+            "action": "fail", "method": "PUT", "path": "/account_data/net\\.oele\\.smaltino\\.rules$",
+        }))
+        .await;
+
+    let began = std::time::Instant::now();
+    app.agree_to_rules().await.unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "agreeing waited {:?}",
+        began.elapsed()
+    );
+    assert!(app.rules_agreed().await, "agreed, on this device");
+    assert_eq!(kept().await, None, "not in the account's data yet");
+
+    // A new start, the server still out of reach: agreed all the same, not written yet.
+    let session = app.session().clone();
+    drop(app);
+    let again = App::restore(session, None).await.unwrap();
+    assert!(again.rules_agreed().await, "agreed, after a new start");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(kept().await, None);
+
+    // Reachable again: it gets there by itself.
+    proxy.remove(offline).await;
+    let mut there = None;
+    for _ in 0..80 {
+        there = kept().await;
+        if there.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(
+        there.expect("the agreement, in the account's data")["version"],
+        1
+    );
+}
