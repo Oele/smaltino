@@ -129,6 +129,12 @@ final class Conversation {
     private(set) var resets = 0
     @ObservationIgnored private let cuts = CutWatch()
 
+    #if DEBUG
+    /// For the tests: started with `--timeline-late`, a room's timeline is at hand only a
+    /// while after its first items are shown, as on a busy server (`markAsRead`).
+    private static let late = ProcessInfo.processInfo.arguments.contains("--timeline-late")
+    #endif
+
     /// Opens the room as it goes on; or, with `at`, a part of it around that message
     /// (Found.swift), which comes with what was said before and after it; or, with `thread`,
     /// the thread under that message (ThreadView.swift): what is sent then goes into it.
@@ -216,10 +222,20 @@ final class Conversation {
             } else if let at {
                 timeline = try await session.client.openTimelineAtChanges(roomId: roomId, eventId: at, listener: heard)
             } else {
-                timeline = try await session.client.openTimelineChanges(roomId: roomId, listener: heard)
+                let opened = try await session.client.openTimelineChanges(roomId: roomId, listener: heard)
+                #if DEBUG
+                // (Late, for the tests: as the core hands it over when the server is busy.)
+                if Self.late { try? await Task.sleep(for: .milliseconds(600)) }
+                #endif
+                timeline = opened
             }
             // (Changes that did not fit before the timeline was at hand to ask for it whole.)
             if lost { timeline?.resend() }
+            // (Read before it was at hand: told now, without holding up the older messages.)
+            if readWanted {
+                readWanted = false
+                Task { await markAsRead() }
+            }
             opening = false
             await older()
         } catch {
@@ -426,7 +442,22 @@ final class Conversation {
         }
     }
 
-    func markAsRead() async { try? await timeline?.markAsRead() }
+    /// Tells the server how far the room is read: up to its latest event. Asked before the
+    /// timeline is at hand, it is done as soon as that is (`openTimeline`): the first items
+    /// come before it, and the conversation asks as they come. A conversation whose items
+    /// were all there at once asked only then, and never told the server anything: the room
+    /// stayed unread, and its read receipt never went (SettingsTests, on a busy lab server,
+    /// 12 December 2026). Android and the web ask again once the timeline is there.
+    func markAsRead() async {
+        guard let timeline else {
+            readWanted = true
+            return
+        }
+        try? await timeline.markAsRead()
+    }
+
+    /// Whether the room was to be read before its timeline was at hand (`markAsRead`).
+    @ObservationIgnored private var readWanted = false
 }
 
 /// A conversation: its messages, newest at the bottom, and a box to write in.
