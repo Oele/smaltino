@@ -8743,6 +8743,96 @@ test("a space narrows the list down to its rooms, and offers the others to join"
   await expect(waiting).toHaveCount(0);
 });
 
+test("the list invites people to Smaltino with only the public link and respects cancellation", async ({ browser }) => {
+  const ada = await register(`ada${runId()}`);
+  await createPlainRoom(await apiToken(ada), "Private studio");
+  const page = await openPage(browser);
+  await allowClipboard(page);
+  await signIn(page, ada);
+  await openRow(page, "Private studio");
+  await composer(page).fill("An unfinished thought");
+  const requests: string[] = [];
+  await page.context().route("https://smaltino.org/**", (route) => {
+    requests.push(route.request().url());
+    return route.abort();
+  });
+  const title = "Invite people to Smaltino";
+  const link = "https://smaltino.org/";
+  const plus = page.getByRole("button", { name: "New chat, room or space" });
+  const menu = page.getByRole("menu", { name: "New chat, room or space" });
+  const invite = menu.getByRole("menuitem", { name: title, exact: true });
+  const choose = async () => {
+    await plus.click();
+    await invite.click();
+    await expect(menu).toHaveCount(0);
+  };
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await page.evaluate(() => navigator.clipboard.writeText("before"));
+  // Record exactly what the browser would receive, without contacting anyone.
+  const sheet = await page.evaluateHandle(() => {
+    const offers: ShareData[] = [];
+    Object.defineProperty(navigator, "canShare", { configurable: true, value: () => true });
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: async (data: ShareData) => {
+        offers.push(data);
+        if (offers.length === 2) throw new DOMException("Cancelled", "AbortError");
+      },
+    });
+    return offers;
+  });
+  await plus.press("Enter");
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(invite).toBeFocused();
+  await expect(invite.locator(".icon")).toBeVisible();
+  expect(await sheet.jsonValue()).toEqual([]);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/invite-app-menu.png" });
+  await page.keyboard.press("Enter");
+  await expect(plus).toBeFocused();
+  expect(await sheet.jsonValue()).toEqual([{ url: link }]);
+  await choose();
+  await expect(plus).toBeFocused();
+  expect(await sheet.jsonValue()).toEqual([{ url: link }, { url: link }]);
+  expect(await clipboard()).toBe("before");
+  await expect(toast(page)).toHaveCount(0);
+
+  await page.evaluate(() => { Object.defineProperty(navigator, "share", { configurable: true, value: undefined }); });
+  await choose();
+  await expect(plus).toBeFocused();
+  await expect(toast(page)).toHaveText("Link copied.");
+  expect(await clipboard()).toBe(link);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/invite-app-copied.png" });
+
+  // Denial of both APIs leaves a selected, read-only link for manual copying.
+  const attempts = await page.evaluateHandle(() => {
+    const writes: unknown[] = [];
+    const denied = async (data: unknown) => {
+      writes.push(data);
+      throw new DOMException("Blocked", "NotAllowedError");
+    };
+    Object.defineProperty(navigator, "share", { configurable: true, value: denied });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: denied } });
+    return writes;
+  });
+  await choose();
+  const dialog = page.getByRole("dialog", { name: title });
+  await expect(dialog).toContainText("The link could not be copied.");
+  expect(await attempts.jsonValue()).toEqual([{ url: link }, link]);
+  const field = dialog.getByRole("textbox", { name: "Link", exact: true });
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue(link);
+  await expect(field).not.toBeEditable();
+  expect(await field.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([0, link.length]);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/invite-app-manual.png" });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(plus).toBeFocused();
+  await expect(row(page, "Private studio")).toHaveAttribute("aria-current", "page");
+  await expect(composer(page)).toHaveValue("An unfinished thought");
+  expect(requests).toEqual([]);
+});
+
 // The list's "+" starts all there is to start, as in Element X: a
 // space among them, and a room in it, which the space's members may join uninvited.
 test("the list's + makes a space, and a room in it that the space's members may join", async ({ browser }) => {
@@ -8755,7 +8845,7 @@ test("the list's + makes a space, and a room in it that the space's members may 
   const plus = a.getByRole("button", { name: "New chat, room or space" });
   await plus.click();
   const menu = a.getByRole("menu", { name: "New chat, room or space" });
-  await expect(menu.getByRole("menuitem")).toHaveText(["Chat with someone", "New room", "New space", "Join a room"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Chat with someone", "New room", "New space", "Join a room", "Invite people to Smaltino"]);
   await a.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
 
@@ -18806,6 +18896,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
     "New room",
     "New space",
     "Join a room",
+    "Invite people to Smaltino",
   ]);
   await a.keyboard.press("Escape");
 });
@@ -22588,7 +22679,7 @@ for (const [code, locale] of [
 
     // What the list's "+" starts, and a new room.
     await a.getByRole("button", { name: L("New chat, room or space") }).click();
-    for (const what of ["Chat with someone", "New room", "New space", "Join a room"]) {
+    for (const what of ["Chat with someone", "New room", "New space", "Join a room", "Invite people to Smaltino"]) {
       await expect(a.getByRole("menuitem", { name: L(what) })).toBeVisible();
     }
     await a.getByRole("menuitem", { name: L("New room") }).click();

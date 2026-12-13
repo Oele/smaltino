@@ -1,6 +1,7 @@
 import { t } from "./i18n";
 import { ALL_CONVERSATIONS, KnownRooms, useScopedRooms } from "./known-rooms";
 import { RoomMenu } from "./RoomMenu";
+import { APP_LINK, shareApp } from "./projectSite";
 import { Ringing } from "./Ringing";
 import { ContextMenu, type MenuPoint, menuPoint } from "./ContextMenu";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type CSSProperties } from "react";
@@ -8,7 +9,7 @@ import { Call, type CallState } from "./call";
 import { CallBar, type Calls, CallScreen, CallsContext } from "./CallBar";
 import { rememberName } from "./core";
 import type { AccountState, Client, LeftRoom, Person, PictureRules, PublicRoom, RoomList, RoomListFilter, RoomSummary, Security, SyncState, Verification, WatchedRooms } from "./core";
-import { AccountLocked, AccountStateContext, SuspendedBanner, suspendedWords, useSuspended } from "./account";
+import { AccountLocked, AccountStateContext, LEAVING_ACCOUNT, SuspendedBanner, suspendedWords, useSuspended } from "./account";
 import { Avatar } from "./Avatar";
 import { MatrixLinks } from "./MessageText";
 import { Button } from "./Button";
@@ -42,6 +43,7 @@ import { Unfold } from "./Unfold";
 import { Banner } from "./Banner";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
+import { TextInput } from "./TextInput";
 import { LoadingBar, LoadingRows, LoadingView } from "./Loading";
 import { duration, easing, lessMotion, useListMotion } from "./motion";
 import { ConversationFilters } from "./ConversationFilters";
@@ -540,6 +542,35 @@ function Conversations({
   // What the "+" under the list offers, while its menu is open; and what was chosen from it.
   const [newMenu, setNewMenu] = useState<MenuPoint>();
   const [starting, setStarting] = useState<Starting>();
+  const invite = useRef<AbortController>(undefined);
+  const [manualLink, setManualLink] = useState<HTMLElement>();
+  useLayoutEffect(() => {
+    const clear = () => {
+      invite.current?.abort();
+      setManualLink(undefined);
+      setNewMenu(undefined);
+    };
+    clear();
+    window.addEventListener(LEAVING_ACCOUNT, clear);
+    window.addEventListener("pagehide", clear);
+    return () => {
+      invite.current?.abort();
+      window.removeEventListener(LEAVING_ACCOUNT, clear);
+      window.removeEventListener("pagehide", clear);
+    };
+  }, [client, account.state]);
+  async function inviteToApp() {
+    const from = newMenu?.from;
+    if (!from || account.state !== "usable") return;
+    from.focus({ preventScroll: true });
+    const request = new AbortController();
+    invite.current = request;
+    const result = await shareApp(request.signal);
+    if (request.signal.aborted) return;
+    invite.current = undefined;
+    if (result === "copied") overAll.say(t("Link copied."));
+    if (result === "failed") setManualLink(from);
+  }
   const [showingSecurity, setShowingSecurity] = useState(false);
   // Where the account's dialog opens: at the setting of when pictures show, from the offer of
   // that choice by a picture that waits (MediaOffer.tsx); else where it would.
@@ -1116,21 +1147,25 @@ function Conversations({
           aria-expanded={newMenu !== undefined}
           onClick={(e) => {
             const box = e.currentTarget.getBoundingClientRect();
-            setNewMenu({ x: box.right, y: box.top - 8, above: true, keys: e.detail === 0 });
+            invite.current?.abort();
+            setNewMenu({ x: box.right, y: box.top - 8, above: true, keys: e.detail === 0, from: e.currentTarget });
           }}
         >
           <Icon name="plus" />
         </button>
         )}
-        {newMenu && (
+        {newMenu && account.state === "usable" && (
           <ContextMenu
             at={newMenu}
             label={t("New chat, room or space")}
-            items={STARTING.map(([kind, label]) => ({
-              label,
-              icon: ({ person: "person", room: "room", space: "space", join: "join" } as const)[kind],
-              onSelect: () => setStarting(kind),
-            }))}
+            items={[
+              ...STARTING.map(([kind, label]) => ({
+                label,
+                icon: ({ person: "person", room: "room", space: "space", join: "join" } as const)[kind],
+                onSelect: () => setStarting(kind),
+              })),
+              { label: t("Invite people to Smaltino"), icon: "share", onSelect: inviteToApp },
+            ]}
             onClose={() => setNewMenu(undefined)}
           />
         )}
@@ -1138,6 +1173,20 @@ function Conversations({
       {/* (Not in the list's pane, which is out of sight while the list is hidden, and what is in
           it with it: a dialog too.) */}
       {showingKeys && <ShortcutsDialog onClose={() => setShowingKeys(false)} />}
+      {manualLink && (
+        <Dialog
+          title={t("Invite people to Smaltino")}
+          onClose={() => {
+            setManualLink(undefined);
+            requestAnimationFrame(() => {
+              if (document.activeElement === document.body) manualLink.focus({ preventScroll: true });
+            });
+          }}
+        >
+          <ErrorText text={t("The link could not be copied.")} assertive />
+          <TextInput label={t("Link")} value={APP_LINK} readOnly autoFocus onFocus={(event) => event.currentTarget.select()} onChange={() => {}} />
+        </Dialog>
+      )}
       {joining && (
         <LinkJoining
           key={`${joining.address} ${joining.eventId ?? ""}`}
