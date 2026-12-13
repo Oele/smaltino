@@ -1004,6 +1004,7 @@ function Conversations({
                           room={r}
                           current={r.id === selected}
                           onSelect={() => setSelected(r.id)}
+                          onSaid={overAll.say}
                           // A room left from the list while it is open is closed with it.
                           onLeft={() => setSelected((now) => (now === r.id ? undefined : now))}
                           // Accepted from its row: the conversation opened; a space chosen above
@@ -1501,6 +1502,7 @@ function RoomEntry({
   room,
   current,
   onSelect,
+  onSaid,
   onLeft,
   onAccepted,
 }: {
@@ -1508,6 +1510,7 @@ function RoomEntry({
   room: RoomSummary;
   current: boolean;
   onSelect: () => void;
+  onSaid: (text: string) => void;
   onLeft: () => void;
   onAccepted: () => void;
 }) {
@@ -1516,7 +1519,11 @@ function RoomEntry({
   return (
     <li data-flip={room.id} onContextMenu={invited ? undefined : (e) => setPointer(menuPoint(e) ?? pointer)}>
       <RoomRow client={client} room={room} current={current} onSelect={onSelect} />
-      {invited ? <InvitationAnswers client={client} room={room} onAccepted={onAccepted} /> : <RoomMenu client={client} room={room} pointer={pointer} onLeft={onLeft} />}
+      {invited ? (
+        <InvitationAnswers client={client} room={room} onAccepted={onAccepted} />
+      ) : (
+        <RoomMenu client={client} room={room} pointer={pointer} onLeft={onLeft} onSaid={onSaid} />
+      )}
     </li>
   );
 }

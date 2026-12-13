@@ -8,6 +8,7 @@ import { IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
 import { SectionHeader } from "./SectionHeader";
 import { ErrorText } from "./ErrorText";
+import { TextInput } from "./TextInput";
 
 export type HearingChoice = Notifying | "default";
 
@@ -62,10 +63,43 @@ export function onHeard(roomId: string, changed: () => void): () => void {
   return () => heard.removeEventListener("heard", listener);
 }
 
+/** From the list or the room's info. Name the room here, as a different one may be open. */
+export function ReportRoomDialog({ client, room, onClose, onSaid }: {
+  client: Client;
+  room: RoomSummary;
+  onClose: () => void;
+  onSaid: (text: string) => void;
+}) {
+  const [why, setWhy] = useState("");
+  // Sync may withdraw membership while the question is open.
+  const joined = room.membership === "joined";
+  useEffect(() => {
+    if (!joined) onClose();
+  }, [joined, onClose]);
+  if (!joined) return null;
+  return (
+    <ConfirmDialog
+      title={t("Report this room?")}
+      text={t("It is reported to those who run your server. Nobody in it is told.")}
+      action={t("Report")}
+      lockWhileBusy
+      onConfirm={async () => {
+        await client.reportRoom(room.id, why);
+        onClose();
+        onSaid(t("Reported."));
+      }}
+      onCancel={onClose}
+    >
+      <p className="text" dir="auto"><strong>{room.name || t("Unnamed room")}</strong></p>
+      <TextInput label={t("Reason (optional)")} value={why} onChange={setWhy} limit={300} />
+    </ConfirmDialog>
+  );
+}
+
 /**
  * What the user can do about a room from the list, behind the dots on its row: keep it
  * among the favourites, mark it as unread or read, choose how much to hear of it, and
- * leave it, after saying so once more in a dialog.
+ * report or leave it, after saying so once more in a dialog.
  * `onLeft` is called once it is left.
  * All of it is there at once, from what the list knows, as on Android; how the room is
  * kept now is asked when the menu opens, and followed while it is open, and only the choice
@@ -74,18 +108,20 @@ export function onHeard(roomId: string, changed: () => void): () => void {
  * through as every menu here is (`useMenuMarks`), and the focus returns to where it was
  * when it closes. As Android's sheet of it: the room's picture and name at its head, a
  * drawing by each thing it does, how much is heard a choice of four under its header, and
- * leaving in the error colour (styles.css, "Menus").
+ * reporting and leaving in the error colour (styles.css, "Menus").
  */
 export function RoomMenu({
   client,
   room,
   pointer,
   onLeft,
+  onSaid,
 }: {
   client: Client;
   room: RoomSummary;
   pointer?: MenuPoint;
   onLeft?: () => void;
+  onSaid: (text: string) => void;
 }) {
   const [at, setAt] = useState<DOMRect>();
   // Whether it was asked for from the keyboard, and what had the focus then.
@@ -106,8 +142,7 @@ export function RoomMenu({
   }, [at]);
   const [tending, setTending] = useState<Tending>();
   const [problem, setProblem] = useState<string>();
-  // Whether leaving was chosen, and is now asked to be made sure of.
-  const [leaving, setLeaving] = useState(false);
+  const [asking, setAsking] = useState<"report" | "leave">();
   const name = room.name || t("Unnamed room");
   // Asked as it opens, and again whenever what holds may have changed while it is open: a
   // choice made in the room's info beside it, the account's rules as sync brings them (a
@@ -254,6 +289,19 @@ export function RoomMenu({
                 ))}
               </div>
               <div role="separator" />
+              {room.membership === "joined" && (
+                <ListRow
+                  role="menuitem"
+                  headline={t("Report room")}
+                  leading={{ icon: "report" }}
+                  danger
+                  {...item}
+                  onClick={() => {
+                    setAt(undefined);
+                    setAsking("report");
+                  }}
+                />
+              )}
               <ListRow
                 role="menuitem"
                 headline={t("Leave room")}
@@ -262,21 +310,24 @@ export function RoomMenu({
                 {...item}
                 onClick={() => {
                   setAt(undefined);
-                  setLeaving(true);
+                  setAsking("leave");
                 }}
               />
             </div>
           </div>,
           overPage(),
         )}
-      {leaving && (
+      {asking === "report" && (
+        <ReportRoomDialog client={client} room={room} onClose={() => setAsking(undefined)} onSaid={onSaid} />
+      )}
+      {asking === "leave" && (
         <ConfirmDialog
           title={t("Leave {name}?", { name })}
           text={t("You will stop receiving its messages.")}
           action={t("Leave")}
           busyAction={t("Leaving…")}
-          onConfirm={() => client.leaveRoom(room.id).then(() => (setLeaving(false), onLeft?.()))}
-          onCancel={() => setLeaving(false)}
+          onConfirm={() => client.leaveRoom(room.id).then(() => (setAsking(undefined), onLeft?.()))}
+          onCancel={() => setAsking(undefined)}
         />
       )}
     </>

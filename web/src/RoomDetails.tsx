@@ -3,7 +3,7 @@ import { useSuspended } from "./account";
 import { RoomSettingsSection } from "./RoomSettings";
 import { JoinRequestsDialog } from "./Knocking";
 import { type FormEvent, Fragment, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
-import { ConfirmDialog, Dialog } from "./Dialog";
+import { Dialog } from "./Dialog";
 import { ExportDialog } from "./Export";
 import { OwnPicture } from "./OwnPicture";
 import type { Banned, Client, EventBody, JoinRequest, Member, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
@@ -20,7 +20,7 @@ import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
 import { LoadingInline, LoadingRows } from "./Loading";
-import { type HearingChoice, hear, hearingChoices, hearingOf, onHeard, unmute } from "./RoomMenu";
+import { type HearingChoice, hear, hearingChoices, hearingOf, onHeard, ReportRoomDialog, unmute } from "./RoomMenu";
 import { SearchField, TextInput } from "./TextInput";
 import { DeveloperPage } from "./Sources";
 import { PacksPage, useRoomPacks } from "./RoomPacks";
@@ -147,7 +147,6 @@ export function RoomInfoPanel({
   const [editing, setEditing] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [why, setWhy] = useState("");
   const [problem, setProblem] = useState<string>();
   // Whether the other person of a conversation of two is being asked to verify.
   const [verifying, setVerifying] = useState(false);
@@ -455,7 +454,9 @@ export function RoomInfoPanel({
             <ListRow headline={unread ? t("Mark as read") : t("Mark as unread")} leading={{ icon: unread ? "read" : "unread" }} onClick={markUnread} />
             <ListRow headline={t("Export conversation")} leading={{ icon: "download" }} onClick={() => setExporting(true)} />
             {/* To those who run the server, as Element X has it; nobody in it is told. */}
-            <ListRow headline={t("Report room")} leading={{ icon: "report" }} danger onClick={() => setReporting(true)} />
+            {room.membership === "joined" && (
+              <ListRow headline={t("Report room")} leading={{ icon: "report" }} danger onClick={() => setReporting(true)} />
+            )}
             <ListRow headline={t("Leave room")} leading={{ icon: "leave" }} danger onClick={onLeave} />
           </div>
           {/* What the room is to the server, for those who need it (a bug report, a bot): its
@@ -466,22 +467,7 @@ export function RoomInfoPanel({
           </div>
           {requestsOpen && mayLetIn && <JoinRequestsDialog client={client} roomId={room.id} requests={requests} keptWhenEmpty onClose={() => setRequestsOpen(false)} />}
           {exporting && <ExportDialog client={client} roomId={room.id} roomName={room.name || t("Unnamed room")} onClose={() => setExporting(false)} />}
-          {reporting && (
-            <ConfirmDialog
-              title={t("Report this room?")}
-              text={t("It is reported to those who run your server. Nobody in it is told.")}
-              action={t("Report")}
-              onConfirm={async () => {
-                await client.reportRoom(room.id, why);
-                setReporting(false);
-                setWhy("");
-                onSaid(t("Reported."));
-              }}
-              onCancel={() => setReporting(false)}
-            >
-              <TextInput label={t("Reason (optional)")} value={why} onChange={setWhy} limit={300} />
-            </ConfirmDialog>
-          )}
+          {reporting && <ReportRoomDialog client={client} room={room} onClose={() => setReporting(false)} onSaid={onSaid} />}
           {editing && details && <EditRoom client={client} roomId={room.id} details={details} onDone={() => setEditing(false)} />}
         </>
       )}

@@ -1115,6 +1115,66 @@ test("a dialog to type in takes the keys at once", async ({ browser }) => {
   await expect(p.getByRole("dialog", { name: "Account" })).toBeVisible();
 });
 
+test("reporting a room from the list asks first and reports the chosen room", async ({ browser }) => {
+  const run = runId();
+  const { annToken, ben, shed, b: page } = await twoRooms(browser, run);
+  const open = `Kiln ${run}`;
+  const chosen = `Shed ${run}`;
+  await openRow(page, open);
+
+  // Watch all room reports, including any for the open conversation. The lab answers them.
+  const reports: { room: string; body: unknown }[] = [];
+  page.context().on("request", (request) => {
+    const report = new URL(request.url()).pathname.match(/\/rooms\/([^/]+)\/report$/);
+    if (request.method() === "POST" && report) reports.push({ room: decodeURIComponent(report[1]!), body: request.postDataJSON() });
+  });
+  const asking = page.getByRole("alertdialog", { name: "Report this room?" });
+  const why = asking.getByLabel("Reason (optional)");
+  async function report(name: string) {
+    const menu = page.getByRole("menu", { name });
+    await menu.getByRole("menuitem", { name: "Report room", exact: true }).click();
+    await expect(menu).toHaveCount(0);
+    await expect(asking.getByText(name, { exact: true })).toBeVisible();
+    await expect(why).toHaveValue("");
+  }
+  await row(page, open).click({ button: "right" });
+  await report(open);
+  await expect(asking.getByText("It is reported to those who run your server. Nobody in it is told.")).toBeVisible();
+  await expect(why).toBeFocused();
+  await expect(why).toHaveAttribute("maxlength", "300");
+  await why.fill("changed my mind");
+  await asking.getByRole("button", { name: "Cancel" }).click();
+  await expect(asking).toHaveCount(0);
+  await expect(row(page, open)).toHaveAttribute("aria-current", "page");
+  await expect(toast(page)).toHaveCount(0);
+  expect(reports).toEqual([]);
+
+  // The dots bring up the same choice. A cancelled reason belongs to the old question.
+  await row(page, chosen).hover();
+  await page.getByRole("button", { name: `More about ${chosen}` }).click();
+  await report(chosen);
+  const reason = "nothing but noise";
+  await why.fill(reason);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/report-from-list.png" });
+  expect(reports).toEqual([]);
+  await asking.getByRole("button", { name: "Report", exact: true }).click();
+  await expect(asking).toHaveCount(0);
+  await expect(toast(page)).toHaveText("Reported.");
+  await expect(row(page, open)).toHaveAttribute("aria-current", "page");
+  await expect(row(page, chosen)).toBeVisible();
+  expect(reports).toEqual([{ room: shed, body: { reason } }]);
+
+  // Membership withdrawn while the question is open closes it without sending.
+  await row(page, chosen).click({ button: "right" });
+  await report(chosen);
+  await why.fill("not submitted");
+  await banFromRoom(annToken, shed, ben);
+  await expect(asking).toHaveCount(0);
+  await expect(row(page, chosen)).toHaveCount(0);
+  await expect(row(page, open)).toHaveAttribute("aria-current", "page");
+  expect(reports).toHaveLength(1);
+});
+
 // Someone and a whole room reported to those who run the server, with why; and an
 // invitation declined with its sender ignored from then on, asked once more.
 test("reporting someone and a room, and declining an invitation with ignoring", async ({ browser }) => {
@@ -18727,8 +18787,8 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   near(seen.words, menuEdge + 40 + 16, "the room's name");
   await expect(head.locator(".list-row-headline")).toHaveCSS("font-weight", "600");
   // (Read or not as the server has it by now: the room was opened.)
-  expect((await lined(roomMenu.locator('[role^="menuitem"]'), menuEdge, 48, ["Leave room"], "the room's menu")).join(" | ")).toMatch(
-    /^Add to favourites \| Mark as low priority \| Mark as (un)?read \| Default \(All messages\) \| All messages \| Mentions only \| Mute \| Leave room$/,
+  expect((await lined(roomMenu.locator('[role^="menuitem"]'), menuEdge, 48, ["Report room", "Leave room"], "the room's menu")).join(" | ")).toMatch(
+    /^Add to favourites \| Mark as low priority \| Mark as (un)?read \| Default \(All messages\) \| All messages \| Mentions only \| Mute \| Report room \| Leave room$/,
   );
   const header = roomMenu.locator(".section-header");
   await expect(header).toHaveText("Notifications");

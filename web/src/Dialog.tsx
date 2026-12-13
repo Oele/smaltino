@@ -101,6 +101,7 @@ export function ConfirmDialog({
   text,
   action,
   busyAction,
+  lockWhileBusy = false,
   danger = true,
   ready = true,
   onConfirm,
@@ -112,6 +113,8 @@ export function ConfirmDialog({
   action: string;
   /** What the button says while it acts. */
   busyAction?: string;
+  /** What is sent and cannot be taken back is waited for before the question can be left. */
+  lockWhileBusy?: boolean;
   danger?: boolean;
   /** Whether the answer can be given yet (what it needs is filled in). */
   ready?: boolean;
@@ -121,6 +124,7 @@ export function ConfirmDialog({
   children?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
+  const confirming = useRef(false);
   const [problem, setProblem] = useState<string>();
   // The first field has the focus once the dialog is open. (A field's own autoFocus comes
   // too early: React gives it while the dialog is still shut, and opening it then gives the
@@ -131,16 +135,19 @@ export function ConfirmDialog({
     fields.current?.querySelector<HTMLElement>("input:not([type=checkbox]):not([type=radio]), textarea, select")?.focus();
   }, []);
   const confirm = () => {
-    if (busy || !ready) return;
+    // (A second press can come before the button is drawn as pressed.)
+    if (confirming.current || !ready) return;
+    confirming.current = true;
     setBusy(true);
     setProblem(undefined);
     onConfirm().catch((e) => {
       setProblem(errorWords(e));
+      confirming.current = false;
       setBusy(false);
     });
   };
   return (
-    <Dialog title={title} onClose={onCancel} role="alertdialog">
+    <Dialog title={title} onClose={onCancel} role="alertdialog" busy={lockWhileBusy && busy}>
       {/* (Not a form: the dialog may stand inside one, as the devices' question does.) */}
       <div
         ref={fields}
@@ -156,7 +163,7 @@ export function ConfirmDialog({
         {children}
         {problem && <ErrorText text={problem} assertive />}
         <span className="dialog-actions">
-          <Button kind="text" onClick={onCancel}>
+          <Button kind="text" onClick={onCancel} disabled={lockWhileBusy && busy}>
             {t("Cancel")}
           </Button>
           <Button kind="text" danger={danger} disabled={busy || !ready} onClick={confirm}>
