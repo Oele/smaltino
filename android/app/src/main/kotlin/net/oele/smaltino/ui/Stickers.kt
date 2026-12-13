@@ -27,7 +27,6 @@ import net.oele.smaltino.t
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -64,8 +63,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -359,10 +356,6 @@ fun Picker(
                                             }
                                         }
                                     } else {
-                                        val picture by produceState<ImageBitmap?>(null, client, image.url) {
-                                            // The whole picture: a sticker has its own shape.
-                                            value = runCatching { Pictures.media(client, JSONObject().put("url", image.url).toString()) }.getOrNull()
-                                        }
                                         Box(
                                             Modifier
                                                 .weight(1f)
@@ -381,15 +374,7 @@ fun Picker(
                                                 .testTag("sticker"),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            val shown = picture
-                                            if (shown != null) {
-                                                Image(shown, contentDescription = image.body, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(Space.xs))
-                                            } else {
-                                                Box(
-                                                    Modifier.fillMaxSize(0.6f).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(Radius.s))
-                                                        .semantics { contentDescription = image.body },
-                                                )
-                                            }
+                                            PackPicture(client, image, Modifier.fillMaxSize().padding(Space.xs))
                                         }
                                     }
                                 }
@@ -548,18 +533,10 @@ object GifSearch {
     var asks: Boolean = true
 }
 
-/** A sticker by itself, as small as asked: for where one lies ready to be sent. */
+/** A pack's emoji or sticker, sized by its caller. */
 @Composable
 fun PackPicture(client: Client, image: PackImage, modifier: Modifier = Modifier) {
-    val picture by produceState<ImageBitmap?>(null, image.url) {
-        value = runCatching { Pictures.media(client, JSONObject().put("url", image.url).toString()) }.getOrNull()
-    }
-    val shown = picture
-    if (shown != null) {
-        Image(shown, contentDescription = image.body, contentScale = ContentScale.Fit, modifier = modifier)
-    } else {
-        Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(Radius.s)).semantics { contentDescription = image.body })
-    }
+    PackArtwork(client, image.url, image.body, modifier)
 }
 
 /** What a reaction is called, for what reads it out. */
@@ -594,19 +571,11 @@ fun ReactionLabel(
         }
         return
     }
-    val picture by produceState<ImageBitmap?>(null, key) {
-        value = runCatching { Pictures.media(client, JSONObject().put("url", key).toString()) }.getOrNull()
-    }
     Row(
         modifier.semantics(mergeDescendants = true) { contentDescription = reactionName(key) + after },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val shown = picture
-        if (shown != null) {
-            Image(shown, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.size(18.dp).testTag("custom-emoji"))
-        } else {
-            Box(Modifier.size(18.dp))
-        }
+        PackArtwork(client, key, null, Modifier.size(18.dp), "custom-emoji")
         if (counted == null) {
             Text(after, style = style, color = color)
         } else {

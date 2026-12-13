@@ -8,6 +8,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import android.widget.ImageView
 import android.os.Build
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Animatable
 import android.graphics.ImageDecoder
@@ -22,17 +23,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -58,7 +64,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.backOnMain
 import net.oele.smaltino.t
+import org.json.JSONObject
 
 /**
  * Pictures the core fetches (and decrypts), decoded once and kept while there is room.
@@ -70,7 +78,8 @@ object Pictures {
 
     // A quarter of what the app may use at most, in kilobytes.
     private val kept = object : LruCache<String, ImageBitmap>((Runtime.getRuntime().maxMemory() / 1024 / 4).toInt()) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4 / 1024
+        // Even a tiny emoji must count towards the limit.
+        override fun sizeOf(key: String, value: ImageBitmap): Int = (value.width * value.height + 255) / 256
     }
 
     fun avatarAtHand(url: String?): ImageBitmap? = url?.let { kept.get("avatar $it") }
@@ -110,6 +119,26 @@ object Pictures {
      */
     suspend fun media(client: Client, source: String, fresh: Boolean = false): ImageBitmap? =
         fetched("media $source", fresh) { client.media(source, fresh) }
+
+    /**
+     * Inline emoji and reactions have an MXC address but no MIME type. Decode the original
+     * bytes as a drawable. Only a still may be shared: a moving drawable has a single owner
+     * to tell when to draw its next frame. The core already caches the underlying file.
+     */
+    internal suspend fun packPicture(client: Client, url: String): Drawable? {
+        val key = "pack $url"
+        kept.get(key)?.let { return BitmapDrawable(null, it.asAndroidBitmap()) }
+        return withContext(Dispatchers.Default) {
+            val bytes = try {
+                client.media(JSONObject().put("url", url).toString())
+            } catch (_: ClientException) {
+                return@withContext null
+            }
+            val drawing = decodePackPicture(bytes, 256)
+            if (drawing is BitmapDrawable) kept.put(key, drawing.bitmap.asImageBitmap())
+            drawing
+        }
+    }
 
     /** Lets go of the pictures kept here, so that the next ones come from the core again. */
     @VisibleForTesting
@@ -218,9 +247,66 @@ fun PictureRetry(
     }
 }
 
+/** Keep even large originals small in the picker and in the local ZIP preview. */
+internal fun decodePackPicture(bytes: ByteArray, side: Int): Drawable? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        try {
+            return ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                val size = info.size
+                val longest = maxOf(size.width, size.height)
+                if (longest > side) {
+                    fun scaled(n: Int) = (n.toLong() * side / longest).toInt().coerceAtLeast(1)
+                    decoder.setTargetSize(scaled(size.width), scaled(size.height))
+                }
+            }
+        } catch (_: IOException) {
+            // Some files that the drawable decoder rejects still have a usable first frame.
+        }
+    }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = Integer.highestOneBit(maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / side))
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.let { BitmapDrawable(null, it) }
+}
+
+/** Some pack grids lay out a whole collection at once. Only keep visible animations alive. */
+@Composable
+internal fun PackArtwork(client: Client, url: String, description: String?, modifier: Modifier, tag: String? = null) {
+    var visible by remember { mutableStateOf(false) }
+    Box(modifier.onVisibilityChanged(minFractionVisible = 0.01f) { visible = it }) {
+        if (visible) key(client, url) {
+            val drawing by produceState<Drawable?>(null) {
+                val got = Pictures.packPicture(client, url)
+                backOnMain { value = got }
+            }
+            val shown = drawing
+            if (shown != null) {
+                val fill = Modifier.matchParentSize()
+                PackDrawing(shown, description, if (tag == null) fill else fill.testTag(tag))
+            } else if (description != null) {
+                Box(
+                    Modifier.matchParentSize().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(Radius.s))
+                        .semantics { contentDescription = description },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PackDrawing(drawing: Drawable, description: String?, modifier: Modifier) {
+    if (drawing is BitmapDrawable) {
+        Image(drawing.bitmap.asImageBitmap(), contentDescription = description, contentScale = ContentScale.Fit, modifier = modifier)
+    } else {
+        Moving(drawing, description, modifier)
+    }
+}
+
 /** A picture that moves, playing for as long as it is on screen. */
 @Composable
-fun Moving(drawing: Drawable, description: String, modifier: Modifier = Modifier) {
+fun Moving(drawing: Drawable, description: String?, modifier: Modifier = Modifier) {
     AndroidView(
         factory = { context ->
             ImageView(context).apply {
@@ -231,11 +317,17 @@ fun Moving(drawing: Drawable, description: String, modifier: Modifier = Modifier
         },
         update = { view ->
             view.contentDescription = description
-            view.setImageDrawable(drawing)
-            (drawing as? Animatable)?.start()
+            if (view.drawable !== drawing) {
+                (view.drawable as? Animatable)?.stop()
+                view.setImageDrawable(drawing)
+                (drawing as? Animatable)?.start()
+            }
         },
-        onRelease = { (drawing as? Animatable)?.stop() },
-        modifier = modifier.semantics { contentDescription = description },
+        onRelease = { view ->
+            (view.drawable as? Animatable)?.stop()
+            view.setImageDrawable(null)
+        },
+        modifier = if (description == null) modifier else modifier.semantics { contentDescription = description },
     )
 }
 

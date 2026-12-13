@@ -1,11 +1,9 @@
 package net.oele.smaltino.ui
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
@@ -29,8 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -44,7 +40,6 @@ import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.core.Reaction
 import net.oele.smaltino.t
-import org.json.JSONObject
 
 /** Shows who gave which reaction to a message: given by the conversation, used where reactions are drawn. */
 val LocalReactionsList = compositionLocalOf<(List<Reaction>) -> Unit> { {} }
@@ -212,10 +207,5 @@ fun ReactionDrawn(client: Client, key: String, size: Dp, modifier: Modifier = Mo
         }
         return
     }
-    val picture by produceState<ImageBitmap?>(null, key) {
-        value = runCatching { Pictures.media(client, JSONObject().put("url", key).toString()) }.getOrNull()
-    }
-    Box(modifier.size(size)) {
-        picture?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().testTag("custom-emoji")) }
-    }
+    PackArtwork(client, key, null, modifier.size(size), "custom-emoji")
 }

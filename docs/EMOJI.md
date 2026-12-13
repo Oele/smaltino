@@ -11,6 +11,9 @@ pack name if you like. You can cancel here without uploading any pictures.
 Choose **Import** to make a new pack for everyone in the room. **Pack pictures
 are unencrypted**, even in an encrypted room. The server can see them.
 After import, open the emoji picker or type a name such as `:party-cat:`.
+On Android 9 and later, animated GIFs play in the picker, messages and
+reactions. Existing packs work after updating the app. Older Android
+versions show a still frame.
 
 ## If Import ZIP is missing on the web
 

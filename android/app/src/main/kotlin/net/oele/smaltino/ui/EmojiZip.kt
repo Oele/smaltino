@@ -1,11 +1,10 @@
 package net.oele.smaltino.ui
 
 import android.content.ContentResolver
-import android.graphics.BitmapFactory
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,8 +27,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -179,19 +176,14 @@ internal fun EmojiZipDialog(client: Client, roomId: String, uri: Uri, onAdded: (
 /** Only decode the visible rows, at thumbnail size even for a large compressed picture. */
 @Composable
 private fun PreviewImage(base64: String) {
-    val picture by produceState<ImageBitmap?>(null, base64) {
+    val picture by produceState<Drawable?>(null, base64) {
+        value = null
         val decoded = withContext(Dispatchers.Default) {
-            val bytes = Base64.decode(base64, Base64.DEFAULT)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = Integer.highestOneBit(maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / 96))
-            }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+            decodePackPicture(Base64.decode(base64, Base64.DEFAULT), 96)
         }
         backOnMain { value = decoded }
     }
     Box(Modifier.size(32.dp)) {
-        picture?.let { Image(it, contentDescription = null, modifier = Modifier.matchParentSize().testTag("emoji-zip-picture")) }
+        picture?.let { PackDrawing(it, null, Modifier.matchParentSize().testTag("emoji-zip-picture")) }
     }
 }

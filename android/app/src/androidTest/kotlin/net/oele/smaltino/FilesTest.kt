@@ -7,6 +7,7 @@ import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.net.URLEncoder
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.performScrollToNode
 import net.oele.smaltino.ui.Appearance
@@ -33,6 +34,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputContentInfo
@@ -113,6 +116,29 @@ class FilesTest : AppTest() {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.rgb(30, 80, 190))
         return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
+    /** A 32 × 24 GIF alternating solid red and blue every 200 ms, forever. */
+    private fun turningGif() = Base64.decode(
+        "R0lGODlhIAAYAIEAAMg8HgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAIAAYAAAILwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJjQEBACH5BAEUAAEALAAAAAAgABgAgR48yAAAAAAAAAAAAAgvAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOKHEmypMmNAQEAOw==",
+        Base64.DEFAULT,
+    )
+
+    /** Look for both actual frames, in either order. The placeholder disappearing alone is not motion. */
+    private fun assertTurning(what: String, tile: SemanticsNodeInteraction) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val until = SystemClock.uptimeMillis() + 8_000
+        var red = false
+        var blue = false
+        do {
+            val drawn = tile.captureToImage().asAndroidBitmap()
+            val pixel = drawn.getPixel(drawn.width / 2, drawn.height / 2)
+            if (Color.red(pixel) > 160 && Color.blue(pixel) < 70 && Color.green(pixel) < 100) red = true
+            if (Color.blue(pixel) > 160 && Color.red(pixel) < 70 && Color.green(pixel) < 100) blue = true
+            if (red && blue) return
+            Thread.sleep(50)
+        } while (SystemClock.uptimeMillis() < until)
+        throw AssertionError("$what did not show both GIF frames (red=$red, blue=$blue)")
     }
 
     /** Whether a message's time stands on a picture or video at [where]. */
@@ -246,7 +272,7 @@ class FilesTest : AppTest() {
                 zip.closeEntry()
             }
             entry("./wave.png", picture(32, 32))
-            entry("custom/party-cat.png", picture(24, 24))
+            entry("custom/party-cat.gif", turningGif())
             entry("README.txt", "Slack".toByteArray())
         }
         val context = instrumentation.targetContext
@@ -261,6 +287,8 @@ class FilesTest : AppTest() {
         waitFor("the first name", hasText(":party-cat:"))
         waitFor("the second name", hasText(":wave:"))
         waitUntil("both thumbnails decoded") { app.onAllNodes(hasTestTag("emoji-zip-picture")).fetchSemanticsNodes().size == 2 }
+        // The preview keeps the order of the ZIP entries, with the GIF after the PNG.
+        assertTurning("the local preview", app.onAllNodes(hasTestTag("emoji-zip-picture"))[1])
         app.onNodeWithText("Cancel").performClick()
         waitFor("back at Add emoji", hasTestTag("emoji-zip-pick"))
         assertTrue(runBlocking { client.emoticonPacks(room) }.none { it.roomId == room })
@@ -282,8 +310,28 @@ class FilesTest : AppTest() {
         assertEquals("Firing", pack.name)
         assertEquals(setOf("wave", "party-cat"), pack.images.map { it.name }.toSet())
         waitFor("the emoji ready to use", hasContentDescription(":wave:"))
-        app.onNodeWithContentDescription(":wave:").performClick()
-        waitFor("its name in the box", hasTestTag("composer") and hasText(":wave:"))
+        waitFor("the animated emoji", hasContentDescription(":party-cat:"))
+        val cat = app.onNodeWithContentDescription(":party-cat:")
+        assertTurning("the emoji in the picker", cat)
+        cat.performClick()
+        waitFor("its name in the box", hasTestTag("composer") and hasText(":party-cat:"))
+        app.onNodeWithTag("composer").performTextReplacement(":party-cat: fresh glaze")
+        send()
+        waitUntil("its picture in the message") {
+            app.onAllNodes(hasTestTag("emoji-picture"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTurning("the inline emoji", app.onNodeWithTag("emoji-picture", useUnmergedTree = true))
+
+        app.onNode(hasText(":party-cat: fresh glaze", substring = true)).performTouchInput { longClick() }
+        waitFor("the way to more reactions", hasContentDescription("More reactions"))
+        app.onNodeWithContentDescription("More reactions").performClick()
+        waitFor("the imported emoji among the reactions", hasContentDescription(":party-cat:"))
+        app.onNodeWithContentDescription(":party-cat:").performClick()
+        waitFor("the reaction", hasContentDescription("Custom emoji 1"))
+        waitUntil("the picture in the reaction") {
+            app.onAllNodes(hasTestTag("custom-emoji"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTurning("the reaction", app.onNodeWithTag("custom-emoji", useUnmergedTree = true))
     }
 
     /** A JPEG of the given size, as a camera makes one. */
@@ -915,7 +963,7 @@ class FilesTest : AppTest() {
 
         // A GIF from the other side plays in the conversation and by itself: both show it
         // as a picture that moves, not as its first frame.
-        val gif = Base64.decode("R0lGODlhIAAYAIEAAMg8HgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAIAAYAAAILwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJjQEBACH5BAEUAAEALAAAAAAgABgAgR48yAAAAAAAAAAAAAgvAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOKHEmypMmNAQEAOw==", Base64.DEFAULT)
+        val gif = turningGif()
         runBlocking { leas.sendFile(Attachment("turning.gif", "image/gif", gif, 32u, 24u, null, null, null, null)) }
         waitFor("the GIF here", hasContentDescription("Picture: turning.gif"))
         waitUntil("the GIF, moving") {

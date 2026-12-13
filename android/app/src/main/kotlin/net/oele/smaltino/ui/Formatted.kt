@@ -102,13 +102,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.oele.smaltino.Client
 import net.oele.smaltino.core.EventBody
-import androidx.compose.foundation.Image
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.em
-import org.json.JSONObject
 
 /**
  * An address in running text: with `http://` or `https://`, or written from `www.` on with a
@@ -1023,7 +1018,7 @@ fun Words(
     val style = base.merge(TextStyle(fontWeight = FontWeight.SemiBold, fontStyle = fontStyle))
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val inline = remember(pills, people, style, density) {
+    val inline = remember(words, people, style, density) {
         with(density) {
             val letters = (if (style.fontSize.isSp) style.fontSize else 16.sp).toPx()
             val picture = letters * 1.2f
@@ -1041,7 +1036,8 @@ fun Words(
             } + emoji.associate { one ->
                 // As high as a line, and as wide: an emoji's own shape fits inside.
                 "$EMOJI:${one.item}" to InlineTextContent(Placeholder(1.4.em, 1.4.em, PlaceholderVerticalAlign.TextCenter)) {
-                    EmojiPicture(people.client, one.item)
+                    // The surrounding text already gives the emoji's name to TalkBack.
+                    PackArtwork(people.client, one.item, null, Modifier.fillMaxSize(), "emoji-picture")
                 }
             }
         }
@@ -1334,23 +1330,6 @@ private fun CopyCode(code: String, modifier: Modifier) {
 private fun copyCode(context: Context, say: (String) -> Unit, code: String) {
     context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(t("Code"), code))
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) say(t("Code copied."))
-}
-
-/** An emoji of the sender's own, as its picture. What is read out is its name, in the text. */
-@Composable
-private fun EmojiPicture(client: Client, address: String) {
-    val picture by produceState<ImageBitmap?>(null, address) {
-        value = runCatching { Pictures.media(client, JSONObject().put("url", address).toString()) }.getOrNull()
-    }
-    val shown = picture
-    if (shown != null) {
-        Image(
-            shown,
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize().testTag("emoji-picture"),
-        )
-    }
 }
 
 /** One mention as a pill: the person's picture, then their name. What is read out is the text's. */
