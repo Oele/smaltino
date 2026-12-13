@@ -51,8 +51,11 @@ data class Again(val userId: String, val server: String, val oauth: Boolean = fa
         /** The account a kept session (as the core writes it) is of, as one to sign in again. */
         fun of(session: String): Again? {
             val said = runCatching { org.json.JSONObject(session) }.getOrNull() ?: return null
-            val userId = said.optString("user_id").takeIf(String::isNotEmpty) ?: return null
-            return Again(userId, said.optString("homeserver"), !said.isNull("oauth_client") && said.has("oauth_client"))
+            val userId = (said.opt("user_id") as? String)?.takeIf(String::isNotBlank) ?: return null
+            // Keep the ID even if the server is missing. A soft logout must still prevent
+            // restoring refused tokens. Only a usable server can be fixed on the form.
+            val server = (said.opt("homeserver") as? String).orEmpty()
+            return Again(userId, server, !said.isNull("oauth_client") && said.has("oauth_client"))
         }
     }
 }
@@ -63,9 +66,10 @@ data class Again(val userId: String, val server: String, val oauth: Boolean = fa
  * or when the user asks ([Account.readAgain]). `lost`: it never can be read ([Unreadable]):
  * the user signs in again, which takes its place, or lets it go ([Account.forgetWaiting]).
  * `notSecure`: its server is on plain HTTP elsewhere than on the device, which a release build
- * does not take (the core's transport.rs); kept as it is all the same.
+ * does not take (the core's transport.rs); kept as it is all the same. `server`: what the
+ * session itself says of its server, which it may still tell where its store is gone.
  */
-data class Unread(val userId: String, val lost: Boolean = false, val notSecure: Boolean = false)
+data class Unread(val userId: String, val lost: Boolean = false, val notSecure: Boolean = false, val server: String? = null)
 
 /**
  * The accounts this app is signed in to, kept across restarts. All of them are signed in
@@ -134,11 +138,10 @@ class Account(context: Context, private val notifier: Notifier) {
     private fun noteWaiting() = settings.edit().putStringSet(SIGN_IN_AGAIN, waiting.keys.toSet()).apply()
 
     /** The form for signing in again as `userId`'s device, with `back` as the way to another account. */
-    private fun againForm(userId: String, back: String?) = Stage.SignedOut(
-        t("Sign in again to go on. This device keeps its messages and keys."),
-        back,
-        waiting[userId] ?: Again(userId, ""),
-    )
+    private fun againForm(userId: String, back: String?): Stage.SignedOut {
+        val again = waiting[userId]?.takeIf { it.server.isNotBlank() } ?: return unreadForm(userId, back)
+        return Stage.SignedOut(t("Sign in again to go on. This device keeps its messages and keys."), back, again)
+    }
 
     /** The form for an account whose kept session could not be read ([Unread]), with `back` as the way to another account. */
     private fun unreadForm(userId: String, back: String?) = Stage.SignedOut(
@@ -148,7 +151,8 @@ class Account(context: Context, private val notifier: Notifier) {
             t("A sign-in kept on this device could not be read. Sign in again.")
         },
         back,
-        unread = unread[userId] ?: Unread(userId),
+        // A soft logout without a server needs a new sign-in, with an editable server.
+        unread = unread[userId] ?: Unread(userId, lost = true),
     )
 
     /**
@@ -265,7 +269,7 @@ class Account(context: Context, private val notifier: Notifier) {
             val notBack = bringBack(file, toSignInAgain) ?: continue
             val user = notBack.userId
             if (user != null) {
-                onScreen { unread[user] = Unread(user, notBack.lost, notBack.notSecure) }
+                onScreen { unread[user] = notBack.unreadFor(user) }
             } else {
                 // (The one session from before there could be several says whose it is only once it is read.)
                 notice = t("A sign-in kept on this device could not be read. Sign in again.")
@@ -297,7 +301,10 @@ class Account(context: Context, private val notifier: Notifier) {
     }
 
     /** A kept session that was not brought back ([bringBack]): whose it is, where that is known, and whether it never can be. */
-    private class NotBack(val userId: String?, val lost: Boolean, val notSecure: Boolean = false)
+    private class NotBack(val userId: String?, val lost: Boolean, val notSecure: Boolean = false, val server: String? = null) {
+        // On a retry the file may have changed. Only use the server of the account on the form.
+        fun unreadFor(user: String) = Unread(user, lost, notSecure, server.takeIf { user == userId })
+    }
 
     /**
      * Brings back the account whose session `file` keeps: among those signed in, or among
@@ -329,7 +336,7 @@ class Account(context: Context, private val notifier: Notifier) {
             // (A server on plain HTTP elsewhere, which a release build does not take: said as
             // such, and kept as it is.)
             val notSecure = e.message == t("This server doesn't use a secure connection")
-            return NotBack(again?.userId ?: userOf(file), storeGone(held.session), notSecure)
+            return NotBack(again?.userId ?: userOf(file), storeGone(held.session), notSecure, again?.server?.takeIf(String::isNotBlank))
         }
         if (file != kept(client.userId())) {
             // From before sessions were sealed: sealed now. The store stays as it was
@@ -380,7 +387,7 @@ class Account(context: Context, private val notifier: Notifier) {
         onScreen {
             val form = (current.value as? Stage.SignedOut)?.takeIf { it.unread?.userId == userId }
             if (file != null && notBack != null) {
-                unread[userId] = Unread(userId, notBack.lost, notBack.notSecure)
+                unread[userId] = notBack.unreadFor(userId)
                 if (form != null) current.value = unreadForm(userId, form.back)
                 return@onScreen
             }

@@ -57,8 +57,11 @@ import net.oele.smaltino.Unread
  */
 @Composable
 fun SignInScreen(account: Account, notice: String?, back: String? = null, again: Again? = null, unread: Unread? = null) {
-    // The last server may belong to a different account. An unreadable session cannot tell us its server.
-    var server by rememberSaveable { mutableStateOf(again?.server ?: if (unread == null) account.lastServer else "") }
+    // Only an ordinary sign-in may suggest the last server. Recovery uses the session's own
+    // server when it could be read, even if the device's store could not be opened.
+    var server by rememberSaveable {
+        mutableStateOf(again?.server ?: if (unread != null) unread.server.orEmpty() else account.lastServer)
+    }
     var username by rememberSaveable { mutableStateOf(again?.userId ?: unread?.userId ?: "") }
     var password by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }

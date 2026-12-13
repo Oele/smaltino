@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -235,6 +236,114 @@ class KeptTest : AppTest() {
         } finally {
             settings.edit().putString("last-server", previous).apply()
             Kept.readForTests = null
+            file.delete()
+        }
+    }
+
+    /** A store can be gone while the sealed session still says whose server to suggest. */
+    @Test
+    fun aMissingStoreKeepsTheAccountsOwnServerAtStartAndOnRetry() {
+        val ann = register("ann$run", "ann-secret-1")
+        val ben = register("ben$run", "ben-secret-1")
+        val (first, _) = keptSession(ann, "ann$run", "ann-secret-1")
+        val (second, _) = keptSession(ben, "ben$run", "ben-secret-1")
+        val settings = context.getSharedPreferences("smaltino", android.content.Context.MODE_PRIVATE)
+        val previous = settings.getString("last-server", null)
+        try {
+            settings.edit().putString("last-server", "$lab/other").apply()
+            // Keep each real sign-in sealed, pointing at a directory no longer there.
+            fun withoutStore(file: File): String {
+                val held = Kept.from(file)
+                val session = JSONObject(held.session)
+                val missing = File(session.getString("store"), "missing")
+                assertFalse(missing.exists())
+                held.copy(session = session.put("store", missing.path).toString()).sealInto(file)
+                return session.getString("homeserver")
+            }
+            val anns = withoutStore(first)
+            val bens = withoutStore(second)
+            failReads(second, java.security.KeyStoreException("busy"))
+            val started = startedApp()
+            app.runOnUiThread { started.show(ann) }
+            show(started)
+
+            fun field(tag: String) = app.onNodeWithTag(tag).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
+            fun known(user: String, server: String) {
+                waitFor("the account's own server", hasTestTag("server") and hasText(server))
+                assertEquals(Unread(user, lost = true, server = server), (started.stage.value as? Stage.SignedOut)?.unread)
+                assertEquals(user, field("username"))
+                assertEquals(server, field("server"))
+                assertEquals("", field("password"))
+                assertTrue("no retry for a missing store", app.onAllNodes(hasTestTag("read-again")).fetchSemanticsNodes().isEmpty())
+            }
+            known(ann, anns)
+            shot("kept-missing-store")
+
+            // Switching forms must discard the previous account's saveable fields.
+            app.onNodeWithTag("server").performTextReplacement("$lab/edited")
+            app.onNodeWithTag("password").performTextReplacement("for ann")
+            app.runOnUiThread { started.show(ben) }
+            waitFor("the unreadable account", hasTestTag("read-again"))
+            assertEquals(ben, field("username"))
+            assertUnknownServer()
+            assertEquals("", field("password"))
+
+            // Now the keystore opens. Restore fails, but the server is known.
+            app.onNodeWithTag("read-again").performClick()
+            known(ben, bens)
+            assertTrue(first.isFile && second.isFile)
+        } finally {
+            Kept.readForTests = null
+            settings.edit().putString("last-server", previous).apply()
+            first.delete()
+            second.delete()
+        }
+    }
+
+    /** A soft logout still prevents restoring the old device if its saved server is missing. */
+    @Test
+    fun aSoftLogoutWithoutAServerOffersANewSignIn() {
+        val me = register("eve$run", "eve-secret-1")
+        val (file, device) = keptSession(me, "eve$run", "eve-secret-1")
+        val settings = context.getSharedPreferences("smaltino", android.content.Context.MODE_PRIVATE)
+        val previous = settings.getString("last-server", null)
+        val shown = settings.getString("shown-account", null)
+        val pending = settings.getStringSet("sign-in-again", null)?.toSet()
+        var started: Account? = null
+        try {
+            settings.edit().putString("last-server", "$lab/other").putStringSet("sign-in-again", setOf(me)).apply()
+            val held = Kept.from(file)
+            val session = JSONObject(held.session)
+            val ordinary = startedApp().stage.value as Stage.SignedOut
+            assertEquals(Again(me, session.getString("homeserver")), ordinary.again)
+            assertNull(ordinary.unread)
+
+            for (bad in listOf("  ", null)) {
+                if (bad == null) session.remove("homeserver") else session.put("homeserver", bad)
+                held.copy(session = session.toString()).sealInto(file)
+                val damaged = startedApp()
+                val form = damaged.stage.value as Stage.SignedOut
+                assertNull(form.again)
+                assertEquals(Unread(me, lost = true), form.unread)
+                assertTrue(damaged.everyone().isEmpty())
+                assertTrue(file.isFile)
+                started = damaged
+            }
+            val recovery = requireNotNull(started)
+            show(recovery)
+            waitFor("a new sign-in", hasText(unreadNotice))
+            assertUnknownServer()
+            assertEquals(me, app.onNodeWithTag("username").fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text)
+            shot("kept-missing-server")
+
+            signIn("eve$run", "eve-secret-1")
+            waitFor("back on a new device", hasText("Back as $me"))
+            assertTrue(recovery.everyone().single().deviceId() != device)
+            assertFalse(me in settings.getStringSet("sign-in-again", null).orEmpty())
+        } finally {
+            signOutAll(started)
+            settings.edit().putString("last-server", previous).putString("shown-account", shown)
+                .putStringSet("sign-in-again", pending).apply()
             file.delete()
         }
     }
