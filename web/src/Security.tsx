@@ -26,6 +26,7 @@ import { NotMe, ReplacedBanner, ReplacedNote, useAccountPage } from "./Replaced"
 import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./projectSite";
 import { IgnoredPeopleRow } from "./IgnoredPeople";
 import { LicencesRow, PRIVACY_PAGE } from "./Licences";
+import { ProblemReportRow } from "./ProblemReport";
 import { canOpenMatrixLinks, openMatrixLinksHere } from "./outsideLink";
 import { SectionHeader } from "./SectionHeader";
 import { chooseSendSmaller, readFile, sendSmaller } from "./media";
@@ -888,6 +889,7 @@ export function SecurityDialog({
             <Fact label={t("Account")} value={client.userId} />
             <Fact label={t("This device")} value={client.deviceId} />
             <Fact label={t("Version")} value={versionLabel} />
+            <ProblemReportRow client={client} />
             {/* Where to turn, as both app stores ask an app to say in it; the same on Android and iOS. */}
             <LinkRow icon="mail" label={t("Contact")} value={CONTACT_ADDRESS} href={`mailto:${CONTACT_ADDRESS}`} />
             <LinkRow icon="help" label={t("Help")} value={<>smaltino.org/<wbr />help</>} href={HELP_PAGE} />

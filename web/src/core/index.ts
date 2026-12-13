@@ -811,6 +811,11 @@ export class Client {
     return this.device.deviceId;
   }
 
+  /** The current session's recent sync status changes, without any error details. */
+  diagnosticLog(): Promise<string> {
+    return this.call("diagnosticLog");
+  }
+
   startSync(): Promise<void> {
     return this.call("startSync");
   }

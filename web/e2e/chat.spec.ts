@@ -1235,6 +1235,152 @@ test("About says where to write, where help is, and the rules", async ({ browser
   await expect(contact).not.toHaveAttribute("target", "_blank");
 });
 
+test("a problem report previews only the build and sync changes and copies only on request", async ({ browser }) => {
+  const who = await register(`report${runId()}`);
+  const page = await openPage(browser);
+  await allowClipboard(page);
+  await signIn(page, who);
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  const about = page.locator("section.about");
+  const version = await about.locator(":scope > div.list-row").filter({ hasText: "Version" }).locator(".list-row-supporting").innerText();
+  const title = "Report a problem";
+  const open = about.getByRole("button", { name: title, exact: true });
+  const dialog = page.getByRole("dialog", { name: title, exact: true });
+  const preview = dialog.locator("pre");
+  const copy = dialog.getByRole("button", { name: "Copy log" });
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await page.evaluate(() => navigator.clipboard.writeText("before"));
+  // Observe only the diagnostic call and its real reply from the signed-in worker.
+  const logs = await page.evaluateHandle(() => {
+    const found: string[] = [];
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message.op === "client" && message.method === "diagnosticLog") {
+        const receive = (event: MessageEvent) => {
+          if (event.data.id !== message.id) return;
+          found.push(event.data.ok);
+          this.removeEventListener("message", receive);
+        };
+        this.addEventListener("message", receive);
+      }
+      post.call(this, message, transfer as StructuredSerializeOptions);
+    };
+    return found;
+  });
+  const read = async () => {
+    await expect(preview).toBeVisible();
+    const text = (await preview.textContent())!;
+    const [build, heading, ...lines] = text.split("\n");
+    expect(build).toBe(`Smaltino Web ${version}`);
+    expect(heading).toBe("Sync log");
+    expect(lines[0]).toMatch(/^0s /);
+    expect(lines.length).toBeLessThanOrEqual(32);
+    let elapsed = 0;
+    for (const line of lines) {
+      expect(line).toMatch(/^\d+s (idle|running|offline|stopped|error|signed-out|sign-in-again)$/);
+      const time = parseInt(line, 10);
+      expect(time).toBeGreaterThanOrEqual(elapsed);
+      elapsed = time;
+    }
+    expect(text).toBe(`${build}\n${(await logs.jsonValue()).at(-1)}`);
+    return text;
+  };
+  await open.press("Enter");
+  await expect(dialog).toContainText("Only the app version and recent sync status changes are included. Nothing is sent automatically.");
+  await read();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(await clipboard()).toBe("before");
+
+  await open.click();
+  const shown = await read();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/problem-preview.png" });
+  await copy.click();
+  await expect(dialog.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect(await clipboard()).toBe(shown);
+  await dialog.getByRole("button", { name: "Close" }).click();
+
+  // Shared through what the browser offers for it, where it offers something: what was shown, and nothing else.
+  const shared = await page.evaluateHandle(() => {
+    const given: ShareData[] = [];
+    const answers = [undefined, new DOMException("put away", "AbortError"), new DOMException("secret error details", "NotAllowedError")];
+    Object.defineProperty(navigator, "share", { configurable: true, value: async (data: ShareData) => {
+      given.push(data);
+      const answer = answers[given.length - 1];
+      if (answer) throw answer;
+    } });
+    return given;
+  });
+  await page.evaluate(() => navigator.clipboard.writeText("before"));
+  await open.click();
+  const handed = await read();
+  const share = dialog.getByRole("button", { name: "Share", exact: true });
+  await share.click();
+  await share.click();
+  await expect(dialog).not.toContainText("Something went wrong");
+  await share.click();
+  await expect(dialog).toContainText("Something went wrong");
+  await expect(dialog).not.toContainText("secret error details");
+  expect(await shared.jsonValue()).toEqual(Array(3).fill({ title, text: handed }));
+  expect(await clipboard()).toBe("before");
+  await dialog.getByRole("button", { name: "Close" }).click();
+
+  await open.click();
+  const manual = await read();
+  const denied = await page.evaluateHandle(() => {
+    const writes: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      async writeText(text: string) {
+        writes.push(text);
+        throw new DOMException("secret error details", "NotAllowedError");
+      },
+    } });
+    return writes;
+  });
+  await copy.click();
+  await expect(dialog).toContainText("The text could not be copied.");
+  await expect(dialog).not.toContainText("secret error details");
+  await expect(copy).toBeEnabled();
+  expect(await denied.jsonValue()).toEqual([manual]);
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(manual);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/problem-manual.png" });
+  expect(await logs.jsonValue()).toHaveLength(4);
+});
+
+test("a problem report discards late account replies and rejects unexpected diagnostic text", async ({ browser }) => {
+  const page = await openPage(browser);
+  await signIn(page, await register(`late${runId()}`));
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  const title = "Report a problem";
+  const open = page.locator("section.about").getByRole("button", { name: title, exact: true });
+  const dialog = page.getByRole("dialog", { name: title, exact: true });
+  const pending = await page.evaluateHandle(() => {
+    const replies: ((log: string) => void)[] = [];
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message.op === "client" && message.method === "diagnosticLog") {
+        replies.push((ok) => this.dispatchEvent(new MessageEvent("message", { data: { id: message.id, ok } })));
+      } else post.call(this, message, transfer as StructuredSerializeOptions);
+    };
+    return replies;
+  });
+  await open.click();
+  await expect.poll(() => pending.evaluate((calls) => calls.length)).toBe(1);
+  await expect(dialog.getByRole("button", { name: "Copy log" })).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("smaltino-leaving-account")));
+  await expect(dialog).toHaveCount(0);
+  await open.click();
+  await expect.poll(() => pending.evaluate((calls) => calls.length)).toBe(2);
+  await pending.evaluate((calls) => calls[1]!("Sync log\n0s idle\n1s error @private:example.org"));
+  await expect(dialog).toContainText("Something went wrong");
+  await pending.evaluate((calls) => calls[0]!("Sync log\n0s stopped"));
+  await expect(dialog).not.toContainText("@private");
+  await expect(dialog.locator("pre")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Copy log" })).toHaveCount(0);
+});
+
 // The server's room directory leaves out a room whose name, topic or address marks it as
 // for adults ("NSFW", "18+", ... as a word of its own: the core's directory.rs), until the
 // user asks for those in the settings (kept with the account); by its address it is found
@@ -18135,11 +18281,12 @@ test("settings are rows: a switch the whole row turns, what does something red w
   await action(profile.getByRole("button", { name: "Change password" }), cardEdge);
   await action(profile.getByRole("button", { name: "Delete account" }), cardEdge, true);
   const about = profile.locator("section.about");
-  // The facts, the links out of the app, and the button that opens the licences here.
+  // The facts, the links out of the app, and the two pages that open here.
   const facts = about.locator(":scope > div.list-row");
   await expect(facts.locator(".list-row-headline")).toHaveText(["Account", "This device", "Version"]);
   await expect(about.locator(":scope > a.link-row .list-row-headline")).toHaveText(["Contact", "Help", "Community rules", "Privacy policy"]);
-  await expect(about.locator(":scope > button.list-row .list-row-headline")).toHaveText(["Open-source licences"]);
+  await expect(about.locator(":scope > button.list-row .list-row-headline")).toHaveText(["Report a problem", "Open-source licences"]);
+  await action(about.getByRole("button", { name: "Report a problem", exact: true }), cardEdge);
   await action(about.getByRole("button", { name: "Open-source licences", exact: true }), cardEdge);
   for (const fact of await facts.all()) {
     expect((await box(fact)).height).toBeGreaterThan(72 - 1);
