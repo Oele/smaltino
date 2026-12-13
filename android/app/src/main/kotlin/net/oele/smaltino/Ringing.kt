@@ -42,6 +42,7 @@ object Ringing {
     private var app: SmaltinoApplication? = null
     private var inFront = false
     private var sounding: Ringtone? = null
+    internal val playingTone: Boolean get() = sounding != null
     private val noticed = HashSet<String>()
     private var wasRinging = false
 
@@ -131,14 +132,17 @@ object Ringing {
 
     private fun client(account: String) = listening.keys.firstOrNull { it.userId() == account }
 
+    /** Apply the preference even if a call arrived with settings open. */
+    internal fun ringtoneChanged() = follow()
+
     /** Has the sound and the notifications follow what is on. */
     private fun follow() {
         val app = app ?: return
         val ringing = rings.value.filter { it.ring.rings }
-        if (ringing.isEmpty()) {
+        if (ringing.isEmpty() || app.notifier.silentRingtone()) {
             sounding?.stop()
             sounding = null
-        } else if (sounding == null) {
+        } else if (!playingTone) {
             sounding = sound(app)
         }
         // (Syncing goes on out of sight while a ring is on, to hear what becomes of it: Resting.)

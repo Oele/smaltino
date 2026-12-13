@@ -297,6 +297,8 @@ fun AccountScreen(
                         Notifications()
                         NotificationShowsChoice()
                         Divider()
+                        NotificationSounds()
+                        Divider()
                         // (Looked at again once the way it is woken is changed.)
                         var through by remember { mutableStateOf(0) }
                         WokenThrough { through++ }
@@ -1327,13 +1329,9 @@ private fun Notifications() {
         notifier.want(true)
         if (Push.needsConnection(context)) Built.staying?.want(context, true)
     }
+    var failed by remember { mutableStateOf(false) }
     fun openAndroidSettings() {
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        } else {
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-        }
-        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        failed = !notifier.openSettings()
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         // Kept as wanted either way: the switch shows what Android allows, and the way there.
@@ -1386,6 +1384,41 @@ private fun Notifications() {
             Modifier.outset().testTag("notify-android"),
             leading = Leading.Icon(Drawing.Open),
             onClick = ::openAndroidSettings,
+        )
+    }
+    if (failed) ErrorText(t("Android settings could not be opened."))
+}
+
+@Composable
+private fun NotificationSounds() {
+    val notifier = (LocalContext.current.applicationContext as SmaltinoApplication).notifier
+    val decisions by notifier.changes.collectAsStateWithLifecycle()
+    val silent = remember(decisions) { notifier.silentRingtone() }
+    var failed by remember { mutableStateOf(false) }
+    GroupHeader(t("Sounds"))
+    ListRow(
+        t("Message sound"),
+        Modifier.outset().testTag("message-sound"),
+        leading = Leading.Icon(Drawing.Open),
+        supporting = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            t("Open Android's settings") + "\n" + t("Android also uses this sound for missed calls.")
+        } else {
+            t("Open Android's settings")
+        },
+        wrap = true,
+        onClick = { failed = !notifier.openSettings(messages = true) },
+    )
+    if (failed) ErrorText(t("Android settings could not be opened."))
+    Column(Modifier.padding(vertical = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        Text(t("Call ringtone"), style = MaterialTheme.typography.bodyLarge)
+        Segmented(
+            silent,
+            listOf(false to t("Default"), true to t("Silent")),
+            notifier::silenceRingtone,
+            Modifier.testTag("call-ringtone"),
+            label = t("Call ringtone"),
+            tag = { if (it) "call-ringtone-silent" else "call-ringtone-default" },
+            wrapLabels = true,
         )
     }
 }
