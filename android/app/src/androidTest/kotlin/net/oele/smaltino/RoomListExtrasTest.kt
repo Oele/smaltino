@@ -1,8 +1,13 @@
 package net.oele.smaltino
 
+import android.net.Uri
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -18,6 +23,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
@@ -27,7 +33,9 @@ import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -73,6 +81,122 @@ class RoomListExtrasTest : AppTest() {
             }
         }
         waitFor("what can be done about $name", hasText(t("Notifications")))
+    }
+
+    /** A room may be reported while declining, with or without a reason. The inviter is not ignored. */
+    @Test
+    fun decliningAndReportingAnInvitation() {
+        val proxy = InstrumentationRegistry.getArguments().getString("smaltinoProxy")
+        assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
+        val me = register("ira$run", "ira-secret-1")
+        register("lev$run", "lev-secret-1")
+        val lev = peer("lev$run", "lev-secret-1")
+        signIn("ira$run", "ira-secret-1", server = proxy!!)
+        waitFor("the empty list", hasText("No conversations yet."))
+        val mine = account.everyone().single()
+        val rooms = AtomicReference<List<RoomSummary>>(emptyList())
+        val watching = mine.subscribeRooms(object : RoomListListener {
+            override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
+        })
+        val access = token(mine)
+        val report = "/rooms/[^/]+/report(?:[?]|$)"
+        val leave = "/rooms/[^/]+/leave(?:[?]|$)"
+        fun query(endpoint: String) = JSONObject().put("token", access).put("method", "POST").put("path", endpoint)
+        fun requests(endpoint: String) =
+            JSONArray(send("POST", "/_proxy/log", query(endpoint).put("bodies", true), null, to = proxy))
+        fun refusing(endpoint: String, check: () -> Unit) {
+            // The SDK treats a forbidden leave as already out of the room.
+            val rule = query(endpoint).put("action", "answer").put("status", 400)
+                .put("json", JSONObject().put("errcode", "M_UNKNOWN").put("error", "Refused in the lab"))
+            val id = JSONObject(send("POST", "/_proxy/rules", rule, null, to = proxy)).getInt("id")
+            try {
+                check()
+            } finally {
+                send("DELETE", "/_proxy/rules/$id", "", null, to = proxy)
+            }
+        }
+        fun invited(id: String) = rooms.get().any { it.id == id && it.membership == Membership.INVITED }
+        fun invite(name: String): String {
+            val id = runBlocking { lev.createRoom(name, listOf(me), false, null) }
+            waitUntil("$name invited") { invited(id) }
+            invitationsShown(name)
+            return id
+        }
+        val confirm = hasTestTag("report-room-confirm")
+        fun ask(name: String, opened: Boolean = false) {
+            if (opened) {
+                app.onNode(hasText(name) and hasClickAction()).performClick()
+                waitFor("the invitation opened", hasTestTag("decline-report"))
+                app.onNodeWithTag("decline-report").performScrollTo().performClick()
+            } else {
+                val row = hasTestTag("row-decline-report") and hasContentDescription("Decline and report: $name")
+                waitFor("the report action naming $name", row)
+                app.onNode(row).performClick()
+            }
+            waitFor("the target of the report", hasText("Decline and report $name?"))
+            waitFor("who gets the report", hasText("It is reported to those who run your server. Nobody in it is told."))
+            val reason = app.onNodeWithTag("report-room-reason").fetchSemanticsNode()
+            assertEquals("a fresh reason", "", reason.config[SemanticsProperties.EditableText].text)
+        }
+        fun gone(id: String) {
+            waitUntil("the invitation gone") { rooms.get().none { it.id == id } }
+            waitFor("the list again", hasText("No conversations yet."))
+            assertTrue("the inviter is not ignored", runBlocking { mine.ignoredPeople() }.isEmpty())
+        }
+        try {
+            val first = invite("Rota")
+            ask("Rota")
+            app.onNodeWithTag("report-room-reason").performTextReplacement("cancelled")
+            app.onNodeWithText("Cancel").performClick()
+            waitUntil("the question closed") { app.onAllNodes(confirm).fetchSemanticsNodes().isEmpty() }
+            assertTrue("still invited", invited(first))
+            assertEquals(0, requests(report).length())
+            refusing(report) {
+                ask("Rota")
+                app.onNode(confirm).performClick()
+                waitFor("the report failed", hasTestTag("decline-report-error"))
+                assertTrue("still invited", invited(first))
+                assertEquals(0, requests(leave).length())
+            }
+            ask("Rota")
+            app.onNodeWithTag("report-room-reason").performTextReplacement("  unsolicited  ")
+            shot("invitation-report")
+            app.onNode(confirm).performClick()
+            gone(first)
+            val reports = requests(report)
+            assertEquals(2, reports.length())
+            val posted = reports.getJSONObject(1)
+            assertTrue("the selected room", Uri.decode(posted.getString("path").substringBefore('?')).endsWith("/rooms/$first/report"))
+            assertEquals("unsolicited", JSONObject(posted.getString("body")).getString("reason"))
+            assertEquals(1, requests(leave).length())
+
+            val second = invite("Notice")
+            ask("Notice", opened = true)
+            app.onNode(confirm).performClick()
+            gone(second)
+            assertEquals(3, requests(report).length())
+            assertEquals(2, requests(leave).length())
+
+            val third = invite("Rounds")
+            refusing(leave) {
+                ask("Rounds")
+                app.onNode(confirm).performClick()
+                waitFor("only declining failed", hasText("The room was reported. The invitation may still be open."))
+                app.onNodeWithTag("row-decline-report").assertIsNotEnabled()
+                assertTrue("still invited", invited(third))
+            }
+            app.onNodeWithTag("row-decline").performClick()
+            gone(third)
+            assertEquals("no second report", 4, requests(report).length())
+
+            val last = invite("Shelves")
+            ask("Shelves")
+            runBlocking { mine.joinRoom(last) }
+            waitUntil("joining closed the question") { app.onAllNodes(confirm).fetchSemanticsNodes().isEmpty() }
+            assertEquals("no report of the joined room", 4, requests(report).length())
+        } finally {
+            watching.cancel()
+        }
     }
 
     @Test
@@ -139,7 +263,7 @@ class RoomListExtrasTest : AppTest() {
         runBlocking { vics.invite(rota, ula) }
         waitUntil("the invitation to Kiln rota at ula") { rooms.get().any { it.id == rota && it.membership == Membership.INVITED } }
         invitationsShown("Kiln rota")
-        // Its row: who sent it, by name and by Matrix ID, and the three answers, each saying
+        // Its row: who sent it, by name and by Matrix ID, and the answers, each saying
         // which room it answers.
         val row = hasAnyAncestor(hasTestTag("invitation $rota"))
         waitFor("who sent it", hasText(t("Invitation from {name}", "name" to "Vic Kiln")) and hasText(vic))

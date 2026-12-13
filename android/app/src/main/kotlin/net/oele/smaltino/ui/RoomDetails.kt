@@ -62,6 +62,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -84,6 +86,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
@@ -687,16 +690,106 @@ fun RoomDetailsScreen(
     }
 }
 
-/** The same question from the room's info and from its sheet in the list. */
+/** One request per invitation, shared by the two panes even when a row scrolls away. */
+internal class InvitationReports(val scope: CoroutineScope) {
+    enum class State { Sending, Reported, DeclineFailed }
+    val rooms = mutableStateMapOf<String, State>()
+
+    fun busy(id: String) = rooms[id]?.let { it != State.DeclineFailed } == true
+}
+
+internal val LocalInvitationReports = staticCompositionLocalOf<InvitationReports> { error("No account") }
+
 @Composable
-internal fun ReportRoomDialog(room: RoomSummary, onDismiss: () -> Unit, onReport: (String) -> Unit) {
-    var why by rememberSaveable(room.id) { mutableStateOf("") }
+internal fun rememberInvitationReports(client: Client): InvitationReports {
+    val scope = rememberCoroutineScope()
+    val reports = remember(client) { InvitationReports(scope) }
+    // A report which was taken must not be sent again while this invitation remains.
+    // The next invitation to the same room is independent, even beyond the first list page.
+    for ((id, state) in reports.rooms) {
+        if (state != InvitationReports.State.Sending) key(client, id) {
+            val current by rememberRooms(client, RoomListFilter.ALL, listOf(id)).list.collectAsStateWithLifecycle()
+            LaunchedEffect(current) {
+                val list = current ?: return@LaunchedEffect
+                if (list.rooms.none { it.id == id && it.membership == Membership.INVITED }) reports.rooms.remove(id)
+            }
+        }
+    }
+    return reports
+}
+
+@Composable
+internal fun DeclineAndReport(client: Client, room: RoomSummary, enabled: Boolean, row: Boolean) {
+    if (LocalParentalLock.current || LocalSuspended.current || appLocked() || room.membership != Membership.INVITED) return
+    val reports = LocalInvitationReports.current
+    val account = (LocalContext.current.applicationContext as SmaltinoApplication).account
+    val name = room.name.ifEmpty { t("Unnamed room") }
+    val id = room.id
+    val state = reports.rooms[id]
+    var asking by remember(client, id, name) { mutableStateOf(false) }
+    var failure by remember(client, id) { mutableStateOf<String?>(null) }
+    fun current() = !AppLock.locked.value && (account.stage.value as? Stage.SignedIn)?.client === client &&
+        account.accountState.value == AccountState.Usable && !client.parental().locked
+    val button = if (row) Modifier.testTag("row-decline-report").semantics {
+        contentDescription = t("Decline and report: {name}", "name" to name)
+    } else Modifier.testTag("decline-report")
+    DangerTextButton(
+        modifier = button,
+        enabled = enabled && state == null,
+        onClick = { asking = true },
+    ) { Text(t("Decline and report")) }
+    if (state == InvitationReports.State.DeclineFailed) {
+        ErrorText(t("The room was reported. The invitation may still be open."), urgent = true)
+    } else if (state == null) {
+        failure?.let { ErrorText(it, Modifier.testTag("decline-report-error"), urgent = true) }
+    }
+    if (asking && enabled && state == null) key(client, id, name) {
+        DisposableEffect(Unit) { onDispose { asking = false } }
+        ReportRoomDialog(room, invitation = true, onDismiss = { asking = false }) { reason ->
+            if (!asking || !current() || reports.rooms.containsKey(id)) return@ReportRoomDialog
+            asking = false
+            failure = null
+            reports.rooms[id] = InvitationReports.State.Sending
+            reports.scope.launch {
+                try {
+                    if (!current()) {
+                        reports.rooms.remove(id)
+                        return@launch
+                    }
+                    val declined = carriedThrough { client.reportAndDecline(id, reason) }
+                    backOnMain {
+                        reports.rooms[id] = if (declined) InvitationReports.State.Reported else InvitationReports.State.DeclineFailed
+                    }
+                } catch (e: ClientException) {
+                    backOnMain {
+                        reports.rooms.remove(id)
+                        failure = e.message ?: t("That did not work.")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A room named in the question when declining, or separately when already joined. */
+@Composable
+internal fun ReportRoomDialog(room: RoomSummary, onDismiss: () -> Unit, invitation: Boolean = false, onReport: (String) -> Unit) {
+    var why by if (invitation) remember(room.id) { mutableStateOf("") } else rememberSaveable(room.id) { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(t("Report this room?")) },
+        title = if (invitation) null else ({ Text(t("Report this room?")) }),
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.l)) {
-                Text(room.name.ifEmpty { t("Unnamed room") }, modifier = Modifier.testTag("report-room-target"), style = MaterialTheme.typography.titleMedium)
+                if (invitation) {
+                    // A long room name must scroll with the explanation and the reason.
+                    Text(
+                        t("Decline and report {name}?", "name" to room.name.ifEmpty { t("Unnamed room") }),
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                } else {
+                    Text(room.name.ifEmpty { t("Unnamed room") }, modifier = Modifier.testTag("report-room-target"), style = MaterialTheme.typography.titleMedium)
+                }
                 Text(t("It is reported to those who run your server. Nobody in it is told."))
                 TextInput(why, { why = it }, Modifier.fillMaxWidth().testTag("report-room-reason"), label = t("Reason (optional)"), limit = 300)
             }
@@ -704,11 +797,11 @@ internal fun ReportRoomDialog(room: RoomSummary, onDismiss: () -> Unit, onReport
         confirmButton = {
             DangerTextButton(
                 onClick = {
-                    onDismiss()
                     onReport(why.trim())
+                    onDismiss()
                 },
                 modifier = Modifier.testTag("report-room-confirm"),
-            ) { Text(t("Report")) }
+            ) { Text(if (invitation) t("Decline and report") else t("Report")) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(t("Cancel")) } },
     )

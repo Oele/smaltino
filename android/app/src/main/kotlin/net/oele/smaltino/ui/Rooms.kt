@@ -1248,7 +1248,8 @@ private val RAIL_TOUCH = 48.dp
  * the answers, as iOS's list and Element X's have them: "Decline" and "Accept" together at the
  * end, the main answer last, and "Decline and ignore" (where who sent it is known; asked once
  * more) at the start of their line where it fits there, else on a line of its own under them
- * ([AnswersWithAside], as the web has it). Each says which room to a screen reader. At the
+ * ([AnswersWithAside], as the web has it). Reporting the room is a separate choice below,
+ * with its own question. Each says which room to a screen reader. At the
  * accessibility sizes of text "Decline" and "Accept" go one under the other where they do not
  * fit side by side. Accepted, [onJoined]; declined, the row goes with the list. Suspended,
  * accepting is joining, which is refused: said under them, declining still works.
@@ -1275,7 +1276,10 @@ private fun InvitationEntry(
     val name = room.name.ifEmpty { t("Unnamed room") }
     val inviter = room.inviter?.let { it.displayName ?: localpart(it.userId) }
     val suspended = LocalSuspended.current
+    val reports = LocalInvitationReports.current
+    val answering = busy || reports.busy(room.id)
     fun answer(how: suspend () -> Unit, then: () -> Unit = {}) {
+        if (busy || reports.busy(room.id)) return
         busy = true
         problem = null
         scope.launch {
@@ -1308,7 +1312,7 @@ private fun InvitationEntry(
                 } else {
                     {
                         DangerTextButton(
-                            enabled = !busy,
+                            enabled = !answering,
                             onClick = { ignoring = true },
                             modifier = Modifier.testTag("row-decline-ignore").semantics { contentDescription = t("Decline and ignore: {name}", "name" to name) },
                         ) { Text(t("Decline and ignore")) }
@@ -1322,17 +1326,18 @@ private fun InvitationEntry(
                 ) {
                     // (Not danger: the room can invite again. The way out before the answer.)
                     TextButton(
-                        enabled = !busy,
+                        enabled = !answering,
                         onClick = { answer({ client.leaveRoom(room.id) }) },
                         modifier = Modifier.testTag("row-decline").semantics { contentDescription = t("Decline: {name}", "name" to name) },
                     ) { Text(t("Decline")) }
                     Button(
-                        enabled = !busy && !suspended,
+                        enabled = !answering && !suspended,
                         onClick = { answer({ client.joinRoom(room.id) }, onJoined) },
                         modifier = Modifier.testTag("row-accept").semantics { contentDescription = t("Accept: {name}", "name" to name) },
                     ) { Text(t("Accept")) }
                 }
             }
+            DeclineAndReport(client, room, enabled = !answering, row = true)
             if (suspended) {
                 ErrorText(suspendedWords(), Modifier.testTag("row-invitation-suspended"))
             } else {
