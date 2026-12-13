@@ -291,6 +291,7 @@ class ActionsLookTest : AppTest() {
             for (kind in listOf("person", "room", "space", "join")) row("starting $kind", hasTestTag("start-$kind"), 56)
             words("a conversation with someone", "Chat with someone", 56f)
             words("joining", "Join a room", 56f)
+            words("inviting to the app", "Invite people to Smaltino", 56f)
         }
         closeSheet()
         waitUntil("the sheet of the + gone") { app.onAllNodes(hasTestTag("start-person")).fetchSemanticsNodes().isEmpty() }

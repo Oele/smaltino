@@ -1,5 +1,6 @@
 package net.oele.smaltino
 
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -9,6 +10,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -23,6 +26,10 @@ import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.isEnabled
@@ -58,6 +65,98 @@ class RoomsTest : AppTest() {
 
     @After
     fun standInGone() = Intents.release()
+
+    /** The last choice of the "+" offers only the public link, even inside a filtered space. */
+    @Test
+    fun invitePeopleToSmaltinoFromTheList() {
+        val cancelled = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+        intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(cancelled)
+        intending(hasAction(Intent.ACTION_SEND)).respondWith(cancelled)
+        register("ivy$run", "ivy-secret-1")
+        signIn("ivy$run", "ivy-secret-1")
+        waitFor("the empty list", hasText(t("No conversations yet.")))
+        val mine = account.everyone().single()
+        val studio = runBlocking { mine.createSpace("Studio", emptyList()) }
+        runBlocking { mine.createRoom("Clay workshop", emptyList(), false, studio) }
+        val chip = hasText("Studio") and hasAnyAncestor(hasContentDescription(t("Spaces")))
+        waitFor("the space", chip)
+        app.onNode(chip).performClick()
+        waitFor("the space selected", hasTestTag("space-info"))
+        waitFor("the room in it", hasText("Clay workshop"))
+        toggleConversationFilter("Rooms")
+        val filter = hasText(t("Rooms")) and hasAnyAncestor(hasTestTag("conversation-filter")) and isSelected()
+        val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        val invite = hasTestTag("start-invite") and hasText(t("Invite people to Smaltino")) and button
+        val copy = hasTestTag("start-invite-copy") and hasContentDescription(t("Copy link")) and button
+        fun openMenu() {
+            app.onNodeWithTag("new").performClick()
+            waitFor("the invitation", invite)
+            waitFor("a separate copy button", copy)
+            expandSheet()
+            app.onNode(invite).performScrollTo().assertIsDisplayed()
+        }
+        fun backInList() {
+            waitUntil("the sheet closed") { app.onAllNodes(invite or copy).fetchSemanticsNodes().isEmpty() }
+            waitFor("the same filter", filter)
+            waitFor("the space still selected", hasTestTag("space-info"))
+            waitFor("the room still there", hasText("Clay workshop"))
+        }
+        val clipboard = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)!!
+        fun copied(): String? {
+            var value: String? = null
+            instrumentation.runOnMainSync { value = clipboard.primaryClip?.getItemAt(0)?.text?.toString() }
+            return value
+        }
+        fun choosers() = Intents.getIntents().filter { it.action == Intent.ACTION_CHOOSER }
+        instrumentation.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("test", "before")) }
+        openMenu()
+        val order = listOf("person", "room", "space", "join", "invite").map {
+            app.onNodeWithTag("start-$it").fetchSemanticsNode().boundsInWindow.top
+        }
+        assertTrue("the invitation follows all four existing choices", order.zipWithNext().all { (a, b) -> a < b })
+        shot("app-invite-menu")
+        back()
+        backInList()
+        assertTrue("dismissing does not share", choosers().isEmpty())
+        assertEquals("before", copied())
+
+        // Enter on the row, like a tap, opens Android's chooser. No recipient is selected.
+        openMenu()
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_TAB)
+        app.onNode(invite).requestFocus()
+        waitFor("the invitation focused", invite and isFocused())
+        app.onNode(invite).performKeyInput { pressKey(Key.Enter) }
+        waitUntil("Android's chooser") { choosers().size == 1 }
+        @Suppress("DEPRECATION")
+        val offered = choosers().single().getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+        assertEquals(Intent.ACTION_SEND, offered.action)
+        assertEquals("text/plain", offered.type)
+        assertEquals(setOf(Intent.EXTRA_TEXT), offered.extras!!.keySet())
+        assertEquals("https://smaltino.org/", offered.getStringExtra(Intent.EXTRA_TEXT))
+        assertTrue("no recipient or attachment", offered.data == null && offered.component == null && offered.getPackage() == null)
+        // Android can also put the text in ClipData while preparing a send intent.
+        offered.clipData?.let { clip ->
+            assertEquals(1, clip.itemCount)
+            val item = clip.getItemAt(0)
+            assertEquals("https://smaltino.org/", item.text.toString())
+            assertTrue("plain text only", item.uri == null && item.intent == null && item.htmlText == null)
+        }
+        backInList()
+        assertEquals("before", copied())
+        shot("app-invite-cancelled")
+
+        openMenu()
+        app.onNode(copy).performClick()
+        waitFor("copy confirmed", hasText(t("Link copied.")) and hasAnyAncestor(hasTestTag("toast")))
+        backInList()
+        assertEquals("https://smaltino.org/", copied())
+        shot("app-invite-copied")
+        openMenu()
+        app.onNodeWithTag("start-join").performClick()
+        waitFor("Join still opens the room search", hasTestTag("join-sought"))
+        assertEquals("no further chooser", 1, choosers().size)
+        assertTrue("no direct send", Intents.getIntents().none { it.action == Intent.ACTION_SEND })
+    }
 
     @Test
     fun startAConversationAndRunARoom() {

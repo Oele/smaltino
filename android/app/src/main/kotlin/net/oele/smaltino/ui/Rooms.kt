@@ -35,7 +35,12 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.height
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import net.oele.smaltino.AppLock
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -280,8 +285,13 @@ fun RoomsScreen(
     // (Nothing new is started while parental control holds, nor while the account is suspended.)
     val canStart = !LocalParentalLock.current && !LocalSuspended.current
     var choosing by rememberSaveable { mutableStateOf(false) }
-    if (choosing) {
-        NewSheet(onDismiss = { choosing = false }) {
+    if (choosing && canStart) {
+        NewSheet(onDismiss = { choosing = false }, onInvite = { copy ->
+            if (choosing && !AppLock.locked.value) {
+                choosing = false
+                told.value = inviteToSmaltino(context, copy)
+            }
+        }) {
             choosing = false
             onNew(it)
         }
@@ -1610,16 +1620,50 @@ private fun RoomMenu(client: Client, room: RoomSummary, joined: Boolean, onDismi
     }
 }
 
+/** An invitation to the app itself. Neither the account nor the conversation enters the link. */
+private fun inviteToSmaltino(context: Context, copy: Boolean): Told? {
+    val link = "https://smaltino.org/"
+    val failed = Told(t("That did not work."), failed = true)
+    return try {
+        if (copy) {
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return failed
+            clipboard.setPrimaryClip(ClipData.newPlainText(t("Link"), link))
+            Told(t("Link copied."))
+        } else {
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
+            context.startActivity(Intent.createChooser(send, null))
+            null
+        }
+    } catch (_: ActivityNotFoundException) {
+        failed
+    } catch (_: SecurityException) {
+        failed
+    }
+}
+
 /** What the "+" starts, in a sheet from below: each with its drawing. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NewSheet(onDismiss: () -> Unit, onChoose: (Starting) -> Unit) {
+private fun NewSheet(onDismiss: () -> Unit, onInvite: (Boolean) -> Unit, onChoose: (Starting) -> Unit) {
     val title = t("New chat, room or space")
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.semantics { paneTitle = title }.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
             for (kind in Starting.entries) {
                 SheetAction(kind.drawing, kind.title, modifier = Modifier.testTag("start-${kind.id}")) { onChoose(kind) }
             }
+            // (Kept from the screen's edge as the rows above it are; with a button of its own to
+            // copy the link, where nothing is to be shared with.)
+            val (row, cut) = keptFromEdge(Modifier.testTag("start-invite"))
+            ListRow(
+                t("Invite people to Smaltino"),
+                row,
+                leading = Leading.Icon(Drawing.Share),
+                trailing = Trailing.Control {
+                    DrawnButton(Drawing.Copy, t("Copy link"), onClick = { if (!cut) onInvite(true) }, modifier = Modifier.testTag("start-invite-copy"))
+                },
+                wrap = true,
+                onClick = if (cut) null else ({ onInvite(false) }),
+            )
         }
     }
 }
