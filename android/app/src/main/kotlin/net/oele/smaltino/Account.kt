@@ -134,8 +134,12 @@ class Account(context: Context, private val notifier: Notifier) {
     /** What [accounts] says: the signed-in ones, then those that are to sign in again, then those not read. */
     private fun listed() = clients.keys.toList() + (waiting.keys + unread.keys).filter { it !in clients }
 
-    /** Notes the accounts that are to sign in again, for the next start of the app. */
-    private fun noteWaiting() = settings.edit().putStringSet(SIGN_IN_AGAIN, waiting.keys.toSet()).apply()
+    /** A file we can't read yet can also have a refused token. Leave the other markers alone. */
+    private fun noteWaiting(userId: String, needed: Boolean) {
+        val before = settings.getStringSet(SIGN_IN_AGAIN, null).orEmpty()
+        if ((userId in before) == needed) return
+        settings.edit().putStringSet(SIGN_IN_AGAIN, if (needed) before + userId else before - userId).apply()
+    }
 
     /** The form for signing in again as `userId`'s device, with `back` as the way to another account. */
     private fun againForm(userId: String, back: String?): Stage.SignedOut {
@@ -322,9 +326,19 @@ class Account(context: Context, private val notifier: Notifier) {
             android.util.Log.w("smaltino", "a kept session could not be read" + if (e.lost) ", and never will be" else "", e.cause)
             return NotBack(userOf(file), e.lost)
         }
-        // To sign in again: not brought back, for the server refuses its tokens.
+        // Only the original single session has no owner in its filename. Do not
+        // migrate another user's session over their own file or offer their server.
+        val owner = userOf(file)
         val again = Again.of(held.session)
-        if (again != null && again.userId in toSignInAgain) {
+        if (again == null || file.parentFile == sessions && again.userId != owner) {
+            return NotBack(owner, lost = true)
+        }
+        val server = again.server.takeIf(String::isNotBlank)
+        if (server == null || withContext(Dispatchers.IO) { held.deviceStore() == null }) {
+            return NotBack(again.userId, lost = true, server = server)
+        }
+        // To sign in again: not brought back, for the server refuses its tokens.
+        if (again.userId in toSignInAgain) {
             onScreen { waiting[again.userId] = again }
             return null
         }
@@ -336,7 +350,7 @@ class Account(context: Context, private val notifier: Notifier) {
             // (A server on plain HTTP elsewhere, which a release build does not take: said as
             // such, and kept as it is.)
             val notSecure = e.message == t("This server doesn't use a secure connection")
-            return NotBack(again?.userId ?: userOf(file), storeGone(held.session), notSecure, again?.server?.takeIf(String::isNotBlank))
+            return NotBack(again.userId, withContext(Dispatchers.IO) { held.deviceStore() == null }, notSecure, server)
         }
         if (file != kept(client.userId())) {
             // From before sessions were sealed: sealed now. The store stays as it was
@@ -366,13 +380,13 @@ class Account(context: Context, private val notifier: Notifier) {
         return String(name.chunked(2).map { it.toInt(16).toByte() }.toByteArray()).takeIf { it.startsWith("@") }
     }
 
-    /**
-     * Whether the store a session was made with is gone, which the core does not make anew
-     * (`Client.restore`): then it can never be brought back. Also for what is no session.
-     */
-    private fun storeGone(session: String): Boolean {
-        val store = runCatching { org.json.JSONObject(session).optString("store") }.getOrNull()
-        return store.isNullOrEmpty() || !File(store).isDirectory
+    /** As in the core's client_again, a directory without its state database isn't a store. */
+    private fun Kept.deviceStore(): File? {
+        val said = org.json.JSONObject(session)
+        if ((said.opt("device_id") as? String).isNullOrBlank()) return null
+        val path = (said.opt("store") as? String)?.takeIf(String::isNotBlank) ?: return null
+        val store = File(path)
+        return store.takeIf { File(it, "matrix-sdk-state.sqlite3").isFile }
     }
 
     /**
@@ -433,14 +447,36 @@ class Account(context: Context, private val notifier: Notifier) {
      * What is kept of an account that is to sign in again: its session and its store's key.
      * Throws [ClientException] where it cannot be read.
      */
-    private suspend fun keptOf(again: Again): Kept = withContext(Dispatchers.IO) {
-        val file = kept(again.userId).takeIf(File::isFile) ?: keptPlain(again.userId)
-        try {
+    private suspend fun keptOf(userId: String, expected: Again? = null): Kept = withContext(Dispatchers.IO) {
+        val file = kept(userId).takeIf(File::isFile) ?: keptPlain(userId)
+        val held = try {
             Kept.read(file)
         } catch (e: Unreadable) {
             android.util.Log.w("smaltino", "a kept session could not be read", e.cause)
             throw ClientException.Failed(t("A sign-in kept on this device could not be read. Sign in again."))
         }
+        val again = Again.of(held.session)
+        if (again?.userId != userId || expected != null && (again != expected || held.deviceStore() == null)) {
+            throw ClientException.Failed(t("A sign-in kept on this device could not be read. Sign in again."))
+        }
+        held
+    }
+
+    /** A damaged session is no authority to remove a directory outside stores or another device's store. */
+    private suspend fun storeToForget(userId: String): File? = withContext(Dispatchers.IO) {
+        runCatching {
+            val store = keptOf(userId).deviceStore() ?: return@runCatching null
+            if (store.parentFile != stores || store.canonicalFile != File(stores.canonicalFile, store.name)) {
+                return@runCatching null
+            }
+            val files = sessions.listFiles() ?: return@runCatching null
+            for (file in files + File(home, SESSION)) {
+                if (!file.isFile || file.extension !in setOf("sealed", "json") || userOf(file) == userId) continue
+                val other = Kept.read(file).deviceStore() ?: return@runCatching null
+                if (other.canonicalFile == store.canonicalFile) return@runCatching null
+            }
+            store
+        }.getOrNull()
     }
 
     /**
@@ -449,7 +485,7 @@ class Account(context: Context, private val notifier: Notifier) {
      * [ClientException] with what the server or the core said.
      */
     suspend fun signInAgain(again: Again, password: String) {
-        val held = keptOf(again)
+        val held = keptOf(again.userId, again)
         putAwayFirst(again.userId)
         take(Client.loginAgain(held.session, held.storeKey, null, password), held.storeKey)
     }
@@ -463,16 +499,13 @@ class Account(context: Context, private val notifier: Notifier) {
      * where, goes).
      */
     suspend fun forgetWaiting(userId: String) = leaving.withLock {
-        val store = runCatching {
-            org.json.JSONObject(keptOf(Again(userId, "")).session).optString("store")
-        }.getOrNull()
+        val store = storeToForget(userId)
         // (Its client put away first: its store goes.)
         putAwayFirst(userId)
         onScreen {
             waiting.remove(userId)
             puttingAway.remove(userId)
             unread.remove(userId)
-            noteWaiting()
             signedIn.value = listed()
             settings.edit().remove("$OPEN_ROOM:$userId").apply()
             net.oele.smaltino.ui.Emojis.forget(context, userId)
@@ -480,12 +513,14 @@ class Account(context: Context, private val notifier: Notifier) {
                 net.oele.smaltino.ui.Drafts.forget(context)
             }
         }
-        withContext(Dispatchers.IO) {
+        val gone = withContext(Dispatchers.IO) {
             kept(userId).delete()
             keptPlain(userId).delete()
-            store?.takeIf(String::isNotEmpty)?.let { File(it).deleteRecursively() }
+            store?.deleteRecursively()
+            !kept(userId).exists() && !keptPlain(userId).exists()
         }
         onScreen {
+            if (gone) noteWaiting(userId, false)
             showNext()
             follow()
         }
@@ -502,20 +537,9 @@ class Account(context: Context, private val notifier: Notifier) {
         }
         // One that was to sign in again: signed in now. As a new device, the store of the one
         // before is of no more use (signed in again as that device, it is this one's).
-        if (onScreen { client.userId() in waiting }) {
-            val before = runCatching {
-                org.json.JSONObject(keptOf(Again(client.userId(), "")).session).optString("store")
-            }.getOrNull()
-            if (!before.isNullOrEmpty() && before != client.storeDir()) {
-                putAwayFirst(client.userId())
-                withContext(Dispatchers.IO) { File(before).deleteRecursively() }
-            }
-            onScreen {
-                waiting.remove(client.userId())
-                puttingAway.remove(client.userId())
-                noteWaiting()
-            }
-        }
+        val previous = if (client.userId() in settings.getStringSet(SIGN_IN_AGAIN, null).orEmpty()) {
+            storeToForget(client.userId())
+        } else null
         try {
             withContext(Dispatchers.IO) {
                 sessions.mkdirs()
@@ -530,7 +554,17 @@ class Account(context: Context, private val notifier: Notifier) {
             throw ClientException.Failed(t("This device could not keep the sign-in. Try again."))
         }
         // One whose kept session could not be read: what was kept of it has just been written over.
-        onScreen { unread.remove(client.userId()) }
+        onScreen {
+            waiting.remove(client.userId())
+            unread.remove(client.userId())
+            noteWaiting(client.userId(), false)
+        }
+        if (previous != null && previous.path != client.storeDir()) {
+            // (Its client put away first: its store goes.)
+            putAwayFirst(client.userId())
+            withContext(Dispatchers.IO) { previous.deleteRecursively() }
+        }
+        onScreen { puttingAway.remove(client.userId()) }
         enter(client, storeKey)
         onScreen { show(client.userId()) }
     }
@@ -552,7 +586,7 @@ class Account(context: Context, private val notifier: Notifier) {
         again: Again? = null,
     ): String {
         // Again as the device of an account whose server ended its sign-in ([Again]): with its store.
-        val held = again?.let { keptOf(it) }
+        val held = again?.let { keptOf(it.userId, it) }
         // (Its store is opened anew for it: see [putAwayFirst].)
         if (again != null && held != null) putAwayFirst(again.userId)
         val storeKey = if (held != null) held.storeKey else withContext(Dispatchers.IO) { Vault.newStoreKey() }
@@ -780,7 +814,7 @@ class Account(context: Context, private val notifier: Notifier) {
         val was = onScreen { shown == user }
         onScreen {
             waiting[user] = again
-            noteWaiting()
+            noteWaiting(user, true)
         }
         drop(client)
         putAway(client)

@@ -348,6 +348,97 @@ class KeptTest : AppTest() {
         }
     }
 
+    @Test
+    fun aSoftLogoutWithoutItsStoreOffersANewDeviceOnTheSameServer() {
+        val me = register("ira$run", "ira-secret-1")
+        val (file, device) = keptSession(me, "ira$run", "ira-secret-1")
+        val settings = context.getSharedPreferences("smaltino", android.content.Context.MODE_PRIVATE)
+        val shown = settings.getString("shown-account", null)
+        val pending = settings.getStringSet("sign-in-again", null)?.toSet()
+        val previous = settings.getString("last-server", null)
+        val empty = File(context.noBackupFilesDir, "stores/empty-$run")
+        val other = "@other$run:example.org"
+        var started: Account? = null
+        try {
+            settings.edit().putString("last-server", "$lab/other").putStringSet("sign-in-again", setOf(me, other)).apply()
+            val held = Kept.from(file)
+            val server = JSONObject(held.session).getString("homeserver")
+            assertTrue(empty.mkdir())
+            for (bad in listOf("device_id", "store", "empty")) {
+                val session = JSONObject(held.session)
+                if (bad == "empty") session.put("store", empty.path) else session.remove(bad)
+                held.copy(session = session.toString()).sealInto(file)
+                val damaged = startedApp()
+                val form = damaged.stage.value as Stage.SignedOut
+                assertNull(form.again)
+                assertEquals(Unread(me, lost = true, server = server), form.unread)
+                assertTrue(damaged.everyone().isEmpty())
+                assertTrue(me in settings.getStringSet("sign-in-again", null).orEmpty())
+                started = damaged
+            }
+            val recovery = requireNotNull(started)
+            show(recovery)
+            waitFor("the original server", hasTestTag("server") and hasText(server))
+            val field = app.onNodeWithTag("server").fetchSemanticsNode()
+            assertEquals(true, field.config.getOrNull(SemanticsProperties.IsEditable))
+            assertTrue(app.onAllNodes(hasTestTag("read-again")).fetchSemanticsNodes().isEmpty())
+            signIn("ira$run", "ira-secret-1")
+            waitFor("back on a new device", hasText("Back as $me"))
+            assertTrue(recovery.everyone().single().deviceId() != device)
+            assertEquals(setOf(other), settings.getStringSet("sign-in-again", null))
+        } finally {
+            signOutAll(started)
+            settings.edit().putString("shown-account", shown).putString("last-server", previous)
+                .putStringSet("sign-in-again", pending).apply()
+            file.delete()
+            empty.delete()
+        }
+    }
+
+    @Test
+    fun aKeptSessionMustBelongToTheAccountNamedByItsFile() {
+        val owner = "@owner$run:example.org"
+        val other = register("liv$run", "liv-secret-1")
+        val (original, _) = keptSession(other, "liv$run", "liv-secret-1")
+        val otherStore = File(JSONObject(Kept.from(original).session).getString("store"))
+        val copy = File(sessions, named(owner) + ".sealed")
+        val settings = context.getSharedPreferences("smaltino", android.content.Context.MODE_PRIVATE)
+        val pending = settings.getStringSet("sign-in-again", null)?.toSet()
+        val shown = settings.getString("shown-account", null)
+        try {
+            val saved = original.readBytes()
+            copy.writeBytes(saved)
+            settings.edit().putString("shown-account", owner).putStringSet("sign-in-again", setOf(other)).apply()
+            fun checkOwner(started: Account) {
+                val form = started.stage.value as Stage.SignedOut
+                assertNull(form.again)
+                assertEquals(Unread(owner, lost = true), form.unread)
+                assertEquals(setOf(owner, other), started.accounts.value.toSet())
+                assertTrue(started.everyone().isEmpty())
+                assertArrayEquals(saved, copy.readBytes())
+            }
+            checkOwner(startedApp())
+            failReads(copy, java.security.KeyStoreException("busy"))
+            val started = startedApp()
+            assertEquals(Unread(owner), (started.stage.value as Stage.SignedOut).unread)
+            runBlocking { started.readAgain(owner) }
+            checkOwner(started)
+            show(started)
+            waitFor("the account named by the file", hasTestTag("username") and hasText(owner))
+            assertUnknownServer()
+            app.onNodeWithTag("sign-out-instead").performClick()
+            waitUntil("only the original account remains") { !copy.exists() && started.accounts.value == listOf(other) }
+            assertArrayEquals(saved, original.readBytes())
+            assertTrue(otherStore.isDirectory)
+            assertEquals(setOf(other), settings.getStringSet("sign-in-again", null))
+        } finally {
+            Kept.readForTests = null
+            settings.edit().putString("shown-account", shown).putStringSet("sign-in-again", pending).apply()
+            copy.delete()
+            original.delete()
+        }
+    }
+
     private fun assertUnknownServer() {
         val server = app.onNodeWithTag("server").fetchSemanticsNode()
         assertEquals("no guessed server", "", server.config.getOrNull(SemanticsProperties.EditableText)?.text)
