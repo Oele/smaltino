@@ -1371,6 +1371,8 @@
   "Largest": "El más grande",
   "Normal": "Normal",
   "Text size": "Tamaño del texto",
+  "Show unread counts": "Mostrar el número de mensajes sin leer",
+  "Turn off to show dots in the conversation list.": "Desactiva esta opción para ver puntos en la lista de conversaciones.",
   "New message": "Mensaje nuevo",
   "This browser notifies you of new messages and invitations while you are doing something else, also when Smaltino is closed.": "Este navegador te avisa de mensajes e invitaciones nuevos mientras haces otra cosa, también cuando Smaltino está cerrado.",
   "Email addresses": "Direcciones de correo",
