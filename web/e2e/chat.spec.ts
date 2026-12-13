@@ -5754,6 +5754,88 @@ test("what a notification shows is chosen for this browser: everything, name onl
   for (const hidden of [ann.name, "Wheel", "Glaze", "cone six", "invited"]) expect(said).not.toContain(hidden);
 });
 
+/** Set either or both sounds, checking the choices before changing them. */
+async function notificationSounds(
+  page: Page,
+  before: [boolean, boolean],
+  after: [boolean, boolean],
+  shot?: string,
+) {
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Settings" }).click();
+  const panel = page.getByRole("group", { name: "Sounds", exact: true });
+  for (const [at, name] of ["Message sound", "Call ringtone"].entries()) {
+    const group = panel.getByRole("radiogroup", { name, exact: true });
+    const button = (silent: boolean) => group.getByRole("radio", { name: silent ? "Silent" : "Default", exact: true });
+    await expect(button(before[at]!)).toHaveAttribute("aria-checked", "true");
+    if (before[at] !== after[at]) await button(after[at]!).click();
+    await expect(button(after[at]!)).toHaveAttribute("aria-checked", "true");
+    await expect(group.locator("..")).toHaveAttribute("aria-busy", "false");
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+  }
+  if (shot && process.env.SHOTS) {
+    await panel.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: shot });
+  }
+  await page.getByRole("button", { name: "Close" }).click();
+}
+
+test("messages and calls can be silenced separately in this browser without hiding them", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const run = runId();
+  const ann = await register(`toneann${run}`);
+  const ben = await register(`toneben${run}`);
+  const b = await openPage(browser);
+  await recordNotifications(b);
+  await listenToWebAudio(b);
+  await signIn(b, ben);
+  await b.getByRole("button", { name: "Turn on" }).click();
+  const annToken = await apiToken(ann);
+  const benToken = await apiToken(ben);
+  await createPlainRoom(benToken, "Shed");
+  await row(b, "Shed").click();
+  const room = await createPlainRoom(annToken, "Wheel", [ben]);
+  await joinRoom(benToken, room);
+  await expect(row(b, "Wheel")).toBeVisible();
+
+  const silent = (tag: string, body?: string) =>
+    b.evaluate(({ tag, body }) => {
+      const shown = (window as unknown as { standingNotifications: { options: NotificationOptions }[] }).standingNotifications;
+      const notice = shown.find(({ options }) => options.tag === tag && (!body || options.body === body));
+      return notice && notice.options.silent === true;
+    }, { tag, body });
+  const connections = () => b.evaluate(() => (window as unknown as { webAudioEars: AnalyserNode[] }).webAudioEars.length);
+  const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
+
+  await notificationSounds(b, [false, false], [true, false], "../.lab/shots/quiet-messages.png");
+  await sendRaw(annToken, room, { msgtype: "m.text", body: "quietly" });
+  await expect.poll(() => silent(room, "quietly")).toBe(true);
+  await notificationSounds(b, [true, false], [false, true], "../.lab/shots/quiet-calls.png");
+  await sendRaw(annToken, room, { msgtype: "m.text", body: "again" });
+  await expect.poll(() => silent(room, "again")).toBe(false);
+
+  // The ring still appears both in the app and on the desktop, without opening Web Audio.
+  await attention(b, false);
+  const before = await connections();
+  await ringFor(annToken, room, ben);
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => silent(`ring ${room}`)).toBe(true);
+  await expect(ringing).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(() => silent(`missed ${room}`)).toBe(true);
+  expect(await connections()).toBe(before);
+
+  // The choice survives a reload. Restoring Default lets the app play its ringtone again.
+  await b.reload();
+  await expect(row(b, "Wheel")).toBeVisible({ timeout: 45_000 });
+  await notificationSounds(b, [false, true], [false, false]);
+  const restored = await connections();
+  await ringFor(annToken, room, ben);
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  await expect.poll(connections).toBeGreaterThan(restored);
+  await expect(ringing).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(() => webAudioClosed(b)).toBe(true);
+});
+
 test("with no tab open, the service worker's notifications show as much as is chosen for this browser", async ({
   browserName,
   launchOptions,
@@ -5784,6 +5866,11 @@ test("with no tab open, the service worker's notifications show as much as is ch
     // Names only, chosen while Web Push works: the service worker reads the choice where the
     // page keeps it for it.
     await chooseNotificationShows(b, "Name only", "Notifications in this browser say who wrote and where, but not what.");
+    await notificationSounds(b, [false, false], [true, false]);
+    const quiet = (tag: string) => b.evaluate(async (tag) => {
+      const [notice] = await (await navigator.serviceWorker.ready).getNotifications({ tag });
+      return notice && notice.silent === true;
+    }, tag);
     const app = new URL(b.url()).origin;
     const push = await pushThroughDevtools(b);
 
@@ -5796,9 +5883,12 @@ test("with no tab open, the service worker's notifications show as much as is ch
       .poll(() => shownByWorker(b, app), { timeout: 45_000 })
       .toEqual([{ title: `${ann.name} in Greenhouse`, body: "New message", tag: room }]);
 
+    expect(await quiet(room)).toBe(true);
+
     // Nothing: what it reads, and what it says from the push alone (an event of no room of
     // his), says "New message"; a call it says from the push alone, "Incoming call".
     await b.goto("/");
+    await notificationSounds(b, [true, false], [false, true]);
     await chooseNotificationShows(b, "Nothing", "Notifications in this browser say only “New message” or “Incoming call”.");
     await b.goto("about:blank");
     const again = await sendRaw(annToken, room, { msgtype: "m.text", body: "and the beans are up" });
@@ -5815,6 +5905,9 @@ test("with no tab open, the service worker's notifications show as much as is ch
           { title: "Incoming call", body: "", tag: "!elsewhere:example.org" },
         ].sort((x, y) => x.tag.localeCompare(y.tag)),
       );
+    expect(await quiet(room)).toBe(false);
+    expect(await quiet("!nowhere:example.org")).toBe(false);
+    expect(await quiet("!elsewhere:example.org")).toBe(true);
   } finally {
     gateway.close();
     await chrome.close();

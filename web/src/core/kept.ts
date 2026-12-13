@@ -114,6 +114,11 @@ export function keepNotificationShows(shows: string): Promise<void> {
   return write(NOTIFICATION_SHOWS, shows).catch((e: unknown) => console.warn("could not keep what notifications show:", e));
 }
 
+/** The kinds of notifications to show silently, even when the page is closed. */
+export function keepNotificationSounds(silent: string): Promise<void> {
+  return write("notification-silent", silent || undefined);
+}
+
 /** Deletes the database: no account is kept in this browser any more, and nothing of one stays. */
 export async function forgetAll(): Promise<void> {
   (await opened?.catch(() => undefined))?.close();

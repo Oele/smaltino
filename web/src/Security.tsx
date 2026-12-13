@@ -43,6 +43,7 @@ import {
   turnOffNotifications,
   turnOnNotifications,
 } from "./notify";
+import { chooseSilent, type SoundKind, useSilent } from "./notificationSounds";
 import {
   browserPushes,
   checkWebPush,
@@ -921,6 +922,7 @@ export function SecurityDialog({
       {quiet && tab === "settings" && (
         <section className="group rows" role="tabpanel" aria-label={t("Settings")}>
           <NotificationSwitch />
+          <NotificationSounds />
           <PushStatus client={client} />
           <HearingSettings client={client} />
           <PrivacySwitches client={client} />
@@ -1605,6 +1607,39 @@ function EffectsSwitch() {
         setOn(now);
       }}
     />
+  );
+}
+
+/** The page can ring for calls even if desktop notifications are unavailable. */
+function NotificationSounds() {
+  const title = useId();
+  return (
+    <div className="setting-part" role="group" aria-labelledby={title}>
+      <SectionHeader id={title} className="outset" title={t("Sounds")} tone="primary" />
+      {notifyState() !== "unsupported" && <SoundChoice kind="message" label={t("Message sound")} />}
+      <SoundChoice kind="call" label={t("Call ringtone")} />
+      <p className="muted small">{t("These choices apply to all accounts in this browser. Your browser may still play notification sounds.")}</p>
+    </div>
+  );
+}
+
+function SoundChoice({ kind, label }: { kind: SoundKind; label: string }) {
+  const quiet = useSilent(kind);
+  const [save, setSave] = useState<"ready" | "saving" | "failed">("ready");
+  return (
+    <div className="setting-choice" aria-busy={save === "saving"}>
+      <SectionHeader className="outset" level={4} title={label} />
+      <Segmented
+        label={label}
+        value={quiet}
+        options={[[false, t("Default")], [true, t("Silent")]]}
+        onChange={(now) => {
+          setSave("saving");
+          void chooseSilent(kind, now).then(() => setSave("ready"), () => setSave("failed"));
+        }}
+      />
+      {save === "failed" && <ErrorText text={t("That did not work.")} />}
+    </div>
   );
 }
 

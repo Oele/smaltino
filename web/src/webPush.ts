@@ -14,6 +14,7 @@ import type { Client } from "./core";
 import { keepNotificationShows, setPushedFor } from "./core/kept";
 import { language, t } from "./i18n";
 import { notificationShows } from "./notify";
+import { mirrorSounds } from "./notificationSounds";
 
 /** What homeservers know these pushers by: the gateway sends to browsers for it. */
 export const WEB_APP_ID = "net.oele.smaltino.web";
@@ -227,6 +228,7 @@ async function start(client: Client): Promise<PushSubscription | undefined> {
   // a sign-out took what was kept for the worker away).
   await setPushedFor(client.userId);
   await keepNotificationShows(notificationShows());
+  await mirrorSounds().catch((e: unknown) => console.warn("could not keep notification sounds:", e));
   setActive(registration);
   return subscription;
 }

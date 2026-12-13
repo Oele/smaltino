@@ -8,6 +8,7 @@ import { localpart } from "./format";
 import { t } from "./i18n";
 import { attending, heardRings, notificationShows, notifyState } from "./notify";
 import { ring as soundTheRing } from "./ringtone";
+import { useSilent } from "./notificationSounds";
 
 /**
  * Being called: someone started a call and asked for the user to be rung, or to be told.
@@ -26,7 +27,8 @@ export function Ringing({ client, onAnswer }: { client: Client; onAnswer: (roomI
       }),
     [client],
   );
-  const ringing = rings.some((one) => one.rings);
+  const quiet = useSilent("call");
+  const ringing = !quiet && rings.some((one) => one.rings);
   // One sound, however many are calling.
   useEffect(() => (ringing ? soundTheRing() : undefined), [ringing]);
   // And one notice on the desktop for each that rings, for as long as it does.
@@ -38,7 +40,7 @@ export function Ringing({ client, onAnswer }: { client: Client; onAnswer: (roomI
       .map((one) => {
         // Who is calling, also where a notification shows names only; where it shows nothing, that someone is.
         const said = notificationShows() === "nothing" ? t("Incoming call") : saying(one);
-        const notice = new Notification(said, { tag: `ring ${one.room_id}`, requireInteraction: true });
+        const notice = new Notification(said, { tag: `ring ${one.room_id}`, requireInteraction: true, silent: quiet || undefined });
         notice.onclick = () => {
           window.focus();
           notice.close();
