@@ -438,11 +438,17 @@ struct RoomsView: View {
                 Button { starting = kind } label: { Label(kind.title, systemImage: kind.symbol) }
                     .accessibilityIdentifier("start-\(kind.rawValue)")
             }
+            ShareLink(item: ProjectSite.home, preview: SharePreview(Text(verbatim: "Smaltino"))) {
+                Label(t("Invite people to Smaltino"), systemImage: "square.and.arrow.up")
+            }
+            .accessibilityIdentifier("start-invite")
         } label: {
             Image(systemName: "plus")
                 .touchFrame(touch)
                 .accessibilityLabel(t("New chat, room or space"))
         }
+        // (From the top down as on Android and the web, also where it opens upwards.)
+        .menuOrder(.fixed)
         .accessibilityIdentifier("start")
     }
 
