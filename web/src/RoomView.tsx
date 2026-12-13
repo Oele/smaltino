@@ -3182,7 +3182,9 @@ const EventRow = memo(function EventRow({
   // pointer rests on it.
   const tail = (
     <span className="tail">
-      {/* (A space between the words and the time, for what reads the text as one.) */}{" "}
+      {/* Separate the words and the time in textContent. Firefox selects a bare
+          space here on triple click even though the time is unselectable. */}
+      <span hidden>{" "}</span>
       {/* A warning about who sent it, as Element X has it beside the time: what it is
           shows under the pointer, and in full at a touch. */}
       {item.shield && (

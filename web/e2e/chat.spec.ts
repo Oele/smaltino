@@ -9861,6 +9861,17 @@ test("swipe through pictures and videos in the conversation and room files", asy
   await details.click();
   const [saved] = await Promise.all([page.waitForEvent("download"), viewer.getByRole("button", { name: "Download" }).click()]);
   expect(saved.suggestedFilename()).toBe("clip.webm");
+  // A drag on the native controls belongs to the player even when it travels
+  // far enough to change files on the picture above.
+  const player = (await video.boundingBox())!;
+  const middle = player.x + player.width / 2;
+  const bottom = player.y + player.height - 20;
+  await page.mouse.move(middle, bottom);
+  await page.mouse.down();
+  await page.mouse.move(middle - 160, bottom, { steps: 10 });
+  await page.mouse.up();
+  await expect(video).toBeVisible();
+  await expect(viewer).toHaveAccessibleName("clip.webm");
   await swipe(-160);
   await expect(viewer.getByRole("img", { name: "last.png" })).toBeVisible();
   await expect(next).toBeDisabled();

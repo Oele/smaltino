@@ -74,6 +74,8 @@ const NEARLY_FITS = 1.12;
 const SWIPED_AWAY = 96;
 /** A swipe this fast, in pixels per millisecond, closes it however short it was. */
 const FLUNG_AWAY = 0.9;
+/** Leave the native seek bar and volume controls to the browser. */
+const VIDEO_CONTROLS = 56;
 /** How long, in milliseconds, the picture takes to fly off or glide back. */
 const LEAVES_IN = 180;
 
@@ -147,6 +149,7 @@ export function Viewer({
     window.setTimeout(onClose, duration("short"));
   }
   const fingers = useRef(new Map<number, { x: number; y: number }>());
+  const videoHover = useRef<{ x: number; y: number }>(undefined);
   const dragging = useRef<{ x: number; y: number; time: number; offset: { x: number; y: number } }>(undefined);
   const pinching = useRef<{ apart: number; scale: number; middle: { x: number; y: number }; moved: { x: number; y: number }; rest: { x: number; y: number } }>(undefined);
   // The further it is carried, the more of the conversation shows through.
@@ -365,12 +368,13 @@ export function Viewer({
       )}
       <div
         className="viewer-stage"
+        onPointerLeave={() => { videoHover.current = undefined; }}
         onPointerDown={(event) => {
+          videoHover.current = undefined;
           dragged.current = false;
           const target = event.target as Element;
           if (closing || leaving || target.closest("button") || event.button !== 0) return;
-          // Leave the native seek bar and volume controls to the browser.
-          if (target instanceof HTMLVideoElement && event.clientY > target.getBoundingClientRect().bottom - 56) return;
+          if (target instanceof HTMLVideoElement && event.clientY > target.getBoundingClientRect().bottom - VIDEO_CONTROLS) return;
           target.setPointerCapture(event.pointerId);
           fingers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
           setGliding(false);
@@ -386,7 +390,26 @@ export function Viewer({
           }
         }}
         onPointerMove={(event) => {
-          if (!fingers.current.has(event.pointerId)) return;
+          if (!fingers.current.has(event.pointerId)) {
+            // Firefox delivers mouse movement over a video with controls but keeps
+            // the press and release. Only take over a drag that began on the picture.
+            // Capture on the stage so the release reaches us too.
+            if (closing || leaving || fingers.current.size || event.pointerType !== "mouse") return;
+            const target = event.target;
+            if (!event.buttons) {
+              videoHover.current = target instanceof HTMLVideoElement ? { x: event.clientX, y: event.clientY } : undefined;
+              return;
+            }
+            const start = videoHover.current;
+            if (!start || event.buttons !== 1 || !(target instanceof HTMLVideoElement)) return;
+            if (start.y > target.getBoundingClientRect().bottom - VIDEO_CONTROLS) return;
+            if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 8) return;
+            videoHover.current = undefined;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            dragged.current = true;
+            setGliding(false);
+            dragging.current = { ...start, time: event.timeStamp, offset: swiped };
+          }
           fingers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
           const pinch = pinching.current;
           if (pinch && fingers.current.size === 2) {
@@ -426,7 +449,7 @@ export function Viewer({
           const x = event.clientX - from.x;
           const y = event.clientY - from.y;
           const far = Math.hypot(x, y);
-          dragged.current = far > 8;
+          dragged.current ||= far > 8;
           if (zoomed) return;
           setGliding(true);
           const fast = far / Math.max(1, event.timeStamp - from.time) > FLUNG_AWAY;
