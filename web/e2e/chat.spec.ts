@@ -5140,7 +5140,7 @@ async function signInAtMas(page: Page, name: string, password: string) {
 }
 
 /** The session a page keeps for the account it shows (core/accounts.ts), as the core wrote it. */
-function keptSession(page: Page): Promise<{ user_id: string; device_id: string; store: string; access_token: string; renewals?: number }> {
+function keptSession(page: Page): Promise<{ user_id: string; homeserver: string; device_id: string; store: string; access_token: string; renewals?: number }> {
   return page.evaluate(() => {
     const sessions = JSON.parse(localStorage.getItem("smaltino.sessions") ?? "{}") as Record<string, string>;
     const active = localStorage.getItem("smaltino.active");
@@ -12686,6 +12686,8 @@ test("after a soft logout the account signs in again as the same device, with it
   // The form for this account only: its server and its name are given, the password asked.
   await expect(page.getByLabel("Password")).toBeVisible();
   await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
+  await expect(page.getByLabel("Server")).toHaveValue(saved.homeserver);
+  await expect(page.getByLabel("Server")).not.toBeEditable();
   await expect(page.getByLabel("Username")).toHaveValue(user.userId);
   await expect(page.getByLabel("Username")).not.toBeEditable();
   expect(refused()).toBeGreaterThan(0);
@@ -12819,6 +12821,8 @@ test("a kept session that cannot be brought back is kept: tried again it comes b
   await page.evaluate(() => localStorage.setItem("smaltino.test-restore-fails", "2"));
   await page.reload();
   await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
+  await expect(page.getByLabel("Server")).toHaveValue(saved.homeserver);
+  await expect(page.getByLabel("Server")).toBeEditable();
   await expect(page.getByLabel("Username")).toHaveValue(user.userId);
   await expect(page.getByLabel("Username")).toBeEditable();
   await expect(page.getByRole("button", { name: "Sign out instead" })).toBeVisible();
@@ -12903,6 +12907,7 @@ test("a list of kept sessions that cannot be read is made anew from the service 
   await page.reload();
   await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
   await expect(page.getByLabel("Username")).toHaveValue(ben.userId);
+  await expect(page.getByLabel("Server")).toHaveValue("");
   await expect(page.getByRole("button", { name: "Sign out instead" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions"))).toBe(garbled);
@@ -12931,6 +12936,7 @@ test("a list of kept sessions that cannot be read is made anew from the service 
   await page.reload();
   await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
   await expect(page.getByLabel("Username")).toHaveValue(ann.userId);
+  await expect(page.getByLabel("Server")).toHaveValue("");
   await page.getByRole("button", { name: "Sign out instead" }).click();
   await expect(page.getByRole("button", { name: "Sign out instead" })).toHaveCount(0);
   await expect(page.getByLabel("Password")).toBeVisible();
@@ -12954,11 +12960,14 @@ test("a list of kept sessions that cannot be read, with no copies to make it ane
   // Written over with what is no list of sessions: said, for the account that was on screen,
   // with nothing to try again; and nothing of it let go of, also at another load.
   const garbled = '{"@cut off';
+  expect(await page.evaluate(() => localStorage.getItem("smaltino.last-server"))).toBe(LAB);
   await page.evaluate((garbled) => localStorage.setItem("smaltino.sessions", garbled), garbled);
   for (const load of ["a load", "another load"]) {
     await page.reload();
     await expect(page.getByRole("alert"), load).toContainText(UNREAD_NOTICE);
     await expect(page.getByLabel("Username"), load).toHaveValue(user.userId);
+    await expect(page.getByLabel("Server"), load).toHaveValue("");
+    await expect(page.getByLabel("Server"), load).toBeEditable();
     await expect(page.getByRole("button", { name: "Sign out instead" }), load).toBeVisible();
     await expect(page.getByRole("button", { name: "Try again" }), load).toHaveCount(0);
     expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions")), load).toBe(garbled);
@@ -12966,12 +12975,20 @@ test("a list of kept sessions that cannot be read, with no copies to make it ane
     expect(await own(), load).toEqual(databases);
   }
 
+  // Even with a password, signing in waits for an explicit choice of server.
+  const submit = page.getByRole("button", { name: "Sign in", exact: true });
+  await page.getByLabel("Password").fill("not submitted");
+  await expect(submit).toBeDisabled();
+  await page.getByLabel("Server").fill(LAB);
+  await expect(submit).toBeEnabled();
+
   // Let go of as the user chooses.
   await page.getByRole("button", { name: "Sign out instead" }).click();
   await expect(page.getByRole("button", { name: "Sign out instead" })).toHaveCount(0);
   await expect(page.getByLabel("Password")).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByLabel("Username")).toHaveValue("");
+  await expect(page.getByLabel("Server")).toHaveValue(LAB);
   expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions"))).toBeNull();
   // A sign-in is then a new device.
   await signIn(page, user);

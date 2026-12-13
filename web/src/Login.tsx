@@ -27,7 +27,7 @@ export function Login({
   again?: SignInAgain;
   /**
    * The account that could not be brought back from what was kept of it (`Unread`): its
-   * server and name are given, to sign in again with, as a new device in its place.
+   * server and name, when known, are given to sign in as a new device in its place.
    */
   unread?: Unread;
   onSignedIn: (client: Client) => void;
@@ -40,10 +40,13 @@ export function Login({
   onReadAgain?: () => void;
 }) {
   // The server used here before, else the one whoever hosts this copy of the app suggests
-  // (config.json beside the page: siteConfig.ts), else none.
-  const [homeserver, setHomeserver] = useState(
-    () => again?.homeserver ?? unread?.homeserver ?? localStorage.getItem(LAST_SERVER_KEY) ?? siteConfigNow()?.defaultServer ?? "",
-  );
+  // (config.json beside the page: siteConfig.ts), else none. For an account that was kept but
+  // could not be read, neither: it may be another account's, and the password would go there.
+  const [homeserver, setHomeserver] = useState(() => {
+    if (again) return again.homeserver;
+    if (unread) return unread.homeserver ?? "";
+    return localStorage.getItem(LAST_SERVER_KEY) ?? siteConfigNow()?.defaultServer ?? "";
+  });
   // Whether the field has been typed in: a suggestion that comes later leaves it as it is.
   const typed = useRef(false);
   const [username, setUsername] = useState(again?.userId ?? unread?.userId ?? "");
@@ -74,7 +77,7 @@ export function Login({
   // the page loads: main.tsx), and nothing came before it: filled in when it comes, as long as
   // nothing has been typed meanwhile.
   useEffect(() => {
-    if (homeserver !== "" || siteConfigNow()) return;
+    if (homeserver !== "" || again || unread || siteConfigNow()) return;
     let current = true;
     loadSiteConfig().then(({ defaultServer }) => {
       if (!current || typed.current || !defaultServer) return;
