@@ -217,6 +217,8 @@ struct RoomListView<Notices: View>: View {
     /// The room that leaving was chosen for, and whether that is being asked once more.
     @State private var asked: RoomSummary?
     @State private var leaving = false
+    @State private var report: RoomReport?
+    @State private var reported: UUID?
     /// What went wrong doing something about a room, said above the list.
     @State private var problem: String?
     /// The rooms the user has left, asked again as the list changes; and whether they are shown.
@@ -307,6 +309,13 @@ struct RoomListView<Notices: View>: View {
             case .full:
                 list(shown: shown, shelves: shelves)
             }
+        }
+        .modifier(ReportingRoom(session: session, report: $report, problem: $problem) { reported = UUID() })
+        .toast(reported == nil ? nil : t("Reported."), id: "said")
+        .task(id: reported) {
+            guard reported != nil else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { reported = nil }
         }
         .alert(t("Leave {name}?", ["name": named(asked)]), isPresented: $leaving, presenting: asked) { room in
             Button(t("Leave"), role: .destructive) {
@@ -546,10 +555,8 @@ struct RoomListView<Notices: View>: View {
     }
 
     /// What the user can do about a room from the list: keep it among the favourites, put
-    /// it aside, mark it as unread or read, choose how much to hear of it, and leave it,
-    /// after saying so once more. As Android's long press on a room has it, in iOS's own
-    /// context menu (the design inventory's 6.4), over the row lifted as its head, leaving in
-    /// its red.
+    /// it aside, mark it as unread or read, and choose how much to hear of it. Reporting
+    /// and leaving both ask first and appear in red in iOS's own context menu (6.4).
     @ViewBuilder private func tending(_ room: RoomSummary) -> some View {
         let unread = room.markedUnread || room.unreadMessages > 0 || room.unreadNotifications > 0
         Button {
@@ -588,6 +595,16 @@ struct RoomListView<Notices: View>: View {
         }
         .accessibilityIdentifier("room-notifications")
         Divider()
+        if room.membership == .joined {
+            Button(role: .destructive) {
+                reported = nil
+                report = RoomReport(watch: session.watch(room.id), name: named(room))
+            } label: {
+                Label { Text(t("Report room")) } icon: { dangerDrawing("exclamationmark.bubble") }
+            }
+            .accessibilityIdentifier("room-report")
+            .unlessParental()
+        }
         Button(role: .destructive) {
             asked = room
             leaving = true

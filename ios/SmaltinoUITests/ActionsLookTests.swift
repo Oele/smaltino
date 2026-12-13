@@ -40,12 +40,13 @@ final class ActionsLookTests: RoomTest {
         XCTAssertTrue(room.waitForExistence(timeout: 60), "the room in the list")
         waitFor(room, saying: "The kiln is at 1200 degrees", "what Ada said last, in the list")
 
-        // The room's menu, from the list: iOS's own, leaving in its red.
+        // The room's menu, from the list: reporting and leaving in iOS's red.
         let leave = app.buttons["room-leave"]
         hold(room, until: leave, "what can be done about the room")
         settle()
         shot("actions-room-menu")
         if checking {
+            danger(inMenu: app.buttons["room-report"], "reporting, in the room's menu")
             danger(inMenu: leave, "leaving, in the room's menu")
             plain(app.buttons["room-favourite"], "a favourite, in the room's menu")
         }

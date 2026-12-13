@@ -1,7 +1,7 @@
 import XCTest
 
 /// The room list: its sections, which fold away; what a long press on a room offers
-/// (favourite, low priority, unread or read, how much to hear of it, leaving), and how much is
+/// (favourite, low priority, unread or read, how much to hear of it, reporting, leaving), and how much is
 /// heard of a room as chosen on another device, there and in its info; the rooms that were
 /// left; an invitation that says who sent it by Matrix ID, declined with its sender ignored.
 /// Spaces, the open conversation and what was written in it are in `RoomListMoreTests`.
@@ -482,6 +482,68 @@ final class RoomListTests: RoomListTest {
         XCTAssertFalse(standard.isSelected || all.isSelected)
         XCTAssertFalse(element("hear-mentions").isSelected)
         shot("room-info-muted-again")
+    }
+
+    /// The report goes to the server only after confirmation, for the room pressed then.
+    func testReportingARoomFromTheListAsksBeforeSending() async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy started by scripts/ios.sh test")
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1", signedIn: true)
+        let quiet = "Clay \(run)", noisy = "Kiln \(run)"
+        let clay = try await mine.createRoom(named: quiet, invite: [])
+        let kiln = try await mine.createRoom(named: noisy, invite: [])
+
+        // Only these two rooms. Other tests may be using the same proxy.
+        func reports() async throws -> [(room: String, reason: String)] {
+            let result = try await askProxy(proxy, "POST", "/_proxy/log", [
+                "method": "POST", "path": #"/rooms/[^/]+/report(?:\?|$)"#, "bodies": true,
+            ])
+            let requests = try XCTUnwrap(result as? [[String: Any]])
+            return try requests.compactMap { request in
+                let path = try XCTUnwrap(request["path"] as? String)
+                let decoded = try XCTUnwrap(URLComponents(string: path)?.path)
+                guard let room = [clay, kiln].first(where: { decoded.hasSuffix("/rooms/\($0)/report") }) else { return nil }
+                XCTAssertEqual(request["upstream"] as? Int, 200, "the server accepted the report")
+                let body = try XCTUnwrap(request["body"] as? String)
+                let json = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+                return (room, try XCTUnwrap(json?["reason"] as? String))
+            }
+        }
+
+        signIn(Lab(through: proxy), me, "ida-secret-1")
+        let asked = app.alerts["Report this room?"]
+        let why = asked.textFields.firstMatch
+        tend(quiet, "room-report", says: "Report room")
+        XCTAssertTrue(why.waitForExistence(timeout: 30))
+        XCTAssertTrue(asked.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", quiet)).firstMatch.exists)
+        why.tap()
+        why.typeText("cancel this")
+        asked.buttons["Cancel"].tap()
+        XCTAssertTrue(asked.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["room \(quiet)"].exists)
+
+        tend(noisy, "room-report", says: "Report room")
+        XCTAssertTrue(why.waitForExistence(timeout: 30))
+        XCTAssertEqual(why.placeholderValue, "Reason (optional)")
+        let explanation = "It is reported to those who run your server. Nobody in it is told."
+        let message = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", noisy, explanation)
+        XCTAssertTrue(asked.staticTexts.matching(message).firstMatch.exists)
+        let draft = why.value as? String ?? ""
+        XCTAssertTrue(draft.isEmpty || draft == why.placeholderValue, "the cancelled reason is gone")
+        why.tap()
+        why.typeText("Noise from the kiln")
+        shot("report-from-list")
+        let before = try await reports()
+        XCTAssertTrue(before.isEmpty, "neither cancelling nor opening the question sent anything")
+        asked.buttons["Report"].tap()
+        XCTAssertTrue(showing("Reported.").waitForExistence(timeout: 30))
+        let sent = try await reports()
+        XCTAssertEqual(sent.map { $0.room }, [kiln], "only the second room, once")
+        XCTAssertEqual(sent.map { $0.reason }, ["Noise from the kiln"], "no words kept from the cancelled report")
+        let joined = try await mine.joinedRooms()
+        XCTAssertEqual(Set(joined), [clay, kiln], "reporting leaves both rooms in the list")
     }
 
     /// Leaving from the long press asks first. A room that was left is kept at the list's

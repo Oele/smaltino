@@ -1,6 +1,58 @@
 import PhotosUI
 import SwiftUI
 
+/// The room chosen in the list or on its info page. Its membership is followed even
+/// when a filter brought it into view from outside the first page of the list.
+struct RoomReport {
+    let watch: RoomWatch
+    let name: String
+}
+
+struct ReportingRoom: ViewModifier {
+    let session: Session
+    @Binding var report: RoomReport?
+    @Binding var problem: String?
+    let reported: () -> Void
+    @Environment(Account.self) private var account
+    @State private var why = ""
+
+    private func allowed(_ target: RoomReport) -> Bool {
+        guard case let .signedIn(current) = account.stage, current === session,
+              !AppLock.shared.locked, !ParentalControl.shared.locked else { return false }
+        if case .locked = session.account { return false }
+        return target.watch.room?.membership == .joined
+    }
+
+    func body(content: Content) -> some View {
+        let asking = Binding(get: { report != nil }, set: { if !$0 { report = nil } })
+        content.alert(t("Report this room?"), isPresented: asking, presenting: report) { target in
+            TextField(t("Reason (optional)"), text: $why)
+            Button(t("Report"), role: .destructive) {
+                let reason = String(why.trimmed.prefix(300))
+                why = ""
+                problem = nil
+                Task {
+                    guard allowed(target) else { return }
+                    do {
+                        try await session.client.reportRoom(roomId: target.watch.id, reason: reason)
+                        reported()
+                    } catch {
+                        problem = said(error)
+                    }
+                }
+            }
+            Button(t("Cancel"), role: .cancel) { why = "" }
+        } message: { target in
+            Text(target.name + "\n\n" + t("It is reported to those who run your server. Nobody in it is told."))
+        }
+        .onChange(of: report.map(allowed)) { before, now in
+            // A room outside the first page may still be coming when the question opens.
+            if before == true && now == false { report = nil }
+            if now != true { why = "" }
+        }
+    }
+}
+
 /// A room's details, kept up to date for as long as this is.
 @Observable @MainActor
 final class RoomInfo {
@@ -176,10 +228,8 @@ struct RoomInfoView: View {
     @State private var inviting = false
     @State private var editing = false
     @State private var leaving = false
-    @State private var reporting = false
+    @State private var report: RoomReport?
     @State private var exporting = false
-    /// Why the room is reported.
-    @State private var why = ""
     /// A picture chosen from the library to be the room's.
     @State private var chosen: PhotosPickerItem?
     /// How the user keeps the room: how much they hear of it, once the core has said.
@@ -320,8 +370,7 @@ struct RoomInfoView: View {
             Section {
                 // To those who run the server; nobody in the room is told.
                 row(t("Report room"), "exclamationmark.bubble", danger: true) {
-                    why = ""
-                    reporting = true
+                    report = RoomReport(watch: session.watch(roomId), name: name)
                 }
                 .accessibilityIdentifier("report-room")
                 row(t("Leave room"), "rectangle.portrait.and.arrow.right", danger: true) { leaving = true }
@@ -530,16 +579,7 @@ struct RoomInfoView: View {
         .navigationDestination(item: $page) { page in
             InfoPageView(session: session, page: page, from: from, push: nil) { self.page = nil }
         }
-        .alert(t("Report this room?"), isPresented: $reporting) {
-            TextField(t("Reason (optional)"), text: $why)
-            Button(t("Report"), role: .destructive) {
-                let reason = String(why.trimmed.prefix(300))
-                attempt(t("Reported.")) { try await client.reportRoom(roomId: roomId, reason: reason) }
-            }
-            Button(t("Cancel"), role: .cancel) {}
-        } message: {
-            Text(t("It is reported to those who run your server. Nobody in it is told."))
-        }
+        .modifier(ReportingRoom(session: session, report: $report, problem: $problem) { tell(t("Reported.")) })
         .alert(t("Leave {name}?", ["name": name]), isPresented: $leaving) {
             Button(t("Leave"), role: .destructive) { leave() }
             Button(t("Cancel"), role: .cancel) {}
