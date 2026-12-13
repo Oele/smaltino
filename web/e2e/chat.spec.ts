@@ -12760,22 +12760,31 @@ test("a soft logout with an empty saved server leaves the server editable", asyn
   await expect(page.getByLabel("Server")).not.toBeEditable();
   await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
   await noMoreRequests(page, refused);
-  const damaged = await page.evaluate((id) => {
-    const sessions = JSON.parse(localStorage.getItem("smaltino.sessions")!);
-    sessions[id] = JSON.stringify({ ...JSON.parse(sessions[id]), homeserver: "" });
-    localStorage.setItem("smaltino.sessions", JSON.stringify(sessions));
-    return sessions[id];
-  }, user.userId);
-  await page.reload();
-  await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
-  await expect(page.getByLabel("Username")).toHaveValue(user.userId);
-  await expect(page.getByLabel("Server")).toHaveValue("");
-  await expect(page.getByLabel("Server")).toBeEditable();
-  await expect(page.getByRole("button", { name: "Sign out instead" })).toBeVisible();
-  await page.getByLabel("Password").fill("not submitted");
-  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeDisabled();
+  const before = refused();
+  expect(before).toBeGreaterThan(0);
+  for (const homeserver of ["", "  ", null, undefined]) {
+    // JSON.stringify omits an undefined field. A missing server must not cause
+    // the refused session to be copied back to the service worker on reload.
+    const damaged = await page.evaluate(({ id, homeserver }) => {
+      const sessions = JSON.parse(localStorage.getItem("smaltino.sessions")!);
+      sessions[id] = JSON.stringify({ ...JSON.parse(sessions[id]), homeserver });
+      localStorage.setItem("smaltino.sessions", JSON.stringify(sessions));
+      return sessions[id];
+    }, { id: user.userId, homeserver });
+    await page.reload();
+    await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
+    await expect(page.getByLabel("Username")).toHaveValue(user.userId);
+    await expect(page.getByLabel("Server")).toHaveValue("");
+    await expect(page.getByLabel("Server")).toBeEditable();
+    await expect(page.getByRole("button", { name: "Sign out instead" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+    await page.getByLabel("Password").fill("not submitted");
+    await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeDisabled();
+    expect((await mirroredSession(page, user.userId)) === undefined).toBe(true);
+    expect(await page.evaluate(({ id, damaged }) => JSON.parse(localStorage.getItem("smaltino.sessions")!)[id] === damaged, { id: user.userId, damaged })).toBe(true);
+  }
   await noMoreRequests(page, refused);
-  expect(await page.evaluate((id) => JSON.parse(localStorage.getItem("smaltino.sessions")!)[id], user.userId)).toBe(damaged);
+  expect(refused()).toBe(before);
 });
 
 /**
@@ -13041,6 +13050,49 @@ async function addAccount(page: Page, user: User) {
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(user.name, { timeout: 30_000 });
 }
+
+test("a damaged session cannot switch to or discard another account", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`anna${run}`), ben = await register(`benb${run}`);
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  const saved = await keptSession(page);
+  const databases = () => localDatabases(page).then((names) => names.filter((name) => name.includes(saved.store)).sort());
+  const before = await databases();
+  expect(before.length).toBeGreaterThan(0);
+  await addAccount(page, ben);
+  for (const id of [ann.userId, ben.userId]) await expect.poll(async () => !!(await mirroredSession(page, id))).toBe(true);
+  const annCopy = await mirroredSession(page, ann.userId);
+  const benCopy = await mirroredSession(page, ben.userId);
+  const sent = requestsWith(page, saved.access_token);
+
+  // Ben's entry first has no owner, then contains Ann's entire session,
+  // including her store. Neither may replace Ben's copy or open Ann.
+  for (const copy of [false, true]) {
+    await page.evaluate(({ ann, ben, copy }) => {
+      const sessions = JSON.parse(localStorage.getItem("smaltino.sessions")!);
+      sessions[ben] = copy ? sessions[ann] : JSON.stringify({ ...JSON.parse(sessions[ben]), user_id: undefined });
+      localStorage.setItem("smaltino.sessions", JSON.stringify(sessions));
+    }, { ann: ann.userId, ben: ben.userId, copy });
+    await page.reload();
+    await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
+    await expect(page.getByLabel("Username")).toHaveValue(ben.userId);
+    await expect(page.getByLabel("Server")).toHaveValue("");
+    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+    expect((await mirroredSession(page, ann.userId)) === annCopy).toBe(true);
+    expect((await mirroredSession(page, ben.userId)) === benCopy).toBe(true);
+    expect(sent()).toBe(0);
+  }
+  await page.getByRole("button", { name: "Sign out instead" }).click();
+  await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
+  const back = await keptSession(page);
+  expect([back.user_id, back.device_id, back.store]).toEqual([ann.userId, saved.device_id, saved.store]);
+  expect(back.access_token === saved.access_token).toBe(true);
+  expect(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("smaltino.sessions")!)))).toEqual([ann.userId]);
+  expect((await mirroredSession(page, ben.userId)) === undefined).toBe(true);
+  expect((await mirroredSession(page, ann.userId)) === annCopy).toBe(true);
+  expect(await databases()).toEqual(before);
+});
 
 test("one account's session ending leaves the browser's other accounts as they are", async ({ browser }) => {
   const run = runId();

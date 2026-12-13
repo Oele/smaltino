@@ -82,22 +82,26 @@ function activeUser(kept: Record<string, string>): string | undefined {
  * The session to resume when the page loads, if there is one: as kept here, or as the
  * service worker renewed it since (kept.ts), when it was renewed there because its token had
  * run out while no page was open. Only once the page's core holds the stores, which the
- * service worker renews under: what it holds then is the newest there is.
+ * service worker renews under: what it holds then is the newest there is. A damaged
+ * record stays in place for recovery, without replacing the worker's copy. Keep the
+ * key with the session, as another tab may switch accounts while the core opens it.
  */
-export async function newestSession(): Promise<string | undefined> {
+export async function newestSession(): Promise<{ userId: string; session: string } | Unread | undefined> {
   const kept = sessions();
   const user = activeUser(kept);
   if (!user) return undefined;
   const here = kept[user]!;
+  const unread = notRestored(here, user);
+  if (unread.lost) return unread;
   const there = await mirrored(user);
   if (there && there !== here && sameDevice(there, here) && renewals(there) > renewals(here)) {
     renew(user, there);
-    return there;
+    return { userId: user, session: there };
   }
   // (Kept there too from now on: a session kept before there was a service worker to read
   // it, or one whose copy there was not written, in a page that closed in that moment.)
   if (there !== here) void mirror(user, here);
-  return here;
+  return { userId: user, session: here };
 }
 
 /**
@@ -205,20 +209,25 @@ export function unreadList(): Unread | undefined {
 }
 
 /** The account whose kept `session` could not be restored, as an `Unread`. */
-export function notRestored(session: string): Unread {
+export function notRestored(session: string, userId: string): Unread {
   const { user_id, device_id, store, homeserver } = said(session);
+  // The key identifies the account to recover or forget. A record copied from a
+  // different account cannot tell us this one's server or whose stores to delete.
+  if (!userId || user_id !== userId) return { userId, lost: true };
+  const server = typeof homeserver === "string" && homeserver.trim() ? homeserver : undefined;
   return {
-    userId: typeof user_id === "string" ? user_id : activeUser(sessions()),
-    homeserver: typeof homeserver === "string" ? homeserver : undefined,
-    lost: typeof user_id !== "string" || typeof device_id !== "string" || typeof store !== "string",
+    userId,
+    homeserver: server,
+    lost: !server || typeof device_id !== "string" || typeof store !== "string" || !store,
   };
 }
 
 /** The name of the databases of the session kept for `userId`, if it says. */
 export function keptStoreOf(userId: string): string | undefined {
   const session = sessions()[userId];
-  const store = session === undefined ? undefined : said(session).store;
-  return typeof store === "string" ? store : undefined;
+  if (session === undefined) return undefined;
+  const { user_id, store } = said(session);
+  return user_id === userId && typeof store === "string" ? store : undefined;
 }
 
 /**
@@ -255,10 +264,12 @@ export function signInAgainOf(userId: string): SignInAgain | undefined {
 
 /** `userId`, kept with `session`, as an account that is to sign in again; undefined if it is not. */
 function waiting(userId: string, session: string): SignInAgain | undefined {
-  const { store, homeserver, oauth_client } = said(session);
+  const { user_id, store, homeserver, oauth_client } = said(session);
   // (Only for the device it was noted for: a session of another device signed in since is not.)
-  if (typeof store !== "string" || typeof homeserver !== "string" || localStorage.getItem(AGAIN_KEY + userId) !== store) return undefined;
-  return { userId, homeserver, session, storeName: store, oauth: typeof oauth_client === "string" };
+  if (user_id !== userId || typeof store !== "string" || !store || localStorage.getItem(AGAIN_KEY + userId) !== store) return undefined;
+  // A missing server still leaves this device signed out. App offers the editable
+  // form for an empty server, without trying the refused session again.
+  return { userId, homeserver: typeof homeserver === "string" ? homeserver : "", session, storeName: store, oauth: typeof oauth_client === "string" };
 }
 
 /**
@@ -274,7 +285,7 @@ export function noteSignInAgain(userId: string, storeName: string): Promise<void
 /** Whether two sessions are of one device: a session of a device signed out since is not taken up. */
 function sameDevice(one: string, other: string): boolean {
   const [a, b] = [said(one), said(other)];
-  return typeof a.device_id === "string" && a.device_id === b.device_id && a.store === b.store;
+  return a.user_id === b.user_id && typeof a.device_id === "string" && a.device_id === b.device_id && a.store === b.store;
 }
 
 /**

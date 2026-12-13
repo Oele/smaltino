@@ -752,13 +752,15 @@ export class Client {
     await rebuildUnreadable();
     await forgetKeptWithoutAccounts();
     // (Nor that of an account that is to sign in again: the server refuses it.)
-    const session = adding() || signInAgain() ? undefined : await newestSession();
-    if (!session) return undefined;
+    const saved = adding() || signInAgain() ? undefined : await newestSession();
+    if (!saved) return undefined;
+    if (!("session" in saved)) throw new NotRestored(saved, new Error("The saved session is incomplete or belongs to another account"));
+    const { userId, session } = saved;
     try {
       restoreFailsForTests();
       return new Client(await ask<SignedIn>({ op: "restore", session }));
     } catch (e) {
-      throw new NotRestored(notRestored(session), e);
+      throw new NotRestored(notRestored(session, userId), e);
     }
   }
 
