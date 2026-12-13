@@ -149,7 +149,25 @@ enum Keychain {
                 #if DEBUG
                 let bytes = userId == undecodableForTests ? Data("{".utf8) : bytes
                 #endif
-                return try? JSONDecoder().decode(Kept.self, from: bytes)
+                let kept = try? JSONDecoder().decode(Kept.self, from: bytes)
+                #if DEBUG
+                // The envelope can open even when the session inside cannot be used.
+                // Change only the copy returned to the app. Keep the keychain bytes intact.
+                if userId == AccountsHere.shown, var copy = kept {
+                    let args = ProcessInfo.processInfo.arguments
+                    if args.contains("--kept-session-undecodable") {
+                        copy.session = "{"
+                    } else if args.contains("--kept-no-server") || args.contains("--kept-other-user") {
+                        guard var session = try? JSONSerialization.jsonObject(with: Data(copy.session.utf8)) as? [String: Any] else { return kept }
+                        if args.contains("--kept-no-server") { session.removeValue(forKey: "homeserver") }
+                        if args.contains("--kept-other-user") { session["user_id"] = "@other:example.org" }
+                        guard let changed = try? JSONSerialization.data(withJSONObject: session) else { return kept }
+                        copy.session = String(decoding: changed, as: UTF8.self)
+                    }
+                    return copy
+                }
+                #endif
+                return kept
             }
             return Item(userId: userId, kept: kept, data: data, group: group,
                         changed: item[kSecAttrModificationDate as String] as? Date ?? .distantPast)

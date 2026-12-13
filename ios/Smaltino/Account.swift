@@ -31,22 +31,22 @@ struct Unread: Equatable {
 /// of it here. `oauth`: it signed in at the server's own page, and signs in again there.
 struct Again: Equatable {
     let userId: String
+    let deviceId: String
     let server: String
     let oauth: Bool
 
-    init(userId: String, server: String = "", oauth: Bool = false) {
-        self.userId = userId
-        self.server = server
-        self.oauth = oauth
-    }
-
-    /// The account a kept session (as the core writes it) is of, as one to sign in again.
-    init?(session: String) {
+    /// Only lock the form to the device and server of this keychain account.
+    init?(session: String, for userId: String) {
         guard let data = session.data(using: .utf8),
               let said = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let userId = said["user_id"] as? String else { return nil }
+              said["user_id"] as? String == userId,
+              let deviceId = said["device_id"] as? String, !deviceId.isEmpty,
+              let server = said["homeserver"] as? String,
+              let url = URL(string: server), url.scheme == "https" || url.scheme == "http",
+              let host = url.host, !host.isEmpty else { return nil }
         self.userId = userId
-        server = said["homeserver"] as? String ?? ""
+        self.deviceId = deviceId
+        self.server = server
         oauth = said["oauth_client"] is String
     }
 }
@@ -363,22 +363,36 @@ final class Account {
     /// The form for signing in again as `userId`'s device, with `back` (or, without, another
     /// account that is signed in) as the way to another account.
     private func showAgainForm(_ userId: String, back: String?) {
-        guard let kept = AccountsHere.all().first(where: { $0.userId == userId })?.kept else {
+        guard let kept = AccountsHere.all().first(where: { $0.userId == userId })?.kept,
+              let again = Again(session: kept.session, for: userId), Self.hasStore(kept) else {
             return showUnreadForm(userId, back: back)
         }
-        let again = Again(session: kept.session) ?? Again(userId: userId)
-        adding = back ?? accounts.first { $0 != userId && !AccountsHere.toSignInAgain.contains($0) }
+        adding = backAccount(from: userId, preferring: back)
         stage = .signedOut(notice: t("Sign in again to go on. This device keeps its messages and keys."), again: again)
     }
 
     /// The form for an account whose kept session could not be brought back (`Unread`), with
     /// `back` (or, without, another account) as the way to another account.
     private func showUnreadForm(_ userId: String, back: String?) {
-        adding = back ?? accounts.first { $0 != userId }
+        adding = backAccount(from: userId, preferring: back)
         let notice = notSecure.contains(userId)
             ? t("This server doesn't use a secure connection")
             : t("A sign-in kept on this device could not be read. Sign in again.")
         stage = .signedOut(notice: notice, unread: unread(userId))
+    }
+
+    /// A damaged sign-in must not offer a way back to another device awaiting sign-in.
+    private func backAccount(from userId: String, preferring back: String?) -> String? {
+        let waiting = AccountsHere.toSignInAgain
+        let others = accounts.filter { $0 != userId && !waiting.contains($0) }
+        if let back, others.contains(back) { return back }
+        return others.first
+    }
+
+    private static func hasStore(_ kept: Kept) -> Bool {
+        guard let store = Self.store(of: kept) else { return false }
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: store.path, isDirectory: &isFolder) && isFolder.boolValue
     }
 
     /// What is known of an account whose kept session could not be brought back: whether it
@@ -387,11 +401,11 @@ final class Account {
     /// read now: it may be later.
     private func unread(_ userId: String) -> Unread {
         guard let all = AccountsHere.allIfOpen() else { return Unread(userId: userId, server: "", lost: false) }
-        guard let kept = all.first(where: { $0.userId == userId })?.kept, let said = Again(session: kept.session),
-              let store = Self.store(of: kept) else { return Unread(userId: userId, server: "", lost: true) }
-        var isFolder: ObjCBool = false
-        let there = FileManager.default.fileExists(atPath: store.path, isDirectory: &isFolder) && isFolder.boolValue
-        return Unread(userId: userId, server: said.server, lost: !there)
+        guard let kept = all.first(where: { $0.userId == userId })?.kept,
+              let said = Again(session: kept.session, for: userId) else {
+            return Unread(userId: userId, server: "", lost: true)
+        }
+        return Unread(userId: userId, server: said.server, lost: !Self.hasStore(kept))
     }
 
     /// Reads the kept session of an account that could not be brought back (`Unread`) again,
@@ -426,13 +440,22 @@ final class Account {
         stage = .signedOut(notice: nil)
     }
 
+    /// The keychain can change while the form is open. Both sign-in routes must still
+    /// address the device and server shown when the user chose to sign in again.
+    private func keptForSignIn(_ again: Again) throws -> Kept {
+        guard AccountsHere.toSignInAgain.contains(again.userId),
+              let kept = AccountsHere.all().first(where: { $0.userId == again.userId })?.kept,
+              Again(session: kept.session, for: again.userId) == again, Self.hasStore(kept) else {
+            throw ClientError.Failed(message: t("A sign-in kept on this device could not be read. Sign in again."))
+        }
+        return kept
+    }
+
     /// Signs in again with a password as the device of an account whose server ended its
     /// sign-in but kept the device (`Again`): its keys and what its store holds go on. Throws
     /// what the server or the core said.
     func signInAgain(_ again: Again, password: String) async throws {
-        guard let kept = AccountsHere.all().first(where: { $0.userId == again.userId })?.kept else {
-            throw ClientError.Failed(message: t("A sign-in kept on this device could not be read. Sign in again."))
-        }
+        let kept = try keptForSignIn(again)
         await putAwayFirst(again.userId)
         let client = try await Client.loginAgain(session: kept.session, storeKey: kept.storeKey,
                                                  storeDir: Self.stores.path, password: password)
@@ -465,7 +488,8 @@ final class Account {
     /// which comes back to an address only this app opens (`cameBack`).
     func signInInBrowser(server: String, sso: Bool, again: Again? = nil) async throws -> URL {
         // Again as the device of an account whose server ended its sign-in (`Again`): on its store.
-        if let again, let kept = AccountsHere.all().first(where: { $0.userId == again.userId })?.kept {
+        if let again {
+            let kept = try keptForSignIn(again)
             // (Its store is opened anew for it: see `putAwayFirst`.)
             await putAwayFirst(again.userId)
             let begun = if again.oauth {

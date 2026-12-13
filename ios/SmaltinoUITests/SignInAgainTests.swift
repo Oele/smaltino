@@ -140,16 +140,36 @@ final class SignInAgainTests: AppTest {
 
         // A soft logout can only resume the same device if the item is readable.
         // Leave it in place so the next start can still sign in as that device.
-        app.terminate()
-        app.launchArguments = ["--mute", "--kept-undecodable"]
-        app.launch()
-        XCTAssertTrue(notice("could not be read").waitForExistence(timeout: 60))
-        XCTAssertEqual(username.value as? String, userId)
-        XCTAssertTrue(element("sign-out-instead").exists)
+        for damage in ["--kept-undecodable", "--kept-session-undecodable", "--kept-no-server", "--kept-other-user"] {
+            app.terminate()
+            app.launchArguments = ["--mute", damage]
+            app.launch()
+            XCTAssertTrue(notice("could not be read").waitForExistence(timeout: 60), damage)
+            XCTAssertEqual(username.value as? String, userId, damage)
+            XCTAssertTrue(username.isEnabled, damage)
+            let server = app.textFields["server"]
+            XCTAssertTrue(server.isEnabled, damage)
+            let value = server.value as? String ?? ""
+            XCTAssertTrue(value.isEmpty || value == server.placeholderValue, "no borrowed server for \(damage)")
+            XCTAssertTrue(element("sign-out-instead").exists, damage)
+            XCTAssertFalse(app.buttons["back-to-account"].exists, damage)
+            XCTAssertFalse(app.buttons["read-again"].exists, damage)
+            if damage == "--kept-no-server" {
+                let password = app.secureTextFields["password"]
+                password.tap()
+                password.typeText("not submitted")
+                XCTAssertFalse(app.buttons["sign-in"].isEnabled, "wait for the server")
+                shot("sign-in-again-no-server")
+            }
+        }
         try await asksNothingMore(proxy, with: refused, "while the sign-in cannot be read")
 
         startAgain()
         XCTAssertTrue(notice("Sign in again to go on").waitForExistence(timeout: 60), "the form again, after a start")
+        XCTAssertFalse(app.textFields["server"].isEnabled)
+        let slashes = CharacterSet(charactersIn: "/")
+        XCTAssertEqual((app.textFields["server"].value as? String)?.trimmingCharacters(in: slashes),
+                       proxy.trimmingCharacters(in: slashes), "the saved server again")
         try await asksNothingMore(proxy, with: refused, "after a start")
 
         // A wrong password first: said, and the form stays.

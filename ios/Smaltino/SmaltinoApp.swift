@@ -61,7 +61,8 @@ struct RootView: View {
             // (A form of its own for each account to sign in again, or that could not be
             // brought back: nothing typed carries over.)
             SignInView(notice: notice, again: again, unread: unread)
-                .id(again?.userId ?? unread?.userId)
+                .id(again?.userId)
+                .id(unread?.userId)
         case .signedIn(let session):
             // Locked by the server's admin: nothing else works, and nothing else is shown.
             if case let .locked(reason) = session.account {
