@@ -53,9 +53,29 @@ struct ChoiceRow: View {
     }
 }
 
-/// How much is heard of a room, in the order it is offered (in its info, and in its menu in
-/// the list: RoomList.swift), with the name the tests know each by.
-let hearingChoices: [(how: Notifying, name: String)] = [(.all, "all"), (.mentions, "mentions"), (.mute, "mute")]
+/// A room can follow the account or have its own rule, even one that agrees with the account.
+/// Offer the same choices in the info and in the room's menu in the list.
+func hearingChoices(_ tending: Tending?) -> [(how: Notifying?, name: String, words: String)] {
+    let standard = tending?.defaultNotifying.map { t("Default ({mode})", ["mode": $0.words]) } ?? t("Default")
+    return [(nil, "default", standard), (.all, "all", Notifying.all.words),
+            (.mentions, "mentions", Notifying.mentions.words), (.mute, "mute", Notifying.mute.words)]
+}
+
+extension Tending {
+    /// Nothing is ticked until sync has brought the rules. Then nil means the account's default.
+    func hasChosen(_ how: Notifying?) -> Bool { notifying != nil && roomNotifying == how }
+}
+
+extension Client {
+    func chooseHearing(roomId: String, how: Notifying?) async throws -> Tending {
+        if let how {
+            try await setNotifying(roomId: roomId, how: how)
+        } else {
+            _ = try await resetNotifying(roomId: roomId)
+        }
+        return try await tending(roomId: roomId)
+    }
+}
 
 extension Notifying {
     /// How much is heard, in the words of its choice.
@@ -267,13 +287,12 @@ struct RoomInfoView: View {
                     .raised()
             }
             pages.raised()
-            // How much is heard of the room: one of three, each a row with its choice where the
+            // How much is heard of the room, each a row with its choice where the
             // drawings are, marked once the core has said how it stands. As on Android, under a
             // header of the app's own, its words in line with the choices'.
             Section {
-                ForEach(hearingChoices, id: \.name) { how, name in
-                    ListRow(how.words, leading: .radio(tending?.notifying == how), density: .oneLine, highlight: .card) { hear(how) }
-                        .accessibilityIdentifier("hear-\(name)")
+                ForEach(hearingChoices(tending), id: \.name) { how, name, words in
+                    ChoiceRow(label: words, chosen: tending?.hasChosen(how) == true, id: "hear-\(name)") { hear(how) }
                 }
             } header: {
                 SectionHeader(t("Notifications"), inCards: true)
@@ -475,7 +494,9 @@ struct RoomInfoView: View {
         // And again whenever sync brings the account's rules: a choice made on another device,
         // or one the core learnt of only after it had answered. As on the web.
         .task { await followHearing(client) { if choosing == 0 { rules += 1 } } }
-        .task(id: rules, priority: .medium) { if rules > 0 { await askAgain() } }
+        .task(id: HearingAsked(roomId, rules, room), priority: .medium) {
+            if rules > 0 || tending != nil { await askAgain() }
+        }
         .onChange(of: chosen) { takePicture() }
         // (What the list says once the server has it: the choice made here is that now.)
         .onChange(of: room?.isFavourite) { favouriteNow = nil }
@@ -630,7 +651,7 @@ struct RoomInfoView: View {
             if tending == nil { tending = now }
             if tending == nil { try? await Task.sleep(for: .milliseconds(1500)) }
         }
-        if let tending { session.listState.heard[roomId] = tending.notifying }
+        if let tending { session.listState.heard[roomId] = tending }
     }
 
     /// How the room is kept, asked again as sync brought the account's rules; the room's menu
@@ -641,21 +662,20 @@ struct RoomInfoView: View {
         guard let now = try? await client.tending(roomId: roomId), !Task.isCancelled,
               question == asked, choosing == 0 else { return }
         if tending != now { tending = now }
-        if session.listState.heard[roomId] != now.notifying { session.listState.heard[roomId] = now.notifying }
+        if session.listState.heard[roomId] != now { session.listState.heard[roomId] = now }
     }
 
     /// Says how much to hear of the room, and shows how it stands after that: here, and in
     /// the room's menu in the list.
-    private func hear(_ how: Notifying) {
-        guard tending?.notifying != how else { return }
+    private func hear(_ how: Notifying?) {
+        guard tending?.hasChosen(how) != true else { return }
         asked += 1
         choosing += 1
         attempt(nil, priority: .medium) {
             defer { choosing -= 1 }
-            try await client.setNotifying(roomId: roomId, how: how)
-            let now = try await client.tending(roomId: roomId)
+            let now = try await client.chooseHearing(roomId: roomId, how: how)
             tending = now
-            session.listState.heard[roomId] = now.notifying
+            session.listState.heard[roomId] = now
         }
     }
 
@@ -674,7 +694,7 @@ struct RoomInfoView: View {
             _ = try await client.unmuteRoom(roomId: roomId)
             let now = try await client.tending(roomId: roomId)
             tending = now
-            session.listState.heard[roomId] = now.notifying
+            session.listState.heard[roomId] = now
         }
     }
 

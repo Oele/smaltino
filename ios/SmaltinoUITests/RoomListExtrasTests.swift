@@ -108,7 +108,7 @@ final class RoomListExtrasTests: RoomListTest {
         let shelfRow = app.buttons["room \(shelf)"]
         XCTAssertTrue(shelfRow.waitForExistence(timeout: 30), "the accepted room in the list")
         wait(shelfRow, says: "Muted", not: true, "not muted yet")
-        hear(shelf, "mute", says: "Mute", ticked: "all")
+        hear(shelf, "mute", says: "Mute", ticked: "default")
         wait(shelfRow, says: "Muted", "the muted room, marked")
 
         // Named in a message: the count reads apart from a plain one.

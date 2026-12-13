@@ -1686,6 +1686,11 @@ export class Client {
     return this.call("setNotifying", [roomId, how]);
   }
 
+  /** Removes the room's own choice and returns the inherited notification mode after sync. */
+  resetNotifying(roomId: string): Promise<Notifying> {
+    return this.call("resetNotifying", [roomId]);
+  }
+
   /**
    * Hears of a muted room again, as the user's general settings have a room of its kind (or
    * every message, where those mute it too), as Element X's "Unmute" does: resolves to how much

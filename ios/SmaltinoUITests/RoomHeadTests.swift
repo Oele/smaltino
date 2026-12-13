@@ -56,15 +56,16 @@ final class RoomHeadTests: RoomTest {
         XCTAssertTrue(element("head-unmute").waitForExistence(timeout: 30), "Unmute, in the head")
         XCTAssertEqual(element("head-unmute").label, "Unmute")
         try await eventually("the room muted, at the server") { await mine.pushRule("override", roomId) != nil }
-        app.swipeUp()
+        reach(element("hear-mute"), "the notification choices")
         chosen(element("hear-mute"), "muted, in the choice under it")
         app.swipeDown()
         // Unmuted: as the account has a room of its kind, every message; no rule of its own.
         element("head-unmute").tap()
         XCTAssertTrue(element("head-mute").waitForExistence(timeout: 30), "Mute again, in the head")
         try await eventually("the room unmuted, at the server") { await mine.pushRule("override", roomId) == nil }
-        app.swipeUp()
-        chosen(element("hear-all"), "every message heard again")
+        reach(element("hear-mute"), "the notification choices again")
+        chosen(element("hear-default"), "every message heard again through the account's default")
+        XCTAssertEqual(element("hear-default").label, "Default (All messages)")
         // Muted from the choice: the head follows.
         element("hear-mute").tap()
         chosen(element("hear-mute"), "muted, from the choice")

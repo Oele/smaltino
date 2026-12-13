@@ -38,7 +38,7 @@ use matrix_sdk::{
             InitialStateEvent, StateEventType, TimelineEventType,
             room::{
                 encryption::RoomEncryptionEventContent,
-                join_rules::{AllowRule, RoomJoinRulesEventContent},
+                join_rules::{AllowRule, JoinRule, RoomJoinRulesEventContent},
                 member::MembershipState,
             },
             space::{child::SpaceChildEventContent, parent::SpaceParentEventContent},
@@ -256,6 +256,8 @@ pub struct RoomSummary {
     /// person who is in it on two devices is named once. Empty when there is no call.
     pub in_call: Vec<Person>,
     pub latest: Option<LatestEvent>,
+    // Whether the group default applies to notifications, including pending invitations.
+    pub group_notifications: bool,
 }
 
 /// A room's picture; a conversation with one other person borrows theirs if it has none.
@@ -791,14 +793,12 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
         is_low_priority: room.is_low_priority(),
         is_space: room.is_space(),
         is_muted: muted(room, state, heard).await,
-        is_public: matches!(
-            room.join_rule(),
-            Some(matrix_sdk::ruma::events::room::join_rules::JoinRule::Public)
-        ),
+        is_public: matches!(room.join_rule(), Some(JoinRule::Public)),
         member_count: room.joined_members_count(),
         inviter,
         in_call: in_call(room).await,
         latest,
+        group_notifications: crate::tending::group_notifications(room),
     }
 }
 

@@ -165,7 +165,7 @@ final class RoomListTests: RoomListTest {
         try await eventually("marked read, as the server has it") { try await !mine.markedUnread(roomId) }
     }
 
-    /// How much to hear of a room, from a long press on it: the three choices of its info, in
+    /// How much to hear of a room, from a long press on it: the choices of its info, in
     /// a menu of their own, the one that holds ticked. What is chosen there the room's info
     /// shows, and what is chosen in the info is ticked there; the server has each.
     func testALongPressChoosesHowMuchToHearOfARoomAsItsInfoDoes() async throws {
@@ -183,8 +183,8 @@ final class RoomListTests: RoomListTest {
         let row = app.buttons["room \(name)"]
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the room in the list")
 
-        // All messages, to begin with, ticked; muted from the list.
-        hear(name, "mute", says: "Mute", ticked: "all", picture: "room-menu-hearing")
+        // The account's default to begin with, then muted from the list.
+        hear(name, "mute", says: "Mute", ticked: "default", picture: "room-menu-hearing")
         try await eventually("the room muted, at the server") { await mine.pushRule("override", roomId) != nil }
 
         // The room's info has it muted; all messages chosen there.
@@ -196,6 +196,7 @@ final class RoomListTests: RoomListTest {
         chosen(element("hear-mute"), "muted, as chosen in the list")
         element("hear-all").tap()
         chosen(element("hear-all"), "all messages, chosen in the info")
+        XCTAssertFalse(element("hear-default").isSelected, "a choice of its own even though it agrees with the account")
         try await eventually("not muted any more, at the server") { await mine.pushRule("override", roomId) == nil }
 
         // Back in the list, its menu ticks all messages; mentions only chosen there.
@@ -207,8 +208,11 @@ final class RoomListTests: RoomListTest {
             let rule = await mine.pushRule("room", roomId)
             return rule != nil && (rule?["actions"] as? [Any])?.contains { $0 as? String == "notify" } != true
         }
-        // And ticked there the next time.
-        hear(name, "mentions", says: "Mentions only", ticked: "mentions", picture: "room-menu-mentions")
+        // And ticked there the next time. Following the account again takes the room's rule away.
+        hear(name, "default", says: "Default (All messages)", ticked: "mentions", picture: "room-menu-mentions")
+        try await eventually("the room has no rule of its own") { await mine.pushRule("room", roomId) == nil }
+        let item = waitTicked(name, "default", "the default again after removing the rule")
+        putAway(item("default"))
     }
 
     /// A room's menu in the list shows how much is heard of the room as it was chosen on
@@ -226,8 +230,8 @@ final class RoomListTests: RoomListTest {
 
         signIn(lab, me, "uma-secret-1")
         XCTAssertTrue(app.buttons["room \(name)"].waitForExistence(timeout: 60), "the room in the list")
-        var item = openHearing(name)
-        waitTicked(item, "all", "all messages, as the room was made")
+        var item = waitTicked(name, "default", "the account's setting, as the room was made")
+        XCTAssertEqual(item("default").label, "Default (All messages)")
         putAway(item("all"))
 
         // Muted on another device, with the menu closed: ticked when it is opened again. (Again
@@ -235,16 +239,7 @@ final class RoomListTests: RoomListTest {
         // opened just before shows what held then.)
         try await elsewhere.mute(roomId)
         try await eventually("the room muted, at the server") { await elsewhere.pushRule("override", roomId) != nil }
-        var shown: [String] = []
-        let until = Date().addingTimeInterval(30)
-        repeat {
-            item = openHearing(name)
-            shown = ticked(item)
-            if shown == ["mute"] { break }
-            putAway(item("all"))
-            Thread.sleep(forTimeInterval: 2)
-        } while Date() < until
-        XCTAssertEqual(shown, ["mute"], "muted on another device, ticked in the menu opened again; \(onScreen)")
+        item = waitTicked(name, "mute", "muted on another device, ticked in the menu opened again")
         putAway(item("mute"))
     }
 
@@ -274,8 +269,31 @@ final class RoomListTests: RoomListTest {
         openInfo()
         chosen(element("hear-mute"), "muted, in the info")
         try await elsewhere.unmute(roomId)
-        chosen(element("hear-all"), "all messages again, from the other device, in the info that stayed open")
+        let standard = element("hear-default"), all = element("hear-all")
+        chosen(standard, "the account's default again, from the other device, in the info that stayed open")
+        XCTAssertEqual(standard.label, "Default (All messages)")
         XCTAssertFalse(element("hear-mute").isSelected, "muted no more")
+
+        // All messages explicitly, even though that is the default too.
+        all.tap()
+        chosen(all, "all messages for this room")
+        XCTAssertFalse(standard.isSelected)
+        try await eventually("an explicit rule for all messages") {
+            let rule = await elsewhere.pushRule("room", roomId)
+            return (rule?["actions"] as? [Any])?.contains { $0 as? String == "notify" } == true
+        }
+        // The other device changes the account's default for this kind of room.
+        _ = try await lab.call("PUT", "/_matrix/client/v3/pushrules/global/underride/.m.rule.room_one_to_one/actions",
+                               ["actions": [String]()], token: elsewhere.token)
+        wait(standard, says: "Default (Mentions only)", "the new default shown beside the room's choice")
+        XCTAssertTrue(all.isSelected)
+        XCTAssertFalse(standard.isSelected)
+        shot("hearing-override")
+        standard.tap()
+        chosen(standard, "following the new default")
+        XCTAssertFalse(all.isSelected || element("hear-mentions").isSelected)
+        try await eventually("the room's rule taken away") { await elsewhere.pushRule("room", roomId) == nil }
+        shot("hearing-default")
 
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation again")
@@ -292,13 +310,13 @@ final class RoomListTests: RoomListTest {
                 return true
             }
         }
-        try await checkMenu("all")
+        try await checkMenu("default")
         try await elsewhere.mute(roomId)
         try await checkMenu("mute", picture: "room-menu-muted-again")
 
         openInfo()
         chosen(element("hear-mute"), "muted again on the other device while back in the list")
-        XCTAssertFalse(element("hear-all").isSelected)
+        XCTAssertFalse(standard.isSelected || all.isSelected)
         XCTAssertFalse(element("hear-mentions").isSelected)
         shot("room-info-muted-again")
     }
@@ -471,21 +489,14 @@ class RoomListTest: AppTest {
     }
 
     /// Presses long on the room's row, opens the choice of how much to hear of it among what
-    /// is offered, sees that `ticked` ("all", "mentions" or "mute") is the one ticked there,
+    /// is offered, sees that `ticked` ("default", "all", "mentions" or "mute") is the one ticked there,
     /// and chooses `how`, which says `says`.
     func hear(_ room: String, _ how: String, says: String, ticked: String, picture: String? = nil) {
-        let item = openHearing(room)
+        let item = waitTicked(room, ticked, "the current choice for \(room)")
         let choice = item(how)
         XCTAssertEqual(choice.label, says)
         still(choice)
         if let picture { shot(picture) }
-        // The one that holds has its tick, the checkmark drawn beside its words (an image in
-        // the item, "selected" to VoiceOver); the others their words only.
-        for which in ["all", "mentions", "mute"] {
-            let tick = item(which).images["checkmark"]
-            XCTAssertEqual(tick.exists, which == ticked,
-                           "\(which), \(which == ticked ? "ticked" : "not ticked"): \(item(which).debugDescription)")
-        }
         for _ in 0..<3 where choice.exists {
             notNowToSavingThePassword(seconds: 0)
             choice.tap()
@@ -495,7 +506,7 @@ class RoomListTest: AppTest {
     }
 
     /// Presses long on the room's row and opens the choice of how much to hear of it among
-    /// what is offered (as in `tend`, for its reasons). Gives each of its choices, by "all",
+    /// what is offered (as in `tend`, for its reasons). Gives each choice by "default", "all",
     /// "mentions" or "mute".
     func openHearing(_ room: String) -> (String) -> XCUIElement {
         let row = app.buttons["room \(room)"]
@@ -506,8 +517,12 @@ class RoomListTest: AppTest {
         // as seen on iOS 27.2.)
         let words = ["all": "All messages", "mentions": "Mentions only", "mute": "Mute"]
         let item = { (which: String) in
-            self.app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
-                                                  "room-hear-\(which)", words[which] ?? which)).firstMatch
+            if which == "default" {
+                let standard = NSPredicate(format: "identifier == 'room-hear-default' OR label BEGINSWITH 'Default ('")
+                return self.app.buttons.matching(standard).firstMatch
+            }
+            return self.app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                         "room-hear-\(which)", words[which] ?? which)).firstMatch
         }
         let choice = item("all")
         for _ in 0..<4 where !notifications.exists {
@@ -531,17 +546,21 @@ class RoomListTest: AppTest {
     /// Which of the choices `item` gives (`openHearing`) are ticked, once they stand still.
     func ticked(_ item: (String) -> XCUIElement) -> [String] {
         still(item("all"))
-        return ["all", "mentions", "mute"].filter { item($0).images["checkmark"].exists }
+        return ["default", "all", "mentions", "mute"].filter { item($0).images["checkmark"].exists }
     }
 
     /// Waits until `which` alone is ticked among the choices `item` gives (`openHearing`).
-    func waitTicked(_ item: (String) -> XCUIElement, _ which: String, _ what: String, seconds: Double = 30) {
+    /// A menu already open never changes, so open it again while waiting for sync.
+    func waitTicked(_ room: String, _ which: String, _ what: String, seconds: Double = 30) -> (String) -> XCUIElement {
         let until = Date().addingTimeInterval(seconds)
-        while Date() < until {
-            if ticked(item) == [which] { return }
-            Thread.sleep(forTimeInterval: 0.5)
+        var item = openHearing(room)
+        while ticked(item) != [which] && Date() < until {
+            putAway(item("all"))
+            Thread.sleep(forTimeInterval: 2)
+            item = openHearing(room)
         }
-        XCTFail("\(what): ticked \(ticked(item)); \(onScreen)")
+        XCTAssertEqual(ticked(item), [which], "\(what); \(onScreen)")
+        return item
     }
 
     /// Puts a menu away with a touch above it, until `shown` (something in it) is gone.

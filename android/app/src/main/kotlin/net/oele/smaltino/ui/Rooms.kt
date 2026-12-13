@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -311,7 +312,6 @@ fun RoomsScreen(
             if (!listFoldedAway()) ListNotices(trust, onAccount)
             // The room a long press asked about, while what can be done about it is shown.
             var tended by remember { mutableStateOf<RoomSummary?>(null) }
-            tended?.let { room -> RoomMenu(client, room, onDismiss = { tended = null }) }
             var folded by remember {
                 mutableStateOf(settings.getStringSet(FOLDED, setOf(INVITES, "Low priority")).orEmpty().toSet())
             }
@@ -388,6 +388,11 @@ fun RoomsScreen(
             val visible = rememberRooms(client, filter, within)
             val shown = key(visible) { visible.list.collectAsStateWithLifecycle().value }
             val listed = shown?.rooms.orEmpty()
+            tended?.let { room ->
+                // Keep following the room while the sheet is open, including changes
+                // that switch the inherited notification mode to the group default.
+                RoomMenu(client, listed.firstOrNull { it.id == room.id } ?: room, onDismiss = { tended = null })
+            }
             val moreOnBasePage = space == null && filter == RoomListFilter.ALL && list?.hasMore == true
             val more = if (filter == RoomListFilter.ALL && space != null) {
                 inSpace?.rooms.orEmpty().filter { !it.joined }
@@ -1332,12 +1337,38 @@ fun rememberRooms(client: Client, filter: RoomListFilter? = null, roomIds: List<
     return rooms
 }
 
+/** An explicit choice can equal the account default. Only an absent choice follows it. */
+internal data class RoomNotifications(val effective: Notifying, val inherited: Notifying?, val explicit: Notifying?)
+
+internal fun Tending.roomNotifications(): RoomNotifications? =
+    notifying?.let { RoomNotifications(it, defaultNotifying, roomNotifying) }
+
+private fun Notifying.label(): String = when (this) {
+    Notifying.ALL -> t("All messages")
+    Notifying.MENTIONS -> t("Mentions only")
+    Notifying.MUTE -> t("Mute")
+}
+
 /**
- * How much can be heard of a room, in the order it is offered: in its sheet in the list, and
- * in its info (RoomDetails.kt).
+ * The same choices in the room's sheet (each kept from the edge of the screen: [SheetChoice])
+ * and in its info. Until sync brings the rules none is marked.
  */
-fun hearingChoices(): List<Pair<Notifying, String>> =
-    listOf(Notifying.ALL to t("All messages"), Notifying.MENTIONS to t("Mentions only"), Notifying.MUTE to t("Mute"))
+@Composable
+internal fun RoomHearingChoices(now: RoomNotifications?, inSheet: Boolean = false, choose: (Notifying?) -> Unit) {
+    val standard = now?.inherited?.let { t("Default ({mode})", "mode" to it.label()) } ?: t("Default")
+    val choices = listOf<Pair<Notifying?, String>>(null to standard) + Notifying.entries.map { it to it.label() }
+    Column(Modifier.selectableGroup()) {
+        for ((how, says) in choices) {
+            val tag = Modifier.testTag("hear-${how?.name?.lowercase() ?: "default"}")
+            val chosen = now != null && now.explicit == how
+            if (inSheet) {
+                SheetChoice(says, chosen, tag, wrap = how == null) { choose(how) }
+            } else {
+                ListRow(says, tag, leading = Leading.Radio(chosen) { choose(how) }, wrap = how == null)
+            }
+        }
+    }
+}
 
 /**
  * What the user can do about a room from the list, after a long press on its row: keep it
@@ -1382,7 +1413,7 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
     // before changes nothing. (As on the web, where the menu went on showing "All messages"
     // after "Mentions only" had been chosen in the room's info.)
     val asked = remember { intArrayOf(0) }
-    DisposableEffect(client, room.id) {
+    DisposableEffect(client, room.id, room.groupNotifications, room.isEncrypted) {
         var subscription: Subscription? = null
         var gone = false
         scope.launch {
@@ -1459,12 +1490,11 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
                 act { client.markRoomUnread(room.id, !unread) }
             }
             HorizontalDivider(Modifier.padding(top = Space.xs))
-            // How much is heard of it: one of three, the one that holds marked where the
-            // drawings of the rows around them are (none while the core does not know: before
-            // sync has brought the account's rules).
             SectionHeader(t("Notifications"))
-            for ((how, says) in hearingChoices()) {
-                SheetChoice(says, now?.notifying == how) { act { client.setNotifying(room.id, how) } }
+            RoomHearingChoices(now?.roomNotifications(), inSheet = true) { how ->
+                act {
+                    if (how == null) client.resetNotifying(room.id) else client.setNotifying(room.id, how)
+                }
             }
             // (Not while parental control holds.)
             if (!LocalParentalLock.current) {

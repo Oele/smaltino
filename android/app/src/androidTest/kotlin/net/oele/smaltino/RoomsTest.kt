@@ -25,7 +25,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.isEnabled
-import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import kotlinx.coroutines.runBlocking
@@ -37,6 +36,7 @@ import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.Notifying
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
 import org.junit.After
@@ -402,6 +402,13 @@ class RoomsTest : AppTest() {
         waitFor("the ban lifted by Ida", hasText(t("{actor} unbanned {who}", "actor" to "Ida Kiln", "who" to "jon$run")))
     }
 
+    private val selectedHearing = isSelected() and (
+        hasTestTag("hear-default") or hasTestTag("hear-all") or hasTestTag("hear-mentions") or hasTestTag("hear-mute")
+    )
+
+    /** The words of the choice to follow the account, which says what it has now. */
+    private fun byDefault(mode: String) = t("Default ({mode})", "mode" to t(mode))
+
     /**
      * A room's sheet in the list follows how much is heard of the room while it is open: the
      * room muted on another device (through the server, as the SDK mutes: a rule of the
@@ -417,17 +424,26 @@ class RoomsTest : AppTest() {
         waitFor("the room in the list", hasText("Glaze shelf"))
         app.onNode(hasText("Glaze shelf")).performTouchInput { longClick() }
         waitFor("what can be done about the room", hasText(t("Notifications")))
-        waitFor("every message heard, as the room was made", isSelected() and hasText(t("All messages")))
+        waitFor("every message by default", isSelected() and hasText(byDefault("All messages")))
         val rule = JSONObject()
             .put("conditions", JSONArray().put(JSONObject().put("kind", "event_match").put("key", "room_id").put("pattern", room)))
             .put("actions", JSONArray())
         val token = JSONObject(elsewhere.session()).getString("access_token")
         send("PUT", "/_matrix/client/v3/pushrules/global/override/${URLEncoder.encode(room, "UTF-8")}", rule, token)
         waitFor("the room muted, in the sheet that stayed open", isSelected() and hasText(t("Mute")))
-        val chosen = isSelected() and (hasText(t("All messages")) or hasText(t("Mentions only")) or hasText(t("Mute")))
-        assertEquals("choices marked", 1, app.onAllNodes(chosen).fetchSemanticsNodes().size)
-        back()
+        assertEquals("choices marked", 1, app.onAllNodes(selectedHearing).fetchSemanticsNodes().size)
+        // The default changes, but the mute stays until the room is set back to Default.
+        runBlocking { elsewhere.setDefaultHearing(true, Notifying.MENTIONS) }
+        waitFor("the updated account setting", hasText(byDefault("Mentions only")))
+        waitFor("still muted", isSelected() and hasText(t("Mute")))
+        expandSheet()
+        app.onNodeWithTag("hear-default").performScrollTo().performClick()
         waitUntil("the sheet gone") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
+        app.onNode(hasText("Glaze shelf")).performTouchInput { longClick() }
+        waitFor("the room follows the account again", isSelected() and hasText(byDefault("Mentions only")))
+        assertEquals("only Default marked", 1, app.onAllNodes(selectedHearing).fetchSemanticsNodes().size)
+        back()
+        waitUntil("the sheet gone again") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
     }
 
     /**
@@ -457,7 +473,7 @@ class RoomsTest : AppTest() {
                 }
                 app.onNode(hasText("Slip trail")).performTouchInput { longClick() }
                 waitFor("what can be done about the room", hasText(t("Notifications")))
-                waitFor("every message heard, as the room was made", isSelected() and hasText(t("All messages")))
+                waitFor("every message heard, as the room was made", isSelected() and hasText(byDefault("All messages")))
                 app.waitForIdle()
                 touchable("halfway, at the $size size")
                 shot("room-sheet-halfway-$size")
@@ -484,7 +500,7 @@ class RoomsTest : AppTest() {
 
     /**
      * How much to hear of a room is chosen in its info as well as from its sheet in the list,
-     * as on the web and iOS: three rows under "Notifications", the one that holds chosen. The
+     * as on the web and iOS: four rows under "Notifications", the one that holds chosen. The
      * server keeps what is chosen in either, and the other shows the same. The info follows a
      * choice made on another device while it is open. As in the browser tests.
      */
@@ -501,10 +517,9 @@ class RoomsTest : AppTest() {
                 (0 until all.length()).map { all.getJSONObject(it) }.firstOrNull { it.optString("rule_id") == room }
             }
             if (own("override") != null) return "mute"
-            val actions = own("room")?.getJSONArray("actions") ?: return "all"
+            val actions = own("room")?.getJSONArray("actions") ?: return "default"
             return if ((0 until actions.length()).any { actions.opt(it) == "notify" }) "all" else "mentions"
         }
-        val chosen = isSelected() and (hasText(t("All messages")) or hasText(t("Mentions only")) or hasText(t("Mute")))
         fun openInfo() {
             app.onNodeWithText("Bell tower").performClick()
             waitFor("the way to the room's info", hasTestTag("room-title"))
@@ -517,12 +532,27 @@ class RoomsTest : AppTest() {
         signInAnotherDevice("ida$run", "ida-secret-1")
         waitFor("the room in the list", hasText("Bell tower"))
         openInfo()
-        shotInEach("room-notify-info")
         waitFor("how much is heard of it", hasTestTag("notifications-head"))
-        waitFor("every message heard, as the room was made", hasTestTag("hear-all") and isSelected())
+        val following = hasTestTag("hear-default") and isSelected()
+        waitFor("every message by default", following and hasText(byDefault("All messages")))
+        app.onNodeWithTag("notifications-head").performScrollTo()
+        shotInEach("room-notify-info")
+        // A choice equal to the default is still a room rule. It survives the account changing.
+        app.onNodeWithTag("hear-all").performScrollTo().performClick()
+        waitFor("all messages explicitly", hasTestTag("hear-all") and isSelected())
+        assertEquals("only All marked", 1, app.onAllNodes(selectedHearing).fetchSemanticsNodes().size)
+        waitUntil("an explicit rule at the server") { kept() == "all" }
+        runBlocking { elsewhere.setDefaultHearing(true, Notifying.MENTIONS) }
+        waitFor("the changed default in the open info", hasText(byDefault("Mentions only")))
+        waitFor("All still chosen", hasTestTag("hear-all") and isSelected())
+        app.onNodeWithTag("hear-default").performScrollTo().performClick()
+        waitFor("back to the default", following and hasText(byDefault("Mentions only")))
+        waitUntil("the room rule gone at the server") { kept() == "default" }
+        runBlocking { elsewhere.setDefaultHearing(true, Notifying.ALL) }
+        waitFor("following the changed account setting", following and hasText(byDefault("All messages")))
         app.onNodeWithTag("hear-mentions").performScrollTo().performClick()
         waitFor("mentions only, chosen", hasTestTag("hear-mentions") and isSelected())
-        assertEquals("choices marked", 1, app.onAllNodes(chosen).fetchSemanticsNodes().size)
+        assertEquals("choices marked", 1, app.onAllNodes(selectedHearing).fetchSemanticsNodes().size)
         waitUntil("mentions only, at the server") { kept() == "mentions" }
         shotInEach("room-notify")
 
@@ -542,8 +572,8 @@ class RoomsTest : AppTest() {
 
         // Heard of again on another device while the info is open: it follows.
         send("DELETE", "/_matrix/client/v3/pushrules/global/override/${URLEncoder.encode(room, "UTF-8")}", "", token)
-        waitFor("all messages again, from the other device, in the info that stayed open", hasTestTag("hear-all") and isSelected())
-        assertEquals("choices marked", 1, app.onAllNodes(chosen).fetchSemanticsNodes().size)
+        waitFor("the other device restored the default in the open info", following and hasText(byDefault("All messages")))
+        assertEquals("choices marked", 1, app.onAllNodes(selectedHearing).fetchSemanticsNodes().size)
         // Muted once more, from the info: the server has that too.
         app.onNodeWithTag("hear-mute").performScrollTo().performClick()
         waitFor("muted, chosen in the info", hasTestTag("hear-mute") and isSelected())

@@ -45,7 +45,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -207,7 +206,7 @@ fun RoomDetailsScreen(
     // under the name, where a room has its address, and a row to them.
     val other = room.directWith?.takeIf { room.isDirect }
     // How much is heard of it: chosen at the head of the info (Mute, Unmute) and in its rows.
-    val heard = rememberHeardOfRoom(client, room.id)
+    val heard = rememberHeardOfRoom(client, room)
     // The call this app is in, if any, and the way into this room's, as over the conversation.
     val anyCall by Calls.state.collectAsStateWithLifecycle()
     val call = anyCall?.takeIf { it.account == client.userId() }
@@ -1289,7 +1288,7 @@ internal fun PageRow(drawing: Drawing, label: String, clickLabel: String?, tag: 
 
 /**
  * How much is heard of the room, in its info: what holds, once the core has said, and the ways
- * to change it. The rows that choose one of three ([RoomHearing]) and the Mute or Unmute at the
+ * to change it. The rows under [RoomHearing] and the Mute or Unmute at the
  * head of the info both show it, and both change it.
  *
  * A choice shows at once and is kept by the server; the room's sheet in the list asks the
@@ -1302,7 +1301,8 @@ internal fun PageRow(drawing: Drawing, label: String, clickLabel: String?, tag: 
  */
 @Stable
 private class HeardOfRoom {
-    var now by mutableStateOf<Notifying?>(null)
+    var choice by mutableStateOf<RoomNotifications?>(null)
+    val now get() = choice?.effective
     var problem by mutableStateOf<String?>(null)
     /** Whether the problem is a question that failed, asked again by "Try again". */
     var retry by mutableStateOf(false)
@@ -1316,7 +1316,7 @@ private class HeardOfRoom {
      *  not asked about: a choice can take the rules through a step between the two (mute, say,
      *  is taken away before mentions are put in), which would show for a moment. */
     var choosing = 0
-    var choose: (Notifying) -> Unit = {}
+    var choose: (Notifying?) -> Unit = {}
     var unmute: () -> Unit = {}
 
     /** Says what could not be had; [again] where asking once more may help. */
@@ -1327,9 +1327,10 @@ private class HeardOfRoom {
 }
 
 @Composable
-private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
+private fun rememberHeardOfRoom(client: Client, room: RoomSummary): HeardOfRoom {
+    val roomId = room.id
     val scope = rememberCoroutineScope()
-    val heard = remember(roomId) { HeardOfRoom() }
+    val heard = remember(client, roomId) { HeardOfRoom() }
     // Asked as it opens, and again while no answer has come and while the core does not know
     // (as the room's sheet does); an answer that knows is taken while nothing is marked. Each
     // answer is put on the screen from the main thread (backOnMain), as the sheet's are.
@@ -1338,7 +1339,7 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
             launch {
                 try {
                     val tending = client.tending(roomId)
-                    backOnMain { if (heard.now == null && heard.choosing == 0) heard.now = tending.notifying }
+                    backOnMain { if (heard.now == null && heard.choosing == 0) heard.choice = tending.roomNotifications() }
                 } catch (e: ClientException) {
                     backOnMain { if (heard.now == null) heard.failed(e.message.orEmpty(), again = true) }
                 } catch (e: InternalException) {
@@ -1349,31 +1350,35 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
             delay(1_500)
         }
     }
-    // And whenever sync brings the account's rules, for as long as the info is open, unless a
-    // choice made here is on its way. The same answer as before changes nothing.
-    DisposableEffect(client, roomId) {
+    // Sync can also change the default while a room override is being saved. Read both
+    // together after the last choice, as well as when rules arrive while the info is open.
+    fun refresh() {
+        if (heard.choosing > 0) return
+        val question = ++heard.asked
+        scope.launch {
+            try {
+                val latest = client.tending(roomId).roomNotifications() ?: return@launch
+                backOnMain {
+                    if (question == heard.asked) {
+                        heard.choice = latest
+                        if (heard.retry) heard.problem = null
+                    }
+                }
+            } catch (_: ClientException) {
+                // What was known stays shown. A failed initial question is reported above.
+            } catch (_: InternalException) {
+            }
+        }
+    }
+    // The inherited mode can also change when the room grows or becomes encrypted.
+    DisposableEffect(client, roomId, room.groupNotifications, room.isEncrypted) {
         var subscription: Subscription? = null
         var gone = false
         scope.launch {
             val following = client.subscribeHearing(
                 object : HearingListener {
                     override fun onUpdate(hearing: Hearing) = onMain {
-                        if (gone || heard.choosing > 0) return@onMain
-                        val question = ++heard.asked
-                        scope.launch {
-                            try {
-                                val tending = client.tending(roomId)
-                                backOnMain {
-                                    if (!gone && question == heard.asked && heard.choosing == 0 && tending.notifying != null) {
-                                        heard.now = tending.notifying
-                                        if (heard.retry) heard.problem = null
-                                    }
-                                }
-                            } catch (_: ClientException) {
-                                // (What it was stays shown; a question that failed is said as it opens.)
-                            } catch (_: InternalException) {
-                            }
-                        }
+                        if (!gone) refresh()
                     }
                 },
             )
@@ -1385,22 +1390,32 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
         }
     }
     heard.choose = choose@{ how ->
-        if (how == heard.now) return@choose
-        val before = heard.now
-        heard.asked++
+        val before = heard.choice
+        if (before != null && how == before.explicit) return@choose
+        val question = ++heard.asked
         heard.choosing++
-        heard.now = how
+        (how ?: before?.inherited)?.let { heard.choice = RoomNotifications(it, before?.inherited, how) }
         heard.problem = null
         scope.launch {
             try {
-                client.setNotifying(roomId, how)
+                if (how == null) {
+                    val after = client.resetNotifying(roomId)
+                    backOnMain { if (question == heard.asked) heard.choice = RoomNotifications(after, after, null) }
+                } else {
+                    client.setNotifying(roomId, how)
+                }
             } catch (e: ClientException) {
                 backOnMain {
-                    heard.now = before
-                    heard.failed(e.message.orEmpty(), again = false)
+                    if (question == heard.asked) {
+                        heard.choice = before
+                        heard.failed(e.message.orEmpty(), again = false)
+                    }
                 }
             } finally {
-                backOnMain { heard.choosing-- }
+                backOnMain {
+                    heard.choosing--
+                    refresh()
+                }
             }
         }
     }
@@ -1408,20 +1423,27 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
     // much that is, so it shows once it has come.
     heard.unmute = unmute@{
         if (heard.now != Notifying.MUTE || heard.unmuting) return@unmute
-        heard.asked++
+        val question = ++heard.asked
         heard.choosing++
         heard.unmuting = true
         heard.problem = null
         scope.launch {
             try {
                 val after = client.unmuteRoom(roomId)
-                backOnMain { heard.now = after }
+                backOnMain {
+                    // Unmute restores the default unless it too mutes, when it sets a room rule.
+                    if (question == heard.asked) {
+                        val inherited = heard.choice?.inherited
+                        heard.choice = RoomNotifications(after, inherited, after.takeIf { inherited == Notifying.MUTE })
+                    }
+                }
             } catch (e: ClientException) {
-                backOnMain { heard.failed(e.message.orEmpty(), again = false) }
+                backOnMain { if (question == heard.asked) heard.failed(e.message.orEmpty(), again = false) }
             } finally {
                 backOnMain {
                     heard.choosing--
                     heard.unmuting = false
+                    refresh()
                 }
             }
         }
@@ -1429,20 +1451,11 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
     return heard
 }
 
-/**
- * How much is heard of the room, in its info: one of three, each a row with its choice where
- * the drawings of the rows above stand, under a header, as the room's sheet in the list has
- * them, and as the web's and iOS's room info do: three rows show at a glance what holds and
- * take one touch, where a row that opened the three would hide them behind a second.
- */
+/** The room's choices and any problem reading or saving them. */
 @Composable
 private fun RoomHearing(heard: HeardOfRoom) {
     SectionHeader(t("Notifications"), Modifier.testTag("notifications-head"))
-    Column(Modifier.selectableGroup()) {
-        for ((how, says) in hearingChoices()) {
-            ListRow(says, Modifier.testTag("hear-${how.name.lowercase()}"), leading = Leading.Radio(heard.now == how) { heard.choose(how) })
-        }
-    }
+    RoomHearingChoices(heard.choice, heard.choose)
     heard.problem?.let {
         ErrorText(
             it,

@@ -9,12 +9,26 @@ import { ListRow } from "./ListRow";
 import { SectionHeader } from "./SectionHeader";
 import { ErrorText } from "./ErrorText";
 
-/** How much can be heard of a room, in the order it is offered: here, and in the room's info. */
-export const HEARING: [Notifying, string][] = [
-  ["all", t("All messages")],
-  ["mentions", t("Mentions only")],
-  ["mute", t("Mute")],
-];
+export type HearingChoice = Notifying | "default";
+
+/** No choice is marked until sync has brought the account's rules. A room can have its
+ * own rule even when it gives the same notifications as the account's default. */
+export function hearingOf(tending?: Tending) {
+  const effective = tending?.notifying ?? undefined;
+  const choice: HearingChoice | undefined = effective ? tending?.room_notifying ?? "default" : undefined;
+  return { effective, choice, inherited: tending?.default_notifying ?? undefined };
+}
+
+/** The same four choices here and in the room's info, with the default for this kind of room. */
+export function hearingChoices(inherited?: Notifying): [HearingChoice, string][] {
+  const names = { all: t("All messages"), mentions: t("Mentions only"), mute: t("Mute") };
+  return [
+    ["default", inherited ? t("Default ({mode})", { mode: names[inherited] }) : t("Default")],
+    ["all", names.all],
+    ["mentions", names.mentions],
+    ["mute", names.mute],
+  ];
+}
 
 /** Told of a room (by its ID) whose hearing was chosen on this page. */
 const heard = new EventTarget();
@@ -24,8 +38,9 @@ const heard = new EventTarget();
  * whatever shows that choice (`onHeard`): the info, open beside the list, shows the choice
  * made in the menu.
  */
-export async function hear(client: Client, roomId: string, how: Notifying): Promise<void> {
-  await client.setNotifying(roomId, how);
+export async function hear(client: Client, roomId: string, how: HearingChoice): Promise<void> {
+  if (how === "default") await client.resetNotifying(roomId);
+  else await client.setNotifying(roomId, how);
   heard.dispatchEvent(new CustomEvent<string>("heard", { detail: roomId }));
 }
 
@@ -58,7 +73,7 @@ export function onHeard(roomId: string, changed: () => void): () => void {
  * the same menu where the pointer is: `pointer`, a new one for every such click. It is gone
  * through as every menu here is (`useMenuMarks`), and the focus returns to where it was
  * when it closes. As Android's sheet of it: the room's picture and name at its head, a
- * drawing by each thing it does, how much is heard a choice of three under its header, and
+ * drawing by each thing it does, how much is heard a choice of four under its header, and
  * leaving in the error colour (styles.css, "Menus").
  */
 export function RoomMenu({
@@ -127,7 +142,7 @@ export function RoomMenu({
       offHeard();
       offRules();
     };
-  }, [client, room.id, at]);
+  }, [client, room.id, room.group_notifications, room.is_encrypted, at]);
   // Escape closes it, wherever the keys go.
   useEffect(() => {
     if (!at) return;
@@ -143,6 +158,7 @@ export function RoomMenu({
       (e) => setProblem(e instanceof Error ? e.message : String(e)),
     );
   const favourite = tending?.favourite ?? room.is_favourite;
+  const hearing = hearingOf(tending);
   const low = tending?.low_priority ?? room.is_low_priority;
   const unread = (tending?.marked_unread ?? room.marked_unread) || room.unread_messages > 0 || room.unread_notifications > 0;
   // What each of its entries is: a row of a menu (styles.css, "Menus").
@@ -224,13 +240,14 @@ export function RoomMenu({
                 </div>
                 {/* (None ticked while the core does not know: before sync has brought the
                     account's rules, which it is asked again for as they come.) */}
-                {HEARING.map(([how, says]) => (
+                {hearingChoices(hearing.inherited).map(([how, says]) => (
                   <ListRow
                     key={how}
                     role="menuitemradio"
-                    aria-checked={tending?.notifying === how}
+                    aria-checked={hearing.choice === how}
                     headline={says}
-                    leading={{ radio: { checked: tending?.notifying === how } }}
+                    wrap={how === "default"}
+                    leading={{ radio: { checked: hearing.choice === how } }}
                     {...item}
                     onClick={() => act(hear(client, room.id, how))}
                   />

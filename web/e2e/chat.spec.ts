@@ -7567,12 +7567,13 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
 
   // How much to hear of it is kept by the server.
   await open();
-  await expect(menu.getByRole("menuitemradio", { name: "All messages" })).toHaveAttribute("aria-checked", "true");
+  await expect(menu.getByRole("menuitemradio", { name: "Default (All messages)", exact: true })).toHaveAttribute("aria-checked", "true");
   await menu.getByRole("menuitemradio", { name: "Mute" }).click();
   await expect(menu).toHaveCount(0);
   await open();
   await expect(menu.getByRole("menuitemradio", { name: "Mute" })).toHaveAttribute("aria-checked", "true");
-  await menu.getByRole("menuitemradio", { name: "All messages" }).click();
+  await menu.getByRole("menuitemradio", { name: "All messages", exact: true }).click();
+  await expect(menu).toHaveCount(0);
   // Put aside as of low priority: in a section of its own, last, and no favourite any more;
   // and back again.
   await open();
@@ -7681,7 +7682,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
 });
 
 // How much to hear of a room is chosen in its info as well as from its menu in the list, as
-// iOS has it in its info: three rows under "Notifications", the one that holds chosen. The
+// iOS has it in its info: four rows under "Notifications", the one that holds chosen. The
 // server keeps what is chosen in either, and the other shows the same: the menu as it opens,
 // the info open beside the list at once. Both follow a choice made on another device while
 // they are open.
@@ -7697,7 +7698,8 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
     const { global } = (await response.json()) as { global: Record<string, { rule_id: string; actions: unknown[] }[] | undefined> };
     if (global.override?.some((rule) => rule.rule_id === roomId)) return "mute";
     const own = global.room?.find((rule) => rule.rule_id === roomId);
-    return !own || own.actions.includes("notify") ? "all" : "mentions";
+    if (!own) return "default";
+    return own.actions.includes("notify") ? "all" : "mentions";
   };
   const i = await openPage(browser);
   await signIn(i, ida);
@@ -7708,8 +7710,21 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   await expect(info.getByRole("heading", { name: "Notifications" })).toBeVisible();
   const hearing = info.getByRole("radiogroup", { name: "Notifications" });
   const choice = (name: string) => hearing.getByRole("radio", { name, exact: true });
-  await expect(hearing.getByRole("radio")).toHaveCount(3);
+  const inherited = "Default (All messages)";
+  await expect(hearing.getByRole("radio")).toHaveText([inherited, "All messages", "Mentions only", "Mute"]);
+  await expect(choice(inherited)).toHaveAttribute("aria-checked", "true");
+  await expect(choice("All messages")).toHaveAttribute("aria-checked", "false");
+  if (process.env.SHOTS) await i.screenshot({ path: "../.lab/shots/hearing-default.png" });
+  expect(await kept()).toBe("default");
+
+  // The same number of notifications, but now kept even if the account's default changes.
+  await choice("All messages").click();
   await expect(choice("All messages")).toHaveAttribute("aria-checked", "true");
+  await expect(choice(inherited)).toHaveAttribute("aria-checked", "false");
+  await expect.poll(kept).toBe("all");
+  await choice(inherited).click();
+  await expect(choice(inherited)).toHaveAttribute("aria-checked", "true");
+  await expect.poll(kept).toBe("default");
   await choice("Mentions only").click();
   await expect(choice("Mentions only")).toHaveAttribute("aria-checked", "true");
   await expect(hearing.getByRole("radio", { checked: true })).toHaveCount(1);
@@ -7717,15 +7732,16 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
 
   // The menu of its row in the list says the same.
   const menu = i.getByRole("menu", { name: roomName });
+  const menuChoice = (name: string) => menu.getByRole("menuitemradio", { name, exact: true });
   const openMenu = async () => {
     await row(i, roomName).hover();
     await i.getByRole("button", { name: `More about ${roomName}` }).click();
     await expect(menu.getByRole("menuitem").first()).toBeVisible();
   };
   await openMenu();
-  await expect(menu.getByRole("menuitemradio", { name: "Mentions only" })).toHaveAttribute("aria-checked", "true");
+  await expect(menuChoice("Mentions only")).toHaveAttribute("aria-checked", "true");
   // Chosen there, the info beside it follows.
-  await menu.getByRole("menuitemradio", { name: "Mute" }).click();
+  await menuChoice("Mute").click();
   await expect(menu).toHaveCount(0);
   await expect(choice("Mute")).toHaveAttribute("aria-checked", "true");
   await expect(hearing.getByRole("radio", { checked: true })).toHaveCount(1);
@@ -7736,7 +7752,9 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   await expect(choice("All messages")).toHaveAttribute("aria-checked", "true");
   await expect.poll(kept).toBe("all");
   await openMenu();
-  await expect(menu.getByRole("menuitemradio", { name: "All messages" })).toHaveAttribute("aria-checked", "true");
+  await expect(menuChoice("All messages")).toHaveAttribute("aria-checked", "true");
+  await expect(menuChoice(inherited)).toHaveAttribute("aria-checked", "false");
+  if (process.env.SHOTS) await i.screenshot({ path: "../.lab/shots/hearing-override.png" });
   await i.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   // From the keyboard too: a choice is a row like the others, Enter chooses it.
@@ -7749,23 +7767,69 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   await expect(info).toHaveCount(0);
   const again = await roomInfo(i);
   const hearingAgain = again.getByRole("radiogroup", { name: "Notifications" });
-  await expect(hearingAgain.getByRole("radio", { name: "Mentions only" })).toHaveAttribute("aria-checked", "true");
+  const againChoice = (name: string) => hearingAgain.getByRole("radio", { name, exact: true });
+  await expect(againChoice("Mentions only")).toHaveAttribute("aria-checked", "true");
 
   // Muted on another device (as the SDK mutes: a rule of the room's own, before all the
   // others) while the menu is open: the menu shows it, and the info beside it.
   await openMenu();
-  await expect(menu.getByRole("menuitemradio", { name: "Mentions only" })).toHaveAttribute("aria-checked", "true");
+  await expect(menuChoice("Mentions only")).toHaveAttribute("aria-checked", "true");
   const muted = await fetch(`${LAB}/_matrix/client/v3/pushrules/global/override/${encodeURIComponent(roomId)}`, {
     method: "PUT",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({ conditions: [{ kind: "event_match", key: "room_id", pattern: roomId }], actions: [] }),
   });
   expect(muted.ok).toBe(true);
-  await expect(menu.getByRole("menuitemradio", { name: "Mute" })).toHaveAttribute("aria-checked", "true");
+  await expect(menuChoice("Mute")).toHaveAttribute("aria-checked", "true");
   await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveCount(1);
-  await expect(hearingAgain.getByRole("radio", { name: "Mute" })).toHaveAttribute("aria-checked", "true");
-  await i.keyboard.press("Escape");
+  await expect(againChoice("Mute")).toHaveAttribute("aria-checked", "true");
+
+  // Reset from the menu removes both the override and the room rule it obscured.
+  await menuChoice(inherited).click();
   await expect(menu).toHaveCount(0);
+  await expect(againChoice(inherited)).toHaveAttribute("aria-checked", "true");
+  await expect.poll(kept).toBe("default");
+  await openMenu();
+  await expect(menuChoice(inherited)).toHaveAttribute("aria-checked", "true");
+
+  // A change to this kind of room's default on another device reaches both open lists.
+  const other = await openPage(browser);
+  await signIn(other, ida);
+  await other.getByTitle("Account", { exact: true }).click();
+  await other.getByRole("tab", { name: "Settings" }).click();
+  const two = other.getByRole("radiogroup", { name: "Conversations of two" });
+  await two.getByRole("radio", { name: "Mentions and keywords" }).click();
+  await expect(menuChoice("Default (Mentions only)")).toHaveAttribute("aria-checked", "true");
+  await expect(againChoice("Default (Mentions only)")).toHaveAttribute("aria-checked", "true");
+  await expect(menuChoice("Mentions only")).toHaveAttribute("aria-checked", "false");
+  expect(await kept()).toBe("default");
+
+  // An explicit choice that matches the current default survives a second change.
+  await menuChoice("Mentions only").click();
+  await expect(menu).toHaveCount(0);
+  await expect(againChoice("Mentions only")).toHaveAttribute("aria-checked", "true");
+  await expect.poll(kept).toBe("mentions");
+  await two.getByRole("radio", { name: "All messages" }).click();
+  await expect(againChoice(inherited)).toHaveAttribute("aria-checked", "false");
+  await expect(againChoice("Mentions only")).toHaveAttribute("aria-checked", "true");
+  expect(await kept()).toBe("mentions");
+
+  // The account rules stay put while a third person joins. Both open lists
+  // must now show the group default instead of that for conversations of two.
+  await againChoice(inherited).click();
+  await expect.poll(kept).toBe("default");
+  await two.getByRole("radio", { name: "Mentions and keywords" }).click();
+  await expect(againChoice("Default (Mentions only)")).toHaveAttribute("aria-checked", "true");
+  const [kev, lea] = await Promise.all([register(`kev${run}`), register(`lea${run}`)]);
+  await inviteToRoom(token, roomId, kev);
+  await joinRoom(await apiToken(kev), roomId);
+  await openMenu();
+  await expect(menuChoice("Default (Mentions only)")).toHaveAttribute("aria-checked", "true");
+  await inviteToRoom(token, roomId, lea);
+  await joinRoom(await apiToken(lea), roomId);
+  await expect(againChoice(inherited)).toHaveAttribute("aria-checked", "true");
+  await expect(menuChoice(inherited)).toHaveAttribute("aria-checked", "true");
+  expect(await kept()).toBe("default");
 });
 
 // A room marked as unread with nothing new in it has a dot where its count would stand, in
@@ -14316,7 +14380,7 @@ test("room list: invitations answered in their row and opened with what the room
   await expect(row(b, kilnName).getByRole("img", { name: "Muted" })).toHaveCount(0);
   if (process.env.SHOTS) await b.screenshot({ path: `../.lab/listc/web-list-${process.env.LAB_SERVER ?? "asaroton"}.png` });
   await row(b, wheelName).click({ button: "right" });
-  await b.getByRole("menu", { name: wheelName }).getByRole("menuitemradio", { name: "All messages" }).click();
+  await b.getByRole("menu", { name: wheelName }).getByRole("menuitemradio", { name: "Default (All messages)", exact: true }).click();
   await expect(muted).toHaveCount(0);
 
   // No favourites: said so, and "Show all" brings every conversation back.
@@ -17943,6 +18007,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   await expect(panel.getByRole("button", { name: "Mark as unread" })).toBeVisible();
   // (The room's ID, of two lines, under "Advanced", is measured on its own, below.)
   const info = panel.locator(".room-info-rows .list-row").filter({ hasNotText: "Room ID" });
+  await expect(panel.getByRole("radio", { name: "Default (All messages)", exact: true })).toHaveAttribute("aria-checked", "true");
   expect(await lined(info, edge, 56, ["Report room", "Leave room"], "the room's info")).toEqual([
     "People (2)",
     "Polls",
@@ -17950,6 +18015,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
     "Threads",
     "Security & privacy",
     "Roles & permissions",
+    "Default (All messages)",
     "All messages",
     "Mentions only",
     "Mute",
@@ -18100,7 +18166,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   await a.keyboard.press("Escape");
 
   // The menu of a room in the list: its head a row with the room's picture; how much is heard
-  // a choice of three under its header, the one that holds in the primary; leaving red.
+  // a choice of four under its header, the one that holds in the primary; leaving red.
   await row(a, `Kiln ${run}`).hover();
   await a.getByRole("button", { name: `More about Kiln ${run}` }).click();
   const roomMenu = a.getByRole("menu", { name: `Kiln ${run}` });
@@ -18116,7 +18182,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   await expect(head.locator(".list-row-headline")).toHaveCSS("font-weight", "600");
   // (Read or not as the server has it by now: the room was opened.)
   expect((await lined(roomMenu.locator('[role^="menuitem"]'), menuEdge, 48, ["Leave room"], "the room's menu")).join(" | ")).toMatch(
-    /^Add to favourites \| Mark as low priority \| Mark as (un)?read \| All messages \| Mentions only \| Mute \| Leave room$/,
+    /^Add to favourites \| Mark as low priority \| Mark as (un)?read \| Default \(All messages\) \| All messages \| Mentions only \| Mute \| Leave room$/,
   );
   const header = roomMenu.locator(".section-header");
   await expect(header).toHaveText("Notifications");
@@ -23210,7 +23276,9 @@ test("a right click brings up a menu for a message, and for a room in the list",
   await expect(unread).toBeFocused();
   await expect(about).not.toHaveAttribute("data-keys");
   await u.keyboard.press("ArrowDown");
-  await expect(about.getByRole("menuitemradio", { name: "All messages" })).toBeFocused();
+  await expect(about.getByRole("menuitemradio", { name: "Default (All messages)", exact: true })).toBeFocused();
+  await u.keyboard.press("ArrowDown");
+  await expect(about.getByRole("menuitemradio", { name: "All messages", exact: true })).toBeFocused();
   await expect(about).toHaveAttribute("data-keys");
   await u.keyboard.press("End");
   await expect(about.getByRole("menuitem", { name: "Leave room" })).toBeFocused();
@@ -24543,14 +24611,14 @@ test("the room info's head: mute, call, invite and share, in round buttons as El
       })
     ).status;
   const hearing = info.getByRole("radiogroup", { name: "Notifications" });
-  await expect(hearing.getByRole("radio", { name: "All messages" })).toHaveAttribute("aria-checked", "true");
+  await expect(hearing.getByRole("radio", { name: "Default (All messages)", exact: true })).toHaveAttribute("aria-checked", "true");
   await head.getByRole("button", { name: "Mute", exact: true }).click();
   await expect(hearing.getByRole("radio", { name: "Mute" })).toHaveAttribute("aria-checked", "true");
   await expect(head.getByRole("button")).toHaveText(["Unmute", "Call", "Invite", "Share"]);
   await expect.poll(pushRule).toBe(200);
   // Unmuted: as the account has a room of its kind, every message; the room's own rule gone.
   await head.getByRole("button", { name: "Unmute" }).click();
-  await expect(hearing.getByRole("radio", { name: "All messages" })).toHaveAttribute("aria-checked", "true");
+  await expect(hearing.getByRole("radio", { name: "Default (All messages)", exact: true })).toHaveAttribute("aria-checked", "true");
   await expect(head.getByRole("button")).toHaveText(["Mute", "Call", "Invite", "Share"]);
   await expect.poll(pushRule).toBe(404);
   // Muted from the choice under it, the head follows.

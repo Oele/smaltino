@@ -7514,6 +7514,9 @@ async fn how_much_is_heard_of_a_room_is_not_known_before_the_rules_come() {
     let (on_hearing, mut hearing) = collecting::<Hearing>();
     let _hearing_sub = tablet.subscribe_hearing(on_hearing).await;
     let kept = tablet.tending(&room).await.unwrap();
+    assert_eq!(kept.default_notifying, None);
+    assert_eq!(kept.room_notifying, None);
+    assert!(tablet.reset_notifying(&room).await.is_err());
     assert_eq!(
         kept.notifying, None,
         "how much is heard of the muted room, said by a device that has not had the account's rules: {kept:?}"
@@ -7529,8 +7532,11 @@ async fn how_much_is_heard_of_a_room_is_not_known_before_the_rules_come() {
             .then_some(())
     })
     .await;
+    let kept = tablet.tending(&room).await.unwrap();
+    assert_eq!(kept.default_notifying, Some(Notifying::All));
+    assert_eq!(kept.room_notifying, Some(Notifying::Mute));
     assert_eq!(
-        tablet.tending(&room).await.unwrap().notifying,
+        kept.notifying,
         Some(Notifying::Mute),
         "how much is heard of the room, once the tablet has the account's rules"
     );
@@ -7612,6 +7618,30 @@ async fn a_choice_of_how_much_to_hear_is_made_once_it_has_come_back() {
         |now| now == Some(Notifying::Mute),
     )
     .await;
+
+    // A reset must come back through sync too. It must not be reported
+    // as complete merely because the server accepted the deletion.
+    let holding = proxy
+        .add(&with(&rules_back, json!({ "action": "hold" })))
+        .await;
+    let reset = nell.reset_notifying(&room).await;
+    assert!(
+        proxy
+            .log(&rules_back)
+            .await
+            .iter()
+            .any(|p| p.state == "held")
+    );
+    assert!(reset.is_err(), "reset answered before sync: {reset:?}");
+    let kept = nell.tending(&room).await.unwrap();
+    assert_eq!(kept.room_notifying, Some(Notifying::Mute));
+    assert_eq!(kept.default_notifying, Some(Notifying::All));
+    proxy.remove(holding).await;
+    until_heard(&nell, &room, "the default back after reset", |now| {
+        now == Some(Notifying::All)
+    })
+    .await;
+    assert_eq!(nell.tending(&room).await.unwrap().room_notifying, None);
 }
 
 /// The lookup of one message key in the account's backup,

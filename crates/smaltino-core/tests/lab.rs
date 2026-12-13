@@ -6250,17 +6250,35 @@ async fn a_room_is_kept_as_its_user_likes() {
     .await;
     drop(shelf);
 
+    until_kept(
+        &tess,
+        &room,
+        "the account default, with no choice yet",
+        |kept| {
+            kept.notifying == Some(Notifying::All)
+                && kept.default_notifying == Some(Notifying::All)
+                && kept.room_notifying.is_none()
+        },
+    )
+    .await;
     // Muted, the list says so (it marks the room); heard of again, it no longer does.
     for how in [Notifying::Mute, Notifying::Mentions, Notifying::All] {
         tess.set_notifying(&room, how).await.unwrap();
         until_kept(&tess, &room, "the choice of how much to hear", |kept| {
             kept.notifying == Some(how)
+                && kept.room_notifying == Some(how)
+                && kept.default_notifying == Some(Notifying::All)
         })
         .await;
         wait_for(&mut rooms, "the list to say whether it is muted", |list| {
             (find(list, &room)?.is_muted == (how == Notifying::Mute)).then_some(())
         })
         .await;
+    }
+    // Even a choice equal to the default can be removed. Reset is also safe to repeat.
+    for _ in 0..2 {
+        assert_eq!(tess.reset_notifying(&room).await.unwrap(), Notifying::All);
+        assert_eq!(tess.tending(&room).await.unwrap().room_notifying, None);
     }
     // Muted, and unmuted as Element X's head button does: back to what the account gives a
     // room of its kind (every message, here), with no rule of the room's own left; heard of
@@ -6291,6 +6309,15 @@ async fn a_room_is_kept_as_its_user_likes() {
         kept.notifying == Some(Notifying::All)
     })
     .await;
+    // A reset made while a mute is still being set waits for it, too.
+    let (muted, reset) = tokio::join!(
+        biased;
+        tess.set_notifying(&room, Notifying::Mute),
+        tess.reset_notifying(&room)
+    );
+    muted.unwrap();
+    assert_eq!(reset.unwrap(), Notifying::All);
+    assert_eq!(tess.tending(&room).await.unwrap().room_notifying, None);
     // Put aside as of low priority: no longer a favourite; and a favourite again, no
     // longer of low priority.
     tess.set_low_priority(&room, true).await.unwrap();
@@ -6563,6 +6590,65 @@ async fn a_public_room_is_made_with_an_address_and_found_by_it() {
     let notes = format!("#{notes}:{}", wout_id.server_name());
     settled(kept, Joining::Invited, Some(notes.clone())).await;
     assert!(xana.join(&notes).await.is_err());
+}
+
+/// An explicit room choice survives changes of the account default on another
+/// device. After reset the same room follows those changes again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_follows_the_account_again_after_reset() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("hester{}", common::run());
+    register(&lab, &name, "hester-secret-1").await;
+    let (app, _sub, mut rooms) = syncing(&store, &lab, &name, "hester-secret-1").await;
+    let room = app
+        .create_room(Some("Stoneware"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the new room", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    let (other, _other_sub, mut elsewhere) = syncing(&store, &lab, &name, "hester-secret-1").await;
+    wait_for(&mut elsewhere, "the room on both devices", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    let check = async |device: &App, default: Notifying, choice: Option<Notifying>| {
+        until_kept(
+            device,
+            &room,
+            "the default and the room's own choice",
+            |m| {
+                m.default_notifying == Some(default)
+                    && m.room_notifying == choice
+                    && m.notifying == Some(choice.unwrap_or(default))
+            },
+        )
+        .await;
+    };
+    check(&app, Notifying::All, None).await;
+    app.set_notifying(&room, Notifying::All).await.unwrap();
+    check(&other, Notifying::All, Some(Notifying::All)).await;
+    other
+        .set_default_hearing(true, Notifying::Mentions)
+        .await
+        .unwrap();
+    check(&app, Notifying::Mentions, Some(Notifying::All)).await;
+    assert_eq!(
+        app.reset_notifying(&room).await.unwrap(),
+        Notifying::Mentions
+    );
+    check(&other, Notifying::Mentions, None).await;
+    other
+        .set_default_hearing(true, Notifying::All)
+        .await
+        .unwrap();
+    check(&app, Notifying::All, None).await;
 }
 
 /// What is heard of across the account: every message or only mentions, apart for

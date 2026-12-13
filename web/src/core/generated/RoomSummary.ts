@@ -65,4 +65,4 @@ inviter: Person | null,
  * Who is in a call in this room right now, the one who has been longest first; a
  * person who is in it on two devices is named once. Empty when there is no call.
  */
-in_call: Array<Person>, latest: LatestEvent | null, };
+in_call: Array<Person>, latest: LatestEvent | null, group_notifications: boolean, };

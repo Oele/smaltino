@@ -252,9 +252,8 @@ class ActionsLookTest : AppTest() {
         waitFor("what can be done about the room", hasText(t("Notifications")))
         waitFor("how much is heard of it", hasText(t("All messages")))
         // (Marked once the room has said it: for the picture, not a check.)
-        val marked = isSelected() and (hasText(t("All messages")) or hasText(t("Mentions only")) or hasText(t("Mute")))
         try {
-            app.waitUntil(10_000) { app.onAllNodes(marked).fetchSemanticsNodes().isNotEmpty() }
+            app.waitUntil(10_000) { app.onAllNodes(isSelected() and hasTestTag("hear-default")).fetchSemanticsNodes().isNotEmpty() }
         } catch (_: ComposeTimeoutException) {
         }
         expandSheet()
@@ -265,6 +264,8 @@ class ActionsLookTest : AppTest() {
             // as well (their mark where the drawings are), the header in line with the drawings.
             row("the sheet's head", hasTestTag("room-menu-head"), 56)
             words("the sheet's head", hasText("Kiln club") and hasAnyAncestor(hasTestTag("room-menu-head")), 72f)
+            row("the default", hasTestTag("hear-default"), 56)
+            words("the default", hasText(t("Default ({mode})", "mode" to t("All messages"))), 56f)
             for (action in listOf("Add to favourites", "Mark as low priority", "Mark as read", "All messages", "Mute", "Leave room")) {
                 row(action, hasText(t(action)), 56)
                 words(action, action, 56f)

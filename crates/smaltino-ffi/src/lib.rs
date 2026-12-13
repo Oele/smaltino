@@ -2318,6 +2318,11 @@ impl Client {
         in_runtime(async move { Ok(self.app.set_notifying(&room_id, how).await?) }).await
     }
 
+    /// Removes the room's own choice and returns the inherited notification mode.
+    pub async fn reset_notifying(&self, room_id: String) -> Result<Notifying, ClientError> {
+        in_runtime(async { Ok(self.app.reset_notifying(&room_id).await?) }).await
+    }
+
     /// Hears of a muted room again, as the user's general settings have it (or every
     /// message); returns how much is heard of it now. See `App::unmute_room`.
     pub async fn unmute_room(self: Arc<Self>, room_id: String) -> Result<Notifying, ClientError> {

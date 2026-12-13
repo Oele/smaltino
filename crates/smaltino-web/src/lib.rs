@@ -1560,6 +1560,12 @@ impl Client {
             .map_err(js_error)
     }
 
+    /// Removes the room's own choice and returns the inherited notification mode.
+    #[wasm_bindgen(js_name = resetNotifying)]
+    pub async fn reset_notifying(&self, room_id: String) -> Result<JsValue, JsError> {
+        to_js(&self.app.reset_notifying(&room_id).await.map_err(js_error)?)
+    }
+
     /// Hears of a muted room again, as the user's general settings have it (or every
     /// message): resolves to how much is heard of it now, a `Notifying`.
     #[wasm_bindgen(js_name = unmuteRoom)]

@@ -6,7 +6,7 @@ import { type FormEvent, Fragment, useCallback, useContext, useEffect, useId, us
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { ExportDialog } from "./Export";
 import { OwnPicture } from "./OwnPicture";
-import type { Banned, Client, EventBody, JoinRequest, Member, Notifying, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
+import type { Banned, Client, EventBody, JoinRequest, Member, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
 import { dayLabel, fileTitle, localpart, oneLine } from "./format";
 import { copyWhenReady } from "./clipboard";
 import { Icon, IconButton, type IconName } from "./Icon";
@@ -20,7 +20,7 @@ import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
 import { LoadingInline, LoadingRows } from "./Loading";
-import { HEARING, hear, onHeard, unmute } from "./RoomMenu";
+import { type HearingChoice, hear, hearingChoices, hearingOf, onHeard, unmute } from "./RoomMenu";
 import { SearchField, TextInput } from "./TextInput";
 import { DeveloperPage } from "./Sources";
 import { PacksPage, useRoomPacks } from "./RoomPacks";
@@ -151,7 +151,7 @@ export function RoomInfoPanel({
   const [problem, setProblem] = useState<string>();
   // Whether the other person of a conversation of two is being asked to verify.
   const [verifying, setVerifying] = useState(false);
-  const hearing = useHearing(client, room.id);
+  const hearing = useHearing(client, room);
   const hearingHead = useId();
   const developer = useDeveloperMode();
   const name = room.name || t("Unnamed room");
@@ -335,7 +335,7 @@ export function RoomInfoPanel({
               their names under them, in its order: how much is heard of it, its call, inviting,
               and sharing it. (Round as the attach panel's are.) */}
           <div className="room-info-actions" role="group" aria-label={t("Room actions")}>
-            {hearing.now === "mute" ? (
+            {hearing.effective === "mute" ? (
               <HeadAction icon="bell-off" label={t("Unmute")} disabled={hearing.unmuting} onClick={hearing.unmute} />
             ) : (
               <HeadAction icon="bell" label={t("Mute")} onClick={() => hearing.choose("mute")} />
@@ -428,21 +428,19 @@ export function RoomInfoPanel({
             {/* With developer mode on: what the room is made of, read-only (Sources.tsx). */}
             {developer && <ListRow title={t("Show the developer tools")} headline={t("Developer tools")} leading={{ icon: "code" }} trailing="chevron" onClick={() => setPage("developer")} />}
           </nav>
-          {/* How much is heard of the room: one of three, each a row with its choice drawn
-              where the drawings of the rows above stand, under a header, as the room's menu in
-              the list has them and iOS's room info: three rows show at a glance what holds
-              and take one click, where a row that opened the three would hide them behind a
-              second. (Drawn, as in the menu: each row is a button that chooses at once.) */}
+          {/* The account's default and the three choices for this room, as in its menu.
+              Each row is a button that chooses at once. */}
           <div className="room-info-rows">
             <SectionHeader id={hearingHead} title={t("Notifications")} level={4} />
             <div role="radiogroup" aria-labelledby={hearingHead} className="room-info-choices">
-              {HEARING.map(([how, says]) => (
+              {hearingChoices(hearing.inherited).map(([how, says]) => (
                 <ListRow
                   key={how}
                   role="radio"
-                  aria-checked={hearing.now === how}
+                  aria-checked={hearing.choice === how}
                   headline={says}
-                  leading={{ radio: { checked: hearing.now === how } }}
+                  wrap={how === "default"}
+                  leading={{ radio: { checked: hearing.choice === how } }}
                   onClick={() => hearing.choose(how)}
                 />
               ))}
@@ -513,8 +511,9 @@ export function RoomInfoPanel({
  * account's rules (a choice made on another device; one made here that the core learnt of
  * only later). What could not be had is said, with "Try again" where the asking failed.
  */
-function useHearing(client: Client, roomId: string) {
-  const [now, setNow] = useState<Notifying>();
+function useHearing(client: Client, room: RoomSummary) {
+  const roomId = room.id;
+  const [now, setNow] = useState(() => hearingOf());
   const [problem, setProblem] = useState<{ text: string; retry?: () => void }>();
   // Asked again by "Try again".
   const [retried, setRetried] = useState(0);
@@ -536,7 +535,7 @@ function useHearing(client: Client, roomId: string) {
         (tending) => {
           if (!current || question !== asked.current) return;
           // (Not known yet, none is chosen: asked again when the rules come.)
-          setNow(tending.notifying ?? undefined);
+          setNow(hearingOf(tending));
           setProblem(undefined);
         },
         (e) =>
@@ -545,7 +544,7 @@ function useHearing(client: Client, roomId: string) {
           setProblem({ text: e instanceof Error ? e.message : String(e), retry: () => setRetried((n) => n + 1) }),
       );
     };
-    setNow(undefined);
+    setNow(hearingOf());
     setProblem(undefined);
     void ask();
     const off = onHeard(roomId, () => void ask());
@@ -555,13 +554,13 @@ function useHearing(client: Client, roomId: string) {
       off();
       offRules();
     };
-  }, [client, roomId, retried]);
-  const choose = (how: Notifying) => {
-    if (how === now) return;
+  }, [client, roomId, room.group_notifications, room.is_encrypted, retried]);
+  const choose = (how: HearingChoice) => {
+    if (how === now.choice) return;
     const before = now;
     asked.current++;
     choosing.current++;
-    setNow(how);
+    setNow({ ...now, choice: how, effective: how === "default" ? now.inherited : how });
     setProblem(undefined);
     hear(client, roomId, how)
       .catch((e) => {
@@ -571,26 +570,23 @@ function useHearing(client: Client, roomId: string) {
       })
       .finally(() => choosing.current--);
   };
-  // Heard of again ("Unmute"): as the user's general settings have it, which only the server's
-  // answer says, so shown once it has come; the button waits meanwhile.
+  // An unmute can return to the default or set a room rule. As for any choice, onHeard
+  // asks which one the server kept.
   const [unmuting, setUnmuting] = useState(false);
   const unmuteNow = () => {
-    if (now !== "mute") return;
+    if (now.effective !== "mute") return;
     asked.current++;
     choosing.current++;
     setProblem(undefined);
     setUnmuting(true);
     unmute(client, roomId)
-      .then(
-        (after) => about.current === roomId && setNow(after),
-        (e) => about.current === roomId && setProblem({ text: e instanceof Error ? e.message : String(e) }),
-      )
+      .catch((e) => about.current === roomId && setProblem({ text: e instanceof Error ? e.message : String(e) }))
       .finally(() => {
         choosing.current--;
         setUnmuting(false);
       });
   };
-  return { now, problem, choose, unmute: unmuteNow, unmuting };
+  return { ...now, problem, choose, unmute: unmuteNow, unmuting };
 }
 
 /**

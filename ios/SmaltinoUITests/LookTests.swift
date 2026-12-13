@@ -791,15 +791,16 @@ final class LookTests: RoomTest {
             cards(beside: element("files-row"), day: day, look, "the room's info")
             shot("step9a-room-info-\(look)")
             // Only the Notifications heading may fit below the links. Scroll the
-            // second choice into view before measuring the seam in a screenshot.
-            let all = element("hear-all"), mentions = element("hear-mentions")
-            reach(mentions, "\(look): the second notification choice")
+            // third choice into view before measuring the seams in a screenshot.
+            let standard = element("hear-default"), all = element("hear-all"), mentions = element("hear-mentions")
+            reach(mentions, "\(look): the third notification choice")
             settle()
             shot("step9a-notifications-\(look)")
-            if all.isHittable && mentions.isHittable {
+            if standard.isHittable && all.isHittable && mentions.isHittable {
+                rowsTouch(from: standard, to: all, "\(look): the default and the first explicit choice")
                 rowsTouch(from: all, to: mentions, "\(look): the room's info, how much is heard")
             } else {
-                XCTFail("\(look): both notification choices must be visible together")
+                XCTFail("\(look): the first three notification choices must be visible together")
             }
             back()
 

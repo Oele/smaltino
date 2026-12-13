@@ -59,7 +59,7 @@ final class ListState {
     /// brings the account's rules (so that the menu shows a choice made on another device the
     /// next time it opens: iOS does not change a menu that is open); the room's info says it
     /// here too, so that a choice in either shows in the other.
-    var heard: [String: Notifying] = [:]
+    var heard: [String: Tending] = [:]
 }
 
 /// The conversation that is on screen, if one is: where the app comes back to when it is
@@ -149,11 +149,19 @@ private struct SpaceAsked: Equatable {
     let made: Int
 }
 
-/// When how much is heard of a room is asked again for its row: for another room, and each
-/// time sync brings the account's rules.
-private struct HearingAsked: Equatable {
+/// The inherited mode can change with membership or encryption as well as account rules.
+struct HearingAsked: Equatable {
     let room: String
     let rules: Int
+    let group: Bool?
+    let encrypted: Bool?
+
+    init(_ id: String, _ rules: Int, _ summary: RoomSummary?) {
+        room = id
+        self.rules = rules
+        group = summary?.groupNotifications
+        encrypted = summary?.isEncrypted
+    }
 }
 
 /// The list as it is when no name narrows it down: the spaces to choose from, and how
@@ -499,7 +507,7 @@ struct RoomListView<Notices: View>: View {
                 .contextMenu { tending(room) }
                 // (How much is heard of it, for its menu to tick: asked before the menu opens,
                 // and again as the account's rules come.)
-                .task(id: HearingAsked(room: room.id, rules: rules), priority: .medium) {
+                .task(id: HearingAsked(room.id, rules, room), priority: .medium) {
                     await askHearing(room.id)
                 }
         }
@@ -547,18 +555,18 @@ struct RoomListView<Notices: View>: View {
             Label(unread ? t("Mark as read") : t("Mark as unread"), systemImage: unread ? "envelope.open" : "envelope.badge")
         }
         .accessibilityIdentifier("room-unread")
-        // How much is heard of it: the three of its info, in a menu of their own, the one that
+        // How much is heard of it: the choices of its info, in a menu of their own, the one that
         // holds ticked as every choice in iOS's menus here is (and none until that is known).
         let heard = state.heard[room.id]
         Menu {
-            ForEach(hearingChoices, id: \.name) { how, name in
+            ForEach(hearingChoices(heard), id: \.name) { how, name, words in
                 Button { hear(room, how) } label: {
-                    if heard == how { Label(how.words, systemImage: "checkmark") } else { Text(how.words) }
+                    if heard?.hasChosen(how) == true { Label(words, systemImage: "checkmark") } else { Text(words) }
                 }
                 .accessibilityIdentifier("room-hear-\(name)")
             }
         } label: {
-            Label(t("Notifications"), systemImage: heard == .mute ? "bell.slash" : "bell")
+            Label(t("Notifications"), systemImage: heard?.notifying == .mute ? "bell.slash" : "bell")
         }
         .accessibilityIdentifier("room-notifications")
         Divider()
@@ -578,18 +586,17 @@ struct RoomListView<Notices: View>: View {
     /// older one's task is cancelled), and the same answer as before changes nothing.
     private func askHearing(_ roomId: String) async {
         guard let now = try? await session.client.tending(roomId: roomId), !Task.isCancelled,
-              state.heard[roomId] != now.notifying else { return }
-        state.heard[roomId] = now.notifying
+              state.heard[roomId] != now else { return }
+        state.heard[roomId] = now
     }
 
     /// Says how much to hear of a room; its menu here and its info then show what holds.
-    private func hear(_ room: RoomSummary, _ how: Notifying) {
-        guard state.heard[room.id] != how else { return }
+    private func hear(_ room: RoomSummary, _ how: Notifying?) {
+        guard state.heard[room.id]?.hasChosen(how) != true else { return }
         let listState = state
         // Both the change and the row's readback can wait on SDK work at normal priority.
         tend(priority: .medium) { client in
-            try await client.setNotifying(roomId: room.id, how: how)
-            listState.heard[room.id] = (try? await client.tending(roomId: room.id))?.notifying ?? how
+            listState.heard[room.id] = try await client.chooseHearing(roomId: room.id, how: how)
         }
     }
 

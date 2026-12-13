@@ -118,20 +118,28 @@ final class ActionsLookTests: RoomTest {
             actionRow("room-roles")
             inLine(rows + ["room-roles"], "the info's rows")
         }
+        // Measure the choices before going to the end, where their header can be off screen.
+        let choices = ["hear-default", "hear-all", "hear-mentions", "hear-mute"]
+        reach(element("hear-mute"), "all the notification choices")
+        settle()
+        shot("actions-room-notifications")
+        if checking {
+            for id in choices { actionRow(id) }
+            chosen(element("hear-default"), "following the account, marked")
+            // The header over the choices, its words where the choices' marks begin (a mark of
+            // 24 about its middle).
+            if let mark = measured["hear-default"] {
+                header("Notifications", element("notifications-head"), at: mark.drawing - 12)
+            }
+        }
         let leaving = element("leave-room")
         reach(leaving, "the end of the room's info")
         settle()
         shot("actions-room-info-end")
         if checking {
-            let rows = ["hear-all", "hear-mentions", "hear-mute", "favourite-room", "mark-unread", "export-room", "report-room", "leave-room"]
+            let rows = ["favourite-room", "mark-unread", "export-room", "report-room", "leave-room"]
             for id in rows { actionRow(id) }
-            inLine(rows, "the end of the info's rows")
-            chosen(element("hear-all"), "all messages heard, marked")
-            // The header over the choices, its words where the choices' marks begin (a mark of
-            // 24 about its middle).
-            if let mark = measured["hear-all"] {
-                header("Notifications", element("notifications-head"), at: mark.drawing - 12)
-            }
+            inLine(choices + rows, "the end of the info's rows")
             danger("report-room", "reporting the room")
             danger("leave-room", "leaving, on the page as in the menu")
             plain(element("export-room"), "exporting")
