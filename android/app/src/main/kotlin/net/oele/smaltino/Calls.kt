@@ -38,6 +38,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import livekit.org.webrtc.FrameCryptor
 import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
 import livekit.org.webrtc.FrameCryptorKeyProvider
@@ -296,6 +298,35 @@ private class Connection(val url: String, val room: Room, val keys: Keys?, val o
 }
 
 /**
+ * One microphone or camera, on the main thread. The user's choice outlives a connection.
+ * Serialize changes on that connection so a slow enable cannot finish after a disable.
+ * A new connection need not wait for the old one, whose results no longer count.
+ */
+internal class CallInput(initiallyOn: Boolean) {
+    var wanted = initiallyOn
+        private set
+    private var revision = 0L
+    private var changes = Mutex()
+
+    fun choose(on: Boolean) {
+        wanted = on
+        revision++
+    }
+
+    fun disconnected() {
+        revision++
+        changes = Mutex()
+    }
+
+    suspend fun publish(apply: suspend (on: Boolean, current: () -> Boolean) -> Unit) {
+        val request = revision
+        changes.withLock {
+            if (request == revision) apply(wanted) { request == revision }
+        }
+    }
+}
+
+/**
  * A call from its beginning to its end. Everything in it happens on the main thread.
  * (Not private to this file: a test has a second one talk to the app's own.)
  */
@@ -326,11 +357,8 @@ internal class CallSession(
     private var leaving = false
     private var ended = false
 
-    /** Whether the camera was last asked to be on (a try again must not undo a later "off"). */
-    private var wantsCamera = false
-
-    /** Whether the microphone was last asked to be heard (a try again must not undo a later mute). */
-    private var wantsMicrophone = true
+    private val cameraInput = CallInput(false)
+    private val microphone = CallInput(true)
 
     /** Why the call was left, when that is to be said: a ring that was declined. */
     private var reason: String? = null
@@ -367,13 +395,10 @@ internal class CallSession(
                 val own = connect(sfu, own = true)
                 if (ended || leaving) return@launch
                 change { copy(connected = true) }
-                if (allowed(Manifest.permission.RECORD_AUDIO)) {
-                    beHeard(own)
-                } else {
-                    // In the call all the same, to listen.
-                    wantsMicrophone = false
-                    change { copy(muted = true, problem = t("The microphone could not be used: {problem}", "problem" to t("Android has not allowed it."))) }
-                }
+                // (A camera asked for before the SFU was reached goes out now. Without the
+                // microphone allowed, one is in the call all the same, to listen.)
+                if (cameraInput.wanted) scope.launch { publishCamera(own) }
+                if (microphone.wanted) publishMicrophone(own)
             } catch (e: ClientException) {
                 finish(e.message)
             } catch (e: Exception) {
@@ -515,7 +540,11 @@ internal class CallSession(
     private fun lost(connection: Connection, reason: DisconnectReason?) {
         if (ended || !connection.up || !connections.remove(connection)) return
         val room = connection.room
-        if (connection.own) devices.unbind()
+        if (connection.own) {
+            microphone.disconnected()
+            cameraInput.disconnected()
+            devices.unbind()
+        }
         // What came through it is gone.
         val unheard = heardThrough.filterValues { it === room }.keys
         heardThrough.keys.removeAll(unheard)
@@ -524,6 +553,8 @@ internal class CallSession(
                 pictures = pictures.filter { it.room !== room },
                 heard = heard - unheard,
                 connected = if (connection.own) false else connected,
+                muted = if (connection.own) !microphone.wanted else muted,
+                camera = if (connection.own) cameraInput.wanted else camera,
                 // A screen is shown again only when the user asks: Android asks them anew.
                 screen = if (connection.own) false else screen,
             )
@@ -553,9 +584,9 @@ internal class CallSession(
                     // Left while it was being reached: let go of it again.
                     if (ended || leaving) return hangUp()
                     change { copy(connected = true, problem = null) }
-                    // What went out before goes out again.
-                    if (wantsMicrophone && allowed(Manifest.permission.RECORD_AUDIO)) beHeard(own)
-                    if (state.camera) publishCamera(true)
+                    // A mute or camera-off during the outage also applies to the new room.
+                    if (microphone.wanted) publishMicrophone(own)
+                    if (cameraInput.wanted) publishCamera(own)
                 } else {
                     // Only while a member who is still in the call is reached through it.
                     for (member in state.members) {
@@ -623,7 +654,16 @@ internal class CallSession(
             is RoomEvent.Reconnecting -> if (connection.own && connection.up && !ended) change { copy(problem = t("Reconnecting to the call…")) }
             is RoomEvent.Reconnected -> if (connection.own) {
                 devices.refresh()
-                if (state.camera) devices.watchCamera(room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack)
+                // LiveKit can restore old publications itself. Recheck a mute or camera-off
+                // requested while it was getting those tracks back.
+                val me = room.localParticipant
+                if (!microphone.wanted && me.getTrackPublication(Track.Source.MICROPHONE)?.muted == false) {
+                    scope.launch { if (!microphone.wanted) publishMicrophone(connection) }
+                }
+                val video = me.getTrackPublication(Track.Source.CAMERA)
+                if (!cameraInput.wanted && video?.muted == false) {
+                    scope.launch { if (!cameraInput.wanted) publishCamera(connection) }
+                } else if (state.camera) devices.watchCamera(video?.track as? LocalVideoTrack)
                 change { copy(connected = true, problem = null) }
             }
             // What it does not get back, or what the SFU sent away for good, is ours to get back.
@@ -657,9 +697,9 @@ internal class CallSession(
      * is asked of it meanwhile (a camera turned on) can come to nothing, without a word. None
      * while we are getting it back ourselves.
      */
-    private suspend fun settledOwn(): Connection? {
+    private suspend fun settledOwn(current: () -> Boolean = { true }): Connection? {
         var own = ownConnection()
-        while (own != null && own.room.state == Room.State.RECONNECTING) {
+        while (own != null && current() && own.room.state == Room.State.RECONNECTING) {
             delay(100)
             own = ownConnection()
         }
@@ -668,20 +708,24 @@ internal class CallSession(
 
     /** Keeps the microphone silent, or lets it be heard again. */
     fun mute(muted: Boolean) {
-        if (ownConnection() == null) return
-        wantsMicrophone = !muted
-        scope.launch {
-            // Being got back: the microphone goes out as it is wanted once it is (see getBack).
-            val own = settledOwn() ?: return@launch change { copy(muted = muted) }
+        if (ended || leaving) return
+        microphone.choose(!muted)
+        val own = ownConnection()?.takeIf { it.up } ?: return change { copy(muted = muted) }
+        scope.launch { publishMicrophone(own) }
+    }
+
+    private suspend fun publishMicrophone(own: Connection) {
+        if (own !== ownConnection() || ended || leaving) return
+        microphone.publish { on, current ->
+            // Stopping local capture need not wait for the server to come back.
+            if ((on && settledOwn(current) !== own) || !current() || ended || leaving) return@publish
             try {
-                if (!muted && !allowed(Manifest.permission.RECORD_AUDIO)) error(t("Android has not allowed it."))
-                if (muted) own.room.localParticipant.setMicrophoneEnabled(false) else beHeard(own)
-                // (What was asked for since says so itself; a microphone that could not be
-                // used has said so.)
-                if (wantsMicrophone == !muted) change { copy(muted = muted, problem = null) }
+                if (on && !allowed(Manifest.permission.RECORD_AUDIO)) error(t("Android has not allowed it."))
+                if (on) beHeard(own, current) else own.room.localParticipant.setMicrophoneEnabled(false)
+                if (current() && !ended && !leaving) change { copy(muted = !on, problem = if (muted == !on) problem else null) }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                microphoneFailed(e)
+                if (current() && !ended && !leaving) microphoneFailed(e)
             }
         }
     }
@@ -697,7 +741,7 @@ internal class CallSession(
      * homeserver restarted for a deploy right as the web app joined a call, and its microphone
      * stayed off for the rest of the call: here it would have stayed off without a word.)
      */
-    private suspend fun beHeard(own: Connection, tries: Int = 0) {
+    private suspend fun beHeard(own: Connection, current: () -> Boolean, tries: Int = 0) {
         // The user may just have allowed the microphone when unmuting.
         if (tries == 0) devices.refreshInputs()
         val me = own.room.localParticipant
@@ -709,19 +753,19 @@ internal class CallSession(
             failure = e
             false
         }
-        if (published || !wantsMicrophone || ended) return
+        if (published || !current() || ended || leaving) return
         if (tries < 3) {
             Log.i(TAG, "the microphone came to nothing, tried again (${tries + 1})${failure?.let { ": $it" }.orEmpty()}")
             delay(1000)
             // (Got back by us meanwhile: it goes out on the new connection.)
-            if (settledOwn() !== own || !wantsMicrophone || ended) return
-            return beHeard(own, tries + 1)
+            if (settledOwn(current) !== own || !current() || ended || leaving) return
+            return beHeard(own, current, tries + 1)
         }
         microphoneFailed(failure ?: IllegalStateException("LiveKit's library did not publish it"))
     }
 
     private fun microphoneFailed(e: Exception) {
-        wantsMicrophone = false
+        microphone.choose(false)
         change { copy(muted = true, problem = t("The microphone could not be used: {problem}", "problem" to (e.message ?: e.toString()))) }
     }
 
@@ -736,29 +780,34 @@ internal class CallSession(
 
     /** Turns our camera on or off. */
     fun film(on: Boolean) {
-        if (ownConnection() == null) return
-        scope.launch { publishCamera(on) }
+        if (ended || leaving) return
+        cameraInput.choose(on)
+        val own = ownConnection()?.takeIf { it.up } ?: return change { copy(camera = on) }
+        scope.launch { publishCamera(own) }
     }
 
-    private suspend fun publishCamera(on: Boolean, tries: Int = 0) {
-        // Being got back: the camera goes out as it is wanted once it is (see getBack).
-        val own = settledOwn() ?: return change { copy(camera = on) }
+    private suspend fun publishCamera(own: Connection) {
+        if (own !== ownConnection() || ended || leaving) return
+        cameraInput.publish { on, current -> publishCamera(own, on, current) }
+    }
+
+    private suspend fun publishCamera(own: Connection, on: Boolean, current: () -> Boolean, tries: Int = 0) {
+        if ((on && settledOwn(current) !== own) || !current() || ended || leaving) return
         // A camera on its way to the SFU when the connection goes comes to nothing in LiveKit's
         // library, which says no more than that, and may notice the loss only afterwards, or
         // not at all when it resumes the connection (it reports no resuming). So a camera that
         // is still wanted is tried again a moment later, through the connection as it is
         // then, as when a homeserver with the SFU inside it restarted within a second.
-        if (tries == 0) wantsCamera = on
         val refused = on && !allowed(Manifest.permission.CAMERA)
-        fun again() = on && !refused && wantsCamera && tries < 3 && !ended
+        fun again() = on && !refused && tries < 3
         try {
             if (refused) error(t("Android has not allowed it."))
             own.room.localParticipant.setCameraEnabled(on)
-            if (own !== ownConnection() || ended || leaving) return
+            if (!current() || ended || leaving) return
             val track = own.room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack
             if (on && track == null && again()) {
                 delay(1000)
-                return publishCamera(on, tries + 1)
+                return publishCamera(own, on, current, tries + 1)
             }
             devices.watchCamera(if (on) track as? LocalVideoTrack else null)
             if (on && track != null) {
@@ -767,15 +816,17 @@ internal class CallSession(
                 // Android wants to be told what a call uses while it is not on screen.
                 InCall.want(context, true)
             } else {
+                if (on) cameraInput.choose(false)
                 change { copy(camera = false, problem = null, pictures = pictures.filter { it.id != OWN_CAMERA }) }
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            if (own !== ownConnection() || ended || leaving) return
+            if (!current() || ended || leaving) return
             if (again()) {
                 delay(1000)
-                return publishCamera(on, tries + 1)
+                return publishCamera(own, on, current, tries + 1)
             }
+            cameraInput.choose(false)
             devices.watchCamera(null)
             change {
                 copy(

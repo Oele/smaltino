@@ -3,6 +3,10 @@ package net.oele.smaltino
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.CountDownLatch
@@ -47,6 +51,60 @@ import org.junit.runner.RunWith
 /** Calls: seeing that one is going on and who is in it, and being in one. */
 @RunWith(AndroidJUnit4::class)
 class CallsTest : AppTest() {
+    /** No timing assumptions about LiveKit. Hold an enable until after the next tap. */
+    @Test
+    fun aReconnectCannotUndoMuteOrCameraOff() = runBlocking {
+        val microphone = CallInput(true)
+        val camera = CallInput(false)
+        camera.choose(true)
+        for (input in listOf(microphone, camera)) {
+            val release = CompletableDeferred<Unit>()
+            val results = mutableListOf<Boolean>()
+            val old = launch(start = CoroutineStart.UNDISPATCHED) {
+                input.publish { on, current ->
+                    assertTrue(on)
+                    release.await()
+                    if (current()) results.add(on)
+                }
+            }
+            input.disconnected()
+            input.choose(false)
+            // The replacement connection must not wait for, or accept, the old result.
+            val replacement = launch(start = CoroutineStart.UNDISPATCHED) {
+                input.publish { on, current -> if (current()) results.add(on) }
+            }
+            assertTrue(replacement.isCompleted)
+            release.complete(Unit)
+            old.join()
+            assertEquals(listOf(false), results)
+
+            // When the connection survived, the actual disable must run after the pending
+            // enable. A delayed result must not turn the button back on.
+            val finish = CompletableDeferred<Unit>()
+            val sent = mutableListOf<Boolean>()
+            input.choose(true)
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                input.publish { on, current ->
+                    finish.await()
+                    sent.add(on)
+                    if (current()) results.add(on)
+                }
+            }
+            input.choose(false)
+            val disable = launch(start = CoroutineStart.UNDISPATCHED) {
+                input.publish { on, current ->
+                    sent.add(on)
+                    if (current()) results.add(on)
+                }
+            }
+            finish.complete(Unit)
+            disable.join()
+            assertEquals(listOf(true, false), sent)
+            assertEquals(listOf(false, false), results)
+            assertTrue(!input.wanted)
+        }
+    }
+
     @Test
     fun aCallGoingOnShowsOnTheRoomAndInIt() {
         val ann = register("ann$run", "ann-secret-1")
@@ -582,7 +640,17 @@ class CallsTest : AppTest() {
         // Bob joins, and each is told of the other.
         val atBob = AtomicReference<CallState?>(null)
         val bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
-        instrumentation.runOnMainSync { bobs.start() }
+        instrumentation.runOnMainSync {
+            bobs.start()
+            // Before the first connection, exactly as between connections, no local
+            // participant can yet be told. The controls still take effect immediately.
+            bobs.mute(true)
+            bobs.film(true)
+            assertTrue(atBob.get()?.let { !it.connected && it.muted && it.camera } == true)
+            bobs.film(false)
+            bobs.mute(false)
+            assertTrue(atBob.get()?.let { !it.connected && !it.muted && !it.camera } == true)
+        }
         waitFor("the call, with bob in it", hasTestTag("call-told") and hasText(t("In the call with {name}.", "name" to "bob$run")))
         waitUntil("no longer calling") { app.onAllNodes(hasTestTag("call-calling")).fetchSemanticsNodes().isEmpty() }
         waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 && atBob.get()?.connected == true }
