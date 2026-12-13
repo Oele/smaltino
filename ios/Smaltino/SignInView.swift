@@ -129,7 +129,8 @@ struct SignInView: View {
                 server = unread.server
                 username = unread.userId
             }
-            if server.isEmpty { server = account.lastServer }
+            // An unreadable sign-in may belong to a different server than the last one used.
+            if server.isEmpty, unread == nil { server = account.lastServer }
             if problem == nil { problem = notice }
         }
         // Asked when the typing has stopped for a moment. Until then, and for a server
