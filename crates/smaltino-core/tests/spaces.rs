@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use smaltino_core::{
-    App, Error, Joining, LeavingRoom, Membership, Role, RoomListFilter, RoomListHandle,
-    RoomSummary, StoreConfig, WayBack,
+    App, Error, Joining, LeavingRoom, Membership, Role, RoomListHandle, RoomSummary, StoreConfig,
+    WayBack,
 };
 use tokio::sync::watch;
 
@@ -492,7 +492,7 @@ async fn a_space_home_lists_only_immediate_children() {
         let on_update = Box::new(move |list: smaltino_core::RoomList| {
             tell.send_replace(list.rooms);
         });
-        let handle = app.subscribe_filtered_rooms(RoomListFilter::All, ids, "", on_update);
+        let handle = app.subscribe_filtered_rooms(vec![], ids, "", on_update);
         (handle, told)
     };
     let (_followed, mut asked) = follow(Some(vec![root.clone(), nested.clone(), direct.clone()]));

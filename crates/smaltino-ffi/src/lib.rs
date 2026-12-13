@@ -898,9 +898,9 @@ impl RoomListSubscription {
         }
     }
 
-    pub fn set_filter(&self, filter: RoomListFilter, room_ids: Option<Vec<String>>) {
+    pub fn set_filter(&self, filters: Vec<RoomListFilter>, room_ids: Option<Vec<String>>) {
         if let Some(list) = &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
-            list.set_filter(filter, room_ids);
+            list.set_filter(filters, room_ids);
         }
     }
 
@@ -1426,14 +1426,14 @@ impl Client {
     #[allow(clippy::needless_pass_by_value)]
     pub fn subscribe_filtered_rooms(
         &self,
-        filter: RoomListFilter,
+        filters: Vec<RoomListFilter>,
         room_ids: Option<Vec<String>>,
         query: String,
         listener: Arc<dyn RoomListListener>,
     ) -> Arc<RoomListSubscription> {
         let _runtime = RUNTIME.enter();
         let handle = self.app.subscribe_filtered_rooms(
-            filter,
+            filters,
             room_ids,
             &query,
             Box::new(move |list| listener.on_update(list)),

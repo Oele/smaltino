@@ -5150,25 +5150,25 @@ async fn finding_rooms_and_asking_for_more() {
     // favourite status can overlap the quick filter.
     lars.mark_room_unread(&created[0], true).await.unwrap();
     lars.set_favourite(&created[0], true).await.unwrap();
-    rooms.set_filter(RoomListFilter::Unread, Some(vec![created[0].clone()]));
+    rooms.set_filter(vec![RoomListFilter::Unread], Some(vec![created[0].clone()]));
     wait_for(&mut list, "the older unread room", |list| {
         (names(list) == ["Kiln one"] && list.rooms[0].marked_unread && !list.has_more).then_some(())
     })
     .await;
-    rooms.set_filter(RoomListFilter::Favourites, None);
+    rooms.set_filter(vec![RoomListFilter::Favourites], None);
     rooms.find("kiln");
     wait_for(&mut list, "the matching favourite", |list| {
         (names(list) == ["Kiln one"] && list.rooms[0].is_favourite && !list.has_more).then_some(())
     })
     .await;
-    rooms.set_filter(RoomListFilter::All, Some(vec![]));
+    rooms.set_filter(vec![], Some(vec![]));
     wait_for(&mut list, "an empty space", |list| {
         (list.rooms.is_empty() && !list.has_more).then_some(())
     })
     .await;
     let (notify, mut scoped) = channel::<RoomList>();
     let _scope = lars.subscribe_filtered_rooms(
-        RoomListFilter::Rooms,
+        vec![RoomListFilter::Rooms],
         Some(vec![created[1].clone(), created[2].clone()]),
         "kiln",
         notify,
@@ -5176,6 +5176,47 @@ async fn finding_rooms_and_asking_for_more() {
     wait_for(&mut scoped, "initially scoped room-name search", |list| {
         assert!(list.rooms.iter().all(|room| room.id == created[1]));
         (names(list) == ["Kiln two"] && !list.has_more).then_some(())
+    })
+    .await;
+
+    combined_room_filters(&lars, &created).await;
+}
+
+async fn combined_room_filters(lars: &App, created: &[String]) {
+    // Leave one favourite read and another unread room outside Favourites.
+    // The intersection is older than the first page of the unfiltered list.
+    lars.set_favourite(&created[1], true).await.unwrap();
+    lars.mark_room_unread(&created[2], true).await.unwrap();
+    let (notify, mut list) = channel::<RoomList>();
+    let rooms = lars.subscribe_rooms_by(2, notify);
+    rooms.show_more();
+    rooms.show_more();
+    wait_for(&mut list, "both distractors", |list| {
+        (find(&list.rooms, &created[1]).is_some_and(|r| r.is_favourite)
+            && find(&list.rooms, &created[2]).is_some_and(|r| r.marked_unread))
+        .then_some(())
+    })
+    .await;
+    rooms.set_filter(
+        vec![
+            RoomListFilter::Unread,
+            RoomListFilter::Favourites,
+            RoomListFilter::Rooms,
+        ],
+        None,
+    );
+    wait_for(&mut list, "only the unread favourite", |list| {
+        (names(list) == ["Kiln one"] && !list.has_more).then_some(())
+    })
+    .await;
+    rooms.set_filter(vec![RoomListFilter::Unread, RoomListFilter::Mentions], None);
+    wait_for(&mut list, "manual unread is not a mention", |list| {
+        (list.rooms.is_empty() && !list.has_more).then_some(())
+    })
+    .await;
+    rooms.set_filter(vec![], None);
+    wait_for(&mut list, "clearing returns to the first page", |list| {
+        (list.rooms.len() == 2 && list.has_more).then_some(())
     })
     .await;
 }
@@ -6497,6 +6538,32 @@ async fn an_invitation_tells_what_the_room_is() {
     assert_eq!(seen.members, 2);
     assert_eq!(seen.access, smaltino_core::Access::Invited);
     assert!(!seen.joined);
+
+    let own = guest
+        .create_room(Some("My kiln"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut guest_rooms, "joined and invited rooms", |rooms| {
+        (find(rooms, &own).is_some() && find(rooms, &room).is_some()).then_some(())
+    })
+    .await;
+    let (notify, mut filtered) = channel::<RoomList>();
+    let selected =
+        guest.subscribe_filtered_rooms(vec![RoomListFilter::Invitations], None, "", notify);
+    wait_for(&mut filtered, "only pending invitations", |list| {
+        assert!(
+            list.rooms
+                .iter()
+                .all(|r| r.membership == Membership::Invited)
+        );
+        (list.rooms.len() == 1 && list.rooms[0].id == room).then_some(())
+    })
+    .await;
+    selected.set_filter(vec![], None);
+    wait_for(&mut filtered, "clear also restores joined rooms", |list| {
+        (list.rooms.len() == 2 && list.rooms.iter().any(|r| r.id == own)).then_some(())
+    })
+    .await;
 }
 
 /// A public room made with an address, as the clients propose one from its name: anyone may

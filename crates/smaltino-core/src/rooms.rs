@@ -120,18 +120,20 @@ pub enum RoomListFilter {
     Favourites,
     Rooms,
     Mentions,
+    Invitations,
 }
 
 #[derive(Debug)]
 struct ConversationScope {
-    filter: RoomListFilter,
+    filters: Vec<RoomListFilter>,
     room_ids: Option<BTreeSet<String>>,
 }
 
 impl ConversationScope {
-    fn new(filter: RoomListFilter, room_ids: Option<Vec<String>>) -> Self {
+    fn new(mut filters: Vec<RoomListFilter>, room_ids: Option<Vec<String>>) -> Self {
+        filters.retain(|f| *f != RoomListFilter::All);
         Self {
-            filter,
+            filters,
             room_ids: room_ids.map(|ids| ids.into_iter().collect()),
         }
     }
@@ -152,28 +154,39 @@ impl ConversationScope {
         {
             return false;
         }
+        let filters = &self.filters;
         if room.state() == RoomState::Invited && !accepted_lately(room) {
-            return self.filter == RoomListFilter::All;
+            // With no selection the list includes its invitations section.
+            return filters.iter().all(|f| *f == RoomListFilter::Invitations);
         }
         // A space is no conversation: only there where it is asked for by its ID, as its own
         // page does (the rooms of a space are asked for without the spaces inside it).
         if room.is_space() {
-            return self.filter == RoomListFilter::All && self.room_ids.is_some();
+            return filters.is_empty() && self.room_ids.is_some();
         }
-        match self.filter {
-            RoomListFilter::All => true,
-            RoomListFilter::Unread => {
-                if room.is_marked_unread() {
-                    return true;
-                }
-                let count = unread(room, gaps).await;
-                count.messages > 0 || count.notifications > 0 || count.mentions > 0
-            }
-            RoomListFilter::Direct => room.is_direct().await.unwrap_or(false),
-            RoomListFilter::Favourites => room.is_favourite(),
-            RoomListFilter::Rooms => !room.is_direct().await.unwrap_or(false),
-            RoomListFilter::Mentions => unread(room, gaps).await.mentions > 0,
+        if filters.contains(&RoomListFilter::Invitations) {
+            return false;
         }
+        if filters.contains(&RoomListFilter::Favourites) && !room.is_favourite() {
+            return false;
+        }
+        let direct = filters.contains(&RoomListFilter::Direct);
+        let rooms = filters.contains(&RoomListFilter::Rooms);
+        if direct && rooms {
+            return false;
+        }
+        if (direct || rooms) && room.is_direct().await.unwrap_or(false) != direct {
+            return false;
+        }
+        // Every mention is unread. Count once even with both chips selected.
+        if filters.contains(&RoomListFilter::Mentions) {
+            return unread(room, gaps).await.mentions > 0;
+        }
+        if filters.contains(&RoomListFilter::Unread) && !room.is_marked_unread() {
+            let count = unread(room, gaps).await;
+            return count.messages > 0 || count.notifications > 0 || count.mentions > 0;
+        }
+        true
     }
 }
 
@@ -1410,17 +1423,18 @@ impl App {
         self.watch_room_list(page, None, "", on_update)
     }
 
-    /// Starts with the requested conversation filter, space and search from the first update.
+    /// Applies every selected filter, space and search from the first update.
+    /// An empty selection shows all conversations and invitations.
     pub fn subscribe_filtered_rooms(
         &self,
-        filter: RoomListFilter,
+        filters: Vec<RoomListFilter>,
         room_ids: Option<Vec<String>>,
         query: &str,
         on_update: Callback<RoomList>,
     ) -> RoomListHandle {
         self.watch_room_list(
             interface_page(),
-            Some(ConversationScope::new(filter, room_ids)),
+            Some(ConversationScope::new(filters, room_ids)),
             query,
             on_update,
         )
@@ -1587,11 +1601,11 @@ impl RoomListHandle {
         let _ = self.ask.send(Wanted::Matching(text.to_owned()));
     }
 
-    /// Changes the category and optional space membership before applying the page limit.
-    pub fn set_filter(&self, filter: RoomListFilter, room_ids: Option<Vec<String>>) {
+    /// Intersects the selected filters and optional space before applying the page limit.
+    pub fn set_filter(&self, filters: Vec<RoomListFilter>, room_ids: Option<Vec<String>>) {
         let _ = self
             .ask
-            .send(Wanted::Filter(ConversationScope::new(filter, room_ids)));
+            .send(Wanted::Filter(ConversationScope::new(filters, room_ids)));
     }
 
     /// Adds the next rooms to the list, if there are any.
