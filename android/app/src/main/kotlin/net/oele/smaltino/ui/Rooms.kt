@@ -29,7 +29,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.height
 import android.content.Context
@@ -54,8 +53,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -75,13 +72,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -120,7 +115,9 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 
 /** The room list as the core keeps it up to date, with what narrows it down and asks for more. */
-class Rooms(client: Client, filter: RoomListFilter? = null, roomIds: List<String>? = null) {
+class Rooms(client: Client, filters: List<RoomListFilter>? = null, roomIds: List<String>? = null) {
+    constructor(client: Client, filter: RoomListFilter, roomIds: List<String>? = null) : this(client, listOf(filter), roomIds)
+
     private val latest = MutableStateFlow<RoomList?>(null)
 
     /** `null` until the core has reported for the first time. */
@@ -128,11 +125,31 @@ class Rooms(client: Client, filter: RoomListFilter? = null, roomIds: List<String
     private val listener = object : RoomListListener {
         override fun onUpdate(list: RoomList) = onMain { latest.value = list }
     }
-    private val subscription = if (filter == null) client.subscribeRooms(listener)
-        else client.subscribeFilteredRooms(filter, roomIds, "", listener)
+    // The base list also carries Spaces. An empty set of conversation filters
+    // still uses the scoped subscription so the core applies the Space before paging.
+    private val subscription = if (filters == null) client.subscribeRooms(listener)
+        else client.subscribeFilteredRooms(filters, roomIds, "", listener)
 
     /** Kept with the account's room list while a conversation or search is open. */
-    var selectedFilter by mutableStateOf(RoomListFilter.ALL)
+    var selectedFilters by mutableStateOf(emptyList<RoomListFilter>())
+        private set
+
+    fun clearFilters() {
+        selectedFilters = emptyList()
+    }
+
+    fun toggleFilter(choice: RoomListFilter) {
+        val active = selectedFilters
+        selectedFilters = when {
+            choice in active -> active - choice
+            choice == RoomListFilter.INVITATIONS -> listOf(choice)
+            else -> active.filterNot {
+                it == RoomListFilter.INVITATIONS ||
+                    (choice == RoomListFilter.DIRECT && it == RoomListFilter.ROOMS) ||
+                    (choice == RoomListFilter.ROOMS && it == RoomListFilter.DIRECT)
+            } + choice
+        }
+    }
 
     /** The text the list is narrowed down to; empty for the whole list. */
     var sought by mutableStateOf("")
@@ -163,39 +180,31 @@ private val conversationSections: List<Pair<String, (RoomSummary) -> Boolean>> =
 private const val FOLDED = "rooms-folded"
 
 private val conversationFilters = listOf(
-    RoomListFilter.ALL to "All conversations",
     RoomListFilter.UNREAD to "Unread",
     RoomListFilter.DIRECT to "DMs",
-    RoomListFilter.FAVOURITES to "Favourites",
     RoomListFilter.ROOMS to "Rooms",
+    RoomListFilter.FAVOURITES to "Favourites",
     RoomListFilter.MENTIONS to "Mentions",
+    RoomListFilter.INVITATIONS to "Invitations",
 )
 
 @Composable
-private fun ConversationFilter(filter: RoomListFilter, choose: (RoomListFilter) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box(Modifier.zIndex(1f).padding(horizontal = Space.m)) {
-        TextButton(onClick = { open = true }, modifier = Modifier.testTag("conversation-filter")) {
-            Text(t(conversationFilters.first { it.first == filter }.second))
-            Icon(Drawing.Down.image, contentDescription = null, modifier = Modifier.size(18.dp))
-        }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            modifier = Modifier.testTag("conversation-filter-options").semantics { paneTitle = t("Conversation filters") },
-        ) {
+private fun ConversationFilters(rooms: Rooms) {
+    Row(
+        Modifier.fillMaxWidth().testTag("conversation-filter").semantics { contentDescription = t("Conversation filters") },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChipSet(Modifier.weight(1f), scroll = true, inset = Space.m) {
             for ((choice, label) in conversationFilters) {
-                val active = choice == filter
-                DropdownMenuItem(
-                    text = { Text(t(label)) },
-                    modifier = Modifier.semantics { role = Role.RadioButton; selected = active },
-                    trailingIcon = if (active) { { Icon(Drawing.Save.image, contentDescription = null) } } else null,
-                    onClick = {
-                        open = false
-                        choose(choice)
-                    },
-                )
+                Chip(t(label), onClick = { rooms.toggleFilter(choice) }, chosen = choice in rooms.selectedFilters, ticked = true)
             }
+        }
+        // Keep Clear within reach even if a selected chip has scrolled out of sight.
+        if (rooms.selectedFilters.isNotEmpty()) {
+            Chip(
+                t("Clear"), onClick = rooms::clearFilters, kind = ChipKind.Suggestion,
+                modifier = Modifier.padding(end = Space.m).testTag("conversation-filter-clear"),
+            )
         }
     }
 }
@@ -230,7 +239,7 @@ fun RoomsScreen(
 
     val context = LocalContext.current
     val settings = remember(context) { context.getSharedPreferences("smaltino", Context.MODE_PRIVATE) }
-    val filter = rooms.selectedFilter
+    val filters = rooms.selectedFilters
 
     // Beside the conversation on a wide window, as chosen over the list (Panes.kt): compact, a
     // rail of the rooms' pictures, as Material's navigation rail; else the list in full.
@@ -379,13 +388,13 @@ fun RoomsScreen(
                     }
                 }
             }
-            if (!compact) ConversationFilter(filter) { rooms.selectedFilter = it }
+            if (!compact) key(client) { ConversationFilters(rooms) }
             // Keep the preceding scope visible while the next Space's hierarchy is fetched.
             // Apply the resolved scope in the core so it searches beyond the first page.
             val within = remember(inSpace, space == null) {
                 inSpace?.takeIf { space != null }?.rooms?.map { it.id }
             }
-            val visible = rememberRooms(client, filter, within)
+            val visible = rememberRooms(client, filters, within)
             val shown = key(visible) { visible.list.collectAsStateWithLifecycle().value }
             val listed = shown?.rooms.orEmpty()
             tended?.let { room ->
@@ -393,8 +402,8 @@ fun RoomsScreen(
                 // that switch the inherited notification mode to the group default.
                 RoomMenu(client, listed.firstOrNull { it.id == room.id } ?: room, onDismiss = { tended = null })
             }
-            val moreOnBasePage = space == null && filter == RoomListFilter.ALL && list?.hasMore == true
-            val more = if (filter == RoomListFilter.ALL && space != null) {
+            val moreOnBasePage = space == null && filters.isEmpty() && list?.hasMore == true
+            val more = if (filters.isEmpty() && space != null) {
                 inSpace?.rooms.orEmpty().filter { !it.joined }
             } else emptyList()
             // Whether what the chosen space holds is not known: asked for, or not to be had.
@@ -416,7 +425,7 @@ fun RoomsScreen(
             }
             val leftButton: @Composable () -> Unit = {
                 // The rooms left, apart from the list, as Element keeps them.
-                if (left.isNotEmpty() && sought.isBlank() && space == null && filter == RoomListFilter.ALL) {
+                if (left.isNotEmpty() && sought.isBlank() && space == null && filters.isEmpty()) {
                     TextButton(onClick = { showingLeft = true }, modifier = Modifier.padding(horizontal = Space.m).testTag("rooms-left")) {
                         Text(t("Rooms you left ({n})", "n" to left.size))
                     }
@@ -480,11 +489,11 @@ fun RoomsScreen(
                     // they could not be had, what went wrong is said in their place, in the list.)
                     // A filter that leaves nothing: said, with the way back to the whole list (the
                     // space stays chosen), as Element X suggests deselecting.
-                    listed.isEmpty() && filter != RoomListFilter.ALL && !spaceUnknown -> EmptyState(
+                    listed.isEmpty() && filters.isNotEmpty() && !spaceUnknown -> EmptyState(
                         t("No conversations match this filter."),
                         size = EmptySize.Page,
                         icon = Drawing.Filter,
-                        action = t("Show all") to { rooms.selectedFilter = RoomListFilter.ALL },
+                        action = t("Show all") to rooms::clearFilters,
                     )
                     listed.isEmpty() && sought.isNotBlank() && !spaceUnknown -> EmptyState(t("No room with that name."))
                     listed.isEmpty() && more.isEmpty() && space != null && !spaceUnknown -> Column {
@@ -502,7 +511,7 @@ fun RoomsScreen(
                     // the headings as sections come, go and fold; not as the list first shows.
                     val settled = filled(true)
                     LazyColumn(Modifier.fillMaxSize().clipToBounds().testTag("conversation-list"), contentPadding = PaddingValues(bottom = UNDER_FAB)) {
-                        val sections = if (filter == RoomListFilter.ALL) conversationSections
+                        val sections = if (filters.isEmpty()) conversationSections
                             else listOf(CONVERSATIONS to { _: RoomSummary -> true })
                         for ((title, holds) in sections) {
                             val section = listed.filter(holds)
@@ -1331,8 +1340,12 @@ private fun AnswersWithAside(
 
 /** Keeps a [Rooms] for as long as the caller is on screen. */
 @Composable
-fun rememberRooms(client: Client, filter: RoomListFilter? = null, roomIds: List<String>? = null): Rooms {
-    val rooms = remember(client, filter, roomIds) { Rooms(client, filter, roomIds) }
+fun rememberRooms(client: Client, filter: RoomListFilter, roomIds: List<String>? = null): Rooms =
+    rememberRooms(client, listOf(filter), roomIds)
+
+@Composable
+fun rememberRooms(client: Client, filters: List<RoomListFilter>? = null, roomIds: List<String>? = null): Rooms {
+    val rooms = remember(client, filters, roomIds) { Rooms(client, filters, roomIds) }
     DisposableEffect(rooms) { onDispose { rooms.close() } }
     return rooms
 }

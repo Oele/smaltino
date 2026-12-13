@@ -18,6 +18,8 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.assertIsSelected
@@ -223,27 +225,24 @@ class RoomsLookTest : AppTest() {
             app.onAllNodes(hasText(label)).fetchSemanticsNodes().isEmpty()
         }
         fun select(label: String) = app.onNodeWithText(t(label)).performClick()
-        val choices = listOf("All conversations", "Unread", "DMs", "Favourites", "Rooms", "Mentions")
-        fun checkMenu(active: String) {
-            app.onNode(hasTestTag("conversation-filter") and hasText(t(active))).performClick()
-            val options = hasAnyAncestor(hasTestTag("conversation-filter-options"))
+        val choices = listOf("Unread", "DMs", "Rooms", "Favourites", "Mentions", "Invitations")
+        val options = hasAnyAncestor(hasTestTag("conversation-filter"))
+        fun checkFilters(vararg active: String) {
+            val names = if (active.isEmpty()) choices else choices + "Clear"
             val items = app.onAllNodes(options and hasClickAction()).fetchSemanticsNodes()
-            assertTrue("exactly six filters", items.size == choices.size)
-            var previousBottom = 0f
-            for (choice in choices) {
+            assertTrue("just the filter chips and Clear when needed", items.size == names.size)
+            val bounds = choices.map { choice ->
                 val item = app.onNode(options and hasText(t(choice)))
-                item.assertIsDisplayed()
-                if (choice == active) item.assertIsSelected() else item.assertIsNotSelected()
-                val bounds = item.fetchSemanticsNode().boundsInWindow
-                assertTrue("$choice follows the previous choice vertically", bounds.top >= previousBottom)
-                previousBottom = bounds.bottom
+                if (choice in active) item.assertIsSelected() else item.assertIsNotSelected()
+                item.getUnclippedBoundsInRoot()
             }
-            back()
-            waitUntil("the menu is dismissed") { app.onAllNodes(options).fetchSemanticsNodes().isEmpty() }
+            assertTrue("the filters in order on one line", bounds.zipWithNext().all { (left, right) ->
+                left.top == right.top && left.right <= right.left
+            })
+            if (active.isNotEmpty()) app.onNode(options and hasText(t("Clear"))).assertIsDisplayed()
         }
-        checkMenu("All conversations")
+        checkFilters()
         app.onNodeWithText(t("List layout")).assertDoesNotExist()
-        app.onNodeWithText(t("DMs")).assertDoesNotExist()
         app.onNodeWithTag("section-Favourites").assertDoesNotExist()
         waitFor("the favourite DM in the combined list", hasText(chatName))
         waitFor("the DM's recent message", hasText("${t("You")}: On my way"))
@@ -257,31 +256,64 @@ class RoomsLookTest : AppTest() {
         app.onNodeWithTag("section-Invites").performClick()
         waitFor("the invitation opens", hasText("Invitation only"))
 
-        chooseConversationFilter("DMs")
+        app.onNodeWithTag("section-Invites").performClick()
+        gone("Invitation only")
+        toggleConversationFilter("DMs")
         waitFor("the favourite in DMs", hasText(chatName))
         gone("Workshop")
         gone("Invitation only")
-        checkMenu("DMs")
-        chooseConversationFilter("Favourites")
-        waitFor("the favourite DM in Favourites", hasText(chatName))
+        checkFilters("DMs")
+        toggleConversationFilter("Favourites")
+        waitFor("the favourite DM", hasText(chatName))
         app.onNodeWithTag("section-Favourites").assertDoesNotExist()
-        chooseConversationFilter("Unread")
+        checkFilters("DMs", "Favourites")
+        app.onNode(options and hasText("Favourites")).performScrollTo().assertIsDisplayed()
+        shot("list-filters-combined")
+
+        // Rooms replaces DMs but keeps Favourites. Each filter would find
+        // a conversation on its own and none matches both.
+        toggleConversationFilter("Rooms")
+        checkFilters("Rooms", "Favourites")
+        waitFor("no favourite rooms", hasText("No conversations match this filter."))
+        gone(chatName)
+        gone("Workshop")
+        toggleConversationFilter("Invitations")
+        checkFilters("Invitations")
+        waitFor("the invitation despite its folded section", hasText("Invitation only"))
+        waitFor("accepting from the filtered list", hasTestTag("row-accept"))
+        waitFor("declining from the filtered list", hasTestTag("row-decline"))
+        app.onNode(options and hasText("Invitations")).performScrollTo().assertIsDisplayed()
+        shot("list-filters-invitations")
+
+        toggleConversationFilter("Unread")
+        checkFilters("Unread")
+        gone("Invitation only")
         waitFor("the manually marked room", hasText("Workshop"))
         gone(chatName)
         runBlocking { mine.setLowPriority(channel, true) }
         waitFor("a low-priority room stays in Unread", hasText("Workshop"))
         select("Studio")
         waitFor("Unread inside the Space", hasText("Workshop"))
-        chooseConversationFilter("DMs")
+        toggleConversationFilter("DMs")
+        checkFilters("Unread", "DMs")
+        waitFor("no unread DMs inside the Space", hasText(t("No conversations match this filter.")))
+        toggleConversationFilter("Unread")
+        checkFilters("DMs")
         waitFor("empty DMs inside the Space", hasText(t("No conversations match this filter.")))
         select("All spaces")
         waitFor("the same filter across Spaces", hasText(chatName))
-        chooseConversationFilter("Rooms")
+        toggleConversationFilter("Rooms")
         waitFor("the room in Rooms", hasText("Workshop"))
         gone(chatName)
-        chooseConversationFilter("Mentions")
+        toggleConversationFilter("Rooms")
+        checkFilters()
+        waitFor("deselecting the last filter restores the list", hasText(chatName))
+        toggleConversationFilter("Mentions")
         waitFor("no mentions", hasText(t("No conversations match this filter.")))
-        chooseConversationFilter("All conversations")
+        toggleConversationFilter("Unread")
+        checkFilters("Unread", "Mentions")
+        clearConversationFilters()
+        checkFilters()
         waitFor("the whole list again", hasText(chatName))
         waitFor("the folded low-priority section", hasText("${t("Low priority")} (1)"))
         gone("Workshop")
@@ -518,11 +550,11 @@ class RoomsLookTest : AppTest() {
         waitUntil("the rooms left closed") { app.onAllNodes(hasTestTag("left-rooms")).fetchSemanticsNodes().isEmpty() }
         list.performScrollToIndex(0)
         waitFor("the rooms again", hasText("${t("You")}: Buy more clay"))
-        chooseConversationFilter("Favourites")
+        toggleConversationFilter("Favourites")
         waitFor("the filtered favourite", hasText("Kiln club"))
         still("favourites")
         row("a favourite in the filtered list", hasText("Kiln club"), 72)
-        chooseConversationFilter("All conversations")
+        clearConversationFilters()
 
         // The search's conversations, as the list has them; among them one in which nothing
         // was said yet, as tall as the others.

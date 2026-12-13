@@ -306,8 +306,8 @@ class ChatTest : AppTest() {
         val under = screen.bottom - app.onNodeWithText(t("Mute")).fetchSemanticsNode().boundsInWindow.bottom
         assertTrue("the sheet at the bottom, $under px under its last line", under >= 0f && under < 120 * dp)
         shot("room-sheet")
-        app.onNodeWithText(t("Add to favourites")).performClick()
-        chooseConversationFilter("Favourites")
+        app.onNodeWithText(t("Add to favourites")).performScrollTo().performClick()
+        toggleConversationFilter("Favourites")
         waitFor("the room in Favourites", hasText(lastSaid))
         more()
         expandSheet()
@@ -320,7 +320,7 @@ class ChatTest : AppTest() {
         more()
         app.onNodeWithText(t("Remove from favourites")).performClick()
         waitFor("no favourites left", hasText(t("No conversations match this filter.")))
-        chooseConversationFilter("All conversations")
+        clearConversationFilters()
         waitFor("the room in All conversations", hasText(lastSaid))
         // Put aside as of low priority: a section of its own, last; and back again.
         more()

@@ -188,12 +188,14 @@ class RoomListExtrasTest : AppTest() {
         waitUntil("Old kiln gone from the list") { app.onAllNodes(hasText("Old kiln")).fetchSemanticsNodes().isEmpty() }
 
         // L2: a filter that leaves nothing says so, and "Show all" brings the whole list back.
-        chooseConversationFilter("Favourites")
+        toggleConversationFilter("Favourites")
         waitFor("nothing among the favourites", hasText(t("No conversations match this filter.")))
         waitFor("the way back", hasText(t("Show all")) and hasClickAction())
         shot("extras-filter-empty")
         app.onNode(hasText(t("Show all")) and hasClickAction()).performClick()
-        waitFor("the whole list's filter", hasTestTag("conversation-filter") and hasText(t("All conversations")))
+        waitUntil("Show all clears the filters") {
+            app.onAllNodes(hasTestTag("conversation-filter-clear")).fetchSemanticsNodes().isEmpty()
+        }
         waitFor("the rooms again", hasText("Notes"))
         waitFor("the rooms again", hasText("Kiln rota"))
         watching.cancel()
