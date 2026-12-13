@@ -973,14 +973,26 @@ private const val SPACE_WAIT = 10_000L
 private const val ROOMS_WAITING = 8
 
 /**
- * How much waits to be read: a number in a small round badge; red, and with an "@" before the
- * number, when someone named the user (as Element X marks it), so that it reads as more than a
- * count also without its colour. 20 high (a line of 16 and 2 over and under it), 8 at either
- * side, as on iOS and the web.
+ * A mention keeps its red "@" even when the user has chosen dots. The screen reader
+ * gets the full count in either case, even where the number shown stops at 99+.
  */
 @Composable
 internal fun UnreadBadge(unread: Long, mention: Boolean) {
-    val count = if (unread > 99) "99+" else unread.toString()
+    val description = if (mention) {
+        t("{unread} unread, with a mention of you", "unread" to unread)
+    } else {
+        t("{unread} unread", "unread" to unread)
+    }
+    val show = Appearance.showUnreadCounts
+    if (!show && !mention) {
+        UnreadDot(description, "unread-dot")
+        return
+    }
+    val count = when {
+        !show -> ""
+        unread > 99 -> "99+"
+        else -> unread.toString()
+    }
     Text(
         if (mention) "@$count" else count,
         // (Figures of one width: the badge keeps its size as the count changes.)
@@ -991,34 +1003,25 @@ internal fun UnreadBadge(unread: Long, mention: Boolean) {
             .clip(CircleShape)
             .background(if (mention) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             .padding(horizontal = Space.s, vertical = Space.xxs)
-            .semantics {
-                contentDescription = if (mention) {
-                    t("{unread} unread, with a mention of you", "unread" to unread)
-                } else {
-                    t("{unread} unread", "unread" to unread)
-                }
-            },
+            .semantics { contentDescription = description },
     )
 }
 
-/**
- * A room marked as unread with nothing new in it to count: a dot where the count would be,
- * in the badge's colour, without a number (iOS's dot, as Mail has it, and the web's).
- */
+/** Also used for a room marked as unread with nothing new in it to count. */
 @Composable
-private fun MarkedUnreadDot() {
+private fun UnreadDot(description: String, tag: String) {
     Box(
         Modifier
-            .size(MARKED_UNREAD_DOT)
+            .size(UNREAD_DOT)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.primary)
-            .semantics { contentDescription = t("Marked as unread") }
-            .testTag("marked-unread"),
+            .semantics { contentDescription = description }
+            .testTag(tag),
     )
 }
 
-/** How wide the dot of a room marked as unread is: as iOS's and the web's. */
-private val MARKED_UNREAD_DOT = 10.dp
+/** The dot's width, as on iOS and the web. */
+private val UNREAD_DOT = 10.dp
 
 /**
  * The room the floating "+" leaves under the list's last row: the button's 56 and the 16 of
@@ -1103,7 +1106,7 @@ internal fun RoomRow(
                             )
                         }
                         if (unread > 0) UnreadBadge(unread, mention = room.unreadMentions > 0u)
-                        if (dotted) MarkedUnreadDot()
+                        if (dotted) UnreadDot(t("Marked as unread"), "marked-unread")
                     }
                 }
             },

@@ -328,6 +328,7 @@ fun AccountScreen(
                         Divider()
                         AppearanceChoice(client)
                         TextSizeChoice()
+                        UnreadCountsSetting()
                         EffectsSetting()
                         Column(Modifier.padding(vertical = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                             FontChoice(t("Typeface of the interface"), "font-interface", Fonts.ofInterface, Fonts::chooseInterface)
@@ -1734,6 +1735,18 @@ private fun SmallerSetting() {
         Sending.smaller,
         "send-smaller",
     ) { Sending.choose(context, it) }
+}
+
+/** How unread conversations are marked on this device. */
+@Composable
+private fun UnreadCountsSetting() {
+    val context = LocalContext.current
+    Setting(
+        t("Show unread counts"),
+        t("Turn off to show dots in the conversation list."),
+        Appearance.showUnreadCounts,
+        "unread-counts",
+    ) { Appearance.chooseUnreadCounts(context, it) }
 }
 
 /** Whether messages may play their effects (confetti and the like) over the conversation. */

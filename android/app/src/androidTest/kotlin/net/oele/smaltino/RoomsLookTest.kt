@@ -4,6 +4,7 @@ import androidx.compose.ui.test.hasClickAction
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
@@ -19,8 +20,11 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsDisplayed
@@ -43,6 +47,7 @@ import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.DarkColors
 import net.oele.smaltino.ui.LightColors
 import org.json.JSONArray
@@ -190,6 +195,126 @@ class RoomsLookTest : AppTest() {
         try {
             app.waitUntil(20_000) { app.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
         } catch (_: ComposeTimeoutException) {
+        }
+    }
+
+    /** Counts and dots are two presentations of the same unread conversations. */
+    @Test
+    fun unreadCountsAndDotsInTheConversationList() {
+        val pia = register("pia$run", "pia-secret-1")
+        register("ada$run", "ada-secret-1")
+        val ada = peer("ada$run", "ada-secret-1")
+        val adaToken = token(ada)
+        signIn("pia$run", "pia-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val mine = account.everyone().single()
+        val notes = runBlocking { mine.createRoom("My notes", emptyList(), false, null) }
+        say(token(mine), notes, "Buy more clay")
+        val (kiln, wheel) = runBlocking {
+            listOf("Kiln club", "Wheel room").map { name ->
+                ada.createRoom(name, listOf(pia), false, null).also { mine.joinRoom(it) }
+            }
+        }
+        val club = hasText("Kiln club") and hasClickAction()
+        val named = hasText("Wheel room") and hasClickAction()
+        val marked = hasText("My notes") and hasContentDescription("Marked as unread")
+        val two = hasContentDescription("2 unread")
+        val mention = named and hasContentDescription("1 unread, with a mention of you")
+        val folded = hasTestTag("section-Low priority") and hasText("Low priority (1)")
+        waitFor("the wheel room", named)
+        waitFor("the kiln club", club)
+        waitFor("my own note", hasText("You: Buy more clay"))
+        runBlocking { mine.markRoomUnread(notes, true) }
+        waitFor("the marked room", marked)
+        say(adaToken, kiln, "Firing on Friday")
+        say(adaToken, kiln, "Bring your own glaze")
+        say(adaToken, wheel, "Pia, the wheel is free", mention = pia)
+        waitFor("the count by default", club and two and hasText("2"))
+        waitFor("the mention and its count", mention and hasText("@1"))
+        shot("unread-counts")
+
+        val context = instrumentation.targetContext
+        val preferences = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        fun showCounts(on: Boolean) {
+            app.onNodeWithContentDescription("Account").performClick()
+            accountTab("settings")
+            val setting = hasText("Show unread counts") and hasText("Turn off to show dots in the conversation list.") and
+                SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+            waitFor("the unread counts switch", setting)
+            val row = app.onNode(setting).performScrollTo()
+            if (on) row.assertIsOff() else row.assertIsOn()
+            row.performClick()
+            if (on) row.assertIsOn() else row.assertIsOff()
+            assertTrue("kept on this device", preferences.getBoolean("unread-counts", !on) == on)
+            if (!on) shot("unread-switch")
+            app.onNodeWithContentDescription("Back to rooms").performClick()
+            waitFor("the list again", hasTestTag("conversation-list"))
+        }
+        fun dots(where: SemanticsMatcher) {
+            waitFor("the number still spoken", where and two)
+            waitFor("the mention without its count", mention and hasText("@"))
+            waitFor("the mark still distinct", marked)
+            app.onNode(where and hasText("2")).assertDoesNotExist()
+            app.onNode(named and hasText("@1")).assertDoesNotExist()
+            app.onNode(hasTestTag("unread-dot") and two, useUnmergedTree = true).assertIsDisplayed()
+            app.onNode(hasTestTag("marked-unread"), useUnmergedTree = true).assertIsDisplayed()
+        }
+        try {
+            showCounts(false)
+            dots(club)
+            shotInEach("unread-dots")
+            runBlocking { mine.setLowPriority(kiln, true) }
+            dots(folded)
+            shot("unread-folded")
+
+            // A new activity keeps the process. Read the device preferences again as at startup.
+            instrumentation.runOnMainSync { Appearance.load(context) }
+            startAgain()
+            dots(folded)
+            shot("unread-reopened")
+            showCounts(true)
+            waitFor("the total beside the number of rooms", folded and two and hasText("2"))
+            waitFor("the mention counted again", mention and hasText("@1"))
+            app.onNode(folded).performClick()
+            waitFor("the room counted again", club and two and hasText("2"))
+            shot("unread-restored")
+
+            showCounts(false)
+            dots(club)
+            val rooms = AtomicReference<List<RoomSummary>>(emptyList())
+            val watching = mine.subscribeRooms(object : RoomListListener {
+                override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
+            })
+            try {
+                waitUntil("all three still unread at the core") {
+                    val current = rooms.get()
+                    current.any { it.id == kiln && (it.unreadMessages == 2uL || it.unreadNotifications == 2uL) } &&
+                        current.any { it.id == wheel && it.unreadMentions > 0u } && current.any { it.id == notes && it.markedUnread }
+                }
+                for ((id, room) in listOf(kiln to club, wheel to named, notes to (hasText("My notes") and hasClickAction()))) {
+                    app.onNode(room).performClick()
+                    waitFor("the room open", hasTestTag("composer"))
+                    waitUntil("the room read at the core") {
+                        rooms.get().any {
+                            it.id == id && it.unreadMessages == 0uL && it.unreadNotifications == 0uL &&
+                                it.unreadMentions == 0uL && !it.markedUnread
+                        }
+                    }
+                    app.onNodeWithContentDescription("Back to rooms").performClick()
+                    waitFor("the room in the list again", room)
+                }
+            } finally {
+                watching.cancel()
+            }
+            waitUntil("the unread, mention and marked indicators cleared") {
+                app.onAllNodes(two or mention or marked or hasText("@")).fetchSemanticsNodes().isEmpty() &&
+                    app.onAllNodes(hasTestTag("unread-dot") or hasTestTag("marked-unread"), useUnmergedTree = true)
+                        .fetchSemanticsNodes().isEmpty()
+            }
+            shot("unread-cleared")
+        } finally {
+            preferences.edit().remove("unread-counts").apply()
+            instrumentation.runOnMainSync { Appearance.load(context) }
         }
     }
 
