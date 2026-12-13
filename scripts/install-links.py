@@ -7,6 +7,7 @@ import http.client
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -42,7 +43,7 @@ SHA256 = {
     APPLE: "9f4b75f3d26af900b1bf7e1d7d5ce3d921eda37f8d4670ddc1f9bb8167a69893",
     ANDROID: "6a004c83e7e4c0dbb3c8e71a8c6c3f322302d771de96f31eeea789442b123797",
 }
-# The sign-in-only site. Never replace local edits or another app's associations.
+# The sign-in-only site. Replacing other versions requires explicit opt-in.
 PREVIOUS = {
     CONF: "bf74a95f27c54e4aa316eb8a8043b6f307895650f69ccd0cf9a21f6df0982c33",
     ANDROID: "6419ec34d16852cc7557d4887430bc6ab62fa9ebf784d9c8d5f146b9f03c3df5",
@@ -122,6 +123,48 @@ def find_site(dump):
     return path
 
 
+def dedicated_site(data):
+    """Only replace a locally edited file consisting of this host's server blocks.
+
+    nginx -T already checked syntax. One matching server_name in a shared
+    file is sufficient for discovery, but cannot authorize replacing the file.
+    """
+    try:
+        tokens = shlex.shlex(data.decode())
+        tokens.wordchars += "./-"
+        depth = 0
+        named = has_root = False
+        directive = []
+        for token in tokens:
+            if token not in ("{", "}", ";"):
+                directive.append(token)
+                continue
+            if token == "{":
+                if depth == 0:
+                    if directive != ["server"]:
+                        return False
+                    named = False
+                depth += 1
+            elif token == "}":
+                if not depth or directive or (depth == 1 and not named):
+                    return False
+                depth -= 1
+            elif depth == 0:
+                return False
+            elif depth == 1 and directive[:1] == ["server_name"]:
+                if named or directive[1:] != [HOST]:
+                    return False
+                named = True
+            elif depth == 1 and directive[:1] == ["root"]:
+                if directive[1:] != [str(ROOT)]:
+                    return False
+                has_root = True
+            directive.clear()
+        return depth == 0 and not directive and has_root
+    except ValueError:  # Unknown encoding or unrecognised quoting.
+        return False
+
+
 def nginx_test():
     subprocess.run(["nginx", "-t"], check=True)
 
@@ -146,7 +189,7 @@ def replace(data, target, mode, owner=None):
             tmp.unlink(missing_ok=True)
 
 
-def install(deploy, root, conf, backup_dir, apply):
+def install(deploy, root, conf, backup_dir, apply, *, overwrite_local=False):
     conf = conf.resolve(strict=True)  # Keep the sites-enabled symlink.
     directories = {}
     for folder in (root, root / ".well-known"):
@@ -168,8 +211,9 @@ def install(deploy, root, conf, backup_dir, apply):
     installed = hashlib.sha256(conf.read_bytes()).hexdigest()
     index = root / "index.html"
     alternate = installed == ALTERNATE_CONF_SHA256 or (
-        installed == PREVIOUS[CONF] and not index.is_symlink() and index.is_file())
+        not overwrite_local and installed == PREVIOUS[CONF] and not index.is_symlink() and index.is_file())
     changes = {}
+    edits = set()
     conflicts = []
     for name in [*TYPES, CONF]:
         filename = ALTERNATE_PAGE if alternate and name == "index.html" else name
@@ -181,10 +225,16 @@ def install(deploy, root, conf, backup_dir, apply):
         mode = stat.S_IMODE(old.st_mode) if name == CONF else 0o644
         expected = ALTERNATE_CONF_SHA256 if alternate and name == CONF else SHA256[name]
         if old:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            current = path.read_bytes()
+            digest = hashlib.sha256(current).hexdigest()
             if digest not in (PREVIOUS.get(name), expected):
-                conflicts.append(f"Local changes at {path} (SHA-256 {digest})")
-                continue
+                if not overwrite_local:
+                    conflicts.append(f"Local changes at {path} (SHA-256 {digest})")
+                    continue
+                if name == CONF and not dedicated_site(current):
+                    conflicts.append(f"Cannot confirm {path} is dedicated to {HOST}")
+                    continue
+                edits.add(path)
             if digest == expected and stat.S_IMODE(old.st_mode) == mode:
                 continue
         if name == CONF:
@@ -200,9 +250,9 @@ def install(deploy, root, conf, backup_dir, apply):
     if alternate:
         print(f"Page file: {root / ALTERNATE_PAGE} (leaving {index} untouched)")
     for path in [*directories, *changes]:
-        print("Update", path)
+        print("Replace local edits" if path in edits else "Update", path)
     if not apply:
-        print("Preview only. Run with --apply to install and check HTTPS.")
+        print("Preview only. Add --apply to install and check HTTPS.")
         return
     if not changes and not directories:
         verify(deploy)
@@ -279,8 +329,13 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="install, test nginx, reload and verify")
     mode.add_argument("--check", action="store_true", help="only check public HTTPS from any machine")
+    parser.add_argument("--overwrite-local", action="store_true",
+                        help="replace local edits to the six site files (including app associations) "
+                             "and the dedicated nginx site, after backup")
     parser.add_argument("--deploy", type=Path, help="read pinned files from a local deploy/ directory")
     args = parser.parse_args()
+    if args.check and args.overwrite_local:
+        parser.error("--overwrite-local cannot be combined with --check")
     if not args.check and os.geteuid() != 0:
         parser.error("Run the preview and --apply as root on the nginx host.")
     with tempfile.TemporaryDirectory() as tmp:
@@ -294,7 +349,8 @@ def main():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             dump = subprocess.check_output(["nginx", "-T"], text=True, errors="replace")
-            install(deploy, ROOT, find_site(dump), Path("/var/backups"), args.apply)
+            install(deploy, ROOT, find_site(dump), Path("/var/backups"), args.apply,
+                    overwrite_local=args.overwrite_local)
         finally:
             os.close(lock)
 

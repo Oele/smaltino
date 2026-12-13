@@ -9,7 +9,6 @@ python3 -I scripts/test-links-http.py
 node --test scripts/test-links-page.cjs
 site=links.smaltino.org
 files=$PWD/deploy/sign-in-links/.well-known
-page=(index.html links.js links.css favicon.svg)
 fixture=$(mktemp -d)
 pid=
 cleanup() {
@@ -17,9 +16,36 @@ cleanup() {
     rm -rf -- "$fixture"
 }
 trap cleanup EXIT
-mkdir -p "$fixture/root" "$fixture/snippets" "$fixture/acme/.well-known/acme-challenge"
-cp -r "$files" "$fixture/root/"
-for name in "${page[@]}"; do cp "deploy/sign-in-links/$name" "$fixture/root/"; done
+mkdir -p "$fixture/snippets" "$fixture/acme/.well-known/acme-challenge"
+# Exercise the installed files and configuration together. The first site
+# has manual edits and no index, the second keeps its own index in place.
+python3 -I - "$fixture" <<'PY'
+import runpy
+import sys
+from pathlib import Path
+from unittest.mock import DEFAULT, patch
+
+fixture = Path(sys.argv[1])
+tests = runpy.run_path("scripts/test-install-links.py")
+links = tests["links"]
+for layout, overwrite in (("root", True), ("custom", False)):
+    root = fixture / layout
+    root.mkdir(mode=0o755)
+    (root / ".well-known").mkdir(mode=0o755)
+    for name, data in tests["OLD_ASSOCIATIONS"].items():
+        (root / name).write_bytes(data + (b"\n" if overwrite else b""))
+    conf = fixture / (layout + ".conf")
+    conf.write_bytes((b"# Manual edit\n" if overwrite else b"") + tests["OLD_CONF"])
+    if overwrite:
+        (root / "links.js").write_bytes(b"// local script")
+    else:
+        (root / "index.html").write_bytes(b"private local page")
+    with patch.multiple(links, nginx_test=DEFAULT, reload_nginx=DEFAULT, verify=DEFAULT):
+        links.install(tests["DEPLOY"], root, conf, fixture / "backups", True, overwrite_local=overwrite)
+    if not overwrite:
+        assert (root / "index.html").read_bytes() == b"private local page"
+PY
+cmp "$fixture/root.conf" deploy/links.smaltino.org.conf
 printf 'challenge-response\n' > "$fixture/acme/.well-known/acme-challenge/test-token"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$site" -addext "subjectAltName=DNS:$site" \
     -keyout "$fixture/key.pem" -out "$fixture/cert.pem" > /dev/null 2>&1
@@ -83,7 +109,7 @@ request() {
     curl -sS --max-time 3 --noproxy '*' --unix-socket "$fixture/$scheme.sock" --cacert "$fixture/cert.pem" \
         -D "$fixture/headers" -o "$fixture/body.out" -w '%{http_code}' "$scheme://$site$path"
 }
-start_nginx deploy/links.smaltino.org.conf "$fixture/root"
+start_nginx "$fixture/root.conf" "$fixture/root"
 for name in assetlinks.json apple-app-site-association; do
     [ "$(request https "/.well-known/$name")" = 200 ]
     grep -iq $'^Content-Type: application/json\r$' "$fixture/headers"
@@ -183,30 +209,6 @@ cmp "$fixture/acme/.well-known/acme-challenge/test-token" "$fixture/body.out"
 if grep -iq '^location:' "$fixture/headers"; then exit 1; fi
 stop_nginx
 
-# Install over a sign-in-only site with its own index. Use the resulting
-# files and nginx configuration together, with only the test sockets and root changed.
-python3 -I - "$fixture" <<'PY'
-import runpy
-import sys
-from pathlib import Path
-from unittest.mock import DEFAULT, patch
-
-fixture = Path(sys.argv[1])
-tests = runpy.run_path("scripts/test-install-links.py")
-links = tests["links"]
-root = fixture / "custom"
-root.mkdir(mode=0o755)
-(root / ".well-known").mkdir(mode=0o755)
-for name, data in tests["OLD_ASSOCIATIONS"].items():
-    (root / name).write_bytes(data)
-index = root / "index.html"
-index.write_bytes(b"private local page")
-conf = fixture / "custom.conf"
-conf.write_bytes(tests["OLD_CONF"])
-with patch.multiple(links, nginx_test=DEFAULT, reload_nginx=DEFAULT, verify=DEFAULT):
-    links.install(tests["DEPLOY"], root, conf, fixture / "backups", True)
-assert index.read_bytes() == b"private local page"
-PY
 start_nginx "$fixture/custom.conf" "$fixture/custom"
 [ "$(request https /)" = 200 ]
 cmp "$fixture/body.out" deploy/sign-in-links/index.html

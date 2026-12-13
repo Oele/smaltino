@@ -49,7 +49,7 @@ The script reads `nginx -T` and skips the TLS frontend in `stream.d/`, which
 can also name this host. It requires a single matching HTTP site with
 `root /var/www-smaltino-links;` and keeps the sites-enabled symlink intact.
 If multiple HTTP files match, it lists their paths and stops before writing.
-It expects the original sign-in site or the updated version. If managed files
+By default it expects the original sign-in site or the updated version. If managed files
 differ, it reports the conflicts together before writing anything. Review
 those local edits before proceeding. The web directories must be root-owned
 and only root may have write access. The script
@@ -59,8 +59,20 @@ The original sign-in site returns 404 at `/`. If it already has a regular
 `index.html`, the installer leaves that file in place, installs the page as
 `smaltino-links.html` and uses a separately checksummed nginx configuration
 to serve it at `/`. Both HTML filenames still return 404 when requested
-directly. Subsequent runs keep the same layout. If the site already serves
-a page, the installer refuses to replace local edits to that page.
+directly. Subsequent runs keep the same layout.
+
+To replace manual changes with the published files, use `--overwrite-local`.
+The preview marks each affected file with `Replace local edits`. The option
+covers the HTML, JavaScript, CSS, favicon, both app association files and the
+dedicated nginx site. It replaces whole files, including any custom app
+entries. On the original sign-in site it uses `index.html` even if one
+already exists. The installer still refuses a shared nginx configuration
+or a symlink in place of a managed web file.
+
+```sh
+sudo /usr/bin/python3 -I ./install-links.py --overwrite-local          # preview
+sudo /usr/bin/python3 -I ./install-links.py --apply --overwrite-local  # back up and replace
+```
 
 The installer saves replaced files under `/var/backups/smaltino-links-*`,
 tests nginx and reloads the service with systemd if the configuration changed.
