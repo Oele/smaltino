@@ -137,6 +137,17 @@ final class SignInAgainTests: AppTest {
         XCTAssertFalse(app.textFields["server"].isEnabled, "the server, as it is")
         shot("sign-in-again")
         try await asksNothingMore(proxy, with: refused, "on the form")
+
+        // A soft logout can only resume the same device if the item is readable.
+        // Leave it in place so the next start can still sign in as that device.
+        app.terminate()
+        app.launchArguments = ["--mute", "--kept-undecodable"]
+        app.launch()
+        XCTAssertTrue(notice("could not be read").waitForExistence(timeout: 60))
+        XCTAssertEqual(username.value as? String, userId)
+        XCTAssertTrue(element("sign-out-instead").exists)
+        try await asksNothingMore(proxy, with: refused, "while the sign-in cannot be read")
+
         startAgain()
         XCTAssertTrue(notice("Sign in again to go on").waitForExistence(timeout: 60), "the form again, after a start")
         try await asksNothingMore(proxy, with: refused, "after a start")

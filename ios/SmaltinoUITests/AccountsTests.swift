@@ -104,6 +104,44 @@ final class AccountsTests: AppTest {
         XCTAssertFalse(app.buttons["back-to-account"].exists, "a way back, with nobody to go back to")
     }
 
+    /// When the last account shown cannot be decoded, the other opens. Both are still
+    /// listed, and the form for the unreadable sign-in offers a way back.
+    func testAnUndecodableSignInCanBeSelectedBesideAWorkingAccount() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let ada = try await lab.register("ada\(run)", "ada-secret-1", signedIn: true)
+        let bea = try await lab.register("bea\(run)", "bea-secret-1", signedIn: true)
+        let adas = "Kiln \(run)"
+        let beas = "Glaze \(run)"
+        _ = try await ada.createRoom(named: adas, invite: [])
+        _ = try await bea.createRoom(named: beas, invite: [])
+        let adaRow = app.buttons["room \(adas)"]
+        let beaRow = app.buttons["room \(beas)"]
+        signIn(lab, "ada\(run)", "ada-secret-1")
+        XCTAssertTrue(adaRow.waitForExistence(timeout: 60), "Ada's room")
+        addAccount(lab, "bea\(run)", "bea-secret-1")
+        XCTAssertTrue(beaRow.waitForExistence(timeout: 60), "Bea on screen last")
+
+        app.terminate()
+        app.launchArguments = ["--mute", "--kept-undecodable"]
+        app.launch()
+        XCTAssertTrue(adaRow.waitForExistence(timeout: 60), "Ada's account still opens")
+        let problem = element("sign-in-problem")
+        switchAccount(to: bea.userId, until: problem)
+        XCTAssertTrue(problem.label.contains("could not be read"))
+        XCTAssertEqual(app.textFields["username"].value as? String, bea.userId)
+        let back = app.buttons["back-to-account"]
+        XCTAssertEqual(back.label, "Back to \(ada.userId)")
+        shot("accounts-undecodable")
+        tap(back, until: adaRow, "Ada's room again")
+
+        app.terminate()
+        app.launchArguments = ["--mute"]
+        app.launch()
+        XCTAssertTrue(adaRow.waitForExistence(timeout: 60), "Ada's account after a new start")
+        switchAccount(to: bea.userId, until: beaRow)
+    }
+
     /// Notifications on wake the device for every account: the homeserver of each is told of
     /// the device's token, also of the one that is not on screen. A notification of a room
     /// of the account that is not on screen (announced by the app itself, as Apple would:
@@ -470,7 +508,7 @@ final class AccountsTests: AppTest {
         openAccount()
         let button = element("switch-account \(userId)")
         reach(button, "the way to \(userId)")
-        tap(button, until: then, "the rooms of \(userId)")
+        tap(button, until: then, "switching to \(userId)")
     }
 
     /// Turns notifications on from the notice above the rooms; iOS asks whether the app may,

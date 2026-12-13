@@ -167,6 +167,55 @@ final class KeptTests: AppTest {
         XCTAssertEqual(Set(now), Set(devices), "the same device, and no new one")
     }
 
+    /// The keychain gives the account's name even when its data cannot be decoded.
+    /// The next launch reads the original item and brings back the same device.
+    func testAnUndecodableSignInKeepsItsAccountAndDevice() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "eva\(run)"
+        let eva = try await lab.register(me, "eva-secret-1", signedIn: true)
+        let room = "Clay samples \(run)"
+        _ = try await eva.createRoom(named: room, invite: [])
+        signIn(lab, me, "eva-secret-1")
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room")
+        let devices = try await deviceIds(of: eva)
+        XCTAssertEqual(devices.count, 2, "the lab's device and the app's")
+
+        app.terminate()
+        app.launchArguments = ["--mute", "--kept-undecodable"]
+        app.launch()
+        XCTAssertTrue(unreadNotice.waitForExistence(timeout: 60), "the unreadable sign-in")
+        XCTAssertEqual(app.textFields["username"].value as? String, eva.userId)
+        XCTAssertTrue(element("sign-out-instead").exists, "the account is still kept")
+        XCTAssertFalse(app.buttons["read-again"].exists, "the data cannot be decoded")
+        XCTAssertFalse(row.exists)
+        shot("kept-undecodable")
+
+        app.terminate()
+        app.launchArguments = ["--mute"]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room once the item can be read")
+        XCTAssertFalse(app.textFields["server"].exists)
+        let now = try await deviceIds(of: eva)
+        XCTAssertEqual(Set(now), Set(devices), "the same device, and no new one")
+
+        // Explicitly forgetting this account still works by its keychain name.
+        app.terminate()
+        app.launchArguments = ["--mute", "--kept-undecodable"]
+        app.launch()
+        XCTAssertTrue(unreadNotice.waitForExistence(timeout: 60))
+        element("sign-out-instead").tap()
+        XCTAssertTrue(unreadNotice.waitForNonExistence(timeout: 30))
+        app.terminate()
+        app.launchArguments = ["--mute"]
+        app.launch()
+        XCTAssertTrue(app.textFields["username"].waitForExistence(timeout: 60))
+        XCTAssertNotEqual(app.textFields["username"].value as? String, eva.userId)
+        XCTAssertFalse(element("sign-out-instead").exists)
+        XCTAssertFalse(row.exists)
+    }
+
     /// A kept sign-in whose store is gone (`--kept-store-gone`) can never be brought back: the
     /// form says so for the account, with nothing to try again, and the account's name given
     /// to sign in again with. It is kept over another start all the same, and goes only when

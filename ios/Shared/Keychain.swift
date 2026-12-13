@@ -85,10 +85,10 @@ enum Keychain {
         return SecItemAdd(adding as CFDictionary, nil)
     }
 
-    /// Everything kept, by Matrix ID, the one kept or changed last first: from the shared
+    /// Every readable sign-in, by Matrix ID, the one kept or changed last first: from the shared
     /// part of the keychain and from the app's own. Nothing where the keychain cannot be read
     /// now: for what has nothing to do then; whatever would take that for "no one is signed
-    /// in" asks `allIfOpen`.
+    /// in" asks `userIdsIfOpen`.
     static func all() -> [(userId: String, kept: Kept)] {
         allIfOpen() ?? []
     }
@@ -100,16 +100,20 @@ enum Keychain {
     /// in", and a sign-in made over it would make a new device in the place of the one kept
     /// (Account.swift waits).
     static func allIfOpen() -> [(userId: String, kept: Kept)]? {
-        items()?
-            .sorted { $0.changed > $1.changed }
-            .map { ($0.userId, $0.kept) }
+        items()?.compactMap { item in item.kept.map { (item.userId, $0) } }
+    }
+
+    /// The Matrix ID is an attribute of the item. It can still name the account on the
+    /// sign-in form when the contents can no longer be decoded.
+    static func userIdsIfOpen() -> [String]? {
+        items()?.map(\.userId)
     }
 
     /// One thing kept, and the part of the keychain it is in.
     private struct Item {
         let userId: String
-        let kept: Kept
-        let data: Data
+        let kept: Kept?
+        let data: Data?
         let group: String?
         let changed: Date
     }
@@ -135,16 +139,21 @@ enum Keychain {
             NSLog("smaltino: the keychain could not be read: \(status)")
             return nil
         }
-        return items.compactMap { item in
-            guard let userId = item[kSecAttrAccount as String] as? String,
-                  let data = item[kSecValueData as String] as? Data,
-                  let kept = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
+        return items.compactMap { item -> Item? in
+            guard let userId = item[kSecAttrAccount as String] as? String else { return nil }
             let group = item[kSecAttrAccessGroup as String] as? String
             // A build without the group does not look in its part (for the tests: `AppGroup`).
             if AppGroup.folder == nil, group == AppGroup.group { return nil }
+            let data = item[kSecValueData as String] as? Data
+            let kept = data.flatMap { bytes -> Kept? in
+                #if DEBUG
+                let bytes = userId == undecodableForTests ? Data("{".utf8) : bytes
+                #endif
+                return try? JSONDecoder().decode(Kept.self, from: bytes)
+            }
             return Item(userId: userId, kept: kept, data: data, group: group,
                         changed: item[kSecAttrModificationDate as String] as? Date ?? .distantPast)
-        }
+        }.sorted { $0.changed > $1.changed }
     }
 
     /// Moves what an earlier build kept in the app's own part of the keychain to the shared
@@ -154,11 +163,14 @@ enum Keychain {
     static func moveToShared() {
         guard AppGroup.folder != nil, let all = items() else { return }
         for item in all where item.group != AppGroup.group {
-            // One of the same account that is there already is the newer: sign-ins since go there.
-            let there = all.contains { $0.userId == item.userId && $0.group == AppGroup.group }
-            if !there {
-                guard add(item.data, for: item.userId, shared: true) == errSecSuccess,
-                      items()?.contains(where: { $0.userId == item.userId && $0.group == AppGroup.group && $0.data == item.data }) == true
+            guard item.kept != nil, let data = item.data else { continue }
+            // A shared copy takes precedence only if it can be read. Otherwise the app's
+            // own copy may be the only one that can still bring the account back.
+            if let shared = all.first(where: { $0.userId == item.userId && $0.group == AppGroup.group }) {
+                guard shared.kept != nil else { continue }
+            } else {
+                guard add(data, for: item.userId, shared: true) == errSecSuccess,
+                      items()?.contains(where: { $0.userId == item.userId && $0.group == AppGroup.group && $0.data == data }) == true
                 else { continue }
             }
             var old: [String: Any] = [
@@ -195,6 +207,11 @@ enum Keychain {
     }
 
     #if DEBUG
+    /// Play a failed decode on reads alone, for the account on screen at launch. Remember
+    /// which one even if the app brings another account on screen in its place.
+    private static let undecodableForTests = ProcessInfo.processInfo.arguments.contains("--kept-undecodable")
+        ? AccountsHere.shown : nil
+
     /// For the tests (`--keychain-closed`): the keychain as iOS has it before the device was
     /// unlocked once after it started, which refuses every read and write, until the test
     /// opens it (`KeychainOpening`, in the app). Asked on the core's threads too.

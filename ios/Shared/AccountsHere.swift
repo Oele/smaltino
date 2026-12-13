@@ -29,9 +29,7 @@ enum AccountsHere {
     /// How many notifications are remembered for whom they were told.
     private static let toldAtMost = 64
 
-    /// The accounts kept on this device, with what brings each back, in the order they
-    /// signed in here. What was kept before there could be several is the first: it is the
-    /// only one, and is in no order yet.
+    /// The readable sign-ins in the order the accounts signed in here.
     static func all() -> [(userId: String, kept: Kept)] {
         allIfOpen() ?? []
     }
@@ -41,20 +39,29 @@ enum AccountsHere {
     /// says nothing of whether any is.
     static func allIfOpen() -> [(userId: String, kept: Kept)]? {
         guard let items = Keychain.allIfOpen() else { return nil }
-        var found: [(userId: String, kept: Kept)] = []
-        // (Twice for a moment while a sign-in moves to the shared part of the keychain:
-        // the newer one counts, which `Keychain.all` gives first.)
-        for item in items where !found.contains(where: { $0.userId == item.userId }) {
-            found.append(item)
+        // Of two copies during a move to the shared keychain, the newest readable one.
+        return ordered(items.map(\.userId)).compactMap { userId in
+            items.first { $0.userId == userId }
         }
+    }
+
+    /// All the accounts, including those whose sign-in could not be decoded. The app
+    /// keeps them in the list so that the user can choose what to do with them.
+    static func userIdsIfOpen() -> [String]? {
+        Keychain.userIdsIfOpen().map(ordered)
+    }
+
+    /// Each account once. An earlier build with just one account kept no order yet.
+    private static func ordered(_ userIds: [String]) -> [String] {
         let order = kept.stringArray(forKey: orderKey) ?? []
-        let listed = order.compactMap { userId in found.first { $0.userId == userId } }
-        return listed + found.filter { !order.contains($0.userId) }
+        var remaining = Set(userIds)
+        return (order + userIds).filter { remaining.remove($0) != nil }
     }
 
     /// Notes that `userId` has signed in here: after the others.
     static func added(_ userId: String) {
-        let order = all().map(\.userId).filter { $0 != userId } + [userId]
+        guard let accounts = userIdsIfOpen() else { return }
+        let order = accounts.filter { $0 != userId } + [userId]
         kept.set(order, forKey: orderKey)
     }
 

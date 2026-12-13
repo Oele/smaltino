@@ -286,14 +286,14 @@ final class Account {
 
     /// Brings back the account that was on screen last, at the start of the app; the others
     /// are brought back when they are needed. What a build from before there could be
-    /// several accounts kept is the first of them (`AccountsHere.all`). One that cannot be
+    /// several accounts kept is the first of them (`AccountsHere.userIdsIfOpen`). One that cannot be
     /// brought back is not forgotten for that: the next start tries again, and its form offers
     /// to (`Unread`). Where the keychain cannot be read yet, the app waits for it
     /// (`waitForTheKeychain`).
     private func resume() async {
-        guard let kept = AccountsHere.allIfOpen() else { return waitForTheKeychain() }
+        guard let userIds = AccountsHere.userIdsIfOpen() else { return waitForTheKeychain() }
         names = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:]
-        accounts = kept.map(\.userId)
+        accounts = userIds
         guard let first = accounts.first else {
             stage = .signedOut(notice: nil)
             return
@@ -346,7 +346,7 @@ final class Account {
     private func keychainMayBeOpen() {
         guard !keychainWatch.isEmpty else { return }
         guard starting else { return stopWatchingTheKeychain() }
-        guard AccountsHere.allIfOpen() != nil else { return }
+        guard AccountsHere.userIdsIfOpen() != nil else { return }
         stopWatchingTheKeychain()
         NSLog("smaltino: the keychain can be read: the accounts are brought back")
         // What the start did before it looked for the accounts, which found nothing then.
@@ -363,8 +363,10 @@ final class Account {
     /// The form for signing in again as `userId`'s device, with `back` (or, without, another
     /// account that is signed in) as the way to another account.
     private func showAgainForm(_ userId: String, back: String?) {
-        let kept = AccountsHere.all().first { $0.userId == userId }?.kept
-        let again = kept.flatMap { Again(session: $0.session) } ?? Again(userId: userId)
+        guard let kept = AccountsHere.all().first(where: { $0.userId == userId })?.kept else {
+            return showUnreadForm(userId, back: back)
+        }
+        let again = Again(session: kept.session) ?? Again(userId: userId)
         adding = back ?? accounts.first { $0 != userId && !AccountsHere.toSignInAgain.contains($0) }
         stage = .signedOut(notice: t("Sign in again to go on. This device keeps its messages and keys."), again: again)
     }
@@ -398,6 +400,9 @@ final class Account {
     func readAgain(_ userId: String) async {
         guard case let .signedOut(_, _, unread) = stage, unread?.userId == userId else { return }
         let back = adding
+        // If the keychain was closed for a soft logout, retry its own sign-in
+        // form. The server has already refused this account's old tokens.
+        if AccountsHere.toSignInAgain.contains(userId) { return showAgainForm(userId, back: back) }
         if let session = await session(for: userId) { return present(session) }
         // (Unless another form came meanwhile.)
         guard case let .signedOut(_, _, still) = stage, still?.userId == userId else { return }
@@ -557,7 +562,7 @@ final class Account {
         } else {
             AccountsHere.added(userId)
         }
-        accounts = AccountsHere.all().map(\.userId)
+        accounts = AccountsHere.userIdsIfOpen() ?? accounts
         if let session = await session(for: userId) { present(session) }
     }
 
@@ -915,7 +920,7 @@ final class Account {
         sessions[userId] = nil
         puttingAway[userId] = nil
         started.remove(userId)
-        accounts = AccountsHere.all().map(\.userId)
+        accounts = AccountsHere.userIdsIfOpen() ?? accounts
         // What is kept by room, not by account: only once no account is left.
         if accounts.isEmpty {
             Drafts.forget()
