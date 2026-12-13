@@ -402,7 +402,17 @@ final class LookTests: RoomTest {
             settle()
             cards(beside: element("files-row"), day: day, look, "the room's info")
             shot("step9a-room-info-\(look)")
-            rowsTouch(from: element("hear-all"), to: element("hear-mentions"), "\(look): the room's info, how much is heard")
+            // Only the Notifications heading may fit below the links. Scroll the
+            // second choice into view before measuring the seam in a screenshot.
+            let all = element("hear-all"), mentions = element("hear-mentions")
+            reach(mentions, "\(look): the second notification choice")
+            settle()
+            shot("step9a-notifications-\(look)")
+            if all.isHittable && mentions.isHittable {
+                rowsTouch(from: all, to: mentions, "\(look): the room's info, how much is heard")
+            } else {
+                XCTFail("\(look): both notification choices must be visible together")
+            }
             back()
 
             // The search of the room: a word found, marked in what was said.
