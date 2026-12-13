@@ -364,8 +364,20 @@ class LargeTextTest {
         row("output-headset").assertIsSelected()
         row("output-speaker").assertIsNotSelected()
         row("input-headset").assertIsNotSelected()
+        // Measure the label in the sheet's own window. Changing the activity's density
+        // alone used to leave the choices at their usual size in both pictures.
+        val usual = layout(speaker.name)
+        assertEquals("usual scale inside the sheet", 1f, usual.layoutInput.density.fontScale, 0f)
         shot("call-devices-usual")
         compose.runOnIdle { scale = 2f }
+        row("output-speaker").assertIsNotSelected()
+        val large = layout(speaker.name)
+        assertEquals("double scale inside the sheet", 2f, large.layoutInput.density.fontScale, 0f)
+        assertTrue("the L in Loudspeaker grew", large.getBoundingBox(0).height > usual.getBoundingBox(0).height)
+        row("output-speaker").performClick()
+        row("output-speaker").assertIsSelected()
+        row("output-headset").assertIsNotSelected().performClick()
+        row("output-headset").assertIsSelected()
         row("input-headset").performClick()
         row("input-headset").assertIsSelected()
         row("camera-back").performClick()

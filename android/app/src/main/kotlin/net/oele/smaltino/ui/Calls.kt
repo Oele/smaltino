@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -350,23 +352,27 @@ internal fun CallDevices(
 ) {
     if (!state.offersDevices) return
     val title = t("Call devices")
+    // The sheet has its own window, which otherwise loses the app's text size.
+    val density = LocalDensity.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         modifier = Modifier.semantics { paneTitle = title },
     ) {
-        Column(Modifier.fillMaxWidth().testTag("call-devices-sheet").verticalScroll(rememberScrollState()).padding(bottom = Space.l)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = Space.l).semantics { heading() },
-            )
-            DeviceChoices(t("Audio output"), "output", state.outputs, chooseOutput)
-            DeviceChoices(
-                t("Preferred microphone"), "input", state.microphones, preferMicrophone,
-                note = t("Android may use a different microphone."),
-            )
-            if (state.camera) DeviceChoices(t("Camera"), "camera", state.cameras, chooseCamera)
+        CompositionLocalProvider(LocalDensity provides density) {
+            Column(Modifier.fillMaxWidth().testTag("call-devices-sheet").verticalScroll(rememberScrollState()).padding(bottom = Space.l)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = Space.l).semantics { heading() },
+                )
+                DeviceChoices(t("Audio output"), "output", state.outputs, chooseOutput)
+                DeviceChoices(
+                    t("Preferred microphone"), "input", state.microphones, preferMicrophone,
+                    note = t("Android may use a different microphone."),
+                )
+                if (state.camera) DeviceChoices(t("Camera"), "camera", state.cameras, chooseCamera)
+            }
         }
     }
 }
