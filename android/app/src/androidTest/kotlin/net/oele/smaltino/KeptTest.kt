@@ -160,6 +160,7 @@ class KeptTest : AppTest() {
             waitFor("the form, saying so", hasText(unreadNotice))
             val username = app.onNodeWithTag("username").fetchSemanticsNode()
             assertEquals("the account's name, given", me, username.config.getOrNull(SemanticsProperties.EditableText)?.text)
+            assertUnknownServer()
             assertTrue("a way out of it too", app.onAllNodes(hasTestTag("sign-out-instead")).fetchSemanticsNodes().isNotEmpty())
             shot("kept-unreadable")
 
@@ -193,7 +194,10 @@ class KeptTest : AppTest() {
     fun aSessionNoKeyOpensAsksToSignInAgainAndGoesOnlyWhenChosen() {
         val me = register("cas$run", "cas-secret-1")
         val (file, _) = keptSession(me, "cas$run", "cas-secret-1")
+        val settings = context.getSharedPreferences("smaltino", android.content.Context.MODE_PRIVATE)
+        val previous = settings.getString("last-server", null)
         try {
+            settings.edit().putString("last-server", lab).apply()
             // How a read that fails is taken.
             failReads(file, javax.crypto.AEADBadTagException("tag mismatch"))
             assertEquals("once, and read at a second try", me, Again.of(Kept.read(file).session)?.userId)
@@ -213,21 +217,32 @@ class KeptTest : AppTest() {
             // Not deleted by another start either.
             val started = startedApp()
             assertTrue("kept over another start", file.isFile)
+            assertEquals("the last server is available", lab, started.lastServer)
             show(started)
             waitFor("the form, saying so", hasText(unreadNotice))
             assertTrue("nothing to try again", app.onAllNodes(hasTestTag("read-again")).fetchSemanticsNodes().isEmpty())
             val username = app.onNodeWithTag("username").fetchSemanticsNode()
             assertEquals("to sign in again as the account", me, username.config.getOrNull(SemanticsProperties.EditableText)?.text)
+            assertUnknownServer()
             shot("kept-lost")
 
             app.onNodeWithTag("sign-out-instead").performClick()
             waitUntil("let go of") { started.accounts.value.isEmpty() }
             assertFalse("its file gone, as chosen", file.exists())
             waitUntil("the form for anyone") { (started.stage.value as? Stage.SignedOut)?.let { it.unread == null && it.notice == null } == true }
+            val server = app.onNodeWithTag("server").fetchSemanticsNode()
+            assertEquals("ordinary sign-in still suggests the last server", lab, server.config.getOrNull(SemanticsProperties.EditableText)?.text)
         } finally {
+            settings.edit().putString("last-server", previous).apply()
             Kept.readForTests = null
             file.delete()
         }
+    }
+
+    private fun assertUnknownServer() {
+        val server = app.onNodeWithTag("server").fetchSemanticsNode()
+        assertEquals("no guessed server", "", server.config.getOrNull(SemanticsProperties.EditableText)?.text)
+        assertEquals("the user can supply the server", true, server.config.getOrNull(SemanticsProperties.IsEditable))
     }
 
     /** What the form says of a kept session that could not be read. */

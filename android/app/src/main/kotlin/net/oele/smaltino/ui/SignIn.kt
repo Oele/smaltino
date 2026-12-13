@@ -57,7 +57,8 @@ import net.oele.smaltino.Unread
  */
 @Composable
 fun SignInScreen(account: Account, notice: String?, back: String? = null, again: Again? = null, unread: Unread? = null) {
-    var server by rememberSaveable { mutableStateOf(again?.server ?: account.lastServer) }
+    // The last server may belong to a different account. An unreadable session cannot tell us its server.
+    var server by rememberSaveable { mutableStateOf(again?.server ?: if (unread == null) account.lastServer else "") }
     var username by rememberSaveable { mutableStateOf(again?.userId ?: unread?.userId ?: "") }
     var password by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
