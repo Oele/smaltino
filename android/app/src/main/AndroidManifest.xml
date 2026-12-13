@@ -39,7 +39,7 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
-        android:label="smaltino"
+        android:label="Smaltino"
         android:theme="@style/Theme.Smaltino">
         <activity
             android:name=".MainActivity"

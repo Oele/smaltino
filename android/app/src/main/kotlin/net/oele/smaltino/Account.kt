@@ -805,7 +805,7 @@ class Account(context: Context, private val notifier: Notifier) {
     private suspend fun <T> onScreen(change: () -> T): T = withContext(Dispatchers.Main.immediate) { change() }
 
     /** What other devices of the account show this one as. */
-    fun deviceName(): String = "smaltino on ${Build.MODEL}"
+    fun deviceName(): String = "Smaltino on ${Build.MODEL}"
 
     companion object {
         /** The folder among the app's own, outside backups, that holds the sessions. */

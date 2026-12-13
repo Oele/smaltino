@@ -131,7 +131,7 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
             Modifier.widthIn(max = 360.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(Space.xl),
             verticalArrangement = Arrangement.spacedBy(Space.l),
         ) {
-            Text("smaltino", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+            Text("Smaltino", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
             // A server that has its own sign-in page says so under its field.
             TextInput(
                 server,

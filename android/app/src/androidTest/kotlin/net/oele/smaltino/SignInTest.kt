@@ -27,6 +27,14 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SignInTest : AppTest() {
     @Test
+    fun theAppHasTheSameNameInAndroidAndAtSignIn() {
+        val context = instrumentation.targetContext
+        assertEquals("Smaltino", context.packageManager.getApplicationLabel(context.applicationInfo).toString())
+        waitFor("the app's name", hasText("Smaltino"))
+        assertEquals("Smaltino on ${android.os.Build.MODEL}", account.deviceName())
+    }
+
+    @Test
     fun aServerWithItsOwnSignInPageIsSignedInToInTheBrowser() {
         val mas = InstrumentationRegistry.getArguments().getString("smaltinoMas")
         assumeTrue("no lab server with an authentication service", mas != null)
