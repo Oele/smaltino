@@ -53,23 +53,39 @@ export function Login({
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(error);
+  // The sign-in under way at the server's page: `waiting` for as long as it can be cancelled
+  // (until the browser has come back), `active` until it has ended.
+  const [waiting, setWaiting] = useState<AbortController>();
+  const active = useRef<AbortController>(undefined);
+  useEffect(() => () => active.current?.abort(), []);
   // Signing in with a QR code that a device signed in already scans.
   const [byQr, setByQr] = useState(false);
 
   // How the server that is typed signs people in, once it has said; asked when the field
   // is left, and for a server that was filled in from last time.
   const [ways, setWays] = useState<{ of: string; ways: SignInWays }>();
-  const asked = useRef("");
+  // (An object for each time it is asked: an answer still on its way when the field was
+  // edited is let be, also where the same name has been typed again since.)
+  const asked = useRef<{ server: string }>(undefined);
+  function editServer(value: string) {
+    typed.current = true;
+    if (value.trim() !== homeserver.trim()) {
+      asked.current = undefined;
+      setWays(undefined);
+    }
+    setHomeserver(value);
+  }
   function askWays() {
     askWaysOf(homeserver.trim());
   }
   function askWaysOf(server: string) {
-    if (!server || asked.current === server) return;
-    asked.current = server;
+    if (!server || asked.current?.server === server) return;
+    const request = { server };
+    asked.current = request;
     signInWays(server).then(
-      (found) => asked.current === server && setWays({ of: server, ways: found }),
+      (found) => asked.current === request && setWays({ of: server, ways: found }),
       // A server that cannot be asked now is asked again at the next try; the form stays as it is.
-      () => asked.current === server && (asked.current = ""),
+      () => asked.current === request && (asked.current = undefined),
     );
   }
   useEffect(askWays, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -93,12 +109,22 @@ export function Login({
   const throughBrowser = known !== undefined && (known.browser || known.sso);
   // (An account that signed in at the server's page signs in again there.)
   const inBrowser = (throughBrowser && !known.password) || again?.oauth === true;
+  // An account can be made there too, where the server says so; not on the way back to an
+  // account that is here already.
+  const mayCreate = !again && !unread && known?.browser === true && known.create;
   // Whether there is enough to sign in with: a server, and a name and a password where they
   // are typed here. Until then the button cannot be pressed, and looks it, as on Android and iOS.
   const complete = homeserver.trim() !== "" && (inBrowser || (username.trim() !== "" && password !== ""));
 
-  /** Signs in at the server's page, in a window opened for it by this click. */
-  async function signInInBrowser() {
+  /**
+   * Signs in at the server's page, in a window opened for it by this click; or, with `create`,
+   * makes an account there, which signs in with it.
+   */
+  async function signInInBrowser(create = false) {
+    if (busy || active.current || (create && !mayCreate)) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setWaiting(controller);
     setBusy(true);
     setProblem(undefined);
     // Opened at once, while the browser still knows it was asked for: later it would be stopped as unasked.
@@ -109,18 +135,22 @@ export function Login({
     try {
       // The newer way where the server has it; the older one where that is all there is.
       const sso = again?.oauth ? false : known?.browser !== true;
-      const client = await Client.loginInBrowser(homeserver.trim(), sso, (url) => {
+      const client = await Client.loginInBrowser(homeserver.trim(), { sso, again, create }, (url) => {
         // The server's page: an address on the web, and nothing that runs where it is opened.
         const page = webAddress(url);
         if (!page) throw new Error(t("The server gave an address that is not a web page: {address}", { address: url }));
-        if (opened) opened.location.href = page;
+        // (The user closed it before the server's address was there.)
+        if (opened?.closed) controller.abort();
+        else if (opened) opened.location.href = page;
         else location.assign(page);
-      }, again);
+      }, controller.signal, () => setWaiting(undefined));
       localStorage.setItem(LAST_SERVER_KEY, homeserver.trim());
       onSignedIn(client);
     } catch (e) {
       opened?.close();
-      setProblem(e instanceof Error ? e.message : String(e));
+      active.current = undefined;
+      setWaiting(undefined);
+      if (!controller.signal.aborted) setProblem(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
   }
@@ -150,16 +180,13 @@ export function Login({
           name="homeserver"
           inputMode="url"
           value={homeserver}
-          onChange={(value) => {
-            typed.current = true;
-            setHomeserver(value);
-          }}
+          onChange={editServer}
           onBlur={askWays}
           placeholder="example.org"
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
-          readOnly={again !== undefined}
+          readOnly={again !== undefined || busy}
           required
         />
         {(!inBrowser || again) && (
@@ -192,12 +219,28 @@ export function Login({
         )}
         {problem && <ErrorText text={problem} assertive />}
         <button className="filled" type="submit" disabled={busy || !complete}>
-          {busy ? (inBrowser ? t("Waiting for you to sign in at the server's page…") : t("Signing in…")) : inBrowser ? t("Sign in at {server}", { server: homeserver.trim() }) : t("Sign in")}
+          {busy ? (inBrowser || waiting ? t("Waiting for you to sign in at the server's page…") : t("Signing in…")) : inBrowser ? t("Sign in at {server}", { server: homeserver.trim() }) : t("Sign in")}
         </button>
+        {waiting && (
+          <button type="button" className="link" onClick={() => waiting.abort()}>
+            {t("Cancel")}
+          </button>
+        )}
         {/* Read again, where it may be read now: its databases could not be opened for a while, say. */}
         {onReadAgain && (
           <button type="button" className="link" disabled={busy} onClick={onReadAgain}>
             {t("Try again")}
+          </button>
+        )}
+        {throughBrowser && known.password && !again?.oauth && (
+          <button type="button" className="link" disabled={busy} onClick={() => signInInBrowser()}>
+            {t("Sign in at the server's own page instead")}
+          </button>
+        )}
+        {/* (A server with no such page, or that lets nobody make an account, is offered none.) */}
+        {mayCreate && (
+          <button type="button" className="outlined" disabled={busy} onClick={() => signInInBrowser(true)}>
+            {t("Create account")}
           </button>
         )}
         {/* With a QR code: where the server signs in through OAuth 2.0, which that needs (as a
@@ -205,11 +248,6 @@ export function Login({
         {known?.browser && !again && (
           <button type="button" className="link" disabled={busy} onClick={() => setByQr(true)}>
             {t("Sign in with a QR code")}
-          </button>
-        )}
-        {throughBrowser && known.password && !again?.oauth && (
-          <button type="button" className="link" disabled={busy} onClick={signInInBrowser}>
-            {t("Sign in at the server's own page instead")}
           </button>
         )}
         {onForget && (

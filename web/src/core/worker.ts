@@ -8,6 +8,7 @@ import init, {
   allowPlainHttp,
   beginOauth,
   beginOauthAgain,
+  beginSignup,
   beginSso,
   beginSsoAgain,
   Client as WasmClient,
@@ -34,9 +35,10 @@ export type Request = { id: number } & (
   | { op: "loginAgain"; session: string; password: string }
   | { op: "signInWays"; homeserver: string }
   // `again`: the kept session of a device to sign in again as (see `Client.loginAgain`).
-  | { op: "beginOauth"; homeserver: string; comesBackTo: string; home: string; sso: boolean; again?: string }
-  | { op: "answersOauth"; cameBackWith: string }
-  | { op: "finishOauth"; cameBackWith: string }
+  | { op: "beginOauth"; attempt: number; create: boolean; homeserver: string; comesBackTo: string; home: string; sso: boolean; again?: string }
+  | { op: "cancelOauth"; attempt: number }
+  | { op: "answersOauth"; attempt: number; cameBackWith: string }
+  | { op: "finishOauth"; attempt: number; cameBackWith: string }
   | { op: "qrSignIn"; homeserver: string; home: string; listener: number }
   | { op: "qrGrant"; code?: number[]; listener: number }
   | { op: "qr"; method: string; args: unknown[] }
@@ -72,8 +74,11 @@ const scope = self as unknown as {
 };
 
 let client: WasmClient | undefined;
-/** A sign-in at a server's own page that has begun and waits for the browser to come back. */
-let signingIn: OAuthSignIn | undefined;
+/**
+ * A sign-in at a server's own page that has begun and waits for the browser to come back; one
+ * at a time, each by its number, so that a cancelled one has no say over the next.
+ */
+let signingIn: { attempt: number; flow?: OAuthSignIn } | undefined;
 /** A QR sign-in under way, from either side: one at a time. */
 let qrLogin: QrLogin | undefined;
 /** What the core hands out for a stream of updates; some of them take calls of their own. */
@@ -181,25 +186,43 @@ async function handle(request: Request): Promise<unknown> {
       return signedIn(await WasmClient.login(...request.args));
     case "signInWays":
       return signInWays(request.homeserver);
-    case "beginOauth":
-      // One at a time: beginning again lets go of the one before.
-      signingIn?.free();
+    case "beginOauth": {
+      if (request.create && (request.sso || request.again !== undefined)) {
+        throw new Error("account creation requires a fresh OAuth sign-in");
+      }
+      signingIn?.flow?.free();
+      signingIn = { attempt: request.attempt };
+      let flow: OAuthSignIn;
       if (request.again !== undefined) {
-        signingIn = request.sso
+        flow = request.sso
           ? await beginSsoAgain(request.again, request.comesBackTo)
           : await beginOauthAgain(request.again, request.comesBackTo, request.home);
+      } else if (request.create) {
+        flow = await beginSignup(request.homeserver, request.comesBackTo, request.home);
       } else {
-        signingIn = request.sso
+        flow = request.sso
           ? await beginSso(request.homeserver, request.comesBackTo, "Smaltino web")
           : await beginOauth(request.homeserver, request.comesBackTo, request.home);
       }
-      return signingIn.url();
+      if (signingIn?.attempt !== request.attempt) {
+        flow.free();
+        throw new Error("sign-in cancelled");
+      }
+      signingIn.flow = flow;
+      return flow.url();
+    }
+    case "cancelOauth":
+      if (signingIn?.attempt === request.attempt) {
+        signingIn.flow?.free();
+        signingIn = undefined;
+      }
+      return undefined;
     case "answersOauth":
-      return signingIn?.answers(request.cameBackWith) ?? false;
+      return signingIn?.attempt === request.attempt && !!signingIn.flow?.answers(request.cameBackWith);
     case "finishOauth": {
-      const begun = signingIn;
+      if (signingIn?.attempt !== request.attempt || !signingIn.flow) throw new Error("no matching sign-in");
+      const begun = signingIn.flow;
       signingIn = undefined;
-      if (!begun) throw new Error("no sign-in was begun");
       return signedIn(await begun.finish(request.cameBackWith));
     }
     case "qrSignIn": {

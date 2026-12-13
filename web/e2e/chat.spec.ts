@@ -12799,6 +12799,7 @@ test("after a soft logout the account signs in again as the same device, with it
   await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
   await expect(page.getByLabel("Server")).toHaveValue(saved.homeserver);
   await expect(page.getByLabel("Server")).not.toBeEditable();
+  await expect(page.getByRole("button", { name: "Create account", exact: true })).toHaveCount(0);
   await expect(page.getByLabel("Username")).toHaveValue(user.userId);
   await expect(page.getByLabel("Username")).not.toBeEditable();
   expect(refused()).toBeGreaterThan(0);
@@ -19423,6 +19424,124 @@ test("each account in one browser has its own emoji picked, and takes them along
 // Against the third lab server (scripts/lab-mas.sh), where sign-ins are an authentication
 // service's: only when the check has started it and said where it is.
 const MAS = process.env.SMALTINO_MAS_URL;
+
+test("creating an account asks the selected server for signup and leaves ordinary sign-in intact", async ({ browser }) => {
+  test.skip(!MAS || !OAUTH_LAB, "needs the local MAS and OAuth fixtures");
+  for (const address of [MAS!, OAUTH_LAB!]) expect(new URL(address).hostname).toBe("localhost");
+  const page = await openPage(browser);
+  await openSignInForm(page);
+  const server = page.getByLabel("Server");
+  const create = page.getByRole("button", { name: "Create account", exact: true });
+  const signIn = page.getByRole("button", { name: `Sign in at ${MAS}`, exact: true });
+  const qr = page.getByRole("button", { name: "Sign in with a QR code" });
+  const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+  const choose = async (value: string) => {
+    await server.fill(value);
+    await server.blur();
+  };
+  await expect(create).toHaveCount(0);
+  // Both servers offer OAuth. Only MAS explicitly offers signup.
+  await choose(OAUTH_LAB!);
+  await expect(qr).toBeVisible();
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(create).toHaveCount(0);
+  await choose(MAS!);
+  await expect(signIn).toBeEnabled();
+  await expect(qr).toBeEnabled();
+  await expect(create).toBeEnabled();
+  await expect(page.getByLabel("Password")).toHaveCount(0);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/signup-offer.png" });
+
+  // Let the real worker build each authorization URL. Stop at that URL, before
+  // loading any form or creating an account on the authentication service.
+  const metadata = await fetch(`${MAS}/_matrix/client/v1/auth_metadata`);
+  expect(metadata.ok).toBe(true);
+  const target = new URL((await metadata.json()).authorization_endpoint);
+  expect(target.hostname).toBe("localhost");
+  const authorizing = (url: URL) => url.origin === target.origin && url.pathname === target.pathname;
+  await page.context().route(authorizing, (route) => route.fulfill({ contentType: "text/html", body: "<title>Local authorization</title>" }));
+  const start = async (button: Locator) => {
+    const [popup] = await Promise.all([page.waitForEvent("popup"), button.click()]);
+    await popup.waitForURL(authorizing);
+    expect(await popup.evaluate(() => window.opener === null)).toBe(true);
+    const params = new URL(popup.url()).searchParams;
+    expect(params.get("redirect_uri")).toBe(`${new URL(page.url()).origin}/oauth.html`);
+    expect(params.get("state")).toBeTruthy();
+    await expect(create).toBeDisabled();
+    await expect(qr).toBeDisabled();
+    await expect(server).not.toBeEditable();
+    await expect(cancel).toBeEnabled();
+    return { popup, params };
+  };
+  const signup = await start(create);
+  expect(signup.params.getAll("prompt")).toEqual(["create"]);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/signup-wait.png" });
+  await cancel.click();
+  await expect.poll(() => signup.popup.isClosed()).toBe(true);
+  await expect(signIn).toBeEnabled();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  const ordinary = await start(signIn);
+  expect(ordinary.params.getAll("prompt")).not.toContain("create");
+  expect(ordinary.params.get("state")).not.toBe(signup.params.get("state"));
+  // A cancelled attempt's late reply has no say over the new one.
+  await forgedAnswer(page, `state=${encodeURIComponent(signup.params.get("state")!)}&error=access_denied`);
+  await expect(cancel).toBeEnabled();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await cancel.click();
+  await expect(signIn).toBeEnabled();
+  await expect.poll(() => ordinary.popup.isClosed()).toBe(true);
+  await server.fill(OAUTH_LAB!);
+  await expect(create).toHaveCount(0);
+  await server.blur();
+  await expect(qr).toBeEnabled();
+  await expect(create).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions"))).toBeNull();
+});
+
+test("account creation ignores old discovery results and is never offered for single sign-on", async ({ browser }) => {
+  const page = await openPage(browser);
+  await openSignInForm(page);
+  const server = page.getByLabel("Server");
+  const create = page.getByRole("button", { name: "Create account", exact: true });
+  const replies = await page.evaluateHandle(() => {
+    const pending: ((ways: { browser: boolean; create: boolean; sso: boolean; password: boolean }) => void)[] = [];
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message.op === "signInWays") {
+        pending.push((ok) => this.dispatchEvent(new MessageEvent("message", { data: { id: message.id, ok } })));
+      } else post.call(this, message, transfer as StructuredSerializeOptions);
+    };
+    return pending;
+  });
+  const ask = async (value: string, count: number) => {
+    await server.fill(value);
+    await server.blur();
+    await expect.poll(() => replies.evaluate((list) => list.length)).toBe(count);
+  };
+  await ask("server-a.invalid", 1);
+  await ask("server-b.invalid", 2);
+  await ask("server-a.invalid", 3);
+  await replies.evaluate((list) => list[2]!({ browser: false, create: true, sso: true, password: false }));
+  const sso = page.getByRole("button", { name: "Sign in at server-a.invalid" });
+  await expect(sso).toBeVisible();
+  await expect(create).toHaveCount(0);
+  await replies.evaluate(async (list) => {
+    for (const old of [list[1]!, list[0]!]) old({ browser: true, create: true, sso: false, password: true });
+    await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  });
+  await expect(sso).toBeVisible();
+  await expect(create).toHaveCount(0);
+  await ask("server-b.invalid", 4);
+  await replies.evaluate((list) => list[3]!({ browser: true, create: true, sso: false, password: true }));
+  await expect(create).toBeEnabled();
+  await expect(page.getByLabel("Password")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in at the server's own page instead" })).toBeVisible();
+  await server.fill("server-a.invalid");
+  await expect(create).toHaveCount(0);
+  await server.fill("server-b.invalid");
+  await expect(create).toHaveCount(0);
+});
 
 test("signing in at the server's own page, and staying signed in as the tokens are renewed", async ({ browser }) => {
   test.skip(!MAS, "no lab server with an authentication service");
