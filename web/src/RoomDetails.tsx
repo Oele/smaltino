@@ -518,8 +518,7 @@ function useHearing(client: Client, room: RoomSummary) {
   // Asked again by "Try again".
   const [retried, setRetried] = useState(0);
   // (An answer about a room that is no longer the one shown is dropped.)
-  const about = useRef(roomId);
-  about.current = roomId;
+  const about = useRef<string | null>(null);
   // Which question was asked last: only its answer is taken, and a choice made since makes
   // every answer still on its way an old one.
   const asked = useRef(0);
@@ -527,64 +526,70 @@ function useHearing(client: Client, room: RoomSummary) {
   // not asked about: a choice can take the rules through a step between the two (mute, say,
   // is taken away before mentions are put in), which would show for a moment.
   const choosing = useRef(0);
+  const ask = useCallback(() => {
+    const question = ++asked.current;
+    return client.tending(roomId).then(
+      (tending) => {
+        if (question !== asked.current || about.current !== roomId) return;
+        // Keep a failed choice visible even when the lookup succeeds.
+        setNow(hearingOf(tending));
+        setProblem((last) => last?.retry ? undefined : last);
+      },
+      (e) => {
+        if (question !== asked.current || about.current !== roomId) return;
+        const text = e instanceof Error ? e.message : String(e);
+        setProblem((last) => last && !last.retry ? last : { text, retry: () => setRetried((n) => n + 1) });
+      },
+    );
+  }, [client, roomId]);
   useEffect(() => {
-    let current = true;
-    const ask = () => {
-      const question = ++asked.current;
-      return client.tending(roomId).then(
-        (tending) => {
-          if (!current || question !== asked.current) return;
-          // (Not known yet, none is chosen: asked again when the rules come.)
-          setNow(hearingOf(tending));
-          setProblem(undefined);
-        },
-        (e) =>
-          current &&
-          question === asked.current &&
-          setProblem({ text: e instanceof Error ? e.message : String(e), retry: () => setRetried((n) => n + 1) }),
-      );
-    };
+    about.current = roomId;
     setNow(hearingOf());
     setProblem(undefined);
     void ask();
-    const off = onHeard(roomId, () => void ask());
+    const off = onHeard(roomId, () => {
+      setProblem(undefined);
+      void ask();
+    });
     const offRules = client.onHearing(() => choosing.current === 0 && void ask());
     return () => {
-      current = false;
+      about.current = null;
+      asked.current++;
       off();
       offRules();
     };
-  }, [client, roomId, room.group_notifications, room.is_encrypted, retried]);
-  const choose = (how: HearingChoice) => {
-    if (how === now.choice) return;
-    const before = now;
+  }, [ask, client, roomId, room.group_notifications, room.is_encrypted, retried]);
+  const save = async (change: Promise<unknown>) => {
     asked.current++;
     choosing.current++;
-    setNow({ ...now, choice: how, effective: how === "default" ? now.inherited : how });
     setProblem(undefined);
-    hear(client, roomId, how)
-      .catch((e) => {
-        if (about.current !== roomId) return;
-        setNow(before);
-        setProblem({ text: e instanceof Error ? e.message : String(e) });
-      })
-      .finally(() => choosing.current--);
+    try {
+      await change;
+    } catch (e) {
+      if (about.current !== roomId || choosing.current !== 1) return;
+      setNow(now);
+      setProblem({ text: e instanceof Error ? e.message : String(e) });
+      // Sync may have brought a new default while the change was on its way.
+      // A failure has no onHeard to ask for it.
+      void ask();
+    } finally {
+      choosing.current--;
+    }
+  };
+  const choose = (how: HearingChoice) => {
+    if (how === now.choice) return;
+    setNow({ ...now, choice: how, effective: how === "default" ? now.inherited : how });
+    void save(hear(client, roomId, how));
   };
   // An unmute can return to the default or set a room rule. As for any choice, onHeard
   // asks which one the server kept.
   const [unmuting, setUnmuting] = useState(false);
   const unmuteNow = () => {
     if (now.effective !== "mute") return;
-    asked.current++;
-    choosing.current++;
-    setProblem(undefined);
     setUnmuting(true);
-    unmute(client, roomId)
-      .catch((e) => about.current === roomId && setProblem({ text: e instanceof Error ? e.message : String(e) }))
-      .finally(() => {
-        choosing.current--;
-        setUnmuting(false);
-      });
+    void save(unmute(client, roomId)).finally(() => {
+      if (about.current === roomId) setUnmuting(false);
+    });
   };
   return { ...now, problem, choose, unmute: unmuteNow, unmuting };
 }

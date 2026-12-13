@@ -7711,10 +7711,16 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   const hearing = info.getByRole("radiogroup", { name: "Notifications" });
   const choice = (name: string) => hearing.getByRole("radio", { name, exact: true });
   const inherited = "Default (All messages)";
-  await expect(hearing.getByRole("radio")).toHaveText([inherited, "All messages", "Mentions only", "Mute"]);
+  const choices = [inherited, "All messages", "Mentions only", "Mute"];
+  await expect(hearing.getByRole("radio")).toHaveText(choices);
   await expect(choice(inherited)).toHaveAttribute("aria-checked", "true");
   await expect(choice("All messages")).toHaveAttribute("aria-checked", "false");
-  if (process.env.SHOTS) await i.screenshot({ path: "../.lab/shots/hearing-default.png" });
+  if (process.env.SHOTS) {
+    await hearing.scrollIntoViewIfNeeded();
+    await expect(hearing).toBeInViewport({ ratio: 1 });
+    await expect(hearing.getByRole("radio", { checked: true })).toHaveText([inherited]);
+    await i.screenshot({ path: "../.lab/shots/hearing-default.png" });
+  }
   expect(await kept()).toBe("default");
 
   // The same number of notifications, but now kept even if the account's default changes.
@@ -7754,7 +7760,13 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   await openMenu();
   await expect(menuChoice("All messages")).toHaveAttribute("aria-checked", "true");
   await expect(menuChoice(inherited)).toHaveAttribute("aria-checked", "false");
-  if (process.env.SHOTS) await i.screenshot({ path: "../.lab/shots/hearing-override.png" });
+  if (process.env.SHOTS) {
+    await expect(hearing).toBeInViewport({ ratio: 1 });
+    await expect(hearing.getByRole("radio", { checked: true })).toHaveText(["All messages"]);
+    for (const name of choices) await expect(menuChoice(name)).toBeInViewport({ ratio: 1 });
+    await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText(["All messages"]);
+    await i.screenshot({ path: "../.lab/shots/hearing-override.png" });
+  }
   await i.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   // From the keyboard too: a choice is a row like the others, Enter chooses it.
@@ -7814,8 +7826,8 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   await expect(againChoice("Mentions only")).toHaveAttribute("aria-checked", "true");
   expect(await kept()).toBe("mentions");
 
-  // The account rules stay put while a third person joins. Both open lists
-  // must now show the group default instead of that for conversations of two.
+  // The third person's invitation already makes this a group for notifications.
+  // Both lists stay open through the invitation and the join.
   await againChoice(inherited).click();
   await expect.poll(kept).toBe("default");
   await two.getByRole("radio", { name: "Mentions and keywords" }).click();
@@ -7826,10 +7838,62 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   await openMenu();
   await expect(menuChoice("Default (Mentions only)")).toHaveAttribute("aria-checked", "true");
   await inviteToRoom(token, roomId, lea);
+  await expect(againChoice(inherited)).toHaveAttribute("aria-checked", "true");
+  await expect(menuChoice(inherited)).toHaveAttribute("aria-checked", "true");
   await joinRoom(await apiToken(lea), roomId);
   await expect(againChoice(inherited)).toHaveAttribute("aria-checked", "true");
   await expect(menuChoice(inherited)).toHaveAttribute("aria-checked", "true");
   expect(await kept()).toBe("default");
+});
+
+test("a failed room notification change shows the default received while saving and keeps the error", async ({ browser }) => {
+  const run = runId();
+  const ida = await register(`ida${run}`);
+  const token = await apiToken(ida);
+  const roomName = `Bell ${run}`;
+  await createPlainRoom(token, roomName);
+  const page = await openPage(browser);
+  await signIn(page, ida);
+  await row(page, roomName).click();
+  await expect(composer(page)).toBeEnabled();
+  const info = await roomInfo(page);
+  const hearing = info.getByRole("radiogroup", { name: "Notifications" });
+  const chosen = hearing.getByRole("radio", { checked: true });
+  await expect(chosen).toHaveText(["Default (All messages)"]);
+
+  // Hold just this device's write. The menu sees the other device change the default
+  // while the info keeps showing the user's choice until the server answers.
+  let writing = false;
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  await page.context().route(/\/pushrules\/global\/room\//, async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    writing = true;
+    await held;
+    await route.fulfill({ status: 403, headers: { "access-control-allow-origin": "*" }, json: { errcode: "M_FORBIDDEN", error: "Choice refused" } });
+  });
+  try {
+    await hearing.getByRole("radio", { name: "All messages", exact: true }).click();
+    await expect.poll(() => writing).toBe(true);
+    await row(page, roomName).hover();
+    await page.getByRole("button", { name: `More about ${roomName}` }).click();
+    const menu = page.getByRole("menu", { name: roomName });
+    const ticked = menu.getByRole("menuitemradio", { checked: true });
+    await expect(ticked).toHaveText(["Default (All messages)"]);
+    const changed = await fetch(`${LAB}/_matrix/client/v3/pushrules/global/underride/.m.rule.room_one_to_one/actions`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ actions: [] }),
+    });
+    expect(changed.ok).toBe(true);
+    await expect(ticked).toHaveText(["Default (Mentions only)"]);
+    await expect(chosen).toHaveText(["All messages"]);
+    await page.keyboard.press("Escape");
+  } finally {
+    release();
+  }
+  await expect(chosen).toHaveText(["Default (Mentions only)"]);
+  await expect(info.getByRole("alert")).toContainText("notification settings could not be changed");
 });
 
 // A room marked as unread with nothing new in it has a dot where its count would stand, in

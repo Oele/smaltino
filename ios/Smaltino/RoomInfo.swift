@@ -184,8 +184,8 @@ struct RoomInfoView: View {
     @State private var chosen: PhotosPickerItem?
     /// How the user keeps the room: how much they hear of it, once the core has said.
     @State private var tending: Tending?
-    /// How often sync brought the account's rules for what is heard while the info was open,
-    /// with no choice of its own on its way: how the room is kept is asked again each time.
+    /// Ask again when sync brings the account's rules, or after a failed choice that could
+    /// have hidden such a change.
     @State private var rules = 0
     /// Which question about that was asked last: only its answer is taken, and a choice made
     /// since makes every answer still on its way an old one.
@@ -665,36 +665,38 @@ struct RoomInfoView: View {
         if session.listState.heard[roomId] != now { session.listState.heard[roomId] = now }
     }
 
-    /// Says how much to hear of the room, and shows how it stands after that: here, and in
-    /// the room's menu in the list.
-    private func hear(_ how: Notifying?) {
-        guard tending?.hasChosen(how) != true else { return }
+    /// Show what the server kept here and in the room's menu. A failed change has no
+    /// answer of its own. Ask again through the room's task, keeping the error visible.
+    private func changeHearing(_ change: @escaping () async throws -> Tending) {
         asked += 1
         choosing += 1
         attempt(nil, priority: .medium) {
             defer { choosing -= 1 }
-            let now = try await client.chooseHearing(roomId: roomId, how: how)
-            tending = now
-            session.listState.heard[roomId] = now
+            do {
+                let now = try await change()
+                tending = now
+                session.listState.heard[roomId] = now
+            } catch {
+                if choosing == 1 { rules += 1 }
+                throw error
+            }
         }
+    }
+
+    private func hear(_ how: Notifying?) {
+        guard tending?.hasChosen(how) != true else { return }
+        changeHearing { try await client.chooseHearing(roomId: roomId, how: how) }
     }
 
     /// Hears of the muted room again, as the user's general settings have it (or every message):
     /// shown once the server's answer has come, here and in the room's menu in the list.
     private func unmute() {
         guard tending?.notifying == .mute, !unmuting else { return }
-        asked += 1
-        choosing += 1
         unmuting = true
-        attempt(nil, priority: .medium) {
-            defer {
-                choosing -= 1
-                unmuting = false
-            }
+        changeHearing {
+            defer { unmuting = false }
             _ = try await client.unmuteRoom(roomId: roomId)
-            let now = try await client.tending(roomId: roomId)
-            tending = now
-            session.listState.heard[roomId] = now
+            return try await client.tending(roomId: roomId)
         }
     }
 
