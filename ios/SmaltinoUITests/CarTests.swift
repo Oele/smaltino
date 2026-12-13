@@ -27,9 +27,10 @@ final class CarTests: AppTest {
         XCTAssertEqual(scene.label, [
             "declared: CPTemplateApplicationScene Smaltino.CarPlayScene",
             "uikit: CPTemplateApplicationScene Smaltino.CarPlayScene",
-            "answers: delegate, connect, disconnect",
+            "answers: delegate, connect, disconnect, background, foreground",
             "swiftui: CPTemplateApplicationScene Smaltino.CarPlayScene",
             "app delegate configures scenes: no",
+            "return: fresh once",
         ].joined(separator: " | "))
         try await eventually("the car's list, signed out") { element("car-items").label == "empty: Not signed in." }
     }
@@ -201,6 +202,47 @@ final class CarTests: AppTest {
         shot("car-list-after")
     }
 
+    /// A touch on an encrypted group's row asks by room ID. In the car Siri spoke each
+    /// writer's name alone. Check that the answer carries both writers' words in order.
+    func testSiriReturnsBothWritersWordsInAnEncryptedGroup() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)", first = "jan\(run)", second = "kim\(run)"
+        let ida = try await lab.register(me, "ida-secret-1")
+        try await lab.register(first, "jan-secret-1")
+        try await lab.register(second, "kim-secret-1")
+        let jan = try await Peer.signIn(lab, first, "jan-secret-1")
+        let kim = try await Peer.signIn(lab, second, "kim-secret-1")
+
+        app.launchArguments += ["--car-lab"]
+        signIn(lab, me, "ida-secret-1")
+        XCTAssertTrue(showing("No conversations yet.").waitForExistence(timeout: 60), "an empty room list")
+        let group = "Station \(run)"
+        let roomId = try await jan.client.createRoom(name: group, invite: [ida.userId, kim.client.userId()],
+                                                      encrypted: true, space: nil)
+        try await eventually("Kim to be in the group", seconds: 60) {
+            (try? await kim.client.joinRoom(roomId: roomId)) != nil
+        }
+        expandSection("Invites")
+        tap(app.buttons["accept \(group)"], until: element("composer"), "the group")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["room \(group)"].waitForExistence(timeout: 30), "back in the room list")
+
+        let english = "The train leaves at three."
+        let dutch = "De trein vertrekt van spoor zeven."
+        let jans = try await jan.client.openTimeline(roomId: roomId, listener: CarUnheard())
+        try await jans.sendText(text: english)
+        XCTAssertTrue(showing(english).waitForExistence(timeout: 60), "Jan's message decrypted")
+        let kims = try await kim.client.openTimeline(roomId: roomId, listener: CarUnheard())
+        try await kims.sendText(text: dutch)
+        XCTAssertTrue(showing(dutch).waitForExistence(timeout: 60), "Kim's message decrypted")
+        try await eventually("both messages unread in the car") {
+            row(group)?.hasPrefix("\(group) | unread 2 | ") == true
+        }
+        let heard = try await ask("search reply \(roomId)")
+        XCTAssertEqual(heard, "success 2 ¶ \(first) in \(group): \(english) ¶ \(second) in \(group): \(dutch)")
+    }
+
     /// What came while the app was out of sight (its core paused, and more came than one
     /// answer of the server holds) is read out in full as soon as Siri asks, once the core has
     /// caught up: not only the room's latest message.
@@ -238,4 +280,8 @@ final class CarTests: AppTest {
         XCTAssertEqual(lines.last, "rex\(run) in \(room): Ferry news \(away).")
         shot("read-out-after-away")
     }
+}
+
+private final class CarUnheard: TimelineListener, @unchecked Sendable {
+    func onUpdate(items: [TimelineItem]) {}
 }

@@ -138,8 +138,17 @@ private struct CarLab: View {
                 searchTerms: nil, attributes: .unread, dateTime: nil, identifiers: nil, notificationIdentifiers: nil,
                 speakableGroupNames: how == "in" ? [INSpeakableString(spokenPhrase: name)] : nil,
                 conversationIdentifiers: how == "reply" ? [name] : nil)
-            let response = await handler.handle(intent: intent)
+            // Read the archived reply too. Looking straight at the objects the handler
+            // made would miss words lost when encoding the reply for another process.
+            found = []
+            let reply = await handler.handle(intent: intent)
+            guard let data = try? NSKeyedArchiver.archivedData(withRootObject: reply, requiringSecureCoding: true),
+                  let response = try? NSKeyedUnarchiver.unarchivedObject(ofClass: INSearchForMessagesIntentResponse.self,
+                                                                         from: data) else {
+                return "could not archive and restore the search reply"
+            }
             let messages = response.messages ?? []
+            guard messages.allSatisfy({ $0.messageType == .text }) else { return "expected text messages" }
             found = messages.map { $0.identifier }
             let read = messages.map { message in
                 let who = message.sender?.displayName ?? "?"
@@ -213,7 +222,8 @@ enum CarSceneCheck {
     /// - `declared`: the scene's and its delegate's classes, as the app's Info.plist declares them;
     /// - `uikit`: those UIKit makes of that declaration;
     /// - `answers`: whether that delegate is CarPlay's kind, and answers what CarPlay calls on
-    ///   connecting and disconnecting (where it does not, CarPlay stops the app);
+    ///   connecting, disconnecting and coming back to the app;
+    /// - `return`: whether it refreshes a scrolled list once on returning;
     /// - `swiftui`: the delegate the app's delegate, which is SwiftUI's, configures for a
     ///   session of the car's, as one comes when a car connects;
     /// - `app delegate configures scenes`: whether ours does (it must not: SwiftUI takes what
@@ -231,7 +241,9 @@ enum CarSceneCheck {
         var answers: [String] = []
         if delegate?.conforms(to: CPTemplateApplicationSceneDelegate.self) == true { answers.append("delegate") }
         for (call, selector) in [("connect", "templateApplicationScene:didConnectInterfaceController:"),
-                                 ("disconnect", "templateApplicationScene:didDisconnectInterfaceController:")]
+                                 ("disconnect", "templateApplicationScene:didDisconnectInterfaceController:"),
+                                 ("background", "sceneDidEnterBackground:"),
+                                 ("foreground", "sceneWillEnterForeground:")]
         where delegate?.instancesRespond(to: NSSelectorFromString(selector)) == true {
             answers.append(call)
         }
@@ -240,7 +252,36 @@ enum CarSceneCheck {
         let ours = AppDelegate.instancesRespond(to: #selector(UIApplicationDelegate.application(_:configurationForConnecting:options:)))
         return ["declared: \(declared)", "uikit: \(uikit)", "answers: \(answers.joined(separator: ", "))",
                 "swiftui: \(name(swiftui?.sceneClass)) \(name(swiftui?.delegateClass))",
-                "app delegate configures scenes: \(ours ? "yes" : "no")"].joined(separator: " | ")
+                "app delegate configures scenes: \(ours ? "yes" : "no")",
+                "return: \(reopen())"].joined(separator: " | ")
+    }
+
+    /// Simulate the app returning before its account has caught up. The display is a
+    /// stand-in. Only a real car can tell where it scrolls the new list.
+    private static func reopen() -> String {
+        guard let scene = UIApplication.shared.connectedScenes.first else { return "no scene" }
+        let car = CarPlayScene()
+        var sent: [CPListTemplate] = []
+        car.connect { list, done in
+            sent.append(list)
+            done(sent.count <= 2, nil)
+        }
+        car.sceneWillEnterForeground(scene)
+        guard sent.count == 1 else { return "replaced at launch" }
+        car.sceneDidEnterBackground(scene)
+        car.sceneWillEnterForeground(scene)
+        guard sent.count == 2, sent[0] !== sent[1], car.list === sent[1] else { return "old list" }
+        car.sceneWillEnterForeground(scene)
+        car.draw(.starting)
+        car.draw(.signedOut)
+        guard sent.count == 2, sent[1].emptyViewTitleVariants == [t("Not signed in.")] else {
+            return "list changed or stopped updating"
+        }
+        // The third display request fails. The car still has the second list.
+        car.sceneDidEnterBackground(scene)
+        car.sceneWillEnterForeground(scene)
+        guard sent.count == 3, car.list === sent[1] else { return "lost list on failure" }
+        return "fresh once"
     }
 
     /// The car's list as `CarPlayScene` makes it of `shown`, a row after another: name | unread

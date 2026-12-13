@@ -26,29 +26,73 @@ import UIKit
 /// (SmaltinoApp.swift), and the list follows the account on screen. While the car shows the
 /// app, the app counts as on screen, and the core goes on syncing.
 final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
-    private var list: CPListTemplate?
+    private(set) var list: CPListTemplate?
     private var watching: Task<Void, Never>?
     /// What the list shows now.
     private var shown: CarPlay.Shown?
+    private var wasBackgrounded = false
+
+    private static var current: CarPlay.Shown {
+        CarPlay.shown(limit: CPListTemplate.maximumItemCount)
+    }
 
     /// The car's screen, connected: the list, filled from now on. (The selectors CarPlay calls,
     /// spelled out, so that no renaming in Swift can take them from it.)
     @objc(templateApplicationScene:didConnectInterfaceController:)
     func templateApplicationScene(_ scene: CPTemplateApplicationScene,
                                   didConnect interfaceController: CPInterfaceController) {
-        let list = Self.newList()
-        self.list = list
-        // (With a completion: a list CarPlay will not show is said, where without one it is an
-        // exception that stops the app.)
-        interfaceController.setRootTemplate(list, animated: false) { _, error in
-            if let error { NSLog("smaltino: CarPlay did not show the list: \(error.localizedDescription)") }
+        watching?.cancel()
+        connect { [weak interfaceController] list, done in
+            interfaceController?.setRootTemplate(list, animated: false, completion: done)
         }
         watching = Task { [weak self] in
             // The list is drawn anew when what it shows changes; looked at every second.
             while !Task.isCancelled {
-                self?.draw()
+                self?.draw(Self.current)
                 try? await Task.sleep(for: .seconds(1))
             }
+        }
+    }
+
+    // The test can stand in for the display, which needs a car to connect.
+    typealias Display = (CPListTemplate, @escaping (Bool, Error?) -> Void) -> Void
+    private var display: Display?
+
+    func connect(_ display: @escaping Display) {
+        self.display = display
+        wasBackgrounded = false
+        present()
+    }
+
+    // CarPlay can keep a scrolled list where it was, even after an unread conversation
+    // has moved to the top. Start fresh on a real return. At that moment the badge may
+    // already be on the icon while the account still has to sync. Keep the same list
+    // for those updates and through brief interruptions such as Siri.
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        wasBackgrounded = true
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        guard wasBackgrounded else { return }
+        wasBackgrounded = false
+        present()
+    }
+
+    private func present() {
+        guard let display else { return }
+        let previous = list
+        let fresh = Self.newList()
+        list = fresh
+        shown = nil
+        draw(Self.current)
+        // A completion keeps a failure from becoming an exception. If a replacement
+        // fails, keep updating the previous list while it remains on screen.
+        display(fresh) { [weak self] installed, error in
+            guard !installed else { return }
+            if let error { NSLog("smaltino: CarPlay did not show the list: \(error.localizedDescription)") }
+            guard let self, self.list === fresh else { return }
+            self.list = previous
+            self.shown = nil
         }
     }
 
@@ -57,6 +101,8 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
                                   didDisconnectInterfaceController interfaceController: CPInterfaceController) {
         watching?.cancel()
         watching = nil
+        display = nil
+        wasBackgrounded = false
         list = nil
         shown = nil
     }
@@ -79,14 +125,13 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate {
         }
     }
 
-    /// The list, empty, as the car first shows it.
+    /// An empty list, ready to fill before showing it.
     static func newList() -> CPListTemplate {
         CPListTemplate(title: t("Conversations"), sections: [])
     }
 
-    private func draw() {
+    func draw(_ now: CarPlay.Shown) {
         guard let list else { return }
-        let now = CarPlay.shown(limit: CPListTemplate.maximumItemCount)
         guard now != shown else { return }
         shown = now
         let made = Self.fill(list, with: now)
