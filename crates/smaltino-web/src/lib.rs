@@ -301,6 +301,24 @@ pub async fn begin_oauth(
     Ok(OAuthSignIn(RefCell::new(Some(begun))))
 }
 
+/// Begins making an account at the server's own page: see `App::begin_signup`. What it is
+/// given, and what comes after, are as with `begin_oauth`.
+#[wasm_bindgen(js_name = beginSignup)]
+pub async fn begin_signup(
+    homeserver: String,
+    comes_back_to: String,
+    home: String,
+) -> Result<OAuthSignIn, JsError> {
+    let store = StoreConfig {
+        base: STORE_BASE.to_owned(),
+        key: None,
+    };
+    let begun = App::begin_signup(&store, &homeserver, &comes_back_to, &home, false)
+        .await
+        .map_err(js_error)?;
+    Ok(OAuthSignIn(RefCell::new(Some(begun))))
+}
+
 /// Begins a sign-in the older way through a browser (single sign-on): see `App::begin_sso`.
 #[wasm_bindgen(js_name = beginSso)]
 pub async fn begin_sso(

@@ -524,6 +524,27 @@ pub async fn begin_oauth(
     .await
 }
 
+/// Begins making an account at the server's own page: see `App::begin_signup`. What it is
+/// given, and what comes after, are as with `begin_oauth`.
+#[uniffi::export]
+pub async fn begin_signup(
+    store_dir: String,
+    store_key: Option<Vec<u8>>,
+    homeserver: String,
+    comes_back_to: String,
+    home: String,
+) -> Result<Arc<OAuthSignIn>, ClientError> {
+    in_runtime(async move {
+        let store = StoreConfig {
+            base: store_dir,
+            key: store_key,
+        };
+        let begun = App::begin_signup(&store, &homeserver, &comes_back_to, &home, true).await?;
+        Ok(Arc::new(OAuthSignIn(Mutex::new(Some(begun)))))
+    })
+    .await
+}
+
 /// Begins a sign-in the older way through a browser (single sign-on): see `App::begin_sso`.
 #[uniffi::export]
 pub async fn begin_sso(
