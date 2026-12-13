@@ -367,6 +367,7 @@ final class Push {
         content.threadIdentifier = announcement.roomId
         content.userInfo = ["room_id": announcement.roomId, "account": userId]
         if let event = announcement.eventId { content.userInfo["event_id"] = event }
+        content.userInfo[MessageNotification.alert] = true
         if !announcement.isInvitation && shows != .nothing { content.categoryIdentifier = MessageNotification.category }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
             if let error { NSLog("smaltino: the arrival was not announced: \(error)") }
@@ -556,7 +557,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // along was taken over, go back into the list only.)
         if told[CallNotification.missed] != nil {
             if told[CallNotification.again] != nil { return [.list] }
-            return notification.request.content.sound == nil ? [.banner, .list] : [.banner, .list, .sound]
+            return notification.request.content.sound == nil || NotificationSound.call.silent
+                ? [.banner, .list] : [.banner, .list, .sound]
         }
         if told[CallNotification.ring] != nil {
             // (Only the account on screen hears its rings itself: another's is shown. So is
@@ -566,7 +568,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // after the lock was never heard, nor missed: a phone, 4 December 2026.)
             guard told["account"] as? String == AccountsHere.shown,
                   await MainActor.run(body: { UIApplication.shared.applicationState == .active }) else {
-                return [.banner, .list, .sound]
+                return NotificationSound.call.silent ? [.banner, .list] : [.banner, .list, .sound]
             }
             await CallNotifications.cameOnScreen(notification.request)
             return []
@@ -586,7 +588,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // (Whose it is, as the extension read it; not said where it could not tell.)
         let account = told["account"] as? String
         if await MainActor.run(body: { Push.shared.onScreen(roomId, of: account) }) { return [] }
-        return [.banner, .list, .sound]
+        return NotificationSound.silent(for: told) ? [.banner, .list] : [.banner, .list, .sound]
     }
 
     /// A notification was touched: its room is opened, in its account. Or "Reply" or "Mark
