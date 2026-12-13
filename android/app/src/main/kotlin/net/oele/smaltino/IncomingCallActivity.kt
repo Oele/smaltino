@@ -67,7 +67,7 @@ class IncomingCallActivity : ComponentActivity() {
                             RoundDrawnButton(
                                 Drawing.HangUp, t("Decline"), MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError,
                                 onClick = {
-                                    Ringing.live(call)?.let { Ringing.decline(it.account, it.ring.roomId) }
+                                    Ringing.live(call)?.let { Ringing.decline(it) }
                                     finish()
                                 },
                                 size = 64.dp,

@@ -4,6 +4,7 @@ import android.Manifest
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import android.content.ContextWrapper
 import android.app.Activity
 import android.content.Context
@@ -69,6 +70,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import io.livekit.android.renderer.TextureViewRenderer
 import net.oele.smaltino.Ringing
+import net.oele.smaltino.Rung
 import net.oele.smaltino.CallPicture
 import net.oele.smaltino.CallState
 import net.oele.smaltino.Calls
@@ -88,22 +90,34 @@ private fun allowed(context: Context, permission: String) =
  * first where it has not been; refused, the call is joined all the same, to listen.
  */
 @Composable
-fun rememberCallJoining(client: Client): (RoomSummary) -> Unit {
+fun rememberCallJoining(client: Client, answerIn: RoomSummary? = null): (RoomSummary) -> Unit {
     val context = LocalContext.current
-    var wanted by remember { mutableStateOf<RoomSummary?>(null) }
-    fun join(room: RoomSummary) = Calls.join(context, client, room.id, room.name.ifEmpty { t("Unnamed room") }, room.isEncrypted)
+    var wanted by remember(client) { mutableStateOf<(() -> Unit)?>(null) }
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        wanted?.let(::join)
+        wanted?.invoke()
         wanted = null
     }
-    return { room ->
+    fun start(room: RoomSummary, answer: Rung?) {
+        fun join() {
+            if (answer != null && !Ringing.takeAnswer(client, room.id, answer)) return
+            Calls.join(context, client, room.id, room.name.ifEmpty { t("Unnamed room") }, room.isEncrypted)
+        }
         if (allowed(context, Manifest.permission.RECORD_AUDIO)) {
-            join(room)
+            join()
         } else {
-            wanted = room
+            wanted = ::join
             microphone.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
+    // Only the conversation itself handles an answer. Its info page can also start a call.
+    if (answerIn != null) {
+        val answered by Ringing.answered.collectAsStateWithLifecycle()
+        LaunchedEffect(client, answerIn.id, answered) {
+            val rung = answered ?: return@LaunchedEffect
+            if (rung.belongsTo(client.userId(), answerIn.id)) start(answerIn, rung)
+        }
+    }
+    return { room -> start(room, null) }
 }
 
 /**
@@ -588,7 +602,7 @@ fun RingingBar(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(Space.s),
     ) {
         for (rung in rings) {
-            key(rung.ring.eventId) {
+            key(rung.account, rung.ring.eventId) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -615,7 +629,7 @@ fun RingingBar(modifier: Modifier = Modifier) {
                             if (rung.ring.rings) t("Answer") else t("Join the call"),
                             ground = AnswerGreen,
                             ink = Color.White,
-                            onClick = { Ringing.answer(rung.account, rung.ring.roomId) },
+                            onClick = { Ringing.answer(rung) },
                             modifier = Modifier.testTag("ring-answer"),
                             size = 48.dp,
                         )
@@ -625,7 +639,7 @@ fun RingingBar(modifier: Modifier = Modifier) {
                                 t("Decline"),
                                 ground = MaterialTheme.colorScheme.error,
                                 ink = MaterialTheme.colorScheme.onError,
-                                onClick = { Ringing.decline(rung.account, rung.ring.roomId) },
+                                onClick = { Ringing.decline(rung) },
                                 modifier = Modifier.testTag("ring-decline"),
                                 size = 48.dp,
                             )
@@ -633,7 +647,7 @@ fun RingingBar(modifier: Modifier = Modifier) {
                             DrawnButton(
                                 Drawing.Close,
                                 t("Not now"),
-                                onClick = { Ringing.decline(rung.account, rung.ring.roomId) },
+                                onClick = { Ringing.decline(rung) },
                                 modifier = Modifier.testTag("ring-decline"),
                             )
                         }

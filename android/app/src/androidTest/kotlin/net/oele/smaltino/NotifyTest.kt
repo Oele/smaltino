@@ -827,6 +827,23 @@ class NotifyTest : AppTest() {
             assertEquals(null, Ringing.live(Ringing.opening(context, stale, true)))
             assertEquals(null, Ringing.live(Ringing.screen(context, stale)))
 
+            // While opening the conversation or asking for the microphone, the first
+            // ring can expire, be replaced in the same room, or go on for another account.
+            val active = listOf(live)
+            assertTrue(live.stillOn(active, live.ring.until - 1uL))
+            assertFalse(live.stillOn(active, live.ring.until))
+            assertFalse(live.stillOn(emptyList()))
+            assertFalse(live.stillOn(listOf(live.copy(account = bob))))
+            assertFalse(live.belongsTo(bob, room))
+            assertFalse(stale.stillOn(active))
+            instrumentation.runOnMainSync {
+                Ringing.answer(stale)
+                Ringing.decline(stale)
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(null, Ringing.answered.value)
+            assertEquals("the new ring is untouched", live, Ringing.live(screen))
+
             // Android leaves an unlocked, in-use phone on its current screen. Exercise
             // the actual window without changing the emulator's lock or permissions.
             ActivityScenario.launch<IncomingCallActivity>(screen).use {

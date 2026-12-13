@@ -273,7 +273,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         answerWhenVisible = null
         if (AppLock.locked.value || getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         val rung = Ringing.live(answer) ?: return
-        Ringing.answer(rung.account, rung.ring.roomId)
+        Ringing.answer(rung)
     }
 
     override fun onPause() {

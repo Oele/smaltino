@@ -24,7 +24,6 @@ import android.graphics.BitmapFactory
 import net.oele.smaltino.Built
 import net.oele.smaltino.FreshPhoto
 import net.oele.smaltino.carriedThrough
-import net.oele.smaltino.Ringing
 import net.oele.smaltino.Calls
 import net.oele.smaltino.t
 import net.oele.smaltino.Sharing
@@ -323,15 +322,7 @@ fun RoomScreen(
     // The call this app is in, if any, and the way into this room's.
     val anyCall by Calls.state.collectAsStateWithLifecycle()
     val call = anyCall?.takeIf { it.account == client.userId() }
-    val joinCall = rememberCallJoining(client)
-    // A ring that was answered: this is its conversation, and its call is joined.
-    val answered by Ringing.answered.collectAsStateWithLifecycle()
-    LaunchedEffect(answered, room.id) {
-        if (answered == room.id) {
-            Ringing.answered.value = null
-            joinCall(room)
-        }
-    }
+    val joinCall = rememberCallJoining(client, answerIn = room)
     // Someone looked at closely, after a touch on their name.
     var person by remember(room.id) { mutableStateOf<String?>(null) }
     // What is asked about them at once, from their menu in the conversation (PersonMenu.kt).

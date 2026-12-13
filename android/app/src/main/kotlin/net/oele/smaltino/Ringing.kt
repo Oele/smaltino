@@ -1,5 +1,6 @@
 package net.oele.smaltino
 
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -14,13 +15,23 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.MainScope
 import net.oele.smaltino.core.Ring
 import net.oele.smaltino.ui.wording
 
 /** A call the user is being rung for or told of, and for which of the accounts signed in here. */
-data class Rung(val account: String, val ring: Ring)
+data class Rung(val account: String, val ring: Ring) {
+    fun belongsTo(user: String, room: String) = account == user && ring.roomId == room
+
+    /** A caller's name can change. A new call in the same room needs a new tap. */
+    fun sameCall(other: Rung) = other.belongsTo(account, ring.roomId) &&
+        other.ring.eventId == ring.eventId && other.ring.rings == ring.rings
+
+    fun stillOn(active: List<Rung>, now: ULong = System.currentTimeMillis().toULong()): Boolean =
+        ring.until > now && active.any { sameCall(it) && it.ring.until > now }
+}
 
 /**
  * Being called: someone started a call and asked for the user to be rung, as a phone
@@ -36,8 +47,9 @@ object Ringing {
     /** What is on, for the screen. */
     val rings = MutableStateFlow<List<Rung>>(emptyList())
 
-    /** The room of a ring that was answered, until the screen of that conversation has joined its call. */
-    val answered = MutableStateFlow<String?>(null)
+    /** The exact call to answer, while opening its conversation and asking for the microphone. */
+    private val waiting = MutableStateFlow<Rung?>(null)
+    val answered = waiting.asStateFlow()
 
     private val listening = HashMap<Client, Subscription>()
     private var app: SmaltinoApplication? = null
@@ -95,30 +107,54 @@ object Ringing {
     fun shown(now: Boolean) {
         if (inFront == now) return
         inFront = now
+        if (!now) waiting.value = null
         follow()
     }
 
-    /** Answers: the ring is over, and the conversation is opened, where its call is joined. */
-    fun answer(account: String, roomId: String) {
-        // Only a ring that is on: an answer joins the call, with the microphone on.
-        if (rings.value.none { it.account == account && it.ring.roomId == roomId }) return
-        client(account)?.dismissRing(roomId)
+    /** Silence the ring but keep hearing of a hangup until the conversation can actually join. */
+    fun answer(rung: Rung) {
         val app = app ?: return
-        app.notifier.callAnswered(roomId, account)
-        app.account.show(account)
-        answered.value = roomId
-        app.notifier.wanted.value = roomId
+        if (!rung.stillOn(rings.value) || client(rung.account) == null) return
+        app.account.show(rung.account)
+        waiting.value = rung
+        app.notifier.wanted.value = rung.ring.roomId
+        follow()
+    }
+
+    /** Called once the microphone question, if any, has been answered too. */
+    fun takeAnswer(client: Client, roomId: String, rung: Rung): Boolean {
+        val app = app ?: return false
+        if (waiting.value != rung || !rung.belongsTo(client.userId(), roomId)) return false
+        waiting.value = null
+        if (!rung.stillOn(rings.value) || (app.account.stage.value as? Stage.SignedIn)?.client !== client ||
+            AppLock.locked.value || app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        ) {
+            follow()
+            return false
+        }
+        return try {
+            client.dismissRingEvent(roomId, rung.ring.eventId)
+            true
+        } catch (e: ClientException) {
+            Log.w("smaltino-ring", "could not answer the call: $e")
+            follow()
+            false
+        }
     }
 
     /**
      * Declines: the ring is over here, and the one who called is told, as are the account's
      * other devices, which stop ringing.
      */
-    fun decline(account: String, roomId: String) {
-        val client = client(account) ?: return
+    fun decline(rung: Rung) {
+        val client = client(rung.account) ?: return
+        if (waiting.value?.sameCall(rung) == true) waiting.value = null
         declining.launch {
+            if (client !in listening || !rung.stillOn(rings.value)) return@launch
             try {
-                client.declineRing(roomId)
+                // "Not now" on a group announcement must send no decline to the caller.
+                if (rung.ring.rings) client.declineRingEvent(rung.ring.roomId, rung.ring.eventId)
+                else client.declineRing(rung.ring.roomId)
             } catch (e: ClientException) {
                 Log.w("smaltino-ring", "could not decline the call: $e")
             }
@@ -134,7 +170,9 @@ object Ringing {
     private fun follow() {
         val app = app ?: return
         val now = System.currentTimeMillis().toULong()
-        val ringing = rings.value.filter { it.ring.rings && it.ring.until > now }
+        val pending = waiting.value?.takeIf { it.stillOn(rings.value, now) }
+        waiting.value = pending
+        val ringing = rings.value.filter { it.ring.rings && it.ring.until > now && pending?.sameCall(it) != true }
         val announce = !inFront && app.notifier.enabled()
         if (ringing.isEmpty() || !inFront && !announce) {
             sounding?.stop()
@@ -252,8 +290,7 @@ object Ringing {
     /** "Decline" on the notification of a ring. */
     class Declined : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val rung = live(intent) ?: return
-            decline(rung.account, rung.ring.roomId)
+            live(intent)?.let { decline(it) }
         }
     }
 }
