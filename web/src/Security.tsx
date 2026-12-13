@@ -1858,7 +1858,13 @@ function SettingSwitch({
   return <ListRow className={`outset ${className}`} headline={title} supporting={means} wrap disabled={disabled} trailing={{ switch: { on, onChange } }} />;
 }
 
-function Recover({ client }: { client: Client }) {
+/**
+ * The ways to verify this device: the account's recovery key, or another device of it. With
+ * `onTry`, as the step after signing in has it (ConfirmDevice.tsx), told when the key is tried;
+ * starting over with a new identity is left to the account's dialog there.
+ */
+export function Recover({ client, onTry }: { client: Client; onTry?: () => void }) {
+  const signingIn = onTry !== undefined;
   const [key, setKey] = useState("");
   const [resetting, setResetting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1866,6 +1872,7 @@ function Recover({ client }: { client: Client }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    onTry?.();
     setBusy(true);
     setProblem(undefined);
     try {
@@ -1884,7 +1891,9 @@ function Recover({ client }: { client: Client }) {
     <>
     <form className="stack" onSubmit={submit}>
       <p>
-        {t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it.")}
+        {signingIn
+          ? t("Confirm it is you to read your message history on this device.")
+          : t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it.")}
       </p>
       {/* Hidden as a password is, until its eye shows it, over three lines as it was written down. */}
       <TextInput
@@ -1915,8 +1924,12 @@ function Recover({ client }: { client: Client }) {
         headline={t("Verify with another device")}
         onClick={() => client.requestVerification().catch((e) => setProblem(errorWords(e)))}
       />
-      <p className="muted small">{t("Neither of those?")}</p>
-      <ListRow className="outset" leading={{ icon: "again" }} headline={t("Start over with a new identity")} danger onClick={() => setResetting(true)} />
+      {!signingIn && (
+        <>
+          <p className="muted small">{t("Neither of those?")}</p>
+          <ListRow className="outset" leading={{ icon: "again" }} headline={t("Start over with a new identity")} danger onClick={() => setResetting(true)} />
+        </>
+      )}
     </form>
     {resetting && <ResetIdentity client={client} onDone={() => setResetting(false)} />}
     </>
@@ -2003,7 +2016,7 @@ function ResetIdentity({ client, onDone }: { client: Client; onDone: () => void 
 }
 
 /** The steps of comparing emoji with another device of the same account, or with `person`. */
-function Comparison({
+export function Comparison({
   client,
   verification,
   verified,
@@ -2211,7 +2224,7 @@ function NewKey({ recoveryKey, onSaved }: { recoveryKey: string; onSaved: () => 
  * only; with recovery, whether the user has the key, which can be checked here without
  * leaving.
  */
-function SignOutQuestion({
+export function SignOutQuestion({
   client,
   risk,
   onSignOut,
@@ -2221,7 +2234,8 @@ function SignOutQuestion({
   client: Client;
   risk: Exclude<SignOutRisk, "nothing_encrypted">;
   onSignOut: () => void;
-  onSetUpRecovery: () => void;
+  /** Sets up recovery first; left out where that cannot be done (the step after signing in). */
+  onSetUpRecovery?: () => void;
   onCancel: () => void;
 }) {
   const [leaving, setLeaving] = useState(false);
@@ -2307,7 +2321,7 @@ function SignOutQuestion({
           </p>
         )}
         <span className="dialog-actions">
-          {risk === "last_device" ? (
+          {risk === "last_device" && onSetUpRecovery ? (
             <button type="button" className="link" onClick={onSetUpRecovery}>
               {t("Set up recovery")}
             </button>

@@ -13,10 +13,11 @@ type Stage =
   // `again`: the account on screen is to sign in again as its device (`SignInAgain`);
   // `unread`: it could not be brought back from what was kept of it (`Unread`).
   | { name: "signed-out"; error?: string; again?: SignInAgain; unread?: Unread }
-  // Signed in: the rooms at once. The community rules are not asked for here: the stores
+  // Signed in: the rooms at once, but for a device that has just signed in (`fresh`), which is
+  // confirmed first (ConfirmDevice.tsx). The community rules are not asked for here: the stores
   // require that of a chat app, so only the store builds ask (iOS, Android's Google Play
   // build). The rules are the server's and its community's; About links them (projectSite.ts).
-  | { name: "signed-in"; client: Client };
+  | { name: "signed-in"; client: Client; fresh: boolean };
 
 /**
  * The client this page is signing out of, from the moment the user asked. The server refuses
@@ -70,7 +71,7 @@ export function App() {
       (client) => {
         if (!current()) return;
         if (client === "elsewhere") setStage({ name: "elsewhere" });
-        else if (client) setStage({ name: "signed-in", client });
+        else if (client) setStage({ name: "signed-in", client, fresh: false });
         else {
           const waiting = signInAgain();
           // Signing in as the same device locks the server field. Without its server,
@@ -140,7 +141,8 @@ export function App() {
           error={stage.error}
           again={again}
           unread={unread}
-          onSignedIn={(client) => setStage({ name: "signed-in", client })}
+          // (Signed in again as its device, an account goes on as it was.)
+          onSignedIn={(client) => setStage({ name: "signed-in", client, fresh: !again })}
           back={back}
           onBack={() => {
             if (back) switchTo(back.userId);
@@ -171,6 +173,7 @@ export function App() {
       return (
         <Chat
           client={stage.client}
+          fresh={stage.fresh}
           onSignOut={() => signOut(stage.client)}
           onSignedOut={async () => {
             // (Or by the sign-out asked for here, which goes on by itself: `signingOut`.)

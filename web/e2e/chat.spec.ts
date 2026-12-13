@@ -120,13 +120,40 @@ async function openSignInForm(page: Page, server = "Server") {
   await page.getByLabel(server).waitFor({ timeout: 15_000 }).catch(() => page.reload());
 }
 
-async function signIn(page: Page, user: User) {
-  await openSignInForm(page);
+async function submitSignIn(page: Page, user: User) {
   await page.getByLabel("Server").fill(LAB);
   await page.getByLabel("Username").fill(user.name);
   await page.getByLabel("Password").fill(user.password);
   await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+/** Signs in on the account's first device, which goes straight to its rooms: the step after signing in is never passed here unseen. */
+async function signIn(page: Page, user: User) {
+  await openSignInForm(page);
+  await submitSignIn(page, user);
   await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+}
+
+/** Signs in on a further device of the account, which is to be confirmed before its rooms show. */
+async function signInToConfirm(page: Page, user: User) {
+  await openSignInForm(page);
+  await submitSignIn(page, user);
+  await expect(page.getByRole("heading", { name: "Verify this device" })).toBeVisible();
+  await expect(page.getByLabel("Recovery key")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toHaveCount(0);
+}
+
+/** Past the step without confirming the device; that it is not verified is still said. */
+async function continueWithoutConfirming(page: Page) {
+  await page.getByRole("button", { name: "Can't confirm?" }).click();
+  await page.getByRole("button", { name: "Continue without confirming" }).click();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Verify", exact: true })).toBeVisible();
+}
+
+async function signInWithoutConfirming(page: Page, user: User) {
+  await signInToConfirm(page, user);
+  await continueWithoutConfirming(page);
 }
 
 function composer(page: Page) {
@@ -962,7 +989,7 @@ test("an emoji the device's own font lacks is drawn all the same", async ({ brow
     // so the other emoji since 2020; not the older ones, which every system has.
     const bare = await openPage(plain);
     await bare.route("**/fonts/smaltino-emoji.woff2", (route) => route.abort());
-    await signIn(bare, tom);
+    await signInWithoutConfirming(bare, tom);
     await bare.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: new RegExp(`^Faces ${run}`) }).click();
     await expect(composer(bare)).toBeEnabled();
     await expect(await pick(bare, "grinning face")).toBeVisible();
@@ -1437,7 +1464,7 @@ test("what is heard of across the account", async ({ browser }) => {
 
   // Another device of the account has the same.
   const b = await openPage(browser);
-  await signIn(b, hedda);
+  await signInWithoutConfirming(b, hedda);
   shown = await settings(b);
   await expect(shown.getByRole("radiogroup", { name: "Groups" }).getByRole("radio", { name: "Mentions and keywords" })).toHaveAttribute("aria-checked", "true");
   await expect(shown.getByRole("switch", { name: "Messages to everyone (@room)" })).not.toBeChecked();
@@ -1459,7 +1486,10 @@ test("a new identity when nothing is left to verify with", async ({ browser }) =
   await a.getByRole("button", { name: "I have saved it" }).click();
 
   const a2 = await openPage(browser);
-  await signIn(a2, nora);
+  // (Not offered in the step after signing in, which can be passed without.)
+  await signInToConfirm(a2, nora);
+  await expect(a2.getByRole("button", { name: "Start over with a new identity" })).toHaveCount(0);
+  await continueWithoutConfirming(a2);
   await a2.getByRole("button", { name: "Verify", exact: true }).click();
   await a2.getByRole("button", { name: "Start over with a new identity" }).click();
   // What it means, asked once more; "Cancel" leaves all as it was.
@@ -1629,7 +1659,7 @@ signOutTest("signing out warns when encrypted messages would be lost", async ({ 
   const u2 = await openPage(browser);
   await signIn(u2, ulla);
   const u = await openPage(browser);
-  await signIn(u, ulla);
+  await signInWithoutConfirming(u, ulla);
   await expect(row(u, "Glazes")).toBeVisible();
   await askToSignOut(u);
   const elsewhere = u.getByRole("alertdialog", { name: "Sign out?" });
@@ -1690,7 +1720,7 @@ test("shields and an identity that changed", async ({ browser }) => {
 
   // A second device of Wout's, which he never verifies.
   const w2 = await openPage(browser);
-  await signIn(w2, wout);
+  await signInWithoutConfirming(w2, wout);
   await row(w2, "Glazes").click();
   await say(w2, "from the new phone");
   const mark = messages(v)
@@ -1716,6 +1746,142 @@ test("shields and an identity that changed", async ({ browser }) => {
   await expect(notice).toContainText(`${wout.name}'s identity has changed.`, { timeout: 30_000 });
   await notice.getByRole("button", { name: "OK" }).click();
   await expect(notice).toHaveCount(0);
+});
+
+test("a fresh device keeps rooms closed until an explicit choice and remembers that choice for this session", async ({ browser }) => {
+  const user = await register(`confirm${runId()}`);
+  const first = await openPage(browser);
+  await signIn(first, user);
+  await expect(first.getByRole("button", { name: "Set up recovery" })).toBeVisible();
+  await startNew(first, "New room");
+  await first.getByLabel("Room name").fill("Glazes");
+  await first.getByRole("button", { name: "Create room" }).click();
+  await expect(composer(first)).toBeEnabled();
+  const page = await openPage(browser, undefined, { viewport: { width: 390, height: 844 } });
+  // (That the new device has heard of the encrypted room, which signing out asks about.)
+  const heard = page.context().waitForEvent("response", { predicate: async (r) => r.ok() && /\/sync(\?|$)/.test(r.url()) && (await r.text().catch(() => "")).includes("Glazes") });
+  await openSignInForm(page);
+  // A fast handoff must not show conversations even for one frame.
+  await page.evaluate(() => {
+    new MutationObserver((changes) => {
+      if (changes.some((change) => [...change.addedNodes].some((node) =>
+        node instanceof Element && (node.matches(".chat") || node.querySelector(".chat"))))) {
+        document.documentElement.dataset.sawChat = "yes";
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await submitSignIn(page, user);
+  const title = page.getByRole("heading", { name: "Verify this device" });
+  const help = page.getByRole("button", { name: "Can't confirm?" });
+  const skip = page.getByRole("button", { name: "Continue without confirming" });
+  const rooms = page.getByRole("navigation", { name: "Rooms" });
+  await expect(title).toBeVisible();
+  await expect(page.getByText(user.userId, { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Recovery key")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Verify with another device" })).toBeVisible();
+  await expect(skip).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(title).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/confirm-device.png" });
+  await help.click();
+  await expect(page.getByText("Some messages may be unreadable. You can verify this device later in your account.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(skip).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/confirm-help.png" });
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page.getByLabel("Recovery key")).toBeVisible();
+  // Signing out from here asks what it asks from the account.
+  await heard;
+  await page.waitForTimeout(1000);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  const leaving = page.getByRole("alertdialog", { name: "Sign out?" });
+  await expect(leaving).toContainText("stay readable on your other devices only");
+  await leaving.getByRole("button", { name: "Cancel" }).click();
+  await expect(leaving).toHaveCount(0);
+  await help.click();
+  await expect(rooms).toHaveCount(0);
+  await expect(page.locator("html")).not.toHaveAttribute("data-saw-chat", "yes");
+  await skip.click();
+  await expect(rooms).toBeVisible();
+  await expect(page.getByRole("button", { name: "Verify", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(rooms).toBeVisible();
+  await expect(title).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Verify", exact: true })).toBeVisible();
+
+  // And signed out from there, the form is back. (Asked first, or not: whether the device has
+  // heard of the encrypted room by then.)
+  const another = await openPage(browser);
+  await signInToConfirm(another, user);
+  await another.getByRole("button", { name: "Sign out" }).click();
+  const password = another.getByLabel("Password");
+  const sure = another.getByRole("alertdialog", { name: "Sign out?" }).getByRole("button", { name: "Sign out" });
+  await expect(password.or(sure)).toBeVisible({ timeout: 30_000 });
+  if (await sure.isVisible()) await sure.click();
+  await expect(password).toBeVisible({ timeout: 30_000 });
+  await expect(another.locator(".chat")).toHaveCount(0);
+});
+
+test("a slow trust check offers sign-out and an explicit choice without treating unknown as verified", async ({ browser }) => {
+  const user = await register(`slowtrust${runId()}`);
+  const first = await openPage(browser);
+  await signIn(first, user);
+  const page = await openPage(browser);
+  // Hold back only the core's trust updates. Let its real sync, session and
+  // account events through, then release the latest genuine device state.
+  await page.addInitScript(() => {
+    window.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        let last: unknown;
+        const hold = (event: MessageEvent) => {
+          if (typeof event.data?.value?.backing_up !== "boolean" || !event.data.value.device) return;
+          last = event.data;
+          event.stopImmediatePropagation();
+        };
+        this.addEventListener("message", hold);
+        window.addEventListener("release-trust", () => {
+          this.removeEventListener("message", hold);
+          if (last) this.dispatchEvent(new MessageEvent("message", { data: last }));
+        }, { once: true });
+      }
+    };
+  });
+  await openSignInForm(page);
+  await submitSignIn(page, user);
+  await expect(page.getByText("Checking this device…")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeEnabled();
+  const help = page.getByRole("button", { name: "Can't confirm?" });
+  await expect(help).toHaveCount(0);
+  await expect(help).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".chat")).toHaveCount(0);
+  await help.click();
+  await page.getByRole("button", { name: "Continue without confirming" }).click();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("release-trust")));
+  await expect(page.getByRole("button", { name: "Verify", exact: true })).toBeVisible();
+  await expect(page.locator(".confirm-device")).toHaveCount(0);
+});
+
+test("a trusted device can offer verification during sign-in and cancelling stays on the step", async ({ browser }) => {
+  const user = await register(`offer${runId()}`);
+  const first = await openPage(browser);
+  await signIn(first, user);
+  await first.getByTitle("Account", { exact: true }).click();
+  await first.getByRole("tab", { name: "Devices" }).click();
+  const next = await openPage(browser);
+  await signInToConfirm(next, user);
+  await first.getByRole("button", { name: "Verify: Smaltino web" }).click();
+  await expect(next.getByText("offers to verify this one: ")).toContainText("Smaltino web");
+  await next.getByRole("button", { name: "Accept", exact: true }).click();
+  const emoji = (p: Page) => p.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem");
+  await expect(emoji(next)).toHaveCount(7);
+  await expect(emoji(first)).toHaveCount(7);
+  expect(await emoji(next).allInnerTexts()).toEqual(await emoji(first).allInnerTexts());
+  if (process.env.SHOTS) await next.screenshot({ path: "../.lab/shots/confirm-comparison.png" });
+  await next.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(next.getByLabel("Recovery key")).toBeVisible();
+  await expect(next.locator(".chat")).toHaveCount(0);
 });
 
 test("the recovery key verifies a new device and brings back the history", async ({ browser }) => {
@@ -1750,7 +1916,7 @@ test("the recovery key verifies a new device and brings back the history", async
   await expect.poll(() => backedUpSessions(aliceToken, room!)).toBeGreaterThan(0);
 
   const a2 = await openPage(browser);
-  await signIn(a2, alice);
+  await signInWithoutConfirming(a2, alice);
   // The fresh device knows the conversation by the other person's name.
   await row(a2, bob.name).click();
   await expect(messages(a2).getByText("Waiting for the key to this message…")).toBeVisible();
@@ -1765,6 +1931,24 @@ test("the recovery key verifies a new device and brings back the history", async
   await a2.getByRole("button", { name: "Close" }).click();
   await expect(a2.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
   await expect(messages(a2).getByText("kept safe")).toBeVisible();
+
+  // A further device enters the key at sign-in, before seeing any conversations.
+  const a3 = await openPage(browser);
+  await signInToConfirm(a3, alice);
+  const confirm = a3.getByRole("button", { name: "Verify this device" });
+  await a3.getByLabel("Recovery key").fill("not my recovery key");
+  await confirm.click();
+  await expect(a3.getByRole("alert")).toContainText("not this account's recovery key");
+  await expect(a3.locator(".chat")).toHaveCount(0);
+  await a3.getByLabel("Recovery key").fill(key);
+  await confirm.click();
+  await expect(a3.getByRole("status")).toContainText("This device is verified");
+  await expect(a3.getByLabel("Recovery key")).toHaveCount(0);
+  if (process.env.SHOTS) await a3.screenshot({ path: "../.lab/shots/confirm-verified.png" });
+  await a3.getByRole("button", { name: "Continue" }).click();
+  await row(a3, bob.name).click();
+  await expect(messages(a3).getByText("kept safe")).toBeVisible();
+  await expect(a3.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
 });
 
 // Without the recovery key: a new sign-in asks an already trusted device, the user compares
@@ -1785,10 +1969,9 @@ test("a new device is verified by comparing emoji with a trusted one", async ({ 
   await expect(messages(a).getByText("note to self")).toBeVisible();
 
   const a2 = await openPage(browser);
-  await signIn(a2, alice);
-  await a2.getByRole("button", { name: "Verify", exact: true }).click();
+  await signInToConfirm(a2, alice);
   await a2.getByRole("button", { name: "Verify with another device" }).click();
-  await expect(a2.getByRole("dialog", { name: "Account" }).getByRole("status")).toContainText("accept the request");
+  await expect(a2.getByRole("main").getByRole("status")).toContainText("accept the request");
 
   // The trusted device is told, and the user accepts there. It hears of a new sign-in a
   // moment after it happens, and the SDK drops a request from a device it has not heard of
@@ -1814,19 +1997,19 @@ test("a new device is verified by comparing emoji with a trusted one", async ({ 
   expect(await shown(a2)).toEqual(await shown(a));
 
   await a2.getByRole("button", { name: "They match" }).click();
-  await expect(a2.getByRole("dialog", { name: "Account" }).getByRole("status")).toContainText("Waiting for you to confirm on the other device");
+  await expect(a2.getByRole("main").getByRole("status")).toContainText("Waiting for you to confirm on the other device");
+  await expect(a2.locator(".chat")).toHaveCount(0);
   await a.getByRole("button", { name: "They match" }).click();
   for (const page of [a, a2]) {
-    await expect(page.getByRole("dialog").getByRole("status")).toContainText("verified each other");
+    await expect(page.getByRole(page === a ? "dialog" : "main").getByRole("status")).toContainText("verified each other");
     await page.getByRole("button", { name: "Continue" }).click();
   }
 
   // The new device is trusted now. Like the first one it is asked to set up recovery, which
   // only a verified device is asked, and no longer to verify.
-  await expect(a2.getByRole("button", { name: "Create recovery key" })).toBeVisible();
-  await a2.getByRole("button", { name: "Close" }).click();
-  await expect(a2.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
+  await expect(a2.getByRole("navigation", { name: "Rooms" })).toBeVisible();
   await expect(a2.getByRole("button", { name: "Set up recovery" })).toBeVisible();
+  await expect(a2.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
   // And it reads what was written before it existed.
   await row(a2, roomName).click();
   await expect(messages(a2).getByText("note to self")).toBeVisible();
@@ -2828,7 +3011,7 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   // Those picked are the account's: on another device of Bob's, the same, the most often
   // picked first (the fire engine, twice).
   const b2 = await openPage(browser);
-  await signIn(b2, bob);
+  await signInWithoutConfirming(b2, bob);
   await row(b2, alice.name).click();
   await b2.getByRole("button", { name: "Emoji", exact: true }).click();
   const often = b2.getByRole("dialog", { name: "Emoji" }).getByRole("group", { name: "Picked most often" });
@@ -5728,7 +5911,7 @@ test("the browser's own size of text is the page's as it comes, the app's own on
       document.head.append(twice);
     }),
   );
-  await signIn(zoomed, ida);
+  await signInWithoutConfirming(zoomed, ida);
   await row(zoomed, "Tile sizes").click();
   await expect(composer(zoomed)).toBeVisible();
   await expect(zoomed.getByRole("navigation", { name: "Rooms" })).toBeHidden();
@@ -5934,7 +6117,7 @@ test("themes: each in its own ground and accent, and the same on another device 
   // Another device of the account starts in it.
   const other = await openPage(browser);
   await other.emulateMedia({ colorScheme: "light" });
-  await signIn(other, tilde);
+  await signInWithoutConfirming(other, tilde);
   await expect(other.locator("html")).toHaveAttribute("data-accent", "teal");
   await row(other, "Swatches").click();
   await expect(composer(other)).toBeEnabled();
@@ -12770,7 +12953,7 @@ test("a session whose device was deleted while the page was closed leads to the 
   await expect.poll(() => localDatabases(page).then((names) => names.filter((name) => name.includes(saved.store)))).toEqual([]);
 
   // A new sign-in is a new device, and the old token is not heard of again.
-  await signIn(page, user);
+  await signInWithoutConfirming(page, user);
   expect((await keptSession(page)).device_id).not.toBe(saved.device_id);
   await noMoreRequests(page, stale);
 });
@@ -13112,7 +13295,7 @@ test("a list of kept sessions that cannot be read, with no copies to make it ane
   await expect(page.getByLabel("Server")).toHaveValue(LAB);
   expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions"))).toBeNull();
   // A sign-in is then a new device.
-  await signIn(page, user);
+  await signInWithoutConfirming(page, user);
   expect((await keptSession(page)).device_id).not.toBe(saved.device_id);
 });
 
@@ -13288,7 +13471,7 @@ test("devices: grouped by whether they are verified, a new sign-in vouched for, 
 
   // A second sign-in shows up among those not verified, in red.
   const second = await openPage(browser);
-  await signIn(second, kira);
+  await signInWithoutConfirming(second, kira);
   const other = others.getByRole("listitem");
   await expect(other).toHaveCount(1);
   await expect(other).toContainText("Not verified");
@@ -13324,7 +13507,7 @@ test("devices: grouped by whether they are verified, a new sign-in vouched for, 
   // A third sign-in, not verified. All that are not verified are chosen at once, and the
   // verified second one besides; signing them out together takes the account's password.
   const third = await openPage(browser);
-  await signIn(third, kira);
+  await signInWithoutConfirming(third, kira);
   await expect(others.getByRole("listitem")).toHaveCount(1);
   await panel.getByRole("checkbox", { name: "Select all" }).check();
   await vouched.getByRole("checkbox", { name: "Select: Smaltino web" }).check();
@@ -17459,7 +17642,7 @@ test("settings are rows: a switch the whole row turns, what does something red w
 
   // A second sign-in, not verified: the other ways to verify it are rows, starting over red.
   const b = await openPage(browser);
-  await signIn(b, kai);
+  await signInWithoutConfirming(b, kai);
   await b.getByRole("button", { name: "Verify", exact: true }).click();
   const bSecurity = b.getByRole("tabpanel", { name: "Security" });
   const bEdge = (await box(bSecurity)).x + 16;
@@ -18024,7 +18207,7 @@ test("banners are one band in three tones", async ({ browser }) => {
   // Vic starts over with a new identity on another device: for Una, who had verified him,
   // that is wrong now. Its name is the title; its action under the words on a device's width.
   const v2 = await openPage(browser);
-  await signIn(v2, vic);
+  await signInWithoutConfirming(v2, vic);
   await v2.getByRole("button", { name: "Verify", exact: true }).click();
   await v2.getByRole("button", { name: "Start over with a new identity" }).click();
   await v2.getByRole("alertdialog", { name: "Start over with a new identity?" }).getByRole("button", { name: "Start over" }).click();
@@ -18890,7 +19073,7 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   // ── On a touch screen: a chip, a segment and a filter take a touch of 48 ─────────────────
   const t = await openPage(browser, undefined, { hasTouch: true, isMobile: true, viewport: { width: 390, height: 800 } });
   expect(await t.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-  await signIn(t, ines);
+  await signInWithoutConfirming(t, ines);
   /** Where a touch lands at the corners and sides of a 46 px square around its middle. */
   const missed = (target: Locator) =>
     target.evaluate((e) => {
@@ -19139,6 +19322,9 @@ test("the app speaks the browser's language, or the one chosen in the settings",
   await m.getByLabel("Gebruikersnaam").fill(ann.name);
   await m.getByLabel("Wachtwoord").fill(ann.password);
   await m.getByRole("button", { name: "Aanmelden" }).click();
+  const nl = JSON.parse(readFileSync(resolve(import.meta.dirname, "../src/i18n/nl.json"), "utf8")) as Record<string, string>;
+  await m.getByRole("button", { name: nl["Can't confirm?"]! }).click();
+  await m.getByRole("button", { name: nl["Continue without confirming"]! }).click();
   await m.getByRole("navigation", { name: "Kamers" }).locator("button.room-row").filter({ hasText: "Oven" }).click();
   // (Found by where they stand: what they are called is Dutch here.)
   const box = m.locator(".composer textarea");
@@ -22285,7 +22471,7 @@ test("a ring is declined, and one that is given up goes by itself", async ({ bro
   // in just before the call, its keys came after the ring now and then, and it could not
   // read the ring: 1 run in 5 on 8 December 2026, 3 in 5 with an unoptimised core.)
   const b2 = await openPage(browser);
-  await signIn(b2, ben);
+  await signInWithoutConfirming(b2, ben);
   const onlooker = await apiToken(await register(`ringcai${run}`));
   await expect.poll(() => devicesWithKeys(onlooker, ben), { timeout: 30_000 }).toHaveLength(2);
   await startNew(a, "Chat with someone");
