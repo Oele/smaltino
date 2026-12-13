@@ -278,15 +278,21 @@ final class RoomsLookTests: RoomListTest {
         XCTAssertTrue(studio.waitForNonExistence(timeout: 30), "the rooms left, closed")
         for _ in 0..<4 where !(kilns.exists && kilns.isHittable) { app.swipeDown() }
 
-        let filter = app.buttons["conversation-filter"]
+        let filter = roomFilter("Unread")
         for _ in 0..<4 where !filter.exists || !filter.isHittable { app.swipeDown() }
         chooseRoomFilter("Mentions")
         XCTAssertTrue(wheels.waitForExistence(timeout: 30), "the room whose last message mentions Pia")
         XCTAssertFalse(kilns.exists || adas.exists)
         chooseRoomFilter("Favourites")
+        XCTAssertTrue(wheels.waitForExistence(timeout: 30))
+        XCTAssertFalse(kilns.exists, "a favourite without a mention stays out")
+        chooseRoomFilter("Mentions", selected: false)
         XCTAssertTrue(kilns.waitForExistence(timeout: 30) && wheels.exists)
         row(kilns, high: 72, "a room in the filtered timeline")
-        chooseRoomFilter("All conversations")
+        chooseRoomFilter("Rooms")
+        XCTAssertTrue(roomFilter("Favourites").isSelected)
+        clearRoomFilters()
+        XCTAssertTrue(adas.waitForExistence(timeout: 30), "a DM outside both choices returns")
 
         // The search's conversations, as the list has them; among them one in which nothing
         // was said yet, as tall as the others.

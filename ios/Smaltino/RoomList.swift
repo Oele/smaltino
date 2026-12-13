@@ -8,7 +8,22 @@ final class ListState {
     /// The space chosen above the list, if one is: the list then holds its rooms only, and
     /// a room made from the "+" goes into it unless that is changed.
     var space: String?
-    var filter: RoomListFilter = .all
+    fileprivate var filters: [RoomListFilter] = []
+
+    /// The core intersects the choices before paging. Invitations stand alone, and
+    /// selecting one kind of joined conversation replaces the other.
+    fileprivate func toggle(_ choice: RoomListFilter) {
+        if filters.contains(choice) {
+            filters.removeAll { $0 == choice }
+        } else if choice == .invitations || filters.contains(.invitations) {
+            filters = [choice]
+        } else {
+            if choice == .direct || choice == .rooms {
+                filters.removeAll { $0 == .direct || $0 == .rooms }
+            }
+            filters.append(choice)
+        }
+    }
 
     fileprivate private(set) var scope: RoomScope?
     fileprivate private(set) var result: RoomList?
@@ -18,7 +33,7 @@ final class ListState {
         guard self.scope != scope else { return }
         stopFiltering()
         self.scope = scope
-        subscription = client.subscribeFilteredRooms(filter: scope.filter, roomIds: scope.roomIds, query: "",
+        subscription = client.subscribeFilteredRooms(filters: scope.filters, roomIds: scope.roomIds, query: "",
                                                        listener: RoomListHeard { [weak self] list in
             onMain {
                 guard self?.scope == scope else { return }
@@ -109,7 +124,7 @@ private let conversationSections: [Shelf] = [
 ]
 
 private struct RoomScope: Equatable {
-    let filter: RoomListFilter
+    let filters: [RoomListFilter]
     let roomIds: [String]?
 }
 
@@ -122,10 +137,11 @@ private extension RoomListFilter {
         case .favourites: "Favourites"
         case .rooms: "Rooms"
         case .mentions: "Mentions"
+        case .invitations: "Invitations"
         }
     }
 
-    static let choices: [Self] = [.all, .unread, .direct, .favourites, .rooms, .mentions]
+    static let choices: [Self] = [.unread, .direct, .rooms, .favourites, .mentions, .invitations]
 }
 
 /// The rooms of a space, as the server last said.
@@ -246,12 +262,12 @@ struct RoomListView<Notices: View>: View {
     /// The base subscription also feeds notifications, the Space picker and open rooms.
     /// A separate subscription applies the selected scope before paginating the room list.
     private var scope: RoomScope {
-        RoomScope(filter: state.filter, roomIds: state.space == nil ? nil : inSpace?.ids)
+        RoomScope(filters: state.filters, roomIds: state.space == nil ? nil : inSpace?.ids)
     }
 
     private var scopedResult: RoomList? { state.scope == scope ? state.result : nil }
     private var loaded: Bool { scopedResult != nil }
-    private var growsBaseList: Bool { state.filter == .all && state.space == nil && session.hasMore }
+    private var growsBaseList: Bool { state.filters.isEmpty && state.space == nil && session.hasMore }
     private var hasMore: Bool { (scopedResult?.hasMore ?? false) || growsBaseList }
 
     private func showMore() {
@@ -260,7 +276,7 @@ struct RoomListView<Notices: View>: View {
     }
 
     private var more: [PublicRoom] {
-        narrowed || state.filter != .all ? [] : (within ?? []).filter { !$0.joined }
+        narrowed || !state.filters.isEmpty ? [] : (within ?? []).filter { !$0.joined }
     }
 
     /// Whether the chosen space is no longer one the user is in.
@@ -269,11 +285,11 @@ struct RoomListView<Notices: View>: View {
         return !joinedSpaces.contains { $0.id == space }
     }
 
-    private var canFold: Bool { state.filter == .all && !narrowed }
+    private var canFold: Bool { state.filters.isEmpty && !narrowed }
 
     var body: some View {
         let shown = scopedResult?.rooms ?? []
-        let shelves = (state.filter == .all ? conversationSections : [])
+        let shelves = (state.filters.isEmpty ? conversationSections : [])
             .map { (shelf: $0, rooms: shown.filter($0.holds)) }
             .filter { !$0.rooms.isEmpty }
         Group {
@@ -282,7 +298,7 @@ struct RoomListView<Notices: View>: View {
                 Color.clear.accessibilityHidden(true)
             case .compact:
                 // (Its sections one after another, none folded away; or what a filter left.)
-                RoomRail(session: session, sections: state.filter == .all ? shelves.map(\.rooms) : [shown], chosen: chosen,
+                RoomRail(session: session, sections: state.filters.isEmpty ? shelves.map(\.rooms) : [shown], chosen: chosen,
                          more: hasMore ? showMore : nil, moreAt: [shown.count, growsBaseList ? session.rooms.count : 0]) {
                     path.append($0.id)
                 }
@@ -387,9 +403,9 @@ struct RoomListView<Notices: View>: View {
                 // itself is a page, below). Where a filter left nothing, as a page there too, with
                 // the way out of it, as Element X has it: "Show all" (the space chosen stays).
                 if let hint = hint(nothing: shown.isEmpty), hint != t("No conversations yet.") {
-                    if state.filter != .all {
+                    if !state.filters.isEmpty {
                         EmptyState(text: hint, size: .page, symbol: "line.3.horizontal.decrease.circle",
-                                   action: (t("Show all"), { state.filter = .all }), id: "rooms-filtered-none")
+                                   action: (t("Show all"), { state.filters = [] }), id: "rooms-filtered-none")
                             // (Its button drawn as one, in the accent: a row's own would be the
                             // row's words, the whole row touched.)
                             .buttonStyle(.borderless)
@@ -398,7 +414,7 @@ struct RoomListView<Notices: View>: View {
                         EmptyState(text: hint).stateRow()
                     }
                 }
-                if state.filter != .all {
+                if !state.filters.isEmpty {
                     ForEach(shown) { room in row(room) }
                 }
                 ForEach(shelves, id: \.shelf.title) { shelf, rooms in
@@ -433,7 +449,7 @@ struct RoomListView<Notices: View>: View {
                         .task(id: [shown.count, growsBaseList ? session.rooms.count : 0]) { showMore() }
                 }
                 // The rooms left, apart from the list.
-                if !left.isEmpty && !narrowed && state.space == nil && state.filter == .all {
+                if !left.isEmpty && !narrowed && state.space == nil && state.filters.isEmpty {
                     Button(t("Rooms you left ({n})", ["n": left.count])) { showingLeft = true }
                         .buttonStyle(.borderless)
                         .font(.labelLarge)
@@ -451,8 +467,8 @@ struct RoomListView<Notices: View>: View {
         .surfaces()
         // A room that something new was said in moves up to its place; rooms come, go and
         // fold away as rows do (`listMotion`).
-        .listMotion(state.filter == .all ? rows(shelves) : shown.map(\.id))
-        // A new account can still open the conversation filter behind the empty state.
+        .listMotion(state.filters.isEmpty ? rows(shelves) : shown.map(\.id))
+        // A new account can still choose filters behind the empty state.
         .overlay {
             if hint(nothing: shown.isEmpty) == t("No conversations yet.") {
                 EmptyState(text: t("No conversations yet."), size: .page,
@@ -481,7 +497,7 @@ struct RoomListView<Notices: View>: View {
     /// What to say in place of a list that holds nothing.
     private func hint(nothing: Bool) -> String? {
         guard nothing, more.isEmpty, !asking, !spaceFailed, !hasMore, loaded else { return nil }
-        if state.filter != .all { return t("No conversations match this filter.") }
+        if !state.filters.isEmpty { return t("No conversations match this filter.") }
         if narrowed { return t("No room with that name.") }
         return state.space != nil ? t("You are in none of this space's rooms yet.") : t("No conversations yet.")
     }
@@ -682,32 +698,43 @@ struct RoomListView<Notices: View>: View {
         .accessibilityLabel(t("Spaces"))
     }
 
+    /// Keep Clear in reach even when larger text leaves only one chip in view.
     private var conversationFilter: some View {
-        @Bindable var list = state
-        return Menu {
-            Picker(t("Conversation filters"), selection: $list.filter) {
-                ForEach(RoomListFilter.choices, id: \.self) { filter in
-                    Text(t(filter.name)).tag(filter)
+        HStack(spacing: 0) {
+            ScrollViewReader { row in
+                SidewaysRow {
+                    HStack(spacing: Space.s) {
+                        ForEach(RoomListFilter.choices, id: \.self) { filter in
+                            Chip(t(filter.name), chosen: state.filters.contains(filter)) { state.toggle(filter) }
+                                .accessibilityIdentifier("conversation-filter-\(filter.name)")
+                                .id(filter)
+                        }
+                    }
+                    .padding(.horizontal, Space.l)
+                }
+                .accessibilityIdentifier("conversation-filters")
+                .onChange(of: state.filters) { old, now in
+                    // Clear may have taken the place of the chip just touched.
+                    if let added = now.last, !old.contains(added) { row.scrollTo(added) }
                 }
             }
-            .pickerStyle(.inline)
-        } label: {
-            HStack(spacing: Space.s) {
-                Text(t(state.filter.name)).font(.titleSmall)
-                Image(systemName: "chevron.down").font(.labelMedium)
-                    .accessibilityHidden(true)
+            if !state.filters.isEmpty {
+                Button { state.filters = [] } label: {
+                    Text(t("Clear")).font(.labelLarge)
+                        .fixedSize()
+                        .frame(minWidth: Touch.least, minHeight: Touch.least)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .padding(.trailing, Space.l)
+                .accessibilityIdentifier("conversation-filter-clear")
             }
-            .frame(maxWidth: .infinity, minHeight: Touch.least, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .menuOrder(.fixed)
-        .buttonStyle(.borderless)
-        .tint(Theme.onSurface)
-        .accessibilityLabel(t("Conversation filters"))
-        .accessibilityValue(t(state.filter.name))
-        .accessibilityIdentifier("conversation-filter")
-        .listRowInsets(EdgeInsets(top: 0, leading: Space.l, bottom: 0, trailing: Space.l))
+        .frame(minHeight: Touch.least)
+        .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(t("Conversation filters"))
     }
 
     private func fold(_ title: String) {

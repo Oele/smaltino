@@ -8,7 +8,7 @@ import XCTest
 final class RoomListTests: RoomListTest {
     /// A single timeline, filters with overlapping room types, compact invitations,
     /// and a room moving above a DM when a new message arrives.
-    func testConversationsFollowRecentActivityAndFilterFromOneMenu() async throws {
+    func testConversationsFollowRecentActivityAndFilterWithChips() async throws {
         let lab = try Lab()
         let run = Lab.run
         let me = "ada\(run)"
@@ -22,7 +22,7 @@ final class RoomListTests: RoomListTest {
         XCTAssertTrue(showing("No conversations yet.").waitForExistence(timeout: 60))
         chooseRoomFilter("Unread")
         XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
-        chooseRoomFilter("All conversations")
+        clearRoomFilters()
         XCTAssertTrue(showing("No conversations yet.").waitForExistence(timeout: 30))
 
         let (wheel, kiln) = ("Wheel \(run)", "Kiln \(run)")
@@ -56,33 +56,56 @@ final class RoomListTests: RoomListTest {
         wait(person, says: "the newest message", "the direct chat updated")
         try await eventually("the newest message first") { person.frame.minY < room.frame.minY }
         shot("recent-conversations")
-        let filter = app.buttons["conversation-filter"]
-        XCTAssertEqual(filter.value as? String, "All conversations")
-        filter.tap()
-        let choices = ["All conversations", "Unread", "DMs", "Favourites", "Rooms", "Mentions"]
-        let items = choices.map { app.buttons[$0] }
-        XCTAssertTrue(app.buttons["Mentions"].waitForExistence(timeout: 10))
-        XCTAssertTrue(items.allSatisfy(\.isHittable), "all six choices are visible")
-        XCTAssertTrue(zip(items, items.dropFirst()).allSatisfy { $0.frame.midY < $1.frame.midY }, "one vertical menu")
-        shot("conversation-filter-menu")
-        app.buttons["DMs"].tap()
-        XCTAssertEqual(filter.value as? String, "DMs")
+        let unread = roomFilter("Unread")
+        let direct = roomFilter("DMs")
+        XCTAssertFalse(app.buttons["conversation-filter-clear"].exists)
+        XCTAssertLessThan(unread.frame.midX, direct.frame.midX)
+        XCTAssertEqual(unread.frame.midY, direct.frame.midY, accuracy: 1, "the choices share a row")
+        chooseRoomFilter("DMs")
         XCTAssertTrue(room.waitForNonExistence(timeout: 30))
         XCTAssertTrue(person.waitForExistence(timeout: 30))
         XCTAssertFalse(element("section-Invites").exists)
         person.press(forDuration: 1)
         app.buttons["room-favourite"].tap()
         XCTAssertTrue(person.waitForExistence(timeout: 30), "a favourite DM stays among the DMs")
-        chooseRoomFilter("Mentions")
-        XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
+
+        // The only favourite is a DM. Changing the kind keeps the other choice
+        // and leaves no result, even though each filter on its own has a match.
         chooseRoomFilter("Favourites")
         XCTAssertTrue(person.waitForExistence(timeout: 30))
+        XCTAssertTrue(direct.isSelected)
         XCTAssertFalse(room.exists)
+        shot("conversation-filter-chips")
+        chooseRoomFilter("Rooms")
+        XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
+        XCTAssertFalse(direct.isSelected)
+        XCTAssertTrue(roomFilter("Favourites").isSelected)
+
+        // Invitations replace the whole combination. Only the outstanding invitation
+        // appears, with its actions available, until a joined-room filter replaces it.
+        chooseRoomFilter("Invitations")
+        let invitation = app.buttons["accept \(kiln)"]
+        XCTAssertTrue(invitation.waitForExistence(timeout: 30))
+        XCTAssertFalse(room.exists || person.exists)
+        XCTAssertFalse(roomFilter("Rooms").isSelected || roomFilter("Favourites").isSelected)
+        shot("conversation-filter-invitations")
+        chooseRoomFilter("Mentions")
+        XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
+        XCTAssertFalse(roomFilter("Invitations").isSelected)
+        XCTAssertFalse(invitation.exists)
+        chooseRoomFilter("Mentions", selected: false)
+        XCTAssertTrue(room.waitForExistence(timeout: 30))
+        XCTAssertTrue(person.waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["conversation-filter-clear"].exists)
+
+        chooseRoomFilter("Favourites")
+        XCTAssertTrue(room.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(person.waitForExistence(timeout: 30))
         person.press(forDuration: 1)
         app.buttons["room-favourite"].tap()
         XCTAssertTrue(person.waitForNonExistence(timeout: 30))
         XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
-        chooseRoomFilter("All conversations")
+        clearRoomFilters()
         XCTAssertTrue(room.waitForExistence(timeout: 30))
         XCTAssertTrue(person.waitForExistence(timeout: 30))
         XCTAssertEqual(heading(over: app.buttons["accept \(kiln)"]), "Invites")
@@ -136,7 +159,7 @@ final class RoomListTests: RoomListTest {
         // Putting a favourite aside removes it from the filter and folds it in the timeline.
         tend(name, "room-low-priority", says: "Mark as low priority")
         XCTAssertTrue(row.waitForNonExistence(timeout: 30))
-        chooseRoomFilter("All conversations")
+        clearRoomFilters()
         XCTAssertTrue(element("section-Low priority").waitForExistence(timeout: 30))
         XCTAssertFalse(row.exists, "the low-priority section starts compact")
         expandSection("Low priority")
@@ -160,7 +183,7 @@ final class RoomListTests: RoomListTest {
         shot("marked-unread")
         tend(name, "room-unread", says: "Mark as read")
         XCTAssertTrue(row.waitForNonExistence(timeout: 30), "marking read takes it out of Unread")
-        chooseRoomFilter("All conversations")
+        clearRoomFilters()
         wait(row, says: "unread", not: true, "read again")
         try await eventually("marked read, as the server has it") { try await !mine.markedUnread(roomId) }
     }

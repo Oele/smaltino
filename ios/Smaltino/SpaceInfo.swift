@@ -42,13 +42,13 @@ private final class FollowedRooms {
     @ObservationIgnored private var asked: [String]??
     @ObservationIgnored private var round = 0
 
-    func follow(_ client: Client, filter: RoomListFilter = .all, ids: [String]? = nil) {
+    func follow(_ client: Client, filters: [RoomListFilter] = [], ids: [String]? = nil) {
         guard asked != .some(ids) else { return }
         asked = .some(ids)
         subscription?.cancel()
         round += 1
         let mine = round
-        subscription = client.subscribeFilteredRooms(filter: filter, roomIds: ids, query: "", listener: RoomListHeard { [weak self] list in
+        subscription = client.subscribeFilteredRooms(filters: filters, roomIds: ids, query: "", listener: RoomListHeard { [weak self] list in
             onMain {
                 guard let self, self.round == mine else { return }
                 self.list = list
@@ -795,7 +795,7 @@ private struct AddRoomPage: View {
         .disabled(busy)
         .navigationTitle(t("Add a room"))
         .navigationBarTitleDisplayMode(.inline)
-        .task { rooms.follow(client, filter: .rooms) }
+        .task { rooms.follow(client, filters: [.rooms]) }
         .onChange(of: sought) { rooms.find(sought.trimmed) }
         .task(id: attempts) {
             failed = nil

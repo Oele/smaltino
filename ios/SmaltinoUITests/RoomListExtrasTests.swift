@@ -119,7 +119,8 @@ final class RoomListExtrasTests: RoomListTest {
         wait(kilnRow, says: "1 unread, with a mention of you", "the count of a mention", seconds: 60)
         shot("extras-muted-and-mention")
 
-        // A filter that leaves nothing: said so, with the way back to all of them.
+        // Show all clears the combination in one go.
+        chooseRoomFilter("Rooms")
         chooseRoomFilter("Favourites")
         let none = element("rooms-filtered-none")
         XCTAssertTrue(none.waitForExistence(timeout: 30), "nothing among the favourites: said so")
@@ -129,10 +130,8 @@ final class RoomListExtrasTests: RoomListTest {
         XCTAssertEqual(showAll.label, "Show all")
         shot("extras-filter-empty")
         showAll.tap()
-        let filter = app.buttons["conversation-filter"]
-        let all = NSPredicate(format: "value == %@", "All conversations")
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: all, evaluatedWith: filter)], timeout: 10), .completed,
-                       "all conversations again")
+        XCTAssertTrue(app.buttons["conversation-filter-clear"].waitForNonExistence(timeout: 10))
+        XCTAssertFalse(roomFilter("Rooms").isSelected || roomFilter("Favourites").isSelected)
         XCTAssertTrue(kilnRow.waitForExistence(timeout: 30) && shelfRow.exists, "the rooms again")
     }
 }

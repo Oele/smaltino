@@ -237,7 +237,7 @@ final class Session {
         watchedOffPage = nil
         offPage = ids
         guard !ids.isEmpty else { return }
-        watchedOffPage = client.subscribeFilteredRooms(filter: .all, roomIds: ids.sorted(), query: "",
+        watchedOffPage = client.subscribeFilteredRooms(filters: [], roomIds: ids.sorted(), query: "",
                                                         listener: RoomListHeard { [weak self] list in
             onMain {
                 guard let self, self.offPage == ids else { return }

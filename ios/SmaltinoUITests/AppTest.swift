@@ -136,16 +136,32 @@ class AppTest: XCTestCase {
         }
     }
 
-    /// Chooses a conversation filter from the single menu above the room list.
-    func chooseRoomFilter(_ name: String) {
-        let menu = app.buttons["conversation-filter"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 30))
-        menu.tap()
-        let choice = app.buttons[name]
-        XCTAssertTrue(choice.waitForExistence(timeout: 10), name)
+    func roomFilter(_ name: String) -> XCUIElement {
+        app.buttons["conversation-filter-\(name)"]
+    }
+
+    /// The choices are in a horizontal row. At larger sizes only a few fit at once.
+    func chooseRoomFilter(_ name: String, selected: Bool = true) {
+        let strip = element("conversation-filters")
+        XCTAssertTrue(strip.waitForExistence(timeout: 30))
+        let choice = roomFilter(name)
+        for _ in 0..<4 where !choice.exists || !choice.isHittable {
+            let earlier = choice.exists ? choice.frame.midX < strip.frame.midX : ["Unread", "DMs", "Rooms"].contains(name)
+            if earlier { strip.swipeRight() } else { strip.swipeLeft() }
+        }
+        XCTAssertTrue(choice.isHittable, name)
+        XCTAssertEqual(choice.label, name)
         choice.tap()
-        let selected = NSPredicate(format: "value == %@", name)
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: selected, evaluatedWith: menu)], timeout: 10), .completed)
+        let changed = NSPredicate(format: selected ? "isSelected == true" : "isSelected == false")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: changed, evaluatedWith: choice)], timeout: 10), .completed, name)
+    }
+
+    func clearRoomFilters() {
+        let clear = app.buttons["conversation-filter-clear"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 10))
+        XCTAssertEqual(clear.label, "Clear")
+        clear.tap()
+        XCTAssertTrue(clear.waitForNonExistence(timeout: 10))
     }
 
     /// Chooses `day` in the date field the tests know as `field` (DateField.swift, the export's
