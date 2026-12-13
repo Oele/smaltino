@@ -21,7 +21,7 @@ import { showTheme } from "./appearance";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
 import { RailRoom, RoomRow, UnreadBadge } from "./RoomRow";
-import { InvitationAnswers } from "./Invitation";
+import { InvitationAnswers, InvitationReports } from "./Invitation";
 import { SectionHeader } from "./SectionHeader";
 import { NewChat, STARTING, type Starting } from "./NewChat";
 import { announce, announceMissed, attending, notifyDecided, notifyNotNow, type NotifyState, notifyState, onAttention, onNotifyChange, seen, takeMissed, turnOnNotifications } from "./notify";
@@ -864,6 +864,7 @@ function Conversations({
     <PictureSettingOpener.Provider value={openPictureSetting}>
     <CallsContext.Provider value={calls}>
     <JoinFailedLater.Provider value={overAll.say}>
+    <InvitationReports key={client.userId} list={list}>
     <div
       ref={chat}
       className="chat"
@@ -1323,6 +1324,7 @@ function Conversations({
         <Toast shown={overAll.shown} />
       </div>
     </div>
+    </InvitationReports>
     </JoinFailedLater.Provider>
     </CallsContext.Provider>
     </PictureSettingOpener.Provider>
@@ -1572,7 +1574,7 @@ function RoomEntry({
     <li data-flip={room.id} onContextMenu={invited ? undefined : (e) => setPointer(menuPoint(e) ?? pointer)}>
       <RoomRow client={client} room={room} current={current} onSelect={onSelect} />
       {invited ? (
-        <InvitationAnswers client={client} room={room} onAccepted={onAccepted} />
+        <InvitationAnswers client={client} room={room} onAccepted={onAccepted} onDeclined={onLeft} />
       ) : (
         <RoomMenu client={client} room={room} pointer={pointer} onLeft={onLeft} onSaid={onSaid} />
       )}

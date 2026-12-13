@@ -1175,6 +1175,123 @@ test("reporting a room from the list asks first and reports the chosen room", as
   expect(reports).toHaveLength(1);
 });
 
+test("an invitation can be declined and reported from its row or once opened", async ({ browser }) => {
+  const run = runId();
+  const ada = await register("ada" + run);
+  const bo = await register("bo" + run);
+  const token = await apiToken(ada);
+  const first = await createPlainRoom(token, "Kiln", [bo]);
+  const second = await createPlainRoom(token, "Glaze", [bo]);
+  const last = await createPlainRoom(token, "Wheel", [bo]);
+  const page = await openPage(browser);
+  await signIn(page, bo);
+  await expandSection(page, "Invites");
+  const writes: string[] = [];
+  const reasons: unknown[] = [];
+  page.context().on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/account_data/m.ignored_user_list") && request.method() === "PUT") writes.push("ignore");
+    const action = path.match(/\/rooms\/([^/]+)\/(report|leave|join)$/);
+    if (!action || request.method() !== "POST") return;
+    writes.push(`${action[2]} ${decodeURIComponent(action[1]!)}`);
+    if (action[2] === "report") reasons.push(request.postDataJSON());
+  });
+  const ask = (name: string) => page.getByRole("alertdialog", { name: `Decline and report ${name}?`, exact: true });
+  const fromList = (name: string) => page.getByRole("button", { name: `Decline and report: ${name}`, exact: true });
+  const action = { name: "Decline and report", exact: true };
+  await row(page, "Kiln").click();
+  const opened = page.locator(".invitation");
+  await opened.getByRole("button", action).click();
+  const why = ask("Kiln").getByLabel("Reason (optional)");
+  await expect(why).toBeFocused();
+  await expect(why).toHaveAttribute("maxlength", "300");
+  await why.fill("cancelled");
+  await ask("Kiln").getByRole("button", { name: "Cancel" }).click();
+  await expect(ask("Kiln")).toHaveCount(0);
+
+  // The list can report a different room while Kiln remains open.
+  await fromList("Glaze").click();
+  const dialog = ask("Glaze");
+  await expect(dialog.getByText("It is reported to those who run your server. Nobody in it is told.")).toBeVisible();
+  await expect(dialog.getByLabel("Reason (optional)")).toHaveValue("");
+  await dialog.getByLabel("Reason (optional)").fill("  unsolicited  ");
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/invitation-report.png" });
+  expect(writes).toEqual([]);
+  await dialog.getByRole("button", action).click();
+  await expect(row(page, "Glaze")).toHaveCount(0);
+  await expect(opened.getByRole("heading", { name: "Kiln" })).toBeVisible();
+  expect(writes).toEqual([`report ${second}`, `leave ${second}`]);
+  expect(reasons).toEqual([{ reason: "unsolicited" }]);
+
+  // A withdrawn invitation takes its pending question away. No report can slip to Kiln.
+  await fromList("Wheel").click();
+  await ask("Wheel").getByLabel("Reason (optional)").fill("not submitted");
+  await banFromRoom(token, last, bo);
+  await expect(ask("Wheel")).toHaveCount(0);
+  await expect(row(page, "Wheel")).toHaveCount(0);
+  await opened.getByRole("button", action).click();
+  await expect(why).toHaveValue("");
+  await why.press("Enter");
+  await expect(row(page, "Kiln")).toHaveCount(0);
+  await expect(opened).toHaveCount(0);
+  expect(writes).toEqual([`report ${second}`, `leave ${second}`, `report ${first}`, `leave ${first}`]);
+  expect(reasons).toEqual([{ reason: "unsolicited" }, { reason: "" }]);
+});
+
+test("a refused report keeps the invitation and a refused decline never repeats the report", async ({ browser }) => {
+  const run = runId();
+  const ada = await register("ada" + run);
+  const bo = await register("bo" + run);
+  const room = await createPlainRoom(await apiToken(ada), "Kiln", [bo]);
+  const page = await openPage(browser);
+  await signIn(page, bo);
+  await expandSection(page, "Invites");
+  await row(page, "Kiln").click();
+  let release!: () => void;
+  const waiting = new Promise<void>((done) => { release = done; });
+  const writes: string[] = [];
+  await page.context().route((url) => decodeURIComponent(url.pathname).includes(`/rooms/${room}/`), async (route) => {
+    const action = new URL(route.request().url()).pathname.split("/").at(-1);
+    if (route.request().method() !== "POST" || (action !== "report" && action !== "leave")) return route.continue();
+    writes.push(action);
+    if (writes.length === 2) await waiting;
+    // The SDK treats 403 on leave as already gone. Use a non-retryable refusal.
+    if (writes.length === 1 || writes.length === 3) {
+      return route.fulfill({ status: 400, headers: { "access-control-allow-origin": "*" }, json: { errcode: "M_UNKNOWN", error: "Not now." } });
+    }
+    await route.continue();
+  });
+  const opened = page.locator(".invitation");
+  const report = { name: "Decline and report", exact: true };
+  await opened.getByRole("button", report).click();
+  const asked = page.getByRole("alertdialog", { name: "Decline and report Kiln?" });
+  const reason = asked.getByLabel("Reason (optional)");
+  const send = asked.getByRole("button", report);
+  await reason.fill("spam");
+  await send.click();
+  await expect(asked.getByRole("alert")).toBeVisible();
+  await expect(reason).toHaveValue("spam");
+  expect(writes).toEqual(["report"]);
+  try {
+    await send.click();
+    await expect.poll(() => writes).toEqual(["report", "report"]);
+    await expect(reason).toBeDisabled();
+    await expect(asked.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(asked).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(asked).toHaveCount(0);
+  await expect(opened.getByRole("alert")).toHaveText("The room was reported. The invitation may still be open.");
+  await expect(opened.getByRole("button", report)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Decline and report: Kiln" })).toHaveCount(0);
+  expect(writes).toEqual(["report", "report", "leave"]);
+  await opened.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(row(page, "Kiln")).toHaveCount(0);
+  expect(writes).toEqual(["report", "report", "leave", "leave"]);
+});
+
 // Someone and a whole room reported to those who run the server, with why; and an
 // invitation declined with its sender ignored from then on, asked once more.
 test("reporting someone and a room, and declining an invitation with ignoring", async ({ browser }) => {

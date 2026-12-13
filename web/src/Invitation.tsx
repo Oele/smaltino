@@ -1,19 +1,21 @@
 import { t } from "./i18n";
-import { useContext, useEffect, useId, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useId, useState } from "react";
 import { suspendedWords, useSuspended } from "./account";
 import { Avatar } from "./Avatar";
 import { Button } from "./Button";
-import type { Client, RoomPreview, RoomSummary } from "./core";
+import type { Client, RoomList, RoomPreview, RoomSummary } from "./core";
 import { ConfirmDialog } from "./Dialog";
 import { ErrorText } from "./ErrorText";
 import { localpart } from "./format";
+import { TextInput } from "./TextInput";
 import { ListRow } from "./ListRow";
 import { PictureRulesContext } from "./pictures";
 
 // An invitation, answered where it stands: in its row of the list, and in the view a touch on
 // that row opens, which shows what the room is first. As Element X has both, and as on Android
 // and iOS. The answers are the same in both places: "Decline", "Accept" (the main one, last),
-// and, where it is known who invited, "Decline and ignore", asked once more.
+// "Decline and report" and, where it is known who invited, "Decline and ignore". The last
+// two ask once more. Reporting the room never implies ignoring its inviter.
 
 /** The name the one who invited goes by, where it is known who did. */
 function inviterName(room: RoomSummary): string | undefined {
@@ -61,26 +63,111 @@ function IgnoreDialog({ who, onConfirm, onCancel }: { who: string; onConfirm: ()
   );
 }
 
+// The row and the opened invitation can both be on screen. Even if one disappears
+// during the request, keep the other from reporting twice. Keep no copy of the reason.
+type ReportState = "sending" | "reported";
+const Reports = createContext<{
+  rooms: ReadonlyMap<string, ReportState>;
+  mark: (id: string, state?: ReportState) => void;
+}>({ rooms: new Map(), mark: () => {} });
+
+export function InvitationReports({ list, children }: { list?: RoomList; children: ReactNode }) {
+  const [rooms, setRooms] = useState<ReadonlyMap<string, ReportState>>(() => new Map());
+  useEffect(() => {
+    if (!list || !rooms.size) return;
+    const remaining = new Map(rooms);
+    for (const [id, state] of rooms) {
+      if (state === "sending") continue;
+      const room = list.rooms.find((r) => r.id === id);
+      if (room ? room.membership !== "invited" : !list.has_more) remaining.delete(id);
+    }
+    if (remaining.size !== rooms.size) setRooms(remaining);
+  }, [list, rooms]);
+  const mark = (id: string, state?: ReportState) => setRooms((before) => {
+    const next = new Map(before);
+    if (state) next.set(id, state);
+    else next.delete(id);
+    return next;
+  });
+  return <Reports.Provider value={{ rooms, mark }}>{children}</Reports.Provider>;
+}
+
+/** Each question owns its reason. Changing rooms or cancelling discards it. */
+function ReportInvitation({ client, room, disabled, inList, onDeclined }: {
+  client: Client;
+  room: RoomSummary;
+  disabled: boolean;
+  inList?: boolean;
+  onDeclined: () => void;
+}) {
+  const { rooms, mark } = useContext(Reports);
+  const [why, setWhy] = useState<string>();
+  const sending = rooms.get(room.id) === "sending";
+  if (room.membership !== "invited" || room.replaced_by) return null;
+  if (rooms.get(room.id) === "reported") {
+    return <ErrorText text={t("The room was reported. The invitation may still be open.")} assertive />;
+  }
+  const name = room.name || t("Unnamed room");
+  return (
+    <>
+      <Button
+        kind="text"
+        danger
+        disabled={disabled || sending}
+        aria-label={inList ? t("Decline and report: {name}", { name }) : undefined}
+        onClick={() => setWhy("")}
+      >
+        {t("Decline and report")}
+      </Button>
+      {why !== undefined && (
+        <ConfirmDialog
+          title={t("Decline and report {name}?", { name })}
+          text={t("It is reported to those who run your server. Nobody in it is told.")}
+          action={t("Decline and report")}
+          busyAction={t("Declining…")}
+          lockWhileBusy
+          onConfirm={async () => {
+            mark(room.id, "sending");
+            try {
+              const declined = await client.reportAndDecline(room.id, why.trim());
+              setWhy(undefined);
+              mark(room.id, declined ? undefined : "reported");
+              if (declined) onDeclined();
+            } catch (e) {
+              mark(room.id);
+              throw e;
+            }
+          }}
+          onCancel={() => setWhy(undefined)}
+        >
+          <TextInput label={t("Reason (optional)")} value={why} onChange={setWhy} limit={300} disabled={sending} />
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+
 /**
- * The answers under an invitation's row in the list, where its words begin: declining with
- * who sent it ignored at the start, in line with the words; declining and accepting at the
- * end, as a dialog's answers are, as on iOS. Each names the room to a screen reader ("Accept:
- * Kiln rota"), a row among others. Accepted, the room is opened (`onAccepted`). Where the three
- * do not fit on one line (the list's own width, 21rem, does not hold them), declining and
- * accepting stand on the first, at its end, and declining with ignoring under them, as in the
- * invitation opened; buttons that still do not fit go one under the other.
+ * Each answer under a row names the room to a screen reader. Keep Decline and Accept together
+ * at the end, with the longer choices under them where the list is narrow.
  */
-export function InvitationAnswers({ client, room, onAccepted }: { client: Client; room: RoomSummary; onAccepted: () => void }) {
+export function InvitationAnswers({ client, room, onAccepted, onDeclined }: {
+  client: Client;
+  room: RoomSummary;
+  onAccepted: () => void;
+  onDeclined: () => void;
+}) {
   const suspended = useSuspended();
   const [ignoring, setIgnoring] = useState(false);
-  const answer = useAnswer(client, room, onAccepted, () => undefined);
+  const answer = useAnswer(client, room, onAccepted, onDeclined);
   const who = inviterName(room);
   const name = room.name || t("Unnamed room");
   return (
     <div className="list-row-under invitation-answers">
-      <span className="actions">
+      <div className="actions">
+        <ReportInvitation key={room.inviter?.user_id} client={client} room={room} disabled={answer.busy !== undefined} onDeclined={onDeclined} inList />
         {who && (
-          <Button kind="text" danger className="ignore" disabled={answer.busy !== undefined} aria-label={t("Decline and ignore: {name}", { name })} onClick={() => setIgnoring(true)}>
+          <Button kind="text" danger disabled={answer.busy !== undefined} aria-label={t("Decline and ignore: {name}", { name })} onClick={() => setIgnoring(true)}>
             {t("Decline and ignore")}
           </Button>
         )}
@@ -92,7 +179,7 @@ export function InvitationAnswers({ client, room, onAccepted }: { client: Client
             {answer.busy === "join" ? t("Joining…") : t("Accept")}
           </Button>
         </span>
-      </span>
+      </div>
       {/* (Suspended: that, in place of the refusal itself, which says the same.) */}
       {suspended ? <ErrorText text={suspendedWords()} /> : answer.problem && <ErrorText text={answer.problem} assertive />}
       {ignoring && who && <IgnoreDialog who={who} onConfirm={answer.ignore} onCancel={() => setIgnoring(false)} />}
@@ -168,13 +255,14 @@ export function Invitation({ client, room, onDeclined }: { client: Client; room:
           {answer.busy === "join" ? t("Joining…") : t("Accept")}
         </Button>
       </span>
-      {/* As Element's "decline and block": declined, and who sent it ignored from then on;
-          under the answers, as on Android. */}
-      {who && (
-        <Button kind="text" danger disabled={answer.busy !== undefined} onClick={() => setIgnoring(true)}>
-          {t("Decline and ignore")}
-        </Button>
-      )}
+      <div className="actions">
+        {who && (
+          <Button kind="text" danger disabled={answer.busy !== undefined} onClick={() => setIgnoring(true)}>
+            {t("Decline and ignore")}
+          </Button>
+        )}
+        <ReportInvitation key={room.inviter?.user_id} client={client} room={room} disabled={answer.busy !== undefined} onDeclined={onDeclined} />
+      </div>
       {ignoring && who && <IgnoreDialog who={who} onConfirm={answer.ignore} onCancel={() => setIgnoring(false)} />}
     </div>
   );

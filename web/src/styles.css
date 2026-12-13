@@ -181,7 +181,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 .room.search-alone .side { flex: 1; width: auto; max-width: 44rem; border-left: 0; }
 /* (A room's top bar: under "Top bars", below.) */
 .back { display: none; font-size: 1.6rem; line-height: 1; }
-.invitation { margin: auto; display: grid; gap: var(--space-l); justify-items: center; padding: var(--space-l); text-align: center; }
+.invitation { margin: auto; overflow: auto; max-width: 100%; display: grid; gap: var(--space-l); justify-items: center; padding: var(--space-l); text-align: center; }
 
 /* Timeline, laid out like Element's: everyone on the left, full width. A run of messages from
    one person starts with their picture and name; each message is a line with a 64px margin
@@ -2002,15 +2002,14 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-row-under.thumbnail { --row-picture: 3.5rem; }
 /* The rooms left: each one's answers side by side at the end, the main one last. */
 .left-rooms .list-row-under { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); }
-/* An invitation's answers under its row in the list, as on iOS: declining with who sent it
-   ignored at the start, in line with the words; declining and accepting at the end, the main
-   one last. */
-/* (Lines laid from the bottom up: where the three do not fit, declining with ignoring keeps the
-   first, which stands under the answers.) */
-.invitation-answers > .actions { display: flex; flex-wrap: wrap-reverse; }
+/* Keep the primary answers together. Where the four do not fit, report and ignore
+   wrap under them, aligned with the row's words. */
+.invitation > .actions { justify-content: center; }
+.invitation .dialog-actions, .invitation-answers .dialog-actions { flex-wrap: wrap; }
+.invitation-answers > .actions { display: flex; flex-wrap: wrap-reverse; column-gap: var(--space-m); }
 .invitation-answers .answers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); margin-inline-start: auto; }
 /* (Its words, not its padding, in line with the row's, as the way to a file's message is.) */
-.invitation-answers .ignore { margin-inline-start: calc(-1 * var(--space-m)); }
+.invitation-answers > .actions > .danger { margin-inline-start: calc(-1 * var(--space-m)); }
 /* A list or a header in something with padding of its own (a dialog, a panel, a card) reaches
    out over that padding by 16px on either side: its pictures and words then line up with the
    title and the fields there, and its highlight lies around them as in a list (Android's
@@ -2922,9 +2921,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
 /* (An invitation's words wrap within the window, and the inviter's address too, which has
    nowhere else to break: it stood the whole past the window's edges. Its answers, one under the
    other where they do not fit beside each other, in its middle as its words are.) */
-:root[data-large-text] .invitation { max-width: 100%; }
 :root[data-large-text] .invitation > p { max-width: 100%; overflow-wrap: anywhere; }
-:root[data-large-text] .invitation > .actions { justify-content: center; }
 /* (A menu no wider than the window, less its margins: its least width, 12 of the text's size,
    reached past its edge.) */
 :root[data-large-text] .menu { min-width: min(12rem, calc(100vw - 2 * var(--space-s))); }
