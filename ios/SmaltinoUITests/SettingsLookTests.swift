@@ -333,15 +333,26 @@ final class SettingsLookTests: RoomTest {
         reach(entry, "the field for the key")
         entry.tap()
         entry.typeText(key)
-        // (At this size the keyboard covers the lower half of the screen, where `reach` drags:
-        // the page drawn up over it instead.)
+        // At this size iOS reports the button hittable with just two points of it
+        // inside the window, behind the keyboard. Draw the whole button above the
+        // keyboard, including its glass edge (as in Audit.swift), before tapping.
         let withKey = element("verify-with-key")
         let window = app.windows.firstMatch
-        for _ in 0..<16 where !(withKey.exists && withKey.isHittable) {
-            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.34))
-                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.14)))
+        let keyboard = app.keyboards.firstMatch
+        let inSight = {
+            guard withKey.exists else { return false }
+            let frame = withKey.frame
+            return window.frame.contains(frame) && (!keyboard.exists || frame.maxY <= keyboard.frame.minY - 24)
+                && withKey.isHittable
         }
-        XCTAssertTrue(withKey.exists && withKey.isHittable, "the way to verify with the key")
+        for _ in 0..<16 {
+            if inSight() { break }
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.34)).withOffset(CGVector(dx: 8, dy: 0))
+                .press(forDuration: 0.05,
+                       thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.14)).withOffset(CGVector(dx: 8, dy: 0)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(inSight() && withKey.isEnabled, "the way to verify with the key above the keyboard")
         withKey.tap()
         XCTAssertTrue(element("device-verified").waitForExistence(timeout: 60), "this device verified")
         app.buttons["security-close"].tap()
