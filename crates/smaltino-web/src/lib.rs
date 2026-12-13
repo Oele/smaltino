@@ -535,6 +535,11 @@ impl Client {
         self.app.user_id().to_owned()
     }
 
+    #[wasm_bindgen(js_name = diagnosticLog)]
+    pub fn diagnostic_log(&self) -> String {
+        self.app.diagnostic_log()
+    }
+
     #[wasm_bindgen(getter, js_name = deviceId)]
     pub fn device_id(&self) -> String {
         self.app.device_id().to_owned()

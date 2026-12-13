@@ -1024,6 +1024,10 @@ impl Client {
         self.app.user_id().to_owned()
     }
 
+    pub fn diagnostic_log(&self) -> String {
+        self.app.diagnostic_log()
+    }
+
     pub fn device_id(&self) -> String {
         self.app.device_id().to_owned()
     }
