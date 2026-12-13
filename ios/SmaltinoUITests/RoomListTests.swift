@@ -154,6 +154,119 @@ final class RoomListTests: RoomListTest {
         XCTAssertTrue(app.buttons["accept \(kiln)"].waitForExistence(timeout: 30))
     }
 
+    /// What is drawn changes on this device. VoiceOver and the filters still have
+    /// the actual counts and know where the user was named.
+    func testUnreadDotsKeepCountsAndMentionsForVoiceOver() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "eve\(run)"
+        let eve = try await lab.register(me, "eve-secret-1", signedIn: true)
+        let rod = try await lab.register("rod\(run)", "rod-secret-1", signedIn: true)
+        let plainId = try await rod.createRoom(named: "Kiln", invite: [eve.userId])
+        let namedId = try await rod.createRoom(named: "Wheel", invite: [eve.userId])
+        let lowId = try await rod.createRoom(named: "Shelf", invite: [eve.userId])
+        for id in [plainId, namedId, lowId] {
+            try await eve.join(id)
+            try await eve.send("Ready", to: id)
+        }
+        app.launchArguments += ["-brightness", "light"]
+        signIn(lab, me, "eve-secret-1")
+        let plain = app.buttons["room Kiln"]
+        let named = app.buttons["room Wheel"]
+        let folded = element("section-Low priority")
+        tend("Shelf", "room-low-priority", says: "Mark as low priority")
+        XCTAssertTrue(folded.waitForExistence(timeout: 30))
+        try await rod.send("Top shelf", to: lowId)
+        try await rod.send("Bring clay", to: plainId)
+        wait(plain, says: "1 unread", "one waiting")
+        try await rod.send("And glaze", to: plainId)
+        let html = "<a href=\"https://matrix.to/#/\(eve.userId)\">\(me)</a>, your turn"
+        try await rod.send("\(me), your turn", html: html, mentioning: [eve.userId], to: namedId)
+
+        // The entire row is a single button. Measure the badge at its end
+        // in the actual picture, independently of what the button says.
+        let gold = Colour(red: 0x7E, green: 0x57, blue: 0x0F)
+        let red = Colour(red: 0xBA, green: 0x1A, blue: 0x1A)
+        func width(_ row: XCUIElement, _ colour: Colour) -> CGFloat {
+            guard row.exists else { return 0 }
+            let frame = row.frame
+            let end = CGRect(x: frame.maxX - 80, y: frame.minY, width: 80, height: frame.height)
+            return box(of: colour, in: end)?.width ?? 0
+        }
+        func words() async throws {
+            wait(plain, says: "2 unread", "the real number of messages", seconds: 60)
+            wait(named, says: "1 unread, with a mention of you", "the mention", seconds: 60)
+            try await eventually("one room put aside with one message") {
+                folded.exists && (folded.value as? String) == "1, 1 unread"
+            }
+        }
+        try await words()
+        try await eventually("numbers in the list and the folded header by default") {
+            width(plain, gold) >= 17 && width(folded, gold) >= 17 && width(named, red) >= 20
+        }
+        let numbered = width(named, red)
+        shot("unread-counts")
+
+        let key = "show-unread-counts"
+        openSettings()
+        let counts = toggle(key)
+        XCTAssertTrue(isOn(counts))
+        XCTAssertTrue(counts.label.contains("Show unread counts"))
+        XCTAssertTrue(counts.label.contains("Turn off to show dots in the conversation list."))
+        flip(key)
+        XCTAssertFalse(isOn(counts))
+        shot("unread-setting")
+        closeAccount()
+
+        func dots() async throws {
+            try await words()
+            try await eventually("two gold dots and a red @ without its digit") {
+                let mention = width(named, red)
+                return mention >= 17 && mention < numbered - 3
+                    && abs(width(plain, gold) - 10) < 2 && abs(width(folded, gold) - 10) < 2
+            }
+        }
+        try await dots()
+        shot("unread-dots")
+        app.terminate()
+        app.launchArguments = ["--mute", "-brightness", "light"]
+        app.launch()
+        try await dots()
+        shot("unread-dots-relaunch")
+
+        chooseRoomFilter("Mentions")
+        XCTAssertTrue(plain.waitForNonExistence(timeout: 30))
+        wait(named, says: "1 unread, with a mention of you", "the mention still matches")
+        clearRoomFilters()
+        tap(plain, until: message("And glaze"), "the unread messages")
+        back()
+        wait(plain, says: " unread", not: true, "the messages read")
+        try await eventually("no dot after reading") { plain.exists && width(plain, gold) == 0 }
+        tend("Kiln", "room-unread", says: "Mark as unread")
+        wait(plain, says: "1 unread", "marked by hand")
+        try await eventually("the manual dot") { abs(width(plain, gold) - 10) < 2 }
+        shot("unread-marked")
+
+        openSettings()
+        XCTAssertFalse(isOn(toggle(key)))
+        flip(key)
+        XCTAssertTrue(isOn(counts))
+        closeAccount()
+        try await eventually("counts restored, the manual mark still a dot") {
+            abs(width(plain, gold) - 10) < 2 && abs(width(named, red) - numbered) < 2 && width(folded, gold) >= 17
+        }
+        shot("unread-restored")
+        tend("Kiln", "room-unread", says: "Mark as read")
+        wait(plain, says: " unread", not: true, "manual mark cleared")
+        tap(named, until: message("your turn"), "the mention")
+        back()
+        wait(named, says: " unread", not: true, "mention read")
+        try await eventually("the two marks gone") {
+            plain.exists && named.exists && width(plain, gold) == 0 && width(named, red) == 0
+        }
+        shot("unread-cleared")
+    }
+
     /// A long press on a room: kept among the favourites, put aside as of low priority
     /// (never both), marked as unread and as read. The account's other devices hear of it.
     func testALongPressKeepsARoomAmongTheFavouritesPutsItAsideAndMarksIt() async throws {

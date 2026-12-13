@@ -657,6 +657,10 @@ struct SettingsView: View {
         } header: {
             SettingsHeader(t("Text size"), id: "text-size-heading")
         }
+        Section {
+            Setting(t("Show unread counts"), t("Turn off to show dots in the conversation list."),
+                    on: look.unreadCounts, id: "show-unread-counts") { look.showUnreadCounts($0) }
+        }
     }
 }
 

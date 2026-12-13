@@ -536,7 +536,7 @@ struct RoomListView<Notices: View>: View {
     /// end, in line with the rows' badges. As on Android and the web. (To VoiceOver its
     /// name, and folded, how many and what waits as its value.)
     private func heading(_ title: String, closed: Bool, holds: Int, unread: UInt64) -> some View {
-        let badge = closed && unread > 0 ? AnyView(Badge(text: unread > 99 ? "99+" : "\(unread)")) : nil
+        let badge = closed && unread > 0 ? AnyView(UnreadBadge(count: unread)) : nil
         let said = unread > 0 ? "\(holds), \(t("{unread} unread", ["unread": unread]))" : "\(holds)"
         return SectionHeader(expanded: !closed, fold: { fold(title) }, named: t(title), badge: badge) {
             Text(closed ? "\(t(title)) (\(holds))" : t(title))
