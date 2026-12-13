@@ -1529,10 +1529,19 @@ private fun RoomMenu(client: Client, room: RoomSummary, joined: Boolean, onDismi
     var reporting by remember(client, room.id, mayReport) { mutableStateOf(false) }
     // Whether leaving was chosen, and is now asked to be made sure of.
     var leaving by remember { mutableStateOf(false) }
+    // A second window over the sheet leaves an 8 dp "Close sheet" target
+    // behind the keyboard. Keep the menu's place, but show one window at a time.
+    val scroll = rememberScrollState()
+    if (mayReport && reporting) {
+        ReportRoomDialog(room, onDismiss = { reporting = false }) { reason ->
+            act(then = onReported) { client.reportRoom(room.id, reason) }
+        }
+        return
+    }
     // It comes up from below, as what can be done with a message does: a sheet, sent away
     // with a swipe down, a touch beside it or the back key.
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.semantics { paneTitle = name }.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
+        Column(Modifier.semantics { paneTitle = name }.padding(bottom = Space.s).verticalScroll(scroll)) {
             // Which room it is about, as in the list: its picture and name, in a row of one
             // line, a heading (its name in weight 600, as the web's head of it has it).
             ListRow(
@@ -1575,11 +1584,6 @@ private fun RoomMenu(client: Client, room: RoomSummary, joined: Boolean, onDismi
                 }
                 SheetAction(Drawing.Leave, t("Leave room"), danger = true) { leaving = true }
             }
-        }
-    }
-    if (mayReport && reporting) {
-        ReportRoomDialog(room, onDismiss = { reporting = false }) { reason ->
-            act(then = onReported) { client.reportRoom(room.id, reason) }
         }
     }
     if (leaving) {

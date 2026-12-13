@@ -433,6 +433,7 @@ class RoomsTest : AppTest() {
             assertEquals("Report immediately before Leave", leave.top, report.fetchSemanticsNode().boundsInRoot.bottom, 1f)
             report.performClick()
             waitFor("the question", hasText(t("Report this room?")))
+            app.onNodeWithTag("room-menu-head").assertDoesNotExist()
             app.onNode(hasTestTag("report-room-target") and hasText(name)).assertIsDisplayed()
             val reason = app.onNodeWithTag("report-room-reason")
             assertEquals("a fresh reason", "", reason.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
@@ -441,11 +442,13 @@ class RoomsTest : AppTest() {
             app.onNodeWithTag("report-room-confirm").assertIsDisplayed()
         }
 
-        // Cancelling leaves the sheet open and must not carry a private reason into another room.
+        // Cancelling restores the same sheet and must not carry a reason into another room.
         ask("Glaze shelf", "not meant for the other room")
         app.onNodeWithText(t("Cancel")).performClick()
         waitUntil("the question gone") { app.onAllNodes(hasTestTag("report-room-reason")).fetchSemanticsNodes().isEmpty() }
-        app.onNodeWithTag("report-room-list").assertIsDisplayed()
+        waitFor("the same sheet back", hasTestTag("room-menu-head") and hasText("Glaze shelf"))
+        expandSheet()
+        app.onNodeWithTag("report-room-list").performScrollTo().assertIsDisplayed()
         back()
         waitUntil("the sheet gone") { app.onAllNodes(hasTestTag("room-menu-head")).fetchSemanticsNodes().isEmpty() }
         app.onNodeWithText(t("Reported.")).assertDoesNotExist()
