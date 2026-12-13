@@ -33,6 +33,7 @@ struct AccountView: View {
     @State private var page: AccountPage?
     /// Whether a page was opened at once, as `atPictures` or `atDevices` asks.
     @State private var openedAt = false
+    @State private var report: DiagnosticReport?
     /// What signing out would cost, once asked: a question in an alert, or, whether the
     /// user has the recovery key, on a sheet where the key can be checked.
     @State private var question: SignOutRisk?
@@ -70,6 +71,10 @@ struct AccountView: View {
                         Fact(t("Account"), session.userId).accessibilityIdentifier("about-account")
                         Fact(t("This device"), session.client.deviceId()).accessibilityIdentifier("about-device")
                         Fact(t("Version"), version).accessibilityIdentifier("about-version")
+                        ListRow(t("Report a problem"), leading: .icon("ladybug"), density: .oneLine, highlight: .card, wrap: true) {
+                            report = DiagnosticReport(text: "Smaltino iOS \(version)\n\(session.client.diagnosticLog())")
+                        }
+                        .accessibilityIdentifier("about-report")
                         // Where to turn, as both app stores ask an app to say in it; as on the web and Android.
                         LinkFact(t("Contact"), ProjectSite.contact, symbol: "envelope",
                                  to: URL(string: "mailto:\(ProjectSite.contact)")!)
@@ -119,6 +124,7 @@ struct AccountView: View {
                 at.disablesAnimations = true
                 withTransaction(at) { page = atPictures ? .settings : .devices }
             }
+            .sheet(item: $report) { DiagnosticSheet(report: $0) }
             .sheet(isPresented: $naming) {
                 NameSheet(name: me?.displayName ?? "") { name in
                     naming = false
@@ -262,6 +268,70 @@ struct AccountView: View {
                 problem = said(error)
             }
             busy = false
+        }
+    }
+}
+
+/// Snapshot the allowlisted entries when the user asks. Later sync changes must
+/// never change what is copied or shared from the preview.
+private struct DiagnosticReport: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+private struct DiagnosticSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let report: DiagnosticReport
+    @State private var copied = false
+
+    /// Both take what is shown, and only when they are touched.
+    @ViewBuilder private var actions: some View {
+        Button {
+            UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: report.text]], options: [.localOnly: true])
+            copied = true
+            UIAccessibility.post(notification: .announcement, argument: t("Copied"))
+        } label: {
+            Label(copied ? t("Copied") : t("Copy log"), systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("report-copy")
+        ShareLink(item: report.text) { Label(t("Share"), systemImage: "square.and.arrow.up") }
+            .buttonStyle(.borderedPrimary)
+            .accessibilityIdentifier("report-share")
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.l) {
+                    Text(t("Only the app version and recent sync status changes are included. Nothing is sent automatically."))
+                        .font(.bodyMedium)
+                        .foregroundStyle(Theme.onSurface)
+                        .accessibilityIdentifier("report-explanation")
+                    Text(verbatim: report.text)
+                        .font(.bodyMedium)
+                        .foregroundStyle(Theme.onSurface)
+                        .monospaced()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Space.m)
+                        .background(Theme.surfaceContainerHighest, in: RoundedRectangle(cornerRadius: Radius.s))
+                        .accessibilityIdentifier("report-preview")
+                    // Beside each other where both fit, under each other in large text.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Space.m) { actions }
+                        VStack(alignment: .leading, spacing: Space.m) { actions }
+                    }
+                }
+                .padding(Space.l)
+            }
+            .background(Theme.surface)
+            .navigationTitle(t("Report a problem"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("report-close")
+                }
+            }
         }
     }
 }
