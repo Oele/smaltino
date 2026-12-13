@@ -72,9 +72,11 @@ export function App() {
         if (client === "elsewhere") setStage({ name: "elsewhere" });
         else if (client) setStage({ name: "signed-in", client });
         else {
-          const again = signInAgain();
-          // Or what was kept of the accounts cannot be read at all: kept as it is, all the same.
-          const unread = again ? undefined : unreadList();
+          const waiting = signInAgain();
+          // Signing in as the same device locks the server field. Without its server,
+          // keep this account and offer the editable recovery form instead.
+          const again = waiting?.homeserver.trim() ? waiting : undefined;
+          const unread: Unread | undefined = waiting && !again ? { userId: waiting.userId, lost: true } : unreadList();
           const notice =
             takeNotice() ??
             (again ? t("Sign in again to go on. This device keeps its messages and keys.") : unread && t("A sign-in kept on this device could not be read. Sign in again."));

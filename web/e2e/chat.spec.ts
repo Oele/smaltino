@@ -12746,6 +12746,36 @@ function mirroredSession(page: Page, userId: string): Promise<string | undefined
 /** What the sign-in form says of a kept session that could not be read. */
 const UNREAD_NOTICE = "A sign-in kept on this device could not be read. Sign in again.";
 
+test("a soft logout with an empty saved server leaves the server editable", async ({ browser }) => {
+  const user = await register(`softmissing${runId()}`);
+  const page = await openPage(browser);
+  await signIn(page, user);
+  await expect(page.getByText("No conversations yet.", { exact: true })).toBeVisible();
+  const saved = await keptSession(page);
+  await page.goto("about:blank");
+  const refused = await signOutSoftly(page, saved.access_token);
+  await page.goto("/");
+  await expect(page.getByLabel("Server")).not.toBeEditable();
+  await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
+  await noMoreRequests(page, refused);
+  const damaged = await page.evaluate((id) => {
+    const sessions = JSON.parse(localStorage.getItem("smaltino.sessions")!);
+    sessions[id] = JSON.stringify({ ...JSON.parse(sessions[id]), homeserver: "" });
+    localStorage.setItem("smaltino.sessions", JSON.stringify(sessions));
+    return sessions[id];
+  }, user.userId);
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText(UNREAD_NOTICE);
+  await expect(page.getByLabel("Username")).toHaveValue(user.userId);
+  await expect(page.getByLabel("Server")).toHaveValue("");
+  await expect(page.getByLabel("Server")).toBeEditable();
+  await expect(page.getByRole("button", { name: "Sign out instead" })).toBeVisible();
+  await page.getByLabel("Password").fill("not submitted");
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeDisabled();
+  await noMoreRequests(page, refused);
+  expect(await page.evaluate((id) => JSON.parse(localStorage.getItem("smaltino.sessions")!)[id], user.userId)).toBe(damaged);
+});
+
 /**
  * Writes the copy of `userId`'s session kept for the service worker (core/kept.ts), or
  * (undefined) deletes it, as something else in the browser might.
