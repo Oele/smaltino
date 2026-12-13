@@ -234,40 +234,38 @@ fn pack_name(wanted: &str) -> Result<String> {
 
 /// A newly created room can be opened before sync has delivered its creator and
 /// power levels. Use the same state snapshot for the permission and the packs.
-fn can_edit_packs(state: &[Raw<AnyStateEvent>], user: &UserId) -> bool {
+/// An unreadable snapshot is distinct from a decision to deny permission.
+fn can_edit_packs(state: &[Raw<AnyStateEvent>], user: &UserId) -> Option<bool> {
     let mut created = None;
     let mut levels = RoomPowerLevelsSource::None;
     for event in state {
         match event.get_field::<String>("type").ok().flatten().as_deref() {
             Some("m.room.create") => {
-                if let Ok(Some(sender)) = event.get_field::<OwnedUserId>("sender")
-                    && let Ok(Some(content)) = event.get_field::<RoomCreateEventContent>("content")
-                {
-                    created = Some((sender, content));
-                }
+                let sender = event.get_field::<OwnedUserId>("sender").ok()??;
+                let content = event
+                    .get_field::<RoomCreateEventContent>("content")
+                    .ok()??;
+                created = Some((sender, content));
             }
             Some("m.room.power_levels") => {
-                let Ok(Some(content)) = event.get_field::<RoomPowerLevelsEventContent>("content")
-                else {
-                    return false;
-                };
+                let content = event
+                    .get_field::<RoomPowerLevelsEventContent>("content")
+                    .ok()??;
                 levels = content.into();
             }
             _ => {}
         }
     }
-    let Some((sender, content)) = created else {
-        return false;
-    };
-    let Some(rules) = content.room_version.rules() else {
-        return false;
-    };
+    let (sender, content) = created?;
+    let rules = content.room_version.rules()?;
     let mut creators = vec![sender];
     if rules.authorization.explicitly_privilege_room_creators {
         creators.extend(content.additional_creators);
     }
-    RoomPowerLevels::new(levels, &rules.authorization, creators)
-        .user_can_send_state(user, StateEventType::from(PACK))
+    Some(
+        RoomPowerLevels::new(levels, &rules.authorization, creators)
+            .user_can_send_state(user, StateEventType::from(PACK)),
+    )
 }
 
 /// Reads the packs, with the client of the account.
@@ -347,12 +345,16 @@ impl Packs<'_> {
     }
 
     async fn emoji_permissions(&self, room_id: &str) -> Result<EmojiPermissions> {
-        let (packs, may_import) = self.with_permissions(room_id, STICKER).await?;
+        // Only the current room determines what can be added. Opening the form
+        // must not wait for each pack the user has brought from other rooms.
+        let here = <&RoomId>::try_from(room_id)?;
+        let (packs, permission) = self.local_packs(here, STICKER, &[]).await?;
+        let may_import = permission.ok_or(Error::CannotAddEmoji)?;
         // A redacted or emoji-only default pack is not a target for stickers.
         // Its absence from the picker says nothing about creating a new pack.
         let pack_key = packs
             .into_iter()
-            .find(|pack| pack.room_id.as_deref() == Some(room_id) && pack.may_change)
+            .find(|pack| pack.may_change)
             .map(|pack| pack.key);
         Ok(EmojiPermissions {
             may_import,
@@ -360,17 +362,15 @@ impl Packs<'_> {
         })
     }
 
-    async fn with_permissions(&self, room_id: &str, usage: &str) -> Result<(Vec<ImagePack>, bool)> {
-        let here = <&RoomId>::try_from(room_id)?.to_owned();
-        let everywhere = self.everywhere().await;
-        let is_everywhere = |room: &RoomId, key: &str| {
-            everywhere
-                .iter()
-                .any(|(r, k)| r == room.as_str() && k == key)
-        };
+    async fn local_packs(
+        &self,
+        here: &RoomId,
+        usage: &str,
+        everywhere: &[(String, String)],
+    ) -> Result<(Vec<ImagePack>, Option<bool>)> {
+        let (own, permission) = self.held(here).await?;
+        let may_change = permission.unwrap_or(false);
         let mut packs = Vec::new();
-
-        let (own, may_change) = self.held(&here).await?;
         // Only stickers are added to a pack from here.
         let may_add = may_change && usage == STICKER;
         for (key, content) in &own {
@@ -380,8 +380,10 @@ impl Packs<'_> {
                 packs.push(ImagePack {
                     room_id: Some(here.to_string()),
                     key: key.clone(),
-                    name: name.unwrap_or_else(|| self.room_name(&here)),
-                    everywhere: is_everywhere(&here, key),
+                    name: name.unwrap_or_else(|| self.room_name(here)),
+                    everywhere: everywhere
+                        .iter()
+                        .any(|(room, k)| room == here.as_str() && k == key),
                     may_change,
                     attribution: None,
                     images,
@@ -397,7 +399,7 @@ impl Packs<'_> {
                 ImagePack {
                     room_id: Some(here.to_string()),
                     key: String::new(),
-                    name: self.room_name(&here),
+                    name: self.room_name(here),
                     everywhere: false,
                     may_change,
                     attribution: None,
@@ -405,6 +407,14 @@ impl Packs<'_> {
                 },
             );
         }
+
+        Ok((packs, permission))
+    }
+
+    async fn with_permissions(&self, room_id: &str, usage: &str) -> Result<(Vec<ImagePack>, bool)> {
+        let here = <&RoomId>::try_from(room_id)?;
+        let everywhere = self.everywhere().await;
+        let (mut packs, permission) = self.local_packs(here, usage, &everywhere).await?;
 
         for (room, key) in &everywhere {
             let Ok(room) = <&RoomId>::try_from(room.as_str()) else {
@@ -433,38 +443,42 @@ impl Packs<'_> {
         if usage == STICKER || !mine.images.is_empty() {
             packs.insert(0, mine);
         }
-        Ok((packs, may_change))
+        Ok((packs, permission.unwrap_or(false)))
     }
 
     /// The packs a room holds itself, by key: its whole state is asked for, since any key
     /// may hold a pack. Under both names the same key is one pack, and the name that lasts
     /// wins.
-    async fn held(&self, room: &RoomId) -> Result<(BTreeMap<String, Value>, bool)> {
+    async fn held(&self, room: &RoomId) -> Result<(BTreeMap<String, Value>, Option<bool>)> {
         let state = self
             .0
             .send(get_state_events::v3::Request::new(room.to_owned()))
             .await?;
         let mut own: BTreeMap<String, Value> = BTreeMap::new();
-        for event_type in [PACK_BEFORE, PACK] {
-            for event in &state.room_state {
-                let Ok(event) = serde_json::from_str::<Value>(event.json().get()) else {
-                    continue;
-                };
-                if event.get("type").and_then(Value::as_str) != Some(event_type) {
-                    continue;
-                }
-                if let (Some(key), Some(content)) = (
-                    event.get("state_key").and_then(Value::as_str),
-                    event.get("content"),
-                ) {
-                    own.insert(key.to_owned(), content.clone());
+        for event in &state.room_state {
+            // In a large room most of the response is membership. Only turn the
+            // contents of actual pack events into trees of JSON values.
+            let Ok(Some(kind)) = event.get_field::<String>("type") else {
+                continue;
+            };
+            if !matches!(kind.as_str(), PACK | PACK_BEFORE) {
+                continue;
+            }
+            if let (Ok(Some(key)), Ok(Some(content))) = (
+                event.get_field::<String>("state_key"),
+                event.get_field::<Value>("content"),
+            ) {
+                if kind == PACK {
+                    own.insert(key, content);
+                } else {
+                    own.entry(key).or_insert(content);
                 }
             }
         }
         let may_change = self
             .0
             .user_id()
-            .is_some_and(|user| can_edit_packs(&state.room_state, user));
+            .and_then(|user| can_edit_packs(&state.room_state, user));
         Ok((own, may_change))
     }
 
@@ -474,7 +488,8 @@ impl Packs<'_> {
     pub(crate) async fn held_by(&self, room_id: &str) -> Result<Vec<ImagePack>> {
         let here = <&RoomId>::try_from(room_id)?.to_owned();
         let everywhere = self.everywhere().await;
-        let (own, may_change) = self.held(&here).await?;
+        let (own, permission) = self.held(&here).await?;
+        let may_change = permission.unwrap_or(false);
         Ok(own
             .iter()
             .filter_map(|(key, content)| {
@@ -828,18 +843,17 @@ mod tests {
 
     use super::{EMOTICON, STICKER, can_edit_packs, pack_name, read_everywhere, read_pack};
 
-    #[tokio::test]
-    async fn importing_a_new_pack_does_not_require_a_writable_sticker_pack() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+
+    async fn signed_in() -> (MockServer, matrix_sdk::Client) {
         use matrix_sdk::{
             Client, SessionMeta, SessionTokens,
             authentication::matrix::MatrixSession,
             ruma::{api::MatrixVersion, owned_user_id},
         };
-        use wiremock::{
-            Mock, MockServer, ResponseTemplate,
-            matchers::{method, path_regex},
-        };
-
         let server = MockServer::start().await;
         let client = Client::builder()
             .homeserver_url(server.uri())
@@ -860,6 +874,81 @@ mod tests {
             })
             .await
             .unwrap();
+        (server, client)
+    }
+
+    #[tokio::test]
+    async fn permissions_for_an_admin_do_not_wait_for_another_rooms_pack() {
+        let (server, client) = signed_in().await;
+        let packs = super::Packs(&client);
+        let mut changes = matrix_sdk::StateChanges::default();
+        changes.account_data.insert(
+            super::EVERYWHERE.into(),
+            Raw::from_json_string(
+                json!({
+                    "type": super::EVERYWHERE,
+                    "content": {"rooms": {"!other:example.org": {"art": {}}}}
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        client.state_store().save_changes(&changes).await.unwrap();
+        assert_eq!(packs.everywhere().await.len(), 1);
+        Mock::given(method("GET"))
+            .and(path_regex("/state/"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(0)
+            .mount(&server)
+            .await;
+        // An older room, created by someone else, with an emoji-only default
+        // and a named sticker pack. Reading the local state must be sufficient.
+        let state = json!([
+            {"type":"m.room.create","state_key":"","sender":"@other:example.org","content":{"creator":"@other:example.org"}},
+            {"type":"m.room.power_levels","state_key":"","content":{"users":{"@me:example.org":"100"}}},
+            {"type":"m.room.image_pack","state_key":"","content":{"pack":{"usage":["emoticon"]},"images":{}}},
+            {"type":"m.room.image_pack","state_key":"clay","content":{"images":{"wave":{"url":"mxc://example.org/wave"}}}},
+            {"type":"im.ponies.room_emotes","state_key":"clay","content":{}}
+        ]);
+        Mock::given(method("GET"))
+            .and(path_regex("/state$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(state))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let allowed = packs.emoji_permissions("!kiln:example.org").await.unwrap();
+        assert!(allowed.may_import);
+        assert_eq!(allowed.pack_key.as_deref(), Some("clay"));
+    }
+
+    #[tokio::test]
+    async fn unreadable_permissions_are_retryable_and_packs_stay_read_only() {
+        let (server, client) = signed_in().await;
+        let packs = super::Packs(&client);
+        let room = "!kiln:example.org";
+        let state = json!([
+            {"type":"m.room.create","state_key":"","sender":"@me:example.org","content":{"room_version":"12"}},
+            {"type":"m.room.power_levels","state_key":"","content":{"users":"broken"}},
+            {"type":"m.room.image_pack","state_key":"","content":{"images":{"wave":{"url":"mxc://example.org/wave"}}}}
+        ]);
+        Mock::given(method("GET"))
+            .and(path_regex("/state$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(state))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            packs.emoji_permissions(room).await,
+            Err(super::Error::CannotAddEmoji)
+        ));
+        let (images, may_import) = packs.with_permissions(room, EMOTICON).await.unwrap();
+        assert!(!may_import);
+        assert!(!images[0].may_change);
+        assert_eq!(images[0].images[0].name, "wave");
+    }
+
+    #[tokio::test]
+    async fn importing_a_new_pack_does_not_require_a_writable_sticker_pack() {
+        let (server, client) = signed_in().await;
         let packs = super::Packs(&client);
         let room = "!kiln:example.org";
         for (creator, may_import) in [("@me:example.org", true), ("@other:example.org", false)] {
@@ -924,11 +1013,20 @@ mod tests {
             "type": "m.room.power_levels", "state_key": "",
             "content": {"users": {"@member:example.org": 50}, "events": {"m.room.image_pack": 60}}
         }).to_string()).unwrap();
-        assert!(can_edit_packs(&[create("12"), levels.clone()], owner));
-        assert!(!can_edit_packs(&[create("12"), levels.clone()], member));
-        assert!(!can_edit_packs(&[create("11"), levels.clone()], owner));
-        assert!(can_edit_packs(&[create("11")], owner));
-        assert!(!can_edit_packs(&[levels], member));
+        assert_eq!(
+            can_edit_packs(&[create("12"), levels.clone()], owner),
+            Some(true)
+        );
+        assert_eq!(
+            can_edit_packs(&[create("12"), levels.clone()], member),
+            Some(false)
+        );
+        assert_eq!(
+            can_edit_packs(&[create("11"), levels.clone()], owner),
+            Some(false)
+        );
+        assert_eq!(can_edit_packs(&[create("11")], owner), Some(true));
+        assert_eq!(can_edit_packs(&[levels], member), None);
     }
 
     #[test]

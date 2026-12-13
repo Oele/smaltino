@@ -12,6 +12,17 @@ Choose **Import** to make a new pack for everyone in the room. **Pack pictures
 are unencrypted**, even in an encrypted room. The server can see them.
 After import, open the emoji picker or type a name such as `:party-cat:`.
 
+## If Import ZIP is missing on the web
+
+Open **Add emoji** with the **+** beside the emoji search field. Wait for
+Smaltino to check this room's permissions. If the check fails, choose **Try
+again**. If the room requires a higher permission level to manage emoji packs
+(`m.room.image_pack`), ask someone with that permission to import the ZIP.
+
+To use a pack yourself in another room, open **Room info → Emoji and stickers**
+in its original room and turn on **Use in every room** for that pack. This keeps
+one copy of the pack and adds it to your picker across rooms.
+
 ## Preparing the archive
 
 - Put PNG, GIF, JPEG or WebP images anywhere in the ZIP, including inside

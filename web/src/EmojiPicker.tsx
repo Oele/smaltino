@@ -375,20 +375,23 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   const [usage, setUsage] = useState<PackUse>("emoji");
   const forWhomHeader = useId();
   const asHeader = useId();
-  const [permissions, setPermissions] = useState<EmojiPermissions>();
+  // Undefined while checking, null if the check failed. Only a reply can deny access.
+  const [permissions, setPermissions] = useState<EmojiPermissions | null>();
+  const [attempt, setAttempt] = useState(0);
   const packKey = permissions?.pack_key;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   useEffect(() => {
     let current = true;
+    setPermissions(undefined);
     client.emojiPermissions(roomId).then(
       (allowed) => current && setPermissions(allowed),
-      () => undefined,
+      () => current && setPermissions(null),
     );
     return () => {
       current = false;
     };
-  }, [client, roomId]);
+  }, [client, roomId, attempt]);
   const written = emojiName(name);
   const pick = async (file: File | undefined) => {
     if (!file) return;
@@ -452,7 +455,7 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
             wrap
             leading={{ radio: { name: "for-whom", checked: forWhom === "room", onChange: () => setForWhom("room") } }}
             disabled={packKey == null}
-            headline={packKey != null ? t("Everyone in this room") : t("Everyone in this room (only for who may change the room)")}
+            headline={t("Everyone in this room")}
           />
         </fieldset>
         <fieldset className="choices" aria-labelledby={asHeader}>
@@ -472,6 +475,9 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
             headline={t("An emoji and a sticker")}
           />
         </fieldset>
+        {permissions === undefined && <LoadingInline words={t("Checking emoji permissions…")} />}
+        {permissions === null && <ErrorText text={t("Could not check emoji permissions in this room.")} onRetry={() => setAttempt((n) => n + 1)} />}
+        {mayImport === false && <p role="status">{t("You need permission to manage this room’s emoji packs to import a ZIP.")}</p>}
         {problem && <ErrorText text={problem} assertive />}
         <span className="dialog-actions">
           {mayImport && (

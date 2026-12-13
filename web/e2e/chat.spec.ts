@@ -7749,8 +7749,67 @@ test("a Slack emoji ZIP is previewed locally and imported once for everyone in t
   await expect(composer(other.page)).toHaveValue(":party-cat:");
   await other.picker.getByRole("button", { name: "Add emoji", exact: true }).click();
   const adding = other.page.getByRole("dialog", { name: "Add emoji" });
+  // Wait for a real denial. The room controls also start out disabled while loading.
+  await expect(adding).toContainText("You need permission to manage this room’s emoji packs to import a ZIP.");
   await expect(adding.getByRole("radio", { name: /Everyone in this room/ })).toBeDisabled();
   await expect(adding.getByRole("button", { name: "Import ZIP" })).toHaveCount(0);
+});
+
+test("a Slack emoji ZIP can be imported by another admin after retrying a failed permission check", async ({ browser }) => {
+  const run = runId();
+  const [creator, admin] = await Promise.all([register(`potter${run}`), register(`glazer${run}`)]);
+  const token = await apiToken(creator);
+  const room = await createOldRoom(token, "Workshop", [admin]);
+  await joinRoom(await apiToken(admin), room);
+  const at = `${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state/m.room.power_levels/`;
+  const levels = await (await fetch(at, { headers: { authorization: `Bearer ${token}` } })).json();
+  await sendState(token, room, "m.room.power_levels", "", { ...levels, users: { ...levels.users, [admin.userId]: 100 } });
+  await sendState(token, room, "m.room.image_pack", "", {
+    images: { clay: { url: await uploadPng(token, readFileSync(PICTURE)) } },
+  });
+  const page = await openPage(browser, undefined, { viewport: { width: 320, height: 640 } });
+  await signIn(page, admin);
+  await openRow(page, "Workshop");
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  // An existing room's admin can import, even without being its creator.
+  await expect(picker.getByRole("button", { name: ":clay:" })).toBeVisible();
+  const add = picker.getByRole("button", { name: "Add emoji", exact: true });
+  const adding = page.getByRole("dialog", { name: "Add emoji" });
+  const open = adding.getByRole("button", { name: "Import ZIP" });
+  await add.click();
+  await expect(open).toBeVisible();
+  await adding.getByRole("button", { name: "Cancel" }).click();
+
+  // An unavailable room state must not look like a denial or grant permission.
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  const state = /\/rooms\/[^/]+\/state(?:\?|$)/;
+  await page.context().route(state, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await held;
+    await route.fulfill({ status: 403, headers: { "access-control-allow-origin": "*" }, json: { errcode: "M_FORBIDDEN", error: "State unavailable" } });
+  });
+  try {
+    await add.click();
+    await expect(adding).toContainText("Checking emoji permissions…");
+    await expect(open).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(adding).toContainText("Could not check emoji permissions in this room.");
+  await expect(open).toHaveCount(0);
+  await expect(adding.getByRole("radio", { name: "Me, in every room" })).toBeEnabled();
+  await page.context().unroute(state);
+  await adding.getByRole("button", { name: "Try again" }).click();
+  await open.scrollIntoViewIfNeeded();
+  await expect(open).toBeInViewport({ ratio: 0.95 });
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "Import ZIP" });
+  await dialog.getByLabel("ZIP file").setInputFiles(resolve("../tests/fixtures/emoji.zip"));
+  await dialog.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(picker.getByRole("button", { name: ":party-cat:" })).toBeVisible();
 });
 
 for (const [kind, content] of [
