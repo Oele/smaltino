@@ -7810,7 +7810,13 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   await other.getByTitle("Account", { exact: true }).click();
   await other.getByRole("tab", { name: "Settings" }).click();
   const two = other.getByRole("radiogroup", { name: "Conversations of two" });
-  await two.getByRole("radio", { name: "Mentions and keywords" }).click();
+  // The room can see a new default before the device setting it has caught up.
+  // Clicking a chip still marked as chosen on that device would send no change.
+  const changeDefault = async (name: string) => {
+    await two.getByRole("radio", { name, exact: true, checked: false }).click();
+    await expect(two.getByRole("radio", { name, exact: true })).toHaveAttribute("aria-checked", "true");
+  };
+  await changeDefault("Mentions and keywords");
   await expect(menuChoice("Default (Mentions only)")).toHaveAttribute("aria-checked", "true");
   await expect(againChoice("Default (Mentions only)")).toHaveAttribute("aria-checked", "true");
   await expect(menuChoice("Mentions only")).toHaveAttribute("aria-checked", "false");
@@ -7821,7 +7827,7 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   await expect(menu).toHaveCount(0);
   await expect(againChoice("Mentions only")).toHaveAttribute("aria-checked", "true");
   await expect.poll(kept).toBe("mentions");
-  await two.getByRole("radio", { name: "All messages" }).click();
+  await changeDefault("All messages");
   await expect(againChoice(inherited)).toHaveAttribute("aria-checked", "false");
   await expect(againChoice("Mentions only")).toHaveAttribute("aria-checked", "true");
   expect(await kept()).toBe("mentions");
@@ -7830,7 +7836,7 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   // Both lists stay open through the invitation and the join.
   await againChoice(inherited).click();
   await expect.poll(kept).toBe("default");
-  await two.getByRole("radio", { name: "Mentions and keywords" }).click();
+  await changeDefault("Mentions and keywords");
   await expect(againChoice("Default (Mentions only)")).toHaveAttribute("aria-checked", "true");
   const [kev, lea] = await Promise.all([register(`kev${run}`), register(`lea${run}`)]);
   await inviteToRoom(token, roomId, kev);
