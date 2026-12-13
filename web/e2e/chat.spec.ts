@@ -14343,7 +14343,8 @@ test("conversation filters combine, separate DMs from rooms and isolate invitati
   const pressed = roomFilters(page).getByRole("button", { pressed: true });
   await expect(nav.getByTitle("Show Invites")).toContainText("Invites (1)");
   await expect(filterChip(page, "Clear")).toHaveCount(0);
-  await page.getByRole("separator", { name: "Width of the list" }).press("End");
+  const edge = page.getByRole("separator", { name: "Width of the list" });
+  await edge.press("End");
   for (const name of ["Direct line", "Kiln"]) {
     await row(page, name).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Add to favourites" }).click();
@@ -14359,6 +14360,17 @@ test("conversation filters combine, separate DMs from rooms and isolate invitati
   await expect(pressed).toHaveText(["DMs", "Favourites"]);
   await expect(names).toHaveText(["Direct line"]);
 
+  // Make the last choice one that starts off screen in the narrow list.
+  await edge.press("Home");
+  await expect(edge).toHaveAttribute("aria-valuenow", "224");
+  const favourite = filterChip(page, "Favourites");
+  await favourite.press("Space");
+  await expect(pressed).toHaveText(["DMs"]);
+  await expect(favourite).toBeFocused();
+  await expect(favourite).toBeInViewport({ ratio: 1 });
+  await chooseFilter(page, "Favourites");
+  await expect(favourite).toBeInViewport({ ratio: 1 });
+
   // Global search temporarily ignores the selection and restores it on close.
   await page.locator(".sidebar").getByRole("button", { name: "Search", exact: true }).click();
   const search = page.getByRole("complementary", { name: "Search" });
@@ -14366,6 +14378,8 @@ test("conversation filters combine, separate DMs from rooms and isolate invitati
   await expect(names).toHaveText(["Pottery"]);
   await search.getByRole("button", { name: "Close", exact: true }).click();
   await expect(pressed).toHaveText(["DMs", "Favourites"]);
+  await expect(favourite).toBeInViewport({ ratio: 1 });
+  await expect(favourite).not.toBeFocused();
   await expect(names).toHaveText(["Direct line"]);
 
   // Invitations are actionable even with the ordinary Invites section folded.

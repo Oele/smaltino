@@ -26,11 +26,26 @@ function showFocused({ currentTarget }: FocusEvent<HTMLButtonElement>) {
   if (currentTarget.matches(":focus-visible")) currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
+// Attach only when the latest choice changes or the row returns after search.
+// Toggling a chip off by keyboard must leave that focused button in view.
+function showLatest(button: HTMLButtonElement | null) {
+  if (!button) return;
+  const focused = button.parentElement?.querySelector("button:focus-visible");
+  if (!focused || focused === button) button.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
 export function ConversationFilters({ value, onChange }: { value: RoomListFilter[]; onChange: (value: RoomListFilter[]) => void }) {
   return (
     <ChipSet className="conversation-filters" label={t("Conversation filters")} scroll>
       {choices.map(([filter, label]) => (
-        <Chip key={filter} kind="choice" chosen={value.includes(filter)} onFocus={showFocused} onClick={() => onChange(toggle(value, filter))}>
+        <Chip
+          key={filter}
+          ref={value.at(-1) === filter ? showLatest : undefined}
+          kind="choice"
+          chosen={value.includes(filter)}
+          onFocus={showFocused}
+          onClick={() => onChange(toggle(value, filter))}
+        >
           {label}
         </Chip>
       ))}
