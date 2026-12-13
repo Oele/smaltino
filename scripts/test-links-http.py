@@ -23,9 +23,39 @@ class SiteDiscovery(unittest.TestCase):
                  "    # server_name links.smaltino.org;\n"
                  "    server_name links.smaltino.org.example;\n")
     active = f"# configuration file {site}:\n" + site.read_text()
+    stream = """# configuration file /etc/nginx/stream.d/https.conf:
+server {
+    listen 443 ssl;
+    server_name links.smaltino.org;
+    ssl_certificate_key /private/example.key;
+    proxy_pass 127.0.0.1:10080;
+}
+"""
 
     def test_http_and_https_share_one_site(self):
         self.assertEqual(links.find_site(self.unrelated + self.active), site)
+
+    def test_stream_and_http_share_the_name_in_either_order(self):
+        for dump in (self.stream + self.active, self.active + self.stream):
+            with self.subTest(first=dump.splitlines()[0]):
+                self.assertEqual(links.find_site(dump), site)
+
+    def test_stream_requires_exactly_one_http_site(self):
+        duplicate = "# configuration file /etc/nginx/sites-enabled/second:\n" + site.read_text()
+        for count, dump in ((0, self.stream), (2, self.stream + self.active + duplicate)):
+            with self.subTest(http_sites=count), patch("builtins.print") as output:
+                with self.assertRaises(RuntimeError) as error:
+                    links.find_site(dump)
+                self.assertIn(f"found {count}", str(error.exception))
+                if count:
+                    self.assertIn("/etc/nginx/sites-enabled/second", str(error.exception))
+                self.assertNotIn("/private/example.key", str(error.exception))
+                self.assertNotIn("/private/example.key", str(output.call_args_list))
+
+    def test_require_the_sign_in_document_root(self):
+        wrong = self.active.replace("/var/www-smaltino-links;", "/var/www-smaltino-links-backup;")
+        with self.assertRaisesRegex(RuntimeError, "Expected root"):
+            links.find_site(self.stream + wrong)
 
     def test_missing_or_ambiguous_site(self):
         with self.assertRaises(RuntimeError):

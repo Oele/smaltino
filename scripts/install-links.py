@@ -92,13 +92,23 @@ def verify(deploy):
 
 
 def find_site(dump):
-    # The HTTP and HTTPS server blocks both belong to the same included file.
+    # nginx -T lists the stream TLS frontend alongside the HTTP sites. Both
+    # use server_name for this host, but only the HTTP site serves the files.
     sections = re.split(r"^# configuration file (/.+):$", dump, flags=re.M)
-    paths = {Path(path) for path, body in zip(sections[1::2], sections[2::2])
-             if re.search(r"^\s*server_name\s+links\.smaltino\.org\s*;", body, re.M)}
-    if len(paths) != 1:
-        raise RuntimeError(f"Expected one active nginx site for {HOST}, found {len(paths)}")
-    return paths.pop()
+    sites = {}
+    for name, body in zip(sections[1::2], sections[2::2]):
+        path = Path(name)
+        if "stream.d" in path.parts:
+            continue
+        if re.search(rf"^\s*server_name\s+{re.escape(HOST)}\s*;", body, re.M):
+            sites[path] = body
+    if len(sites) != 1:
+        paths = ", ".join(map(str, sorted(sites))) or "none"
+        raise RuntimeError(f"Expected one active HTTP site for {HOST}, found {len(sites)} ({paths})")
+    path, body = sites.popitem()
+    if not re.search(rf"^\s*root\s+{re.escape(str(ROOT))}\s*;", body, re.M):
+        raise RuntimeError(f"Expected root {ROOT} in {path}, refusing to install")
+    return path
 
 
 def nginx_test():

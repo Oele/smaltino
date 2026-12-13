@@ -72,7 +72,20 @@ class Upgrade(unittest.TestCase):
         self.calls["verify"].assert_not_called()
 
     def test_upgrade_and_repeat(self):
+        frontend = self.host / "stream.d" / "https.conf"
+        frontend.parent.mkdir()
+        tls = b"server {\n    listen 443 ssl;\n    server_name links.smaltino.org;\n    proxy_pass 127.0.0.1:10080;\n}\n"
+        frontend.write_bytes(tls)
+
+        def discover():
+            return links.find_site("".join(
+                f"# configuration file {path}:\n{path.read_text()}\n"
+                for path in (frontend, self.conf)))
+
+        self.assertEqual(discover(), self.conf)
         self.install()
+        self.assertEqual(frontend.read_bytes(), tls)
+        self.assertEqual(discover(), self.conf)
         self.assertEqual(os.readlink(self.conf), "available")
         self.assertEqual(self.conf.read_bytes(), CONF)
         for name in FILES:

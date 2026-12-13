@@ -45,8 +45,11 @@ sudo /usr/bin/python3 -I ./install-links.py          # preview
 sudo /usr/bin/python3 -I ./install-links.py --apply  # install and verify
 ```
 
-The script finds the active site using `nginx -T` and keeps the sites-enabled
-symlink intact. It expects the original sign-in site or the updated version.
+The script reads `nginx -T` and skips the TLS frontend in `stream.d/`, which
+can also name this host. It requires a single matching HTTP site with
+`root /var/www-smaltino-links;` and keeps the sites-enabled symlink intact.
+If multiple HTTP files match, it lists their paths and stops before writing.
+It expects the original sign-in site or the updated version.
 If a managed file differs, review the local edits before proceeding. The web
 directories must be root-owned and only root may have write access. The script
 leaves the stream frontend, certificates, ACME and shared snippets alone.
