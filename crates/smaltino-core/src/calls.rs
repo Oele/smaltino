@@ -291,12 +291,43 @@ impl App {
     /// Joins the call of a room, or starts it if nobody is in one, and calls `on_update`
     /// with what happens in it from then on. The media is the caller's to see to, with
     /// the keys and the SFU it is told of.
-    // One task that hears all that the call is told, in one place: in parts, they would
-    // pass the call, its list and its company back and forth.
-    #[allow(clippy::too_many_lines)]
     pub async fn join_call(
         &self,
         room_id: &str,
+        on_update: Callback<CallUpdate>,
+    ) -> Result<CallHandle> {
+        self.join_call_in(room_id, None, on_update).await
+    }
+
+    /// Join from a profile only if this is still the person's direct room.
+    pub async fn join_person_call(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        on_update: Callback<CallUpdate>,
+    ) -> Result<CallHandle> {
+        self.parental.check()?;
+        let person = <&matrix_sdk::ruma::UserId>::try_from(user_id)?;
+        // Refuse a stale selection before looking up the call service.
+        let room = self.room(room_id)?;
+        if !self
+            .client
+            .get_dm_rooms(person)
+            .any(|dm| dm.room_id() == room.room_id())
+            || !self.only_with(&room, person).await?
+        {
+            return Err(Error::NotAPersonCall);
+        }
+        self.join_call_in(room_id, Some(person), on_update).await
+    }
+
+    // One task that hears all that the call is told, in one place: in parts, they would
+    // pass the call, its list and its company back and forth.
+    #[allow(clippy::too_many_lines)]
+    async fn join_call_in(
+        &self,
+        room_id: &str,
+        person: Option<&matrix_sdk::ruma::UserId>,
         on_update: Callback<CallUpdate>,
     ) -> Result<CallHandle> {
         let room = self.room(room_id)?;
@@ -341,6 +372,14 @@ impl App {
         // Every event of the room reaches the call from here on, also while the room is not
         // open: who joins, a decline of the ring (see `FullRooms`).
         let in_full = self.full_rooms.call(room.room_id()).await;
+        // The user may have spent time granting permissions or waiting for the
+        // call service. Check again immediately before publishing membership.
+        if let Some(person) = person {
+            if !self.only_with(&room, person).await? {
+                return Err(Error::NotAPersonCall);
+            }
+            self.parental.check()?;
+        }
         let joined_at = now_ms();
         let mut call = vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config))
             .await

@@ -1,5 +1,8 @@
 package net.oele.smaltino.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.t
@@ -62,6 +65,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -84,9 +88,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
+import net.oele.smaltino.AppLock
+import net.oele.smaltino.SmaltinoApplication
+import net.oele.smaltino.Stage
+import net.oele.smaltino.core.AccountState
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.HearingListener
 import net.oele.smaltino.InternalException
@@ -104,6 +116,7 @@ import net.oele.smaltino.core.Role
 import net.oele.smaltino.core.Joining
 import net.oele.smaltino.core.JoinRequest
 import net.oele.smaltino.core.RoomDetails
+import net.oele.smaltino.core.RoomListFilter
 import net.oele.smaltino.core.RoomPoll
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.Standing
@@ -984,7 +997,13 @@ private fun PersonDialog(
     // comes: one that landed just then was missed there (as in EventSourceDialog, Sources.kt).
     val stood = standing
     val givesRoles = mayGiveRoles
-    Dialog(onDismissRequest = onDismiss) {
+    // Close also wins over a call lookup completing before the next composition.
+    var open by remember(client, roomId, member.userId) { mutableStateOf(true) }
+    fun dismiss() {
+        open = false
+        onDismiss()
+    }
+    Dialog(onDismissRequest = ::dismiss) {
         // A dialog's corners, as Material's AlertDialog has them.
         Surface(
             shape = RoundedCornerShape(Radius.xl),
@@ -1059,6 +1078,11 @@ private fun PersonDialog(
                 if (!member.isOwn && !inConversationOfTwo) {
                     Button(onClick = onMessage) { Text(t("Message")) }
                 }
+                if (!member.isOwn && confirming == null && !LocalParentalLock.current && !LocalSuspended.current) {
+                    key(client, roomId, member.userId) {
+                        PersonCalls(client, member.userId, { open && confirming == null }, ::dismiss)
+                    }
+                }
                 // Someone whose keys are known and who has not been verified yet.
                 if (member.verified == false && !member.isOwn && !invited) {
                     OutlinedButton(onClick = onVerify) { Text(t("Verify")) }
@@ -1080,7 +1104,7 @@ private fun PersonDialog(
                                 // Put away only now: putting it away ends this scope, and
                                 // with it a slap that was not out yet (seen on a slow
                                 // emulator, where the trout never reached the room).
-                                onDismiss()
+                                dismiss()
                             }
                         }
                     }
@@ -1167,7 +1191,7 @@ private fun PersonDialog(
                     else -> Unit
                 }
                 // At the end, as a dialog's one answer is.
-                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End).testTag("person-close")) { Text(t("Close")) }
+                TextButton(onClick = ::dismiss, modifier = Modifier.align(Alignment.End).testTag("person-close")) { Text(t("Close")) }
             }
         }
     }
@@ -1179,6 +1203,89 @@ private fun notHere(space: Boolean, banned: Boolean, reason: String?): String = 
     reason == null -> if (space) t("Banned from this space.") else t("Banned from this room.")
     space -> t("Banned from this space. Reason: {reason}", "reason" to reason)
     else -> t("Banned from this room. Reason: {reason}", "reason" to reason)
+}
+
+/** A call from either kind of profile is for this person, even when opened in a group. */
+@Composable
+private fun PersonCalls(client: Client, userId: String, open: () -> Boolean, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val account = (context.applicationContext as SmaltinoApplication).account
+    val call by Calls.state.collectAsStateWithLifecycle()
+    if (call?.over == false || userId == client.userId()) return
+
+    // Kept only for this open profile. Closing it cancels the lookup and a permission
+    // result for an old profile or account cannot start a call for its replacement.
+    val scope = rememberCoroutineScope()
+    var pendingVideo by remember { mutableStateOf<Boolean?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    fun current() = open() && (account.stage.value as? Stage.SignedIn)?.client === client &&
+        account.accountState.value == AccountState.Usable && !AppLock.locked.value && Calls.state.value?.over != false
+    fun permissions(video: Boolean) = if (video) {
+        arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+    } else {
+        arrayOf(Manifest.permission.RECORD_AUDIO)
+    }
+    fun allowed(video: Boolean) = permissions(video).all {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+    fun begin(video: Boolean) {
+        scope.launch {
+            try {
+                if (!current()) return@launch
+                // Ask for just this room, including a new one or one far down the list.
+                val id = client.directCallRoom(userId)
+                ensureActive()
+                val list = Rooms(client, RoomListFilter.ALL, listOf(id))
+                val destination = try {
+                    withTimeoutOrNull(30_000) {
+                        list.list.mapNotNull { update ->
+                            update?.rooms?.find { it.id == id && it.membership == Membership.JOINED && it.isEncrypted }
+                        }.first()
+                    }
+                } finally {
+                    list.close()
+                }
+                ensureActive()
+                when {
+                    !current() -> return@launch
+                    destination == null -> problem = t("The conversation could not be opened. Try again.")
+                    !allowed(video) -> problem = t("Android has not allowed it.")
+                    else -> {
+                        Calls.joinPerson(context, client, destination, userId, video)
+                        onDismiss()
+                    }
+                }
+            } catch (e: ClientException) {
+                problem = e.message ?: t("That did not work.")
+            } finally {
+                pendingVideo = null
+            }
+        }
+    }
+
+    // Ask before creating a conversation or inviting anyone.
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val video = pendingVideo ?: return@rememberLauncherForActivityResult
+        if (allowed(video)) {
+            begin(video)
+        } else {
+            pendingVideo = null
+            problem = t("Android has not allowed it.")
+        }
+    }
+    fun start(video: Boolean) {
+        if (pendingVideo != null || !current()) return
+        problem = null
+        pendingVideo = video
+        if (allowed(video)) begin(video) else request.launch(permissions(video))
+    }
+    HeadActions(
+        listOf(
+            HeadAction(Drawing.Phone, t("Voice call"), "person-voice-call", enabled = pendingVideo == null) { start(false) },
+            HeadAction(Drawing.Call, t("Video call"), "person-video-call", enabled = pendingVideo == null) { start(true) },
+        ),
+    )
+    problem?.let { ErrorText(it, urgent = true, textAlign = TextAlign.Center) }
 }
 
 /** One thing that can be done about someone, in the closer look at them: see [PersonDialog]. */

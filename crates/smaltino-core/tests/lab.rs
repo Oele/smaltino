@@ -15960,6 +15960,91 @@ async fn two_in_a_call_know_of_each_other_and_have_each_others_keys() {
     .await;
 }
 
+/// A profile must never call a group, even when it is still marked as a DM.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_call_rechecks_invited_and_joined_members() {
+    use smaltino_core::{CallUpdate, Error};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let caller = format!("profileivy{run}");
+    let friend = format!("profilejack{run}");
+    let third = format!("profilekim{run}");
+    let me = register(&lab, &caller, "ivy-secret-1").await;
+    let peer = register(&lab, &friend, "jack-secret-1").await;
+    let extra = register(&lab, &third, "kim-secret-1").await;
+    let (ivy, _i, mut rooms) = syncing(&store, &lab, &caller, "ivy-secret-1").await;
+    let (jack, _j, mut invites) = syncing(&store, &lab, &friend, "jack-secret-1").await;
+    let (kim, _k, mut others) = syncing(&store, &lab, &third, "kim-secret-1").await;
+
+    assert!(matches!(
+        ivy.direct_call_room(me.as_str()).await,
+        Err(Error::NotAPersonCall)
+    ));
+    let room = ivy.direct_call_room(peer.as_str()).await.unwrap();
+    wait_for(&mut invites, "only Jack invited", |list| {
+        find(list, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    wait_for(&mut rooms, "encrypted direct room", |list| {
+        find(list, &room)
+            .filter(|r| r.is_encrypted && r.direct_with.as_deref() == Some(peer.as_str()))
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(ivy.direct_call_room(peer.as_str()).await.unwrap(), room);
+    jack.join_room(&room).await.unwrap();
+    wait_for(&mut rooms, "Jack joined", |list| {
+        find(list, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(ivy.direct_call_room(peer.as_str()).await.unwrap(), room);
+    let listener = || common::collecting::<CallUpdate>().0;
+    assert!(matches!(
+        ivy.join_person_call(&room, extra.as_str(), listener())
+            .await,
+        Err(Error::NotAPersonCall)
+    ));
+
+    // The room changed while the user was answering the permission question.
+    ivy.invite(&room, extra.as_str()).await.unwrap();
+    wait_for(&mut others, "Kim invited", |list| {
+        find(list, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    assert!(matches!(
+        ivy.join_person_call(&room, peer.as_str(), listener()).await,
+        Err(Error::NotAPersonCall)
+    ));
+    let replacement = ivy.direct_call_room(peer.as_str()).await.unwrap();
+    assert_ne!(replacement, room);
+    kim.join_room(&room).await.unwrap();
+    wait_for(&mut rooms, "Kim joined the old room", |list| {
+        find(list, &room)
+            .filter(|r| r.member_count == 3)
+            .map(|_| ())
+    })
+    .await;
+    assert!(matches!(
+        ivy.join_person_call(&room, peer.as_str(), listener()).await,
+        Err(Error::NotAPersonCall)
+    ));
+    assert_eq!(
+        ivy.direct_call_room(peer.as_str()).await.unwrap(),
+        replacement
+    );
+}
+
 /// A call in a conversation of two is a phone call: answered, and hung up by the one who
 /// called, it is over at the other end too, and nobody is rung again. An iPhone that
 /// answered a ring from Element X stayed in the call alone and rang the caller back when they
@@ -16033,7 +16118,13 @@ async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
 
     // Xena calls: yuri is rung.
     let (to_xena, mut xena_heard) = common::collecting::<CallUpdate>();
-    let xenas = match xena.join_call(&room, to_xena).await {
+    let joined = if direct {
+        xena.join_person_call(&room, yuri_id.as_str(), to_xena)
+            .await
+    } else {
+        xena.join_call(&room, to_xena).await
+    };
+    let xenas = match joined {
         Ok(call) => call,
         // A homeserver without an SFU has no calls to join: nothing to test against it.
         Err(e) if e.to_string().contains("transport") || e.to_string().contains("SFU") => {
@@ -16397,6 +16488,20 @@ async fn parental_control_shows_only_what_it_allows() {
     // Open while its settings are open; locked as they are left.
     assert!(on.enabled && !on.locked && on.has_code, "{on:?}");
     assert!(kid.lock_parental().locked);
+
+    assert!(matches!(
+        kid.direct_call_room(pal_id.as_str()).await,
+        Err(smaltino_core::Error::ParentalControl)
+    ));
+    assert!(matches!(
+        kid.join_person_call(
+            &with_pal,
+            pal_id.as_str(),
+            common::collecting::<smaltino_core::CallUpdate>().0
+        )
+        .await,
+        Err(smaltino_core::Error::ParentalControl)
+    ));
 
     // Only the class and the conversation with the friend are listed.
     wait_for(&mut kid_rooms, "only what is allowed listed", |rooms| {

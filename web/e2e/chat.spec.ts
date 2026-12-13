@@ -21980,6 +21980,158 @@ const keysStayInPage = (page: Page) =>
   });
 const KEYS_STAY_IN_PAGE = "Playwright's WebKit on the Mac cannot hand a call's keys to LiveKit's worker (the keychain is locked over ssh); Safari can";
 
+// A profile in a group must lead to a call in the private conversation with the person.
+async function groupForProfile(a: Page, ann: User, ben: User, ours: string, theirs: string) {
+  const cy = await register(`profilecy${runId()}`);
+  const room = await createPlainRoom(ours, "Workshop", [ben, cy]);
+  await joinRoom(theirs, room);
+  await sendRaw(theirs, room, { msgtype: "m.text", body: "the kiln is hot" });
+  await openRow(a, "Workshop");
+  await expect(messages(a).getByText("the kiln is hot")).toBeVisible();
+  const people = await roomInfo(a, "People");
+  await people.getByRole("listitem").filter({ hasText: ann.userId }).getByRole("button").click();
+  const own = a.getByRole("complementary", { name: `About ${ann.name}` });
+  await expect(own).toBeVisible();
+  await expect(own.getByRole("button", { name: /^(Voice|Video) call$/ })).toHaveCount(0);
+  await own.getByRole("button", { name: "Close" }).click();
+  await messages(a).getByRole("button", { name: `About ${ben.name}` }).first().click();
+  const profile = a.getByRole("complementary", { name: `About ${ben.name}` });
+  await expect(profile.getByRole("button", { name: "Voice call" })).toBeEnabled();
+  await expect(profile.getByRole("button", { name: "Video call" })).toBeEnabled();
+  return { room, profile };
+}
+
+test("closing a profile while opening a direct call cancels the call", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`pendingann${run}`);
+  const ben = await register(`pendingben${run}`);
+  const ours = await apiToken(ann);
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  const { room, profile } = await groupForProfile(a, ann, ben, ours, await apiToken(ben));
+  if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/person-calls.png" });
+  // A failure to make the private room leaves the profile open, ready to try again.
+  const create = /\/createRoom(?:\?|$)/;
+  const refuse = async (route: Route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await route.fulfill({ status: 403, json: { errcode: "M_FORBIDDEN", error: "No new rooms" } });
+  };
+  await a.context().route(create, refuse);
+  await profile.getByRole("button", { name: "Voice call" }).click();
+  await expect(profile.getByRole("alert")).toBeVisible();
+  await expect(profile.getByRole("button", { name: "Video call" })).toBeEnabled();
+  await expect(a.locator(".in-call-bar")).toHaveCount(0);
+  await a.context().unroute(create, refuse);
+  let release!: () => void;
+  const waiting = new Promise<void>((done) => { release = done; });
+  let requested = 0;
+  await a.context().route(create, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    requested++;
+    await waiting;
+    await route.continue();
+  });
+  try {
+    await profile.getByRole("button", { name: "Video call" }).evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+    await expect.poll(() => requested).toBe(1);
+    await expect(profile.getByRole("button", { name: "Voice call" })).toBeDisabled();
+    await profile.getByRole("button", { name: "Close" }).click();
+    await expect(profile).toHaveCount(0);
+  } finally {
+    release();
+  }
+  // Creating the room finishes. Calling in it or navigating away must not follow.
+  await expect.poll(async () => (await accountData(ours, ann.userId, "m.direct"))?.[ben.userId]).toHaveLength(1);
+  await expect(row(a, ben.name).filter({ hasNotText: "Workshop" })).toBeVisible();
+  expect(requested).toBe(1);
+  await expect(a.locator(".room > header")).toContainText("Workshop");
+  await expect(a.locator(".in-call-bar")).toHaveCount(0);
+  for (const id of await joinedRooms(ours)) {
+    expect((await rawEvents(ours, id)).some((event) => event.type.endsWith(".call.member"))).toBe(false);
+  }
+  expect(await joinedRooms(ours)).toContain(room);
+});
+
+async function callFromProfile(browser: Browser, video: boolean) {
+  test.setTimeout(120_000);
+  const run = runId();
+  const ann = await register(`profileann${run}`);
+  const ben = await register(`profileben${run}`);
+  const ours = await apiToken(ann);
+  const theirs = await apiToken(ben);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await signIn(a, ann);
+  test.skip(browser.browserType().name() === "webkit" && (await keysStayInPage(a)), KEYS_STAY_IN_PAGE);
+  await signIn(b, ben);
+  await startNew(a, "Chat with someone");
+  await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
+  await a.getByRole("button", { name: ben.userId }).click();
+  await expandSection(b, "Invites");
+  await row(b, /Invitation from/).click();
+  await b.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
+  await say(a, "just the two of us");
+  await expect(messages(b).getByText("just the two of us")).toBeVisible();
+  const [direct] = await joinedRooms(ours);
+  const { room, profile } = await groupForProfile(a, ann, ben, ours, theirs);
+  const askedForVideo = await a.evaluateHandle(() => {
+    const devices = navigator.mediaDevices;
+    const original = devices.getUserMedia.bind(devices);
+    let count = 0;
+    devices.getUserMedia = (constraints) => {
+      if (constraints?.video) count++;
+      return original(constraints);
+    };
+    return () => count;
+  });
+  await profile.getByRole("button", { name: video ? "Video call" : "Voice call" }).click();
+  await expect(profile).toHaveCount(0);
+  const hers = a.locator(".in-call-bar");
+  const his = b.locator(".in-call-bar");
+  await expect(a.getByRole("region", { name: "The call" }).getByRole("heading", { name: ben.name })).toBeVisible();
+  expect((await joinedRooms(ours)).sort()).toEqual([direct!, room].sort());
+  if (process.env.LAB_SERVER === "synapse") {
+    // This lab offers no SFU. The failure must still be in the intended room.
+    await expect(hers).toContainText("The call ended", { timeout: 30_000 });
+    await expect(a.locator(".call-stage")).toHaveCount(0);
+    await hers.getByRole("button", { name: "Close" }).click();
+  } else {
+    const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
+    await ringing.getByRole("button", { name: "Answer" }).click({ timeout: 30_000 });
+    await expect(his).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
+    await expect(hers).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
+    await expect(his.getByRole("button", { name: "Turn the camera on" })).toBeVisible();
+    if (video) {
+      const shown = b.locator(".call-stage video").and(b.getByLabel(`Camera of ${ann.name}`));
+      await expect(shown).toBeVisible({ timeout: 30_000 });
+      await expect.poll(() => shown.evaluate((el: HTMLVideoElement) => el.videoWidth), { timeout: 30_000 }).toBeGreaterThan(0);
+      if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/person-video.png" });
+    } else {
+      await expect(hers.getByRole("button", { name: "Turn the camera on" })).toBeVisible();
+      await expect(b.locator(".call-stage")).toHaveCount(0);
+    }
+    await hers.getByRole("button", { name: "Back to the conversation" }).click();
+    await expect(messages(a).getByText("just the two of us")).toBeVisible();
+    await hers.getByRole("button", { name: "Leave the call" }).click();
+    await expect(his).toHaveCount(0, { timeout: 30_000 });
+  }
+  if (!video || process.env.LAB_SERVER === "synapse") expect(await askedForVideo.evaluate((read) => read())).toBe(0);
+  await expect(messages(a).getByText("just the two of us")).toBeVisible();
+  expect((await rawEvents(ours, room)).some((event) => event.type.endsWith(".call.member"))).toBe(false);
+}
+
+test("a voice call from a profile uses the direct conversation", async ({ browser }) => {
+  await callFromProfile(browser, false);
+});
+
+test("a video call from a profile turns on only the caller's camera", async ({ browser }) => {
+  await callFromProfile(browser, true);
+});
+
 // A call with sound, between two people in an encrypted conversation: begun by one, seen
 // and joined by the other, each hearing the other (the browser's stand-in microphone
 // beeps), which they only can if the keys for the sound reached them; and left again.

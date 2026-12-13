@@ -936,6 +936,30 @@ impl Client {
         })
     }
 
+    /// Resolves an encrypted two-person room for a call from a profile.
+    #[wasm_bindgen(js_name = directCallRoom)]
+    pub async fn direct_call_room(&self, user_id: String) -> Result<String, JsError> {
+        self.app.direct_call_room(&user_id).await.map_err(js_error)
+    }
+
+    /// Verifies the recipient again before joining the call.
+    #[wasm_bindgen(js_name = joinPersonCall)]
+    pub async fn join_person_call(
+        &self,
+        room_id: String,
+        user_id: String,
+        on_update: Function,
+    ) -> Result<Call, JsError> {
+        let handle = self
+            .app
+            .join_person_call(&room_id, &user_id, callback(on_update))
+            .await
+            .map_err(js_error)?;
+        Ok(Call {
+            handle: RefCell::new(Some(Rc::new(handle))),
+        })
+    }
+
     /// `on_update` receives the part of the room around one of its events, as
     /// `TimelineItem[]`.
     #[wasm_bindgen(js_name = openTimelineAt)]

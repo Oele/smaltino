@@ -1088,10 +1088,24 @@ export class Client {
    * when the call cannot be joined at all. The media is the page's own to see to.
    */
   async joinCall(roomId: string, listener: (update: CallUpdate) => void): Promise<JoinedCall> {
+    return this.openCall("joinCall", [roomId], listener);
+  }
+
+  /** Resolves an encrypted two-person room for a call from a profile. */
+  directCallRoom(userId: string): Promise<string> {
+    return this.call("directCallRoom", [userId]);
+  }
+
+  /** Verifies the recipient again before joining the call. */
+  joinPersonCall(roomId: string, userId: string, listener: (update: CallUpdate) => void): Promise<JoinedCall> {
+    return this.openCall("joinPersonCall", [roomId, userId], listener);
+  }
+
+  private async openCall(method: "joinCall" | "joinPersonCall", args: string[], listener: (update: CallUpdate) => void): Promise<JoinedCall> {
     const number = ++lastNumber;
     listeners.set(number, listener as (value: unknown) => void);
     try {
-      await ask({ op: "subscribe", method: "joinCall", args: [roomId], listener: number });
+      await ask({ op: "subscribe", method, args, listener: number });
     } catch (e) {
       listeners.delete(number);
       throw e;

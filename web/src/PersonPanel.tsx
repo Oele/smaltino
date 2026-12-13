@@ -1,5 +1,8 @@
 import { t } from "./i18n";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useSuspended } from "./account";
+import { CallsContext } from "./CallBar";
+import { HeadAction } from "./RoomDetails";
 import { OwnPicture } from "./OwnPicture";
 import type { Client, Person, RoomDetails, RoomSummary, Standing, Role } from "./core";
 import { localpart } from "./format";
@@ -43,7 +46,7 @@ export function PersonPanel({
    */
   ask?: { what: PersonAsk };
   onClose?: () => void;
-  /** Called with the room to talk to this person in, once "Message" has found or made it. */
+  /** Called with the direct conversation for a message or call. */
   onOpenRoom: (roomId: string) => void;
 }) {
   // As a member of this room, if they are one; the room's details know that best.
@@ -103,7 +106,7 @@ export function PersonPanel({
     };
   }, [client, room.id, userId, details, awaited, changed]);
 
-  const [busy, setBusy] = useState<"message" | "verify" | "unban" | "ignore" | "role" | "slap">();
+  const [busy, setBusy] = useState<"message" | "verify" | "unban" | "ignore" | "role" | "slap" | "call">();
   // Whether the user may give roles in this room.
   const [mayGiveRoles, setMayGiveRoles] = useState(false);
   useEffect(() => {
@@ -145,6 +148,56 @@ export function PersonPanel({
   const banned = standing?.membership === "banned";
   const isOwn = userId === client.userId;
   const isInvited = member?.membership === "invited";
+  const calls = useContext(CallsContext);
+  const suspended = useSuspended();
+  const canCall = !isOwn && !suspended && !calls.state && !asking && !reporting;
+  const pending = useRef<(() => void) | undefined>(undefined);
+  // Closing this profile or moving to a different person or account cancels the
+  // request even if the server is still making the conversation.
+  useLayoutEffect(() => {
+    const cancel = () => pending.current?.();
+    window.addEventListener("pagehide", cancel);
+    return () => {
+      window.removeEventListener("pagehide", cancel);
+      cancel();
+    };
+  }, [client, room.id, userId, canCall]);
+  function callPerson(video: boolean) {
+    if (!canCall || busy || pending.current) return;
+    setBusy("call");
+    setProblem(undefined);
+    let watch: ReturnType<Client["watchRooms"]> | undefined;
+    const finish = () => {
+      pending.current = undefined;
+      clearTimeout(timer);
+      watch?.stop();
+      setBusy(undefined);
+    };
+    pending.current = finish;
+    const timer = setTimeout(() => {
+      finish();
+      setProblem(t("The conversation could not be opened. Try again."));
+    }, 30_000);
+    // The room this profile was opened in can be a group. Ask for the direct
+    // conversation and wait for its own summary, even beyond the list's first page.
+    client.directCallRoom(userId).then((id) => {
+      if (pending.current !== finish) return;
+      watch = client.watchRooms(({ rooms }) => {
+        if (pending.current !== finish) return;
+        const target = rooms.find((r) => r.id === id && r.membership === "joined" && r.is_encrypted);
+        if (!target) return;
+        finish();
+        if (calls.join(target, { userId, video })) {
+          onClose();
+          onOpenRoom(id);
+        }
+      }, "all", [id]);
+    }).catch((e) => {
+      if (pending.current !== finish) return;
+      finish();
+      setProblem(e instanceof Error ? e.message : String(e));
+    });
+  }
   // In a few words on one line, as on Android: "You · Admin · Verified".
   const marks = [isOwn ? t("You") : undefined, member && ROLES[member.role], isInvited ? t("Invited") : undefined, member?.verified ? t("Verified") : undefined].filter(Boolean);
   const removal = isInvited ? t("Take back invitation") : space ? t("Remove from space") : t("Remove from room");
@@ -185,6 +238,13 @@ export function PersonPanel({
         />
       )}
       <div className="person-actions">
+        {!isOwn && !suspended && (
+          <div className="room-info-actions">
+            <HeadAction icon="phone" label={t("Voice call")} disabled={!canCall || !!busy} onClick={() => callPerson(false)} />
+            <HeadAction icon="call" label={t("Video call")} disabled={!canCall || !!busy} onClick={() => callPerson(true)} />
+          </div>
+        )}
+        {busy === "call" && <LoadingInline words={t("Opening…")} />}
         {/* In a conversation between two, this is that conversation already. */}
         {!isOwn && !room.is_direct && (
           <button className="filled" disabled={busy !== undefined} onClick={() => attempt("message", client.startDirectChat(userId).then(onOpenRoom))}>

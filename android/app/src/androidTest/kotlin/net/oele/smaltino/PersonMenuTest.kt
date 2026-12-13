@@ -118,8 +118,11 @@ class PersonMenuTest : AppTest() {
         app.onNodeWithTag("person-menu-report").performClick()
         waitFor("the question, in the sheet about jan", hasText(t("Report {name}?", "name" to "jan$run")))
         waitFor("the sheet's reason for it", hasTestTag("report-reason"))
+        assertTrue("no calling while reporting", app.onAllNodes(hasTestTag("person-voice-call")).fetchSemanticsNodes().isEmpty())
         shot("person-report")
         app.onNodeWithText(t("Cancel")).performClick()
+        waitFor("a voice call from the profile", hasTestTag("person-voice-call") and hasText(t("Voice call")))
+        waitFor("a video call from the profile", hasTestTag("person-video-call") and hasText(t("Video call")))
 
         // Their Matrix ID in the sheet about them is selected with a long press and copied
         // from Android's own bar over it: all of it, after "Select all" where the press took

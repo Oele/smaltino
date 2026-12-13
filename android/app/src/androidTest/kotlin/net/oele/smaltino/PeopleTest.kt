@@ -196,6 +196,21 @@ class PeopleTest : AppTest() {
         still("people-members")
         row("a member", person("Ada Vermeer", ada), 72)
         row("one invited", person("dirk$run", dirk), 72)
+        // A call is for someone else. Looking at either profile and closing it starts nothing.
+        app.onNode(hasTestTag("room-person") and hasText(mine.userId())).performClick()
+        waitFor("my own profile", hasTestTag("person-id") and hasText(mine.userId()))
+        for (button in listOf("person-voice-call", "person-video-call")) {
+            assertTrue("no $button to oneself", app.onAllNodes(hasTestTag(button)).fetchSemanticsNodes().isEmpty())
+        }
+        app.onNodeWithTag("person-close").performScrollTo().performClick()
+        waitUntil("my profile closed") { app.onAllNodes(hasTestTag("person-id")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(person("Ada Vermeer", ada)).performClick()
+        waitFor("call Ada", hasTestTag("person-voice-call") and hasText(t("Voice call")))
+        waitFor("with the camera", hasTestTag("person-video-call") and hasText(t("Video call")))
+        still("people-call")
+        app.onNodeWithTag("person-close").performScrollTo().performClick()
+        waitUntil("Ada's profile closed") { app.onAllNodes(hasTestTag("person-id")).fetchSemanticsNodes().isEmpty() }
+        assertTrue("no call on closing the profile", Calls.state.value == null)
         app.onNodeWithContentDescription(t("Back")).performClick()
 
         // Someone invited, found by their address.

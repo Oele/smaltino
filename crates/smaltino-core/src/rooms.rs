@@ -22,6 +22,7 @@ use matrix_sdk::{
         api::{
             client::{
                 membership::{
+                    get_member_events,
                     invite_user::v3::{
                         InvitationRecipient, InviteUserId, Request as InviteUserRequest,
                     },
@@ -1336,6 +1337,59 @@ impl App {
             room
         };
         Ok(room.room_id().to_string())
+    }
+
+    /// Find a private destination for a call from a profile. An old m.direct entry
+    /// can now point at a group. Never turn that group into the destination.
+    pub async fn direct_call_room(&self, user_id: &str) -> Result<String> {
+        self.parental.check()?;
+        let person = <&UserId>::try_from(user_id)?;
+        if self.client.user_id().ok_or(Error::NotSignedIn)? == person {
+            return Err(Error::NotAPersonCall);
+        }
+        for room in self.client.get_dm_rooms(person) {
+            if self.only_with(&room, person).await? {
+                self.parental.check()?;
+                return Ok(room.room_id().to_string());
+            }
+        }
+        self.parental.check()?;
+        let room = self.client.create_dm(person).await?;
+        confirm_encrypted(&room).await?;
+        confirm_joined(&room).await;
+        if !self.only_with(&room, person).await? {
+            return Err(Error::NotAPersonCall);
+        }
+        self.parental.check()?;
+        Ok(room.room_id().to_string())
+    }
+
+    /// Check the current membership on the server in a single snapshot. Sync can
+    /// be behind and the joined count alone misses an invitation to a third person.
+    pub(crate) async fn only_with(&self, room: &Room, person: &UserId) -> Result<bool> {
+        let own = room.own_user_id();
+        if own == person
+            || room.is_space()
+            || room.state() != RoomState::Joined
+            || !room.latest_encryption_state().await?.is_encrypted()
+        {
+            return Ok(false);
+        }
+        let request = get_member_events::v3::Request::new(room.room_id().to_owned());
+        let members = self.client.send(request).await?;
+        let (mut me, mut other) = (false, false);
+        for raw in members.chunk {
+            let member = raw.deserialize().map_err(|_| Error::NotAPersonCall)?;
+            match member.membership() {
+                MembershipState::Join if member.state_key() == own => me = true,
+                MembershipState::Join | MembershipState::Invite if member.state_key() == person => {
+                    other = true;
+                }
+                MembershipState::Join | MembershipState::Invite => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(me && other)
     }
 
     /// Invites someone to a room.

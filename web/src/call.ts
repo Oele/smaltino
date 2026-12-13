@@ -1,7 +1,6 @@
 // A call, as the page has it: the Matrix side is the core's (who is in it, the keys, the
 // way into the SFU: crates/smaltino-core/src/calls.rs, which is vermiculatum's work), the
-// media is LiveKit's browser client, here. Sound only for now: the microphone goes out,
-// what the others say is played.
+// media is LiveKit's browser client, here.
 //
 // Media is encrypted end to end where the room is: each device's sound with its own key,
 // which the core hands over for every member as it arrives. LiveKit's client keeps the
@@ -27,6 +26,12 @@ import type { CallMember } from "./core/generated/CallMember";
 import type { CallSfu } from "./core/generated/CallSfu";
 import type { CallStatus } from "./core/generated/CallStatus";
 import type { CallUpdate } from "./core/generated/CallUpdate";
+
+/** A call from a profile is for this person even if the room changes before joining. */
+export interface PersonCall {
+  userId: string;
+  video: boolean;
+}
 
 /** What a call looks like from outside, for whatever shows it. */
 export interface CallState {
@@ -142,6 +147,7 @@ export class Call {
   private reason?: string;
   /** Whether the camera was last asked to be on (a try again must not undo a later "off"). */
   private wantsCamera = false;
+  private cameraChosen = false;
   /** Whether the microphone was last asked to be heard (a try again must not undo a later mute). */
   private wantsMicrophone = true;
 
@@ -160,10 +166,13 @@ export class Call {
   }
 
   /** Begins: the membership first, then the SFU and the microphone. */
-  async start(): Promise<void> {
+  async start(person?: PersonCall): Promise<void> {
     this.onChange(this.state);
     try {
-      const joined = await this.client.joinCall(this.state.roomId, (update) => void this.hear(update));
+      const listen = (update: CallUpdate) => void this.hear(update);
+      const joined = person
+        ? await this.client.joinPersonCall(this.state.roomId, person.userId, listen)
+        : await this.client.joinCall(this.state.roomId, listen);
       // Leaving before the worker returned the handle still releases our membership.
       if (this.ended) return joined.close();
       this.joined = joined;
@@ -178,6 +187,9 @@ export class Call {
         this.wantsMicrophone = false;
         this.change({ muted: true, problem: t("The microphone could not be used: {problem}", { problem: e instanceof Error ? e.message : String(e) }) });
       }
+      // Only a video call from a profile asks for the camera at the start. Sound
+      // doesn't have to wait for permission. An earlier manual choice wins.
+      if (person?.video && !this.left && !this.ended && !this.cameraChosen) await this.film(true);
     } catch (e) {
       // (Left while its SFU was being reached, which LiveKit's library then gives up as
       // "Client initiated disconnect": simply left.)
@@ -475,6 +487,7 @@ export class Call {
 
   /** Turns our camera on or off. */
   async film(on: boolean): Promise<void> {
+    this.cameraChosen = true;
     await this.publish("camera", on);
   }
 
@@ -505,6 +518,7 @@ export class Call {
 
   private async publish(what: "camera" | "screen", on: boolean, tries = 0): Promise<void> {
     const own = await this.settledOwn();
+    if (this.left || this.ended) return;
     // Being got back: the camera goes out as it is wanted once it is (see getBack).
     if (!own) {
       if (what === "camera" && !this.ended) this.change({ camera: on });
@@ -522,6 +536,11 @@ export class Call {
     const again = () => what === "camera" && on && this.wantsCamera && own.shaken !== shaken && tries < 3 && !this.ended;
     try {
       const published = what === "camera" ? await me.setCameraEnabled(on) : await me.setScreenShareEnabled(on);
+      // The permission dialog can outlive the call.
+      if (this.left || this.ended) {
+        published?.track?.stop();
+        return;
+      }
       const track = on ? published?.track : undefined;
       if (!track && again()) return this.publish(what, on, tries + 1);
       if (track) {
@@ -536,6 +555,7 @@ export class Call {
       }
       this.change(what === "camera" ? { camera: Boolean(track), problem: undefined } : { screen: Boolean(track), problem: undefined });
     } catch (e) {
+      if (this.left || this.ended) return;
       if (again()) return this.publish(what, on, tries + 1);
       this.unsee(id);
       const problem = e instanceof Error ? e.message : String(e);

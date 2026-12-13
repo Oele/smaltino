@@ -49,6 +49,8 @@ import net.oele.smaltino.core.CallMember
 import net.oele.smaltino.core.CallSfu
 import net.oele.smaltino.core.CallStatus
 import net.oele.smaltino.core.CallUpdate
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.RoomSummary
 
 /** What a call looks like from outside, for whatever shows it. */
 data class CallState(
@@ -158,6 +160,25 @@ object Calls {
     /** Joins the call of a room, or starts it; leaves the one that was going on elsewhere. */
     fun join(context: Context, client: Client, roomId: String, roomName: String, encrypted: Boolean) {
         session?.leave()
+        begin(context, client, roomId, roomName, encrypted, person = null, video = false)
+    }
+
+    /** A call from someone's profile must not displace a call answered while finding the room. */
+    fun joinPerson(context: Context, client: Client, room: RoomSummary, userId: String, video: Boolean) {
+        if (state.value?.over == false || userId == client.userId()) return
+        if (room.membership != Membership.JOINED || !room.isEncrypted) return
+        begin(context, client, room.id, room.name.ifEmpty { userId }, room.isEncrypted, userId, video)
+    }
+
+    private fun begin(
+        context: Context,
+        client: Client,
+        roomId: String,
+        roomName: String,
+        encrypted: Boolean,
+        person: String?,
+        video: Boolean,
+    ) {
         val app = context.applicationContext
         // Answered or joined: the calls missed there are answered for too.
         (app as? SmaltinoApplication)?.notifier?.callAnswered(roomId, client.userId())
@@ -179,7 +200,7 @@ object Calls {
         }
         session = begun
         screen.value = true
-        begun.start()
+        begun.start(person, video)
     }
 
     /** Gives the call the whole screen, or goes back to the conversation. */
@@ -371,21 +392,22 @@ internal class CallSession(
     private fun allowed(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     /** Begins: the membership first, then the SFU and the microphone. */
-    fun start() {
+    fun start(person: String? = null, video: Boolean = false) {
         tell(state)
         scope.launch {
             for (update in told) hear(update)
         }
         scope.launch {
             try {
-                val call = client.joinCall(
-                    state.roomId,
-                    object : CallListener {
-                        override fun onUpdate(update: CallUpdate) {
-                            told.trySend(update)
-                        }
-                    },
-                )
+                val listener = object : CallListener {
+                    override fun onUpdate(update: CallUpdate) {
+                        told.trySend(update)
+                    }
+                }
+                // A direct room may have gained a third member since the button was pressed.
+                // The core checks the intended person again at the point of joining.
+                val call = if (person == null) client.joinCall(state.roomId, listener)
+                    else client.joinPersonCall(state.roomId, person, listener)
                 joined = call
                 // Left before it had begun: said to the others now that it can be, and over
                 // when the core says so.

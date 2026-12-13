@@ -5,7 +5,7 @@
 import { createContext, useContext, useEffect, useRef, type CSSProperties, useState } from "react";
 import { createPortal } from "react-dom";
 import { Avatar } from "./Avatar";
-import type { CallPicture, CallState } from "./call";
+import type { CallPicture, CallState, PersonCall } from "./call";
 import type { CallLeaver } from "./core/generated/CallLeaver";
 import type { Client, Person, RoomSummary } from "./core";
 import { overPage } from "./ContextMenu";
@@ -17,8 +17,8 @@ import { Unfold } from "./Unfold";
 /** The call that is going on here, if any, and what can be done about calls. */
 export interface Calls {
   state?: CallState;
-  /** Joins the call of a room, or starts it; leaves the one that was going on elsewhere. */
-  join(room: RoomSummary): void;
+  /** A call from a profile never displaces a call that started while finding the room. */
+  join(room: RoomSummary, person?: PersonCall): boolean;
   mute(muted: boolean): void;
   /** Turns the camera on or off. */
   film(on: boolean): void;
@@ -36,7 +36,7 @@ export interface Calls {
 
 const nothing = () => undefined;
 export const CallsContext = createContext<Calls>({
-  join: nothing,
+  join: () => false,
   mute: nothing,
   film: nothing,
   share: nothing,

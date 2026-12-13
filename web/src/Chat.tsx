@@ -245,7 +245,8 @@ function Conversations({
   const calls = useMemo<Calls>(
     () => ({
       state: callState,
-      join: (room) => {
+      join: (room, person) => {
+        if (person && (call.current || room.membership !== "joined" || !room.is_encrypted)) return false;
         // Answered or joined: the calls missed there are answered for too.
         void takeMissed(room.id);
         // One call at a time: joining another leaves the one before.
@@ -255,7 +256,8 @@ function Conversations({
         });
         call.current = begun;
         setCallScreen(true);
-        void begun.start();
+        void begun.start(person);
+        return true;
       },
       mute: (muted) => void call.current?.mute(muted),
       film: (on) => void call.current?.film(on),
@@ -713,7 +715,7 @@ function Conversations({
     return () => clearTimeout(timer);
   }, [selected, open, loaded]);
 
-  const callRoom = callState && rooms?.find((r) => r.id === callState.roomId);
+  const callRoom = callState && (open?.id === callState.roomId ? open : rooms?.find((r) => r.id === callState.roomId));
   // How wide the list is, where the user has moved its edge: kept in this browser.
   const [listWidth, setListWidth] = useState<number | undefined>(keptListWidth);
   const widen = (to: number | undefined) => {

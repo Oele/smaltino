@@ -1483,6 +1483,31 @@ impl Client {
         .await
     }
 
+    /// Resolves an encrypted two-person room for a call from a profile.
+    pub async fn direct_call_room(&self, user_id: String) -> Result<String, ClientError> {
+        in_runtime(async { Ok(self.app.direct_call_room(&user_id).await?) }).await
+    }
+
+    /// Verifies the recipient again before joining the call.
+    pub async fn join_person_call(
+        &self,
+        room_id: String,
+        user_id: String,
+        listener: Arc<dyn CallListener>,
+    ) -> Result<Arc<Call>, ClientError> {
+        in_runtime(async {
+            let on_update = Box::new(move |update| listener.on_update(update));
+            let handle = self
+                .app
+                .join_person_call(&room_id, &user_id, on_update)
+                .await?;
+            Ok(Arc::new(Call {
+                handle: Mutex::new(Some(Arc::new(handle))),
+            }))
+        })
+        .await
+    }
+
     /// Opens a room at one of its events: see `App::open_timeline_at`.
     pub async fn open_timeline_at(
         self: Arc<Self>,
