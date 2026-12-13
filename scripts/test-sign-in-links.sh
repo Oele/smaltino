@@ -26,10 +26,6 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$site" -addext "sub
 # Supply equivalents of the host's two snippets inside this private nginx prefix.
 printf 'listen unix:%s/backend.sock proxy_protocol;\n' "$fixture" > "$fixture/snippets/oele-https-listen.conf"
 printf 'location /.well-known/acme-challenge/ { root %s/acme; }\n' "$fixture" > "$fixture/snippets/oele-acme.conf"
-sed -e "s|listen 80;|listen unix:$fixture/http.sock;|" \
-    -e "s|root /var/www-smaltino-links;|root $fixture/root;|" \
-    deploy/links.smaltino.org.conf > "$fixture/site.conf"
-if grep '^[[:space:]]*listen ' "$fixture/site.conf" | grep -qv 'listen unix:'; then exit 1; fi
 module_config=
 nginx_build=$(nginx -V 2>&1)
 if [[ "$nginx_build" == *--with-stream=dynamic* ]]; then
@@ -62,17 +58,32 @@ http {
     include $fixture/site.conf;
 }
 CONF
-nginx=(nginx -p "$fixture/" -c "$fixture/nginx.conf" -e "$fixture/error.log")
-"${nginx[@]}" -t
-"${nginx[@]}" > "$fixture/output" 2>&1 &
-pid=$!
-for _ in {1..100}; do [ ! -S "$fixture/https.sock" ] || break; sleep 0.02; done
+
+start_nginx() {
+    local config=$1 root=$2
+    sed -e "s|listen 80;|listen unix:$fixture/http.sock;|" \
+        -e "s|root /var/www-smaltino-links;|root $root;|" \
+        "$config" > "$fixture/site.conf"
+    if grep '^[[:space:]]*listen ' "$fixture/site.conf" | grep -qv 'listen unix:'; then exit 1; fi
+    local nginx=(nginx -p "$fixture/" -c "$fixture/nginx.conf" -e "$fixture/error.log")
+    "${nginx[@]}" -t
+    "${nginx[@]}" >> "$fixture/output" 2>&1 &
+    pid=$!
+    for _ in {1..100}; do [ ! -S "$fixture/https.sock" ] || break; sleep 0.02; done
+}
+
+stop_nginx() {
+    kill -QUIT "$pid"
+    wait "$pid"
+    pid=
+}
 
 request() {
     local scheme=$1 path=$2
     curl -sS --max-time 3 --noproxy '*' --unix-socket "$fixture/$scheme.sock" --cacert "$fixture/cert.pem" \
         -D "$fixture/headers" -o "$fixture/body.out" -w '%{http_code}' "$scheme://$site$path"
 }
+start_nginx deploy/links.smaltino.org.conf "$fixture/root"
 for name in assetlinks.json apple-app-site-association; do
     [ "$(request https "/.well-known/$name")" = 200 ]
     grep -iq $'^Content-Type: application/json\r$' "$fixture/headers"
@@ -170,7 +181,39 @@ cmp "$fixture/acme/.well-known/acme-challenge/test-token" "$fixture/body.out"
 [ "$(request http '/.well-known/acme-challenge/missing')" = 404 ]
 [ "$(request http "/oauth?code=$marker")" = 404 ]
 if grep -iq '^location:' "$fixture/headers"; then exit 1; fi
-kill -QUIT "$pid"
-wait "$pid"
-pid=
+stop_nginx
+
+# Install over a sign-in-only site with its own index. Use the resulting
+# files and nginx configuration together, with only the test sockets and root changed.
+python3 -I - "$fixture" <<'PY'
+import runpy
+import sys
+from pathlib import Path
+from unittest.mock import DEFAULT, patch
+
+fixture = Path(sys.argv[1])
+tests = runpy.run_path("scripts/test-install-links.py")
+links = tests["links"]
+root = fixture / "custom"
+root.mkdir(mode=0o755)
+(root / ".well-known").mkdir(mode=0o755)
+for name, data in tests["OLD_ASSOCIATIONS"].items():
+    (root / name).write_bytes(data)
+index = root / "index.html"
+index.write_bytes(b"private local page")
+conf = fixture / "custom.conf"
+conf.write_bytes(tests["OLD_CONF"])
+with patch.multiple(links, nginx_test=DEFAULT, reload_nginx=DEFAULT, verify=DEFAULT):
+    links.install(tests["DEPLOY"], root, conf, fixture / "backups", True)
+assert index.read_bytes() == b"private local page"
+PY
+start_nginx "$fixture/custom.conf" "$fixture/custom"
+[ "$(request https /)" = 200 ]
+cmp "$fixture/body.out" deploy/sign-in-links/index.html
+[ "$(request https "/oauth?code=$marker")" = 200 ]
+cmp "$fixture/body.out" "$fixture/expected"
+for path in /index.html /smaltino-links.html; do
+    [ "$(request https "$path")" = 404 ]
+done
+stop_nginx
 if grep -Fq "$marker" "$fixture/access.log" "$fixture/error.log" "$fixture/output"; then exit 1; fi

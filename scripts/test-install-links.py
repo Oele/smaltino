@@ -20,6 +20,7 @@ DEPLOY = script.parent.parent / "deploy"
 CONF = (DEPLOY / "links.smaltino.org.conf").read_bytes()
 # Reconstruct the sign-in-only site (4ca4d24) without requiring a Git checkout.
 OLD_CONF = CONF[:CONF.index(b"    # A link to a room")] + CONF[CONF.index(b"    location = /oauth"):]
+SIDE_CONF = CONF.replace(b"try_files /index.html =404;", b"try_files /smaltino-links.html =404;")
 ANDROID = ".well-known/assetlinks.json"
 APPLE = ".well-known/apple-app-site-association"
 FILES = ("index.html", "links.js", "links.css", "favicon.svg", ANDROID, APPLE)
@@ -111,12 +112,59 @@ class Upgrade(unittest.TestCase):
         self.calls["reload_nginx"].assert_not_called()
         self.assertEqual((self.root / ANDROID).read_bytes(), (DEPLOY / "sign-in-links" / ANDROID).read_bytes())
 
-    def assert_refused(self):
-        before = snapshot(self.host)
-        with self.assertRaises(RuntimeError):
+    def test_keep_inactive_local_index_on_upgrade_and_repeat(self):
+        index = self.root / "index.html"
+        index.write_bytes(b"local home page")
+        index.chmod(0o640)
+        original = index.stat()
+        before = snapshot(self.host.parent)
+        self.install(apply=False)
+        self.assertEqual(snapshot(self.host.parent), before)
+        self.calls["verify"].assert_not_called()
+        self.install()
+        self.assertEqual(self.conf.read_bytes(), SIDE_CONF)
+        page = self.root / "smaltino-links.html"
+        self.assertEqual(page.read_bytes(), (DEPLOY / "sign-in-links" / "index.html").read_bytes())
+        self.assertEqual(stat.S_IMODE(page.stat().st_mode), 0o644)
+        self.assertTrue(os.path.samestat(index.stat(), original))
+        self.assertEqual(index.stat().st_mode, original.st_mode)
+        self.assertEqual(index.read_bytes(), b"local home page")
+
+        for remove in (False, True):
+            if remove:
+                index.unlink()
+            before = snapshot(self.host.parent)
             self.install()
-        self.assertEqual(snapshot(self.host), before)
+            self.assertEqual(snapshot(self.host.parent), before)
+        self.calls["reload_nginx"].assert_called_once()
+        self.assertEqual(self.calls["verify"].call_count, 3)
+
+    def assert_refused(self):
+        before = snapshot(self.host.parent)
+        with self.assertRaises(RuntimeError) as error:
+            self.install()
+        self.assertEqual(snapshot(self.host.parent), before)
         self.calls["reload_nginx"].assert_not_called()
+        self.calls["verify"].assert_not_called()
+        return str(error.exception)
+
+    def test_refuse_edits_to_either_active_page(self):
+        for config, name in ((CONF, "index.html"), (SIDE_CONF, "smaltino-links.html")):
+            with self.subTest(page=name):
+                self.conf.write_bytes(config)
+                page = self.root / name
+                page.write_bytes(b"edited")
+                self.assertIn(str(page), self.assert_refused())
+                page.unlink()
+
+    def test_report_all_conflicts_including_occupied_alternate_path(self):
+        (self.root / "index.html").write_bytes(b"local home page")
+        conflicts = [self.root / name for name in ("smaltino-links.html", "links.js", APPLE)]
+        for path in conflicts:
+            path.write_bytes(b"local edits")
+        message = self.assert_refused()
+        for path in conflicts:
+            self.assertIn(str(path), message)
 
     def test_refuse_changed_config(self):
         self.conf.write_bytes(OLD_CONF.replace(b"listen 80;", b"listen 8080;"))
@@ -127,8 +175,19 @@ class Upgrade(unittest.TestCase):
         self.assert_refused()
 
     def test_refuse_symlink_in_webroot(self):
-        (self.root / "links.css").symlink_to("other")
-        self.assert_refused()
+        for name in ("links.css", "index.html", "smaltino-links.html"):
+            with self.subTest(name=name):
+                if name == "smaltino-links.html":
+                    (self.root / "index.html").write_bytes(b"local home page")
+                path = self.root / name
+                path.symlink_to("other")
+                self.assertIn(str(path), self.assert_refused())
+                path.unlink()
+
+    def test_check_alternate_config_before_writing(self):
+        (self.root / "index.html").write_bytes(b"local home page")
+        with patch.object(links, "ALTERNATE_CONF_SHA256", "00" * 32):
+            self.assertIn("Unexpected nginx configuration", self.assert_refused())
 
     def test_refuse_symlink_to_external_associations(self):
         directory = self.root / ".well-known"
@@ -154,10 +213,10 @@ class Upgrade(unittest.TestCase):
         replace = links.replace
         protected = self.root / APPLE
 
-        def guarded(source, target, *args):
-            if target == protected and self.backups in source.parents:
+        def guarded(data, target, *args):
+            if target == protected and data == OLD_ASSOCIATIONS[APPLE]:
                 raise PermissionError("protected file")
-            replace(source, target, *args)
+            replace(data, target, *args)
 
         before = snapshot(self.host)
         self.calls["nginx_test"].side_effect = RuntimeError("invalid config")
@@ -184,7 +243,7 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(snapshot(self.host), before)
         self.calls["reload_nginx"].assert_not_called()
 
-    def test_https_failure_restores_files_and_reloads_old_config(self):
+    def assert_https_rollback(self, new_conf):
         before = snapshot(self.host)
         reloaded = []
         self.calls["reload_nginx"].side_effect = lambda: reloaded.append(self.conf.read_bytes())
@@ -192,7 +251,14 @@ class Upgrade(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "bad response"):
             self.install()
         self.assertEqual(snapshot(self.host), before)
-        self.assertEqual(reloaded, [CONF, OLD_CONF])
+        self.assertEqual(reloaded, [new_conf, OLD_CONF])
+
+    def test_https_failure_restores_files_and_reloads_old_config(self):
+        self.assert_https_rollback(CONF)
+
+    def test_https_failure_preserves_local_index_and_removes_new_page(self):
+        (self.root / "index.html").write_bytes(b"local home page")
+        self.assert_https_rollback(SIDE_CONF)
 
     def test_failed_reload_removes_new_directories_and_reloads_original(self):
         self.root = self.host / "new-www"

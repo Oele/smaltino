@@ -48,6 +48,17 @@ PREVIOUS = {
     ANDROID: "6419ec34d16852cc7557d4887430bc6ab62fa9ebf784d9c8d5f146b9f03c3df5",
     APPLE: "03d0d6dad7f46786f812ff0429e4efd462663483be96bd1f70b008b2044017d6",
 }
+ALTERNATE_PAGE = "smaltino-links.html"
+ALTERNATE_CONF_SHA256 = "6a650af3e97a3b965a6a9bbffa05d7232bc2afca51d4896dfaf33471c39f4c5b"
+
+
+def alternate_config(deploy):
+    """Keep an unrelated index.html in place. Only change the file served at /."""
+    data = (deploy / CONF).read_bytes().replace(
+        b"try_files /index.html =404;", f"try_files /{ALTERNATE_PAGE} =404;".encode())
+    if hashlib.sha256(data).hexdigest() != ALTERNATE_CONF_SHA256:
+        raise RuntimeError("Unexpected nginx configuration for the alternate page")
+    return data
 
 
 def fetch(url):
@@ -119,12 +130,12 @@ def reload_nginx():
     subprocess.run(["systemctl", "reload", "nginx"], check=True)
 
 
-def replace(source, target, mode, owner=None):
+def replace(data, target, mode, owner=None):
     """Rename on the target filesystem, including for restores from /var/backups."""
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".links-", delete=False) as out:
         tmp = Path(out.name)
         try:
-            out.write(source.read_bytes())
+            out.write(data)
             out.flush()
             if owner:
                 os.fchown(out.fileno(), owner.st_uid, owner.st_gid)
@@ -150,23 +161,44 @@ def install(deploy, root, conf, backup_dir, apply):
         else:
             directories[folder] = None
 
+    # The original sign-in site serves no index. Never bypass a changed page
+    # on a site that already serves it, or switch back if the old file goes away.
+    if not conf.is_file():
+        raise RuntimeError(f"Expected a regular nginx site at {conf}")
+    installed = hashlib.sha256(conf.read_bytes()).hexdigest()
+    index = root / "index.html"
+    alternate = installed == ALTERNATE_CONF_SHA256 or (
+        installed == PREVIOUS[CONF] and not index.is_symlink() and index.is_file())
     changes = {}
+    conflicts = []
     for name in [*TYPES, CONF]:
-        path = conf if name == CONF else root / name
+        filename = ALTERNATE_PAGE if alternate and name == "index.html" else name
+        path = conf if name == CONF else root / filename
         if path.is_symlink() or (path.exists() and not path.is_file()):
-            raise RuntimeError(f"Unexpected file at {path}")
+            conflicts.append(f"Unexpected file at {path}")
+            continue
         old = path.stat() if path.exists() else None
         mode = stat.S_IMODE(old.st_mode) if name == CONF else 0o644
+        expected = ALTERNATE_CONF_SHA256 if alternate and name == CONF else SHA256[name]
         if old:
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            if digest not in (PREVIOUS.get(name), SHA256[name]):
-                raise RuntimeError(f"Local changes at {path}, refusing to overwrite")
-            if digest == SHA256[name] and stat.S_IMODE(old.st_mode) == mode:
+            if digest not in (PREVIOUS.get(name), expected):
+                conflicts.append(f"Local changes at {path} (SHA-256 {digest})")
                 continue
-        source = deploy / CONF if name == CONF else deploy / SITE / name
-        changes[path] = (source, mode, old)
+            if digest == expected and stat.S_IMODE(old.st_mode) == mode:
+                continue
+        if name == CONF:
+            data = alternate_config(deploy) if alternate else (deploy / CONF).read_bytes()
+        else:
+            data = (deploy / SITE / name).read_bytes()
+        changes[path] = (data, mode, old)
+
+    if conflicts:
+        raise RuntimeError("Refusing to overwrite local files:\n" + "\n".join(conflicts))
 
     print(f"Active site: {conf}")
+    if alternate:
+        print(f"Page file: {root / ALTERNATE_PAGE} (leaving {index} untouched)")
     for path in [*directories, *changes]:
         print("Update", path)
     if not apply:
@@ -192,9 +224,9 @@ def install(deploy, root, conf, backup_dir, apply):
                 folder.mkdir()
             made.append(folder)
             folder.chmod(0o755)
-        for path, (source, mode, old) in changes.items():
+        for path, (data, mode, old) in changes.items():
             applied.append(path)
-            replace(source, path, mode, old if path == conf else None)
+            replace(data, path, mode, old if path == conf else None)
         nginx_test()
         if conf in changes:
             reloading = True
@@ -218,7 +250,7 @@ def install(deploy, root, conf, backup_dir, apply):
                 if not old:
                     path.unlink(missing_ok=True)
                 elif not path.exists() or not os.path.samestat(old, path.stat()):
-                    replace(saved[path], path, stat.S_IMODE(old.st_mode), old)
+                    replace(saved[path].read_bytes(), path, stat.S_IMODE(old.st_mode), old)
             except OSError as error:
                 errors.append(f"{path}: {error}")
         for folder in reversed(made):
