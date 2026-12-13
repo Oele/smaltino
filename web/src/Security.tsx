@@ -1625,20 +1625,26 @@ function NotificationSounds() {
 
 function SoundChoice({ kind, label }: { kind: SoundKind; label: string }) {
   const quiet = useSilent(kind);
-  const [save, setSave] = useState<"ready" | "saving" | "failed">("ready");
+  // Only the most recent click can finish this control's save or report its failure.
+  const [save, setSave] = useState<{ requested: boolean } | "failed">();
+  const pending = typeof save === "object";
   return (
-    <div className="setting-choice" aria-busy={save === "saving"}>
+    <div className="setting-choice" aria-busy={pending}>
       <SectionHeader className="outset" level={4} title={label} />
       <Segmented
         label={label}
-        value={quiet}
+        value={pending ? save.requested : quiet}
         options={[[false, t("Default")], [true, t("Silent")]]}
         onChange={(now) => {
-          setSave("saving");
-          void chooseSilent(kind, now).then(() => setSave("ready"), () => setSave("failed"));
+          const choice = { requested: now };
+          setSave(choice);
+          void chooseSilent(kind, now).then(
+            () => setSave((current) => current === choice ? undefined : current),
+            () => setSave((current) => current === choice ? "failed" : current),
+          );
         }}
       />
-      {save === "failed" && <ErrorText text={t("That did not work.")} />}
+      {save === "failed" && <ErrorText assertive text={t("That did not work.")} />}
     </div>
   );
 }

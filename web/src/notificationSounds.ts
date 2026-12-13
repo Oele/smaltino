@@ -32,15 +32,40 @@ export function useSilent(kind: SoundKind): boolean {
   return useSyncExternalStore(subscribe, () => silent(kind));
 }
 
-/** Restore the worker's copy after signing out removed the database. */
-export function mirrorSounds(): Promise<void> {
-  return keepNotificationSounds(silentKinds());
+// A push registration can refresh the worker's copy at the same time as a choice.
+// Read the two flags only when our turn comes, after any earlier rollback.
+let saving = Promise.resolve();
+function inTurn(write: () => Promise<void>): Promise<void> {
+  const result = saving.then(write);
+  saving = result.catch(() => {});
+  return result;
 }
 
-export async function chooseSilent(kind: SoundKind, quiet: boolean): Promise<void> {
-  const kinds = (["message", "call"] as const).filter((key) => key === kind ? quiet : silent(key));
-  if (kinds.length) localStorage.setItem(KEY, kinds.join(" "));
-  else localStorage.removeItem(KEY);
-  for (const listener of changes) listener();
-  await mirrorSounds();
+/** Restore the worker's copy after signing out removed the database. */
+export function mirrorSounds(): Promise<void> {
+  return inTurn(() => keepNotificationSounds(localStorage.getItem(KEY) ?? ""));
+}
+
+function store(value: string | null) {
+  if (value === null) localStorage.removeItem(KEY);
+  else localStorage.setItem(KEY, value);
+}
+
+export function chooseSilent(kind: SoundKind, quiet: boolean): Promise<void> {
+  return inTurn(async () => {
+    const previous = localStorage.getItem(KEY);
+    const chosen = new Set(previous?.split(" "));
+    if (quiet) chosen.add(kind);
+    else chosen.delete(kind);
+    const next = ["message", "call"].filter((key) => chosen.has(key)).join(" ");
+    store(next || null);
+    try {
+      await keepNotificationSounds(next);
+    } catch (error) {
+      store(previous);
+      throw error;
+    } finally {
+      for (const listener of changes) listener();
+    }
+  });
 }
