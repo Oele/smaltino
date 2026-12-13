@@ -7,11 +7,13 @@ use matrix_sdk::{
     NotificationSettingsError, Room, RoomState,
     notification_settings::RoomNotificationMode,
     ruma::{
-        OwnedEventId,
+        OwnedEventId, RoomId,
+        api::client::push::get_pushrules_all,
         events::{
             push_rules::PushRulesEventContent, receipt::ReceiptThread,
             room::message::RoomMessageEventContent,
         },
+        push::{Action, PushCondition, RuleKind},
     },
     timeout::timeout,
 };
@@ -355,6 +357,26 @@ impl App {
         self.restore_notifications(room_id, Restore::Unmute).await
     }
 
+    /// Both SDK settings and `account().push_rules()` read local storage. After a
+    /// change timed out waiting for sync, that storage may still show the default.
+    /// Check the same room and mute rules as the SDK, directly on the server.
+    async fn server_has_room_choice(&self, room_id: &RoomId) -> Result<bool> {
+        let rules = self
+            .client
+            .send(get_pushrules_all::v3::Request::new())
+            .await?
+            .global;
+        Ok(rules.get(RuleKind::Room, room_id).is_some()
+            || rules.override_.iter().any(|rule| {
+                rule.enabled
+                    && !rule.actions.iter().any(Action::should_notify)
+                    && rule.conditions.iter().any(|condition| {
+                        matches!(condition, PushCondition::EventMatch(data)
+                            if data.key == "room_id" && data.pattern == *room_id)
+                    })
+            }))
+    }
+
     async fn restore_notifications(&self, room_id: &str, action: Restore) -> Result<Notifying> {
         let room = self.room(room_id)?;
         let encrypted = room.encryption_state().is_encrypted();
@@ -374,7 +396,15 @@ impl App {
                 .await
                 .ok_or(Error::NotificationsUnknown)?;
             if action.done(modes) {
-                return Ok(modes.default);
+                if !self.server_has_room_choice(room.room_id()).await? {
+                    return Ok(modes.default);
+                }
+                // The SDK can only delete rules it has seen. If sync caught up
+                // during the request, carry on with the ordinary reset below.
+                self.room_notifications(&room)
+                    .await
+                    .and_then(|m| m.choice)
+                    .ok_or(Error::NotificationsUnknown)?;
             }
         }
         let mut tries = 0;

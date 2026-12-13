@@ -7603,6 +7603,13 @@ async fn a_choice_of_how_much_to_hear_is_made_once_it_has_come_back() {
         Some(Notifying::All),
         "how much is heard, the choice not back"
     );
+    // Reset straight after the timeout, before the mute has arrived. Locally
+    // the room still follows the default, but the server has a mute to remove.
+    let reset = nell.reset_notifying(&room).await;
+    assert!(
+        matches!(reset, Err(smaltino_core::Error::NotificationsUnknown)),
+        "reset with the mute still on its way: {reset:?}"
+    );
 
     // Let through: the choice comes back, and is heard of here.
     let before = hearing.borrow().len();
