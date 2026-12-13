@@ -1230,9 +1230,6 @@ button.icon-button.back { display: none; }
 /* A button beside a field stands level with it. */
 .picker .row { align-items: center; }
 
-/* The filter button shows the current choice immediately above the conversations. */
-.conversation-filters { padding: var(--space-s); }
-.conversation-filters .with-icon { max-width: 100%; padding-inline: var(--space-s); gap: var(--space-xs); }
 /* The four of the appearance in the settings share its width. */
 .appearance-choice .segmented { width: 100%; max-width: 20rem; }
 /* A theme's sample in the settings: its ground, edged so that one like the page's own still
@@ -1709,6 +1706,12 @@ input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface
    it, so that nothing of the chip cuts off the larger area that takes a finger's touch.) */
 .chip-set { display: flex; flex-wrap: wrap; gap: var(--space-s); min-width: 0; }
 .chip-set.scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+/* The list's filters stay on one line. Keep the focus ring and the 48px touch
+   area inside the scroller, and let a mouse reach the later choices too. */
+.conversation-filters { flex: none; padding: var(--space-s) var(--space-m); scroll-padding-inline: var(--space-m); }
+@media (pointer: fine) {
+  .conversation-filters.scroll { scrollbar-width: thin; }
+}
 .chip-set > li { display: flex; min-width: 0; }
 .chip {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-s); max-width: 100%; height: 2rem; padding: 0 var(--space-l);

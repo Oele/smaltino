@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import { KnownRooms, useScopedRooms } from "./known-rooms";
+import { ALL_CONVERSATIONS, KnownRooms, useScopedRooms } from "./known-rooms";
 import { RoomMenu } from "./RoomMenu";
 import { Ringing } from "./Ringing";
 import { ContextMenu, type MenuPoint, menuPoint } from "./ContextMenu";
@@ -234,7 +234,7 @@ function Conversations({
   const baseWatch = useRef<WatchedRooms>(undefined);
   const [search, setSearch] = useState<SearchState>();
   const finding = search?.tab === "chats" ? search.text : "";
-  const [filter, setFilter] = useState<RoomListFilter>("all");
+  const [filters, setFilters] = useState<RoomListFilter[]>(ALL_CONVERSATIONS);
   const narrowed = finding.trim() !== "";
   // The one call this page can be in, kept here so that it goes on whatever is looked at.
   const [callState, setCallState] = useState<CallState>();
@@ -398,19 +398,20 @@ function Conversations({
     return () => clearTimeout(timer);
   }, [finding]);
   const searching = search?.everywhere && search.tab === "chats";
-  const viewFilter = searching ? "all" : filter;
+  const viewFilters = searching ? ALL_CONVERSATIONS : filters;
+  const unfiltered = viewFilters.length === 0;
   const scope = searching ? undefined : spaceIds;
   const nameQuery = searching ? query : "";
-  const { list: visible, watch } = useScopedRooms(client, true, viewFilter, scope, nameQuery);
-  const sections = viewFilter === "all" ? ONE_LIST : MATCHES;
+  const { list: visible, watch } = useScopedRooms(client, true, viewFilters, scope, nameQuery);
+  const sections = unfiltered || viewFilters.includes("invitations") ? ONE_LIST : MATCHES;
   const inList = visible?.rooms;
   // Paging All also discovers older spaces in the background room inventory.
-  const moreBase = viewFilter === "all" && !scope && !nameQuery && list?.has_more;
+  const moreBase = unfiltered && !scope && !nameQuery && list?.has_more;
   const showMore = () => {
     if (visible?.has_more) watch.current?.showMore();
     if (moreBase) baseWatch.current?.showMore();
   };
-  const more = !searching && filter === "all" && space && inSpace?.space === space ? inSpace.rooms.filter((r) => !r.joined) : [];
+  const more = !searching && filters.length === 0 && space && inSpace?.space === space ? inSpace.rooms.filter((r) => !r.joined) : [];
   // The rows of the list, and its headings, go to their new places as rooms move up with
   // something new, come, go, or are found by name (motion.ts), as on Android.
   const roomsNav = useRef<HTMLElement>(null);
@@ -676,7 +677,7 @@ function Conversations({
   // page. Keep observing it by ID when the global list does not contain it.
   const listed = rooms?.find((r) => r.id === selected);
   const selectedIds = useMemo(() => selected ? [selected] : undefined, [selected]);
-  const selectedRoom = useScopedRooms(client, !!selected && !listed, "all", selectedIds);
+  const selectedRoom = useScopedRooms(client, !!selected && !listed, ALL_CONVERSATIONS, selectedIds);
   const open = listed ?? selectedRoom.list?.rooms.find((r) => r.id === selected)
     ?? inList?.find((r) => r.id === selected);
   // On a phone the conversation slides away when it is left (see the styles): for as long
@@ -933,8 +934,8 @@ function Conversations({
           {space && <IconButton icon="info" label={t("Space info")} onClick={() => setSpaceInfo(space)} />}
           </div>
         )}
-        {rooms !== undefined && (
-          <ConversationFilters value={filter} onChange={setFilter} />
+        {rooms !== undefined && !searching && (
+          <ConversationFilters value={filters} onChange={setFilters} />
         )}
         {/* While the hierarchy is pending, show its loading bar. */}
         {askingSpace && <LoadingBar words={t("Loading your conversations…")} after={askingAgain ? 0 : undefined} />}
@@ -961,10 +962,10 @@ function Conversations({
           {railed ? null : inList === undefined ? (
             <LoadingRows count={ROOMS_WAITING} words={t("Loading your conversations…")} />
           ) : inList.length === 0 && !(space && (more.length > 0 || askingSpace || spaceFailed)) ? (
-            !narrowed && viewFilter !== "all" ? (
+            !narrowed && !unfiltered ? (
               // A filter that leaves nothing: said so, with the way back to all of them (in the
               // space chosen, if one is), as Element X has it.
-              <EmptyState size="page" icon="filter" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: () => setFilter("all") }} />
+              <EmptyState size="page" icon="filter" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: () => setFilters(ALL_CONVERSATIONS) }} />
             ) : narrowed || space ? (
               <EmptyState text={narrowed ? t("No room with that name.") : t("You are in none of this space's rooms yet.")} />
             ) : (
@@ -976,7 +977,7 @@ function Conversations({
               // A section can be folded away under its heading, as in Element; not while
               // a room is being looked for by name, which is then nowhere to be seen.
               const plain = title === CONVERSATIONS;
-              const foldable = !plain && viewFilter === "all" && !narrowed;
+              const foldable = !plain && unfiltered && !narrowed;
               const closed = foldable && folded.includes(title);
               const unread = shown.reduce((sum, r) => sum + (r.membership === "invited" ? 1 : r.unread_notifications || r.unread_messages), 0);
               return shown.length === 0 ? null : (
@@ -1060,7 +1061,7 @@ function Conversations({
             </button>
           )}
           {/* The rooms left, apart from the list, as Element keeps them: to join again or forget. */}
-          {!railed && left.length > 0 && !narrowed && !space && filter === "all" && (
+          {!railed && left.length > 0 && !narrowed && !space && filters.length === 0 && (
             <button type="button" className="link more" data-flip="left" onClick={() => setShowingLeft(true)}>
               {t("Rooms you left ({n})", { n: left.length })}
             </button>

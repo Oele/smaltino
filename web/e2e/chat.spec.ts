@@ -209,18 +209,27 @@ async function expandSection(page: Page, name: string) {
   if (await button.getAttribute("aria-expanded") === "false") await button.click();
 }
 
-const conversationFilters = ["All conversations", "Unread", "DMs", "Favourites", "Rooms", "Mentions"] as const;
+const conversationFilters = ["Unread", "DMs", "Rooms", "Favourites", "Mentions", "Invitations"] as const;
+type ConversationFilter = typeof conversationFilters[number];
 
-function filterButton(page: Page) {
-  return page.locator(".conversation-filters").getByRole("button");
+function roomFilters(page: Page) {
+  return page.getByRole("group", { name: "Conversation filters", exact: true });
 }
 
-async function chooseFilter(page: Page, name: typeof conversationFilters[number]) {
-  const button = filterButton(page);
-  await button.click();
-  const menu = page.getByRole("menu", { name: "Conversation filters" });
-  await menu.getByRole("menuitemradio", { name, exact: true }).click();
-  await expect(button).toHaveAccessibleName(name);
+function filterChip(page: Page, name: ConversationFilter | "Clear") {
+  return roomFilters(page).getByRole("button", { name, exact: true });
+}
+
+async function chooseFilter(page: Page, name: ConversationFilter) {
+  const chip = filterChip(page, name);
+  await chip.click();
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+}
+
+async function clearFilters(page: Page) {
+  await filterChip(page, "Clear").click();
+  await expect(roomFilters(page).getByRole("button", { pressed: false })).toHaveCount(conversationFilters.length);
+  await expect(filterChip(page, "Clear")).toHaveCount(0);
 }
 
 /** The entry of a conversation in the room list. */
@@ -7048,7 +7057,7 @@ test("room details: its name and topic, and the people in it", async ({ browser 
   await expect(row(h, roomName)).toBeVisible();
   await chooseFilter(h, "DMs");
   await expect(row(h, roomName)).toHaveCount(0);
-  await chooseFilter(h, "All conversations");
+  await clearFilters(h);
 
   // The one who made the room sees both people, Igor as invited: the room's name leads to
   // its info, and its people are a row there.
@@ -7555,7 +7564,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
   await expect(menu).toHaveCount(0);
   await chooseFilter(u, "Favourites");
   await expect(row(u, roomName)).toBeVisible();
-  await chooseFilter(u, "All conversations");
+  await clearFilters(u);
 
   // Marked as unread, its name is in bold until it is marked as read.
   await open();
@@ -7593,7 +7602,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
   await open();
   await menu.getByRole("menuitem", { name: "Remove from favourites" }).click();
   await expect(row(u, roomName)).toHaveCount(0);
-  await chooseFilter(u, "All conversations");
+  await clearFilters(u);
   await expect(u.getByRole("region", { name: "Conversations" }).locator(".room-row")).toContainText(roomName);
 
   // The one who made the room may delete what another wrote; that other may not delete hers.
@@ -14317,6 +14326,66 @@ test("devices: grouped by whether they are verified, a new sign-in vouched for, 
   }
 });
 
+test("conversation filters combine, separate DMs from rooms and isolate invitations", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`ada${run}`), bo = await register(`bo${run}`);
+  const token = await apiToken(ada), other = await apiToken(bo);
+  const dm = await createPlainRoom(token, "Direct line", [bo]);
+  await joinRoom(other, dm);
+  await setAccountData(token, ada.userId, "m.direct", { [bo.userId]: [dm] });
+  await createPlainRoom(token, "Kiln");
+  await createPlainRoom(token, "Pottery");
+  await createPlainRoom(other, "Glazing", [ada]);
+  const page = await openPage(browser);
+  await signIn(page, ada);
+  const nav = page.getByRole("navigation", { name: "Rooms" });
+  const names = nav.locator(".room-row .list-row-headline");
+  const pressed = roomFilters(page).getByRole("button", { pressed: true });
+  await expect(nav.getByTitle("Show Invites")).toContainText("Invites (1)");
+  await expect(filterChip(page, "Clear")).toHaveCount(0);
+  await page.getByRole("separator", { name: "Width of the list" }).press("End");
+  for (const name of ["Direct line", "Kiln"]) {
+    await row(page, name).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Add to favourites" }).click();
+  }
+  // Neither filter by itself singles out Kiln. Switching Rooms to DMs keeps Favourites.
+  await chooseFilter(page, "Favourites");
+  await expect(names).toHaveCount(2);
+  await chooseFilter(page, "Rooms");
+  await expect(pressed).toHaveText(["Rooms", "Favourites"]);
+  await expect(names).toHaveText(["Kiln"]);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/conversation-chips.png" });
+  await chooseFilter(page, "DMs");
+  await expect(pressed).toHaveText(["DMs", "Favourites"]);
+  await expect(names).toHaveText(["Direct line"]);
+
+  // Global search temporarily ignores the selection and restores it on close.
+  await page.locator(".sidebar").getByRole("button", { name: "Search", exact: true }).click();
+  const search = page.getByRole("complementary", { name: "Search" });
+  await search.getByRole("searchbox").fill("Pottery");
+  await expect(names).toHaveText(["Pottery"]);
+  await search.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(pressed).toHaveText(["DMs", "Favourites"]);
+  await expect(names).toHaveText(["Direct line"]);
+
+  // Invitations are actionable even with the ordinary Invites section folded.
+  await chooseFilter(page, "Invitations");
+  await expect(pressed).toHaveText(["Invitations"]);
+  await expect(names).toHaveText(["Glazing"]);
+  await expect(nav.getByRole("button", { name: "Accept: Glazing", exact: true })).toBeVisible();
+  await chooseFilter(page, "Rooms");
+  await expect(pressed).toHaveText(["Rooms"]);
+  await expect(names).toHaveCount(2);
+  await filterChip(page, "Rooms").click();
+  await expect(pressed).toHaveCount(0);
+  await expect(names).toHaveCount(3);
+  await expect(nav.getByTitle("Show Invites")).toContainText("Invites (1)");
+  await chooseFilter(page, "Rooms");
+  await chooseFilter(page, "Favourites");
+  await clearFilters(page);
+  await expect(names).toHaveCount(3);
+});
+
 test("conversation filters keep recent chats together and respect the selected space", async ({ browser }) => {
   const run = runId();
   const ada = await register(`ada${run}`), bo = await register(`bo${run}`);
@@ -14333,9 +14402,9 @@ test("conversation filters keep recent chats together and respect the selected s
 
   const page = await openPage(browser);
   await signIn(page, ada);
-  const quick = (name: typeof conversationFilters[number]) => chooseFilter(page, name);
+  const quick = (name: ConversationFilter) => chooseFilter(page, name);
   const nav = page.getByRole("navigation", { name: "Rooms" });
-  await expect(filterButton(page)).toHaveAccessibleName("All conversations");
+  await expect(roomFilters(page).getByRole("button", { pressed: false })).toHaveText([...conversationFilters]);
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Kiln", "Direct line"]);
   await expect(nav.getByTitle("Show Invites")).toContainText("Invites (1)");
   await expandSection(page, "Invites");
@@ -14347,7 +14416,7 @@ test("conversation filters keep recent chats together and respect the selected s
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
   await quick("DMs");
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
-  await quick("All conversations");
+  await clearFilters(page);
   await expect(nav.getByRole("region", { name: "Conversations" }).locator(".room-row .list-row-headline")).toHaveText(["Kiln", "Direct line"]);
   await quick("DMs");
   const spaces = page.getByRole("group", { name: "Spaces" });
@@ -14369,6 +14438,7 @@ test("conversation filters keep recent chats together and respect the selected s
   await expect(page.locator(".room > header").getByRole("heading", { name: "Kiln" })).toBeVisible();
 
   // A real mention outside this space is visible after switching back to all spaces.
+  await clearFilters(page);
   await quick("Mentions");
   await sendRaw(other, dm, { msgtype: "m.text", body: ada.userId, "m.mentions": { user_ids: [ada.userId] } });
   await expect(nav).toContainText("No conversations match this filter.");
@@ -14460,7 +14530,7 @@ test("room list: invitations answered in their row and opened with what the room
   await expect(nav.locator(".empty-state.page .empty-state-icon")).toBeVisible();
   await expect(row(b, wheelName)).toHaveCount(0);
   await nav.getByRole("button", { name: "Show all", exact: true }).click();
-  await expect(filterButton(b)).toHaveAccessibleName("All conversations");
+  await expect(roomFilters(b).getByRole("button", { pressed: false })).toHaveText([...conversationFilters]);
   await expect(row(b, wheelName)).toBeVisible();
   await expect(row(b, kilnName)).toBeVisible();
   await expect(nav.getByText("No conversations match this filter.")).toHaveCount(0);
@@ -14472,57 +14542,53 @@ test("all six room filters are reachable by pointer and keyboard in a narrow sid
   const page = await openPage(browser);
   await page.addInitScript(() => localStorage.setItem("smaltino.rooms-grouped", "yes"));
   await signIn(page, ada);
-  const button = filterButton(page);
+  const filters = roomFilters(page);
   const sidebar = page.locator(".sidebar");
-  const menu = page.getByRole("menu", { name: "Conversation filters" });
   const edge = sidebar.getByRole("separator", { name: "Width of the list" });
-  const item = (name: string) => menu.getByRole("menuitemradio", { name, exact: true });
   await expect(sidebar.getByText("No conversations yet.")).toBeVisible();
   await chooseFilter(page, "Mentions");
   await expect(sidebar.getByText("No conversations match this filter.")).toBeVisible();
-  await chooseFilter(page, "All conversations");
+  await clearFilters(page);
   await expect(sidebar.getByText("No conversations yet.")).toBeVisible();
   await createPlainRoom(token, "Weekend plans");
   await createPlainRoom(token, "Design studio");
   await expect(row(page, "Design studio")).toBeVisible();
   await expect(sidebar.getByRole("region", { name: "Conversations" }).locator(".room-row")).toHaveCount(2);
   await expect(sidebar.getByRole("button", { name: "List layout" })).toHaveCount(0);
-  await expect(button).toHaveAccessibleName("All conversations");
+  await expect(filters.getByRole("button", { pressed: false })).toHaveText([...conversationFilters]);
   if (process.env.SMALTINO_FILTER_SCREENSHOTS) await page.screenshot({ path: `${process.env.SMALTINO_FILTER_SCREENSHOTS}/desktop-list.png` });
 
   await edge.press("Home");
   await expect(edge).toHaveAttribute("aria-valuenow", "224");
-  await button.click();
-  await expect(menu.getByRole("menuitemradio")).toHaveText([...conversationFilters]);
-  await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText("All conversations");
-  // The choices form one vertical menu fully visible within the narrow list.
-  const sidebarBox = (await sidebar.boundingBox())!;
-  let previousBottom = 0;
-  for (const option of await menu.getByRole("menuitemradio").all()) {
-    await expect(option).toBeInViewport({ ratio: 1 });
-    const box = (await option.boundingBox())!;
-    expect(box.x).toBeGreaterThanOrEqual(sidebarBox.x);
-    expect(box.x + box.width).toBeLessThanOrEqual(sidebarBox.x + sidebarBox.width);
-    expect(box.y + 1).toBeGreaterThanOrEqual(previousBottom);
-    previousBottom = box.y + box.height;
+  const first = filterChip(page, "Unread");
+  await first.focus();
+  const top = (await first.boundingBox())!.y;
+  // Tab reaches every choice on the same line, scrolling sideways as necessary.
+  for (const name of conversationFilters) {
+    if (name !== "Unread") await page.keyboard.press("Tab");
+    const chip = filterChip(page, name);
+    await expect(chip).toBeFocused();
+    await expect(chip).toBeInViewport({ ratio: 1 });
+    expect((await chip.boundingBox())!.y).toBeCloseTo(top);
   }
-  if (process.env.SMALTINO_FILTER_SCREENSHOTS) await page.screenshot({ path: `${process.env.SMALTINO_FILTER_SCREENSHOTS}/narrow-menu.png` });
-  await item("Mentions").click();
-  await expect(menu).toHaveCount(0);
-  await expect(button).toHaveAccessibleName("Mentions");
-  await expect(button).toBeFocused();
-  await button.press("ArrowDown");
-  await expect(item("Mentions")).toBeChecked();
-  await page.keyboard.press("Home");
-  await page.keyboard.press("ArrowDown");
-  await expect(item("Unread")).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(button).toHaveAccessibleName("Mentions");
-  await button.press("Enter");
-  await page.keyboard.press("Home");
+  await page.keyboard.press("Space");
+  await expect(filterChip(page, "Invitations")).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Tab");
+  await expect(filterChip(page, "Clear")).toBeFocused();
+  if (process.env.SMALTINO_FILTER_SCREENSHOTS) await page.screenshot({ path: `${process.env.SMALTINO_FILTER_SCREENSHOTS}/narrow-chips.png` });
   await page.keyboard.press("Enter");
-  await expect(button).toHaveAccessibleName("All conversations");
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport({ ratio: 1 });
   await expect(row(page, "Design studio")).toBeVisible();
+
+  await page.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
+  await expect(page.locator("html")).toHaveAttribute("data-large-text");
+  for (const name of conversationFilters) {
+    const chip = filterChip(page, name);
+    await chip.scrollIntoViewIfNeeded();
+    await expect(chip).toBeInViewport({ ratio: 1 });
+    expect(await chip.locator(".chip-words").evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+  }
 });
 
 // Beside the conversation the list is full, compact (a rail of pictures) or hidden, as chosen
@@ -15172,7 +15238,7 @@ test("searching with filters, as the server reads it, and further back", async (
   await v.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();
   const search = v.getByRole("complementary", { name: "Search" });
   const hits = search.getByRole("list", { name: "Results" }).getByRole("listitem");
-  const filters = search.getByRole("group", { name: "Filters" });
+  const filters = search.getByRole("group", { name: "Filters", exact: true });
   await search.getByRole("searchbox").fill("kiln glaze");
   await expect(hits).toHaveCount(2);
 
@@ -17249,10 +17315,10 @@ test("what the pointer is on shows its own hover, and what is pressed a layer ov
   await expect(messages(a).getByText("a celadon for the cups")).toBeVisible();
 
   // The list filter and a foldable invitation heading each have their own hover.
-  const listFilter = filterButton(a);
+  const listFilter = filterChip(a, "Unread");
   const filterOutline = (await look(listFilter)).shadow;
   const filterHover = await pointedAt(listFilter);
-  expect(filterHover.ground).toBe(await resolved("background", "color-mix(in srgb, var(--md-sys-color-primary) 8%, transparent)"));
+  expect(filterHover.ground).toBe(await resolved("background", "color-mix(in srgb, var(--md-sys-color-on-surface-variant) 8%, transparent)"));
   expect(filterHover.shadow).toBe(filterOutline);
   const guest = await register(`bo${run}`);
   await createPlainRoom(await apiToken(guest), "Workshop", [ada]);
@@ -17270,7 +17336,7 @@ test("what the pointer is on shows its own hover, and what is pressed a layer ov
   await a.mouse.up();
   await expect.poll(async () => (await look(listFilter)).layer).toBe(resting);
 
-  await a.keyboard.press("Escape");
+  await clearFilters(a);
 
   // The emoji picker's groups and emoji.
   await a.getByRole("button", { name: "Emoji", exact: true }).click();
@@ -17290,7 +17356,7 @@ test("what the pointer is on shows its own hover, and what is pressed a layer ov
   const segment = await resolved("background", "color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent)");
   await showsOwnHover(a.getByRole("radiogroup", { name: "Search" }).getByRole("radio", { name: "Messages" }), segment);
   await a.getByRole("radiogroup", { name: "Search" }).getByRole("radio", { name: "Messages" }).click();
-  await showsOwnHover(a.getByRole("group", { name: "Filters" }).getByRole("button", { name: "From anyone" }), chip);
+  await showsOwnHover(a.getByRole("group", { name: "Filters", exact: true }).getByRole("button", { name: "From anyone" }), chip);
   await a.keyboard.press("Escape");
 
   // The account's tabs.
@@ -17377,10 +17443,10 @@ test("on a touch screen, small things take a touch 48 px each way and are drawn 
       .toEqual({ missed: [], height: drawn.height, width: drawn.width });
   };
 
-  // Over the list: the search and the filter button.
+  // Over the list: the search and a filter chip.
   const list = a.getByRole("complementary");
   await takes48(list.getByRole("button", { name: "Search" }), { width: 40, height: 40 });
-  await takes48(filterButton(a), { height: 40 });
+  await takes48(filterChip(a, "Unread"), { height: 32 });
   // (The dots on a row stand at the list's edge, which cuts their area off on that side.)
   const dots = a.getByRole("button", { name: `More about Kiln ${run}` });
   const dotsTouched = await touched(dots, 12, 23);
@@ -18767,7 +18833,7 @@ test("buttons and dialogs: answers last at the end, red ones in words, drawings 
   near(searchDrawing.y + searchDrawing.height / 2, searchBox.y + searchBox.height / 2, "the list's search: its drawing down the middle");
   await a.locator(".room > header").getByRole("button", { name: "Search" }).click();
   await a.keyboard.type("kiln");
-  const chips = a.getByRole("group", { name: "Filters" }).getByRole("button");
+  const chips = a.getByRole("group", { name: "Filters", exact: true }).getByRole("button");
   await expect(chips.first()).toBeVisible();
   for (const chip of await chips.all()) {
     await expect(chip.locator("svg.icon")).toHaveCount(1);
@@ -19748,16 +19814,17 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   await i.keyboard.press(" ");
   await expect(all).toHaveAttribute("aria-pressed", "true");
 
-  // The filter menu uses checked menu rows under each theme.
-  const quick = filterButton(i);
-  const choices = i.getByRole("menu", { name: "Conversation filters" });
+  // Conversation filters are choice chips too, including when several are pressed.
+  await chooseFilter(i, "Unread");
+  await chooseFilter(i, "Rooms");
+  await i.mouse.move(1, 1);
   for (const which of ["light", "dark", "black"] as const) {
     await theme(i, which);
-    await quick.click();
-    await expect(choices.getByRole("menuitemradio", { checked: true })).toHaveText("All conversations");
-    await expect(choices.getByRole("menuitemradio", { checked: false })).toHaveCount(5);
-    await i.keyboard.press("Escape");
+    await chip(i, filterChip(i, "Unread"), true, `Unread (${which})`);
+    await chip(i, filterChip(i, "DMs"), false, `DMs (${which})`);
+    await chip(i, filterChip(i, "Rooms"), true, `Rooms (${which})`);
   }
+  await clearFilters(i);
   await theme(i, "light");
 
   // ── Radio rows: who may join, each a sentence; the arrows go through them, choosing ──────
@@ -19832,7 +19899,7 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   await i.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();
   const search = i.getByRole("complementary", { name: "Search" });
   await search.getByRole("searchbox").fill("kiln");
-  const filters = search.getByRole("group", { name: "Filters" });
+  const filters = search.getByRole("group", { name: "Filters", exact: true });
   await i.mouse.move(1, 1);
   const from = filters.getByRole("button", { name: "From anyone" });
   await chip(i, from, false, "a filter", 1);
@@ -19915,13 +19982,13 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   const touchSpaces = t.getByRole("group", { name: "Spaces" });
   await expect(touchSpaces.getByRole("button", { name: `Studio ${run}` })).toBeVisible({ timeout: 30_000 });
   expect(await missed(touchSpaces.getByRole("button", { name: `Studio ${run}` })), "a chip above the list").toEqual([]);
-  expect(await missed(filterButton(t)), "the filter button").toEqual([]);
+  expect(await missed(filterChip(t, "Unread")), "the conversation filter chip").toEqual([]);
   await t.getByRole("complementary").getByRole("button", { name: "Search" }).first().click();
   await t.getByRole("complementary", { name: "Search" }).getByRole("searchbox").fill("kiln");
   await t.getByRole("radiogroup", { name: "Search" }).getByRole("radio", { name: "Messages" }).click();
   // (The last of them: where they wrap onto a second line, 8 apart, the later one in the page
   // takes the overlap of two areas, as styles.css has it.)
-  expect(await missed(t.getByRole("group", { name: "Filters" }).getByRole("button").last()), "a filter chip").toEqual([]);
+  expect(await missed(t.getByRole("group", { name: "Filters", exact: true }).getByRole("button").last()), "a filter chip").toEqual([]);
 });
 
 test("a message of emoji and nothing else is shown large", async ({ browser }) => {
@@ -22059,27 +22126,23 @@ for (const [code, locale] of [
     await a.getByRole("button", { name: L("Create room") }).click();
     await conversationOpen(a, L("Message"));
 
-    // The translated choice and its six menu entries fit even in a 224 px sidebar.
+    // Translated chips remain readable and reachable in a 224 px sidebar.
     const sidebar = a.locator(".sidebar");
     const edge = sidebar.getByRole("separator", { name: L("Width of the list") });
     await edge.press("Home");
-    const bounds = (await sidebar.boundingBox())!;
-    const filter = filterButton(a);
-    await expect(filter).toHaveAccessibleName(L("All conversations"));
-    const buttonBox = (await filter.boundingBox())!;
-    expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(bounds.x + bounds.width);
-    expect(buttonBox.height).toBe(40);
-    await filter.click();
-    const filterMenu = a.getByRole("menu", { name: L("Conversation filters") });
-    await expect(filterMenu.getByRole("menuitemradio")).toHaveText(conversationFilters.map(L));
-    for (const label of await filterMenu.locator(".list-row-headline").all()) {
-      await expect(label).toBeInViewport({ ratio: 1 });
-      expect(await label.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const choices = sidebar.getByRole("group", { name: L("Conversation filters"), exact: true });
+    await expect(choices.getByRole("button", { pressed: false })).toHaveText(conversationFilters.map(L));
+    for (const chip of await choices.getByRole("button").all()) {
+      await chip.scrollIntoViewIfNeeded();
+      await expect(chip).toBeInViewport({ ratio: 1 });
+      expect(await chip.locator(".chip-words").evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
     }
-    if (process.env.SMALTINO_FILTER_SCREENSHOTS) await a.screenshot({ path: `${process.env.SMALTINO_FILTER_SCREENSHOTS}/narrow-menu-${code}.png` });
-    await filterMenu.getByRole("menuitemradio", { name: L("Rooms") }).click();
-    await expect(filter).toHaveAccessibleName(L("Rooms"));
+    if (process.env.SMALTINO_FILTER_SCREENSHOTS) await a.screenshot({ path: `${process.env.SMALTINO_FILTER_SCREENSHOTS}/narrow-chips-${code}.png` });
+    await choices.getByRole("button", { name: L("Rooms"), exact: true }).click();
+    await expect(choices.getByRole("button", { pressed: true })).toHaveText(L("Rooms"));
     await expect(a.getByRole("region", { name: L("Conversations") })).toBeVisible();
+    await choices.getByRole("button", { name: L("Clear"), exact: true }).click();
+    await expect(choices.getByRole("button", { pressed: false })).toHaveCount(6);
     await edge.press("Enter");
 
     // The account: its four tabs, each with what belongs to it.

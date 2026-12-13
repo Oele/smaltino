@@ -1,47 +1,48 @@
-import { useState } from "react";
-import { ContextMenu, type MenuPoint } from "./ContextMenu";
+import type { FocusEvent } from "react";
+import { Chip, ChipSet } from "./Choices";
 import type { RoomListFilter } from "./core";
-import { Icon } from "./Icon";
 import { t } from "./i18n";
 
-const LABELS: Record<RoomListFilter, string> = {
-  all: t("All conversations"),
-  unread: t("Unread"),
-  direct: t("DMs"),
-  favourites: t("Favourites"),
-  rooms: t("Rooms"),
-  mentions: t("Mentions"),
-};
+type Filter = Exclude<RoomListFilter, "all">;
 
-export function ConversationFilters({ value, onChange }: { value: RoomListFilter; onChange: (value: RoomListFilter) => void }) {
-  const [menu, setMenu] = useState<MenuPoint>();
-  function open(from: HTMLButtonElement, keys: boolean) {
-    const box = from.getBoundingClientRect();
-    setMenu({ x: box.left, y: box.bottom, keys, from });
-  }
+const choices: [Filter, string][] = [
+  ["unread", t("Unread")],
+  ["direct", t("DMs")],
+  ["rooms", t("Rooms")],
+  ["favourites", t("Favourites")],
+  ["mentions", t("Mentions")],
+  ["invitations", t("Invitations")],
+];
+
+/** Joined conversations can match several filters. Invitations stand on their own. */
+function toggle(filters: RoomListFilter[], choice: Filter): RoomListFilter[] {
+  if (filters.includes(choice)) return filters.filter((f) => f !== choice);
+  if (choice === "invitations") return [choice];
+  const opposite = choice === "direct" ? "rooms" : choice === "rooms" ? "direct" : undefined;
+  return [...filters.filter((f) => f !== "invitations" && f !== opposite), choice];
+}
+
+function showFocused({ currentTarget }: FocusEvent<HTMLButtonElement>) {
+  if (currentTarget.matches(":focus-visible")) currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+export function ConversationFilters({ value, onChange }: { value: RoomListFilter[]; onChange: (value: RoomListFilter[]) => void }) {
   return (
-    <div className="conversation-filters">
-      <button type="button" className="outlined with-icon" aria-haspopup="menu" aria-expanded={!!menu}
-        onClick={(event) => open(event.currentTarget, event.detail === 0)}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowDown") {
-            event.preventDefault();
-            open(event.currentTarget, true);
-          }
+    <ChipSet className="conversation-filters" label={t("Conversation filters")} scroll>
+      {choices.map(([filter, label]) => (
+        <Chip key={filter} kind="choice" chosen={value.includes(filter)} onFocus={showFocused} onClick={() => onChange(toggle(value, filter))}>
+          {label}
+        </Chip>
+      ))}
+      {value.length > 0 && (
+        <Chip kind="suggestion" onFocus={showFocused} onClick={(event) => {
+          // Clear disappears. Leave the focus at the start of the choices.
+          event.currentTarget.parentElement?.querySelector("button")?.focus();
+          onChange([]);
         }}>
-        {LABELS[value]} <Icon name="down" />
-      </button>
-      {menu && (
-        <ContextMenu at={menu} label={t("Conversation filters")}
-          items={(Object.keys(LABELS) as RoomListFilter[]).map((filter) => ({
-            label: LABELS[filter], chosen: filter === value, onSelect: () => onChange(filter),
-          }))}
-          onClose={() => {
-            menu.from?.focus({ preventScroll: true });
-            setMenu(undefined);
-          }}
-        />
+          {t("Clear")}
+        </Chip>
       )}
-    </div>
+    </ChipSet>
   );
 }
