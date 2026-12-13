@@ -1,6 +1,9 @@
 package net.oele.smaltino.ui
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -114,9 +117,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import net.oele.smaltino.AppLock
 import net.oele.smaltino.BuildConfig
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.Stage
 import net.oele.smaltino.Subscription
 import net.oele.smaltino.HearingListener
 import net.oele.smaltino.DevicesListener
@@ -257,6 +262,7 @@ fun AccountScreen(
                         Fact(t("Account"), client.userId())
                         Fact(t("This device"), client.deviceId())
                         Fact(t("Version"), BuildConfig.VERSION_NAME)
+                        ProblemReport(client)
                         // Where to turn, as both app stores ask an app to say in it; as on the web and iOS.
                         LinkFact(Drawing.Mail, t("Contact"), CONTACT_ADDRESS, "mailto:$CONTACT_ADDRESS", "about-contact")
                         LinkFact(Drawing.Help, t("Help"), "smaltino.org/help", HELP_PAGE, "about-help")
@@ -875,6 +881,81 @@ private const val DEVICES_WAITING = 3
 @Composable
 internal fun Quiet(text: String, modifier: Modifier = Modifier) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = modifier)
+}
+
+/** Keep a snapshot for this dialog only. Later sync changes must not change what is copied or shared. */
+@Composable
+private fun ProblemReport(client: Client) {
+    val context = LocalContext.current
+    val account = (context.applicationContext as SmaltinoApplication).account
+    fun current() = !AppLock.locked.value && (account.stage.value as? Stage.SignedIn)?.client === client
+    var preview by remember(client) { mutableStateOf<String?>(null) }
+    ListRow(
+        t("Report a problem"),
+        Modifier.outset().testTag("about-report"),
+        leading = Leading.Icon(Drawing.Report),
+        trailing = Trailing.Chevron(),
+        wrap = true,
+    ) {
+        if (current()) {
+            preview = "Smaltino Android ${BuildConfig.VERSION_NAME}\n" + client.diagnosticLog()
+        }
+    }
+
+    val log = preview ?: return
+    var copied by remember(client) { mutableStateOf(false) }
+    var failed by remember(client) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = { preview = null },
+        title = { Text(t("Report a problem")) },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.m)) {
+                Text(t("Only the app version and recent sync status changes are included. Nothing is sent automatically."))
+                Text(
+                    log,
+                    modifier = Modifier.fillMaxWidth().testTag("diagnostic-preview"),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
+                if (failed) ErrorText(t("That did not work."), urgent = true)
+            }
+        },
+        confirmButton = {
+            // Through the device's own sheet: the user picks with whom.
+            TextButton(
+                modifier = Modifier.testTag("diagnostic-share"),
+                onClick = {
+                    if (current()) {
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, log)
+                        failed = try {
+                            context.startActivity(Intent.createChooser(send, null))
+                            false
+                        } catch (_: ActivityNotFoundException) {
+                            true
+                        }
+                    }
+                },
+            ) { Text(t("Share")) }
+            TextButton(
+                modifier = Modifier.testTag("diagnostic-copy").semantics { liveRegion = LiveRegionMode.Polite },
+                onClick = {
+                    if (current()) {
+                        copied = try {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(ClipData.newPlainText(t("Copy log"), log))
+                            clipboard != null
+                        } catch (_: SecurityException) {
+                            false
+                        }
+                        failed = !copied
+                    }
+                },
+            ) { Text(if (copied) t("Copied") else t("Copy log")) }
+        },
+        dismissButton = {
+            TextButton(onClick = { preview = null }, modifier = Modifier.testTag("diagnostic-close")) { Text(t("Close")) }
+        },
+    )
 }
 
 /** What is known, as Android's settings say what a device is: a row of what it is and its value, which can be copied. */

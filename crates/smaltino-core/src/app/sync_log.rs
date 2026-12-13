@@ -52,6 +52,7 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use super::{Instant, State, SyncLog};
+    use crate::SyncState;
 
     #[test]
     fn only_status_changes_and_relative_seconds_leave_the_session() {
@@ -95,5 +96,53 @@ mod tests {
         assert_eq!(text.lines().count(), 33);
         assert!(text.starts_with("Sync log\n0s offline\n2s running\n"));
         assert!(text.ends_with("\n62s running"));
+    }
+
+    /// What a person wrote, who and where they are, and what lets them in may stand in what
+    /// the SDK says of a failure. The log is made to be handed to somebody else: it says
+    /// that something failed, and nothing of what the SDK said.
+    #[test]
+    fn nothing_the_sdk_says_of_a_failure_is_in_the_log() {
+        let private = [
+            "Shall we meet at Vera's at nine?",
+            "Pottery on Tuesdays",
+            "@vera:example.org",
+            "!kiln:example.org",
+            "#pottery:example.org",
+            "$aWxsIG1lZXQgeW91IGF0IG5pbmU",
+            "syt_dmVyYQ_kHgqVwZrTnLpXcBd_1x2y3z",
+            "EsTc 1b9K 7hQm Vw3R",
+            "https://matrix.example.org:8448/_matrix/client/v3/sync?access_token=secret",
+            "192.0.2.17",
+            "vera@example.org",
+            "ABCDEFGHIJ",
+        ];
+        let now = Instant::now();
+        let log = SyncLog::default();
+        for (i, words) in private.iter().enumerate() {
+            let state = State::Error(Arc::new(
+                matrix_sdk_ui::room_list_service::Error::UnknownList((*words).to_owned()).into(),
+            ));
+            // (They are there to be let through: the app's own notice of the state has them.)
+            let SyncState::Error { message } = state.clone().into() else {
+                panic!("an error");
+            };
+            assert!(message.contains(words), "{message}");
+            log.note(&State::Running, now + Duration::from_secs(2 * i as u64));
+            log.note(&state, now + Duration::from_secs(2 * i as u64 + 1));
+        }
+        let text = log.text();
+        assert_eq!(text.matches(" error").count(), private.len(), "{text}");
+        for words in private {
+            assert!(!text.contains(words), "{words} in {text}");
+        }
+        for line in text.lines().skip(1) {
+            let (seconds, state) = line.split_once("s ").expect("a time and a state");
+            assert!(seconds.parse::<u64>().is_ok(), "{line}");
+            assert!(
+                ["idle", "running", "offline", "stopped", "error"].contains(&state),
+                "{line}"
+            );
+        }
     }
 }
