@@ -6576,7 +6576,7 @@ test("at an accessibility size a setting's switch stands under its words, and th
       }),
     );
   const turned = await switches(settings);
-  expect(turned.map((one) => one.name)).toEqual(expect.arrayContaining(["Effects", "Read receipts", "Online status", "Link previews in encrypted rooms"]));
+  expect(turned.map((one) => one.name)).toEqual(expect.arrayContaining(["Effects", "Show unread counts", "Read receipts", "Online status", "Link previews in encrypted rooms"]));
   for (const one of turned) {
     expect(one.under, `${one.name}: the switch under its words`).toBe(true);
     expect(one.where, `${one.name}: the switch where its words begin`).toBeLessThan(1);
@@ -8002,6 +8002,112 @@ test("a failed room notification change shows the default received while saving 
   }
   await expect(chosen).toHaveText(["Default (Mentions only)"]);
   await expect(info.getByRole("alert")).toContainText("notification settings could not be changed");
+});
+
+test("unread counts can become dots on this device while mentions and totals stay distinct", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`ada${run}`), bo = await register(`bo${run}`);
+  const token = await apiToken(ada), other = await apiToken(bo);
+  const kiln = await createPlainRoom(token, "Kiln", [bo]);
+  const wheel = await createPlainRoom(token, "Wheel", [bo]);
+  await joinRoom(other, kiln);
+  await joinRoom(other, wheel);
+  await createPlainRoom(token, "Glaze");
+  await createSpace(token, "Studio", `studio-${run}`, [kiln, wheel], ada.userId.split(":").slice(1).join(":"));
+
+  const page = await openPage(browser);
+  await signIn(page, ada);
+  const nav = page.getByRole("navigation", { name: "Rooms" });
+  const plain = row(page, "Kiln").locator(".badge");
+  const named = row(page, "Wheel").locator(".badge.mention");
+  const marked = row(page, "Glaze").getByRole("img", { name: "Marked as unread" });
+  const menu = async (room: string, action: string) => {
+    await row(page, room).click({ button: "right" });
+    await page.getByRole("menu", { name: room }).getByRole("menuitem", { name: action, exact: true }).click();
+  };
+  await menu("Glaze", "Mark as unread");
+  await expect(marked).toBeVisible();
+  await sendRaw(other, kiln, { msgtype: "m.text", body: "Ready for firing" });
+  await expect(plain).toHaveText("1");
+  await sendRaw(other, kiln, { msgtype: "m.text", body: "Bring the tiles" });
+  await sendRaw(other, wheel, { msgtype: "m.text", body: ada.userId, "m.mentions": { user_ids: [ada.userId] } });
+  await expect(plain).toHaveText("2");
+  await expect(named).toHaveText("@1");
+  await expect(marked).toHaveText("");
+  await expect(page).toHaveTitle("(3) Smaltino");
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-counts.png" });
+
+  const dialog = page.getByRole("dialog", { name: "Account" });
+  const choice = dialog.getByRole("switch", { name: "Show unread counts", exact: true });
+  const settings = async () => {
+    await page.getByTitle("Account", { exact: true }).click();
+    await dialog.getByRole("tab", { name: "Settings" }).click();
+    await choice.scrollIntoViewIfNeeded();
+  };
+  const close = () => dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await settings();
+  await expect(choice).toBeChecked();
+  await expect(choice).toHaveAccessibleDescription("Turn off to show dots in the conversation list.");
+  await choice.press("Space");
+  await expect(choice).not.toBeChecked();
+  await expect(choice).toBeFocused();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-setting.png" });
+  await close();
+
+  const dots = async () => {
+    await expect(plain).toHaveText("");
+    await expect(plain).toHaveCSS("width", "10px");
+    await expect(plain).toHaveCSS("height", "10px");
+    await expect(row(page, "Kiln")).toHaveAccessibleName(/2 unread/);
+    await expect(row(page, "Kiln").locator(".list-row-headline")).toHaveCSS("font-weight", "600");
+    await expect(named).toHaveText("@");
+    await expect(row(page, "Wheel")).toHaveAccessibleName(/1 unread, with a mention of you/);
+    await expect(page).toHaveTitle("(3) Smaltino");
+  };
+  await dots();
+  await expect(marked).toBeVisible();
+  await page.reload();
+  await dots();
+  await expect(marked).toBeVisible();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(plain).toHaveCSS("background-color", "rgb(243, 189, 110)");
+  await expect(named).toHaveCSS("background-color", "rgb(255, 180, 171)");
+  await expect(named).toHaveCSS("color", "rgb(105, 0, 5)");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(named).toBeInViewport();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-dots.png" });
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  await menu("Glaze", "Mark as read");
+  await expect(marked).toHaveCount(0);
+  await page.getByRole("group", { name: "Spaces" }).getByRole("button", { name: "Studio" }).click();
+  await expect(row(page, "Glaze")).toHaveCount(0);
+  await dots();
+  await chooseFilter(page, "Mentions");
+  await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Wheel"]);
+  await expect(named).toHaveText("@");
+  await clearFilters(page);
+  await menu("Kiln", "Mark as low priority");
+  const folded = nav.getByRole("heading", { name: /^Low priority/ }).getByRole("button");
+  await expect(folded.locator(".section-header-title")).toHaveText("Low priority (1)");
+  await expect(folded.getByRole("img", { name: "2 unread" })).toHaveText("");
+  await expect(folded.locator(".badge")).toHaveCSS("width", "10px");
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-section.png" });
+
+  await openRow(page, "Wheel");
+  await expect(named).toHaveCount(0);
+  await expect(page).toHaveTitle("(2) Smaltino");
+  await settings();
+  await expect(choice).not.toBeChecked();
+  await choice.press("Enter");
+  await expect(choice).toBeChecked();
+  await close();
+  await expect(folded.locator(".badge")).toHaveText("2");
+  await folded.click();
+  await expect(plain).toHaveText("2");
+  await openRow(page, "Kiln");
+  await expect(plain).toHaveCount(0);
+  await expect(page).toHaveTitle("Smaltino");
 });
 
 // A room marked as unread with nothing new in it has a dot where its count would stand, in
@@ -18529,7 +18635,7 @@ test("settings are rows: a switch the whole row turns, what does something red w
   const settings = dialog.getByRole("tabpanel", { name: "Settings" });
   await expect(settings.getByRole("switch", { name: "Messages to everyone (@room)" })).toBeVisible();
   const inCard = (await box(settings)).x + 16;
-  for (const name of ["Notifications", "Messages to everyone (@room)", "Invitations", "Read receipts", "Online status", "Link previews in encrypted rooms", "Maps in encrypted rooms", "Pictures in invitations", "Send pictures smaller", "Effects", "Developer mode"]) {
+  for (const name of ["Notifications", "Messages to everyone (@room)", "Invitations", "Read receipts", "Online status", "Link previews in encrypted rooms", "Maps in encrypted rooms", "Pictures in invitations", "Send pictures smaller", "Show unread counts", "Effects", "Developer mode"]) {
     const setting = settings.getByRole("switch", { name, exact: true });
     await expect(setting, name).toHaveClass(/list-row/);
     await expect(setting, name).toHaveAttribute("aria-checked", /^(true|false)$/);

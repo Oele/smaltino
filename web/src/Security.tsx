@@ -3,6 +3,7 @@ import { type Appearance, chooseAppearance, chosenAppearance, darkOnly, showThem
 import { ACCENTS, type Sample, THEMES } from "./themes";
 import { chooseEffects, effectsOn } from "./effects";
 import { chooseDeveloperMode, useDeveloperMode } from "./developer";
+import { chooseUnreadCounts, useUnreadCounts } from "./unreadCounts";
 import { accounts, setAdding, switchTo } from "./core";
 import { chooseLanguage, chosenLanguage, type Language, LANGUAGES, t, tx, locale } from "./i18n";
 import { suspendedWords, useSuspended } from "./account";
@@ -940,6 +941,7 @@ export function SecurityDialog({
           <div className="setting-part">
             <AppearanceChoice client={client} />
             <TextSizeChoice />
+            <UnreadCountsSwitch />
             <EffectsSwitch />
             <FontChoice use="interface" title={t("Typeface of the interface")} />
             <FontChoice use="chat" title={t("Typeface of conversations")} />
@@ -1472,6 +1474,19 @@ function TextSizeChoice() {
         }}
       />
     </div>
+  );
+}
+
+function UnreadCountsSwitch() {
+  const on = useUnreadCounts();
+  return (
+    <SettingSwitch
+      className="unread-counts"
+      title={t("Show unread counts")}
+      means={t("Turn off to show dots in the conversation list.")}
+      on={on}
+      onChange={chooseUnreadCounts}
+    />
   );
 }
 

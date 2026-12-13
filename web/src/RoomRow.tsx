@@ -6,6 +6,23 @@ import { Avatar } from "./Avatar";
 import { Icon } from "./Icon";
 import { ListRow } from "./ListRow";
 import { PictureRulesContext } from "./pictures";
+import { useUnreadCounts } from "./unreadCounts";
+
+/** A room or folded section. The whole count is always read aloud. A mention
+ * keeps its @ even without a number, so colour alone never has to say it. */
+export function UnreadBadge({ unread, named = false, section = false }: { unread: number; named?: boolean; section?: boolean }) {
+  const counts = useUnreadCounts();
+  return (
+    <span
+      className={named ? "badge mention" : counts ? "badge" : "badge dot"}
+      role="img"
+      aria-label={named ? t("{unread} unread, with a mention of you", { unread }) : t("{unread} unread", { unread })}
+    >
+      {named && "@"}
+      {counts && (!section && unread > 99 ? "99+" : unread)}
+    </span>
+  );
+}
 
 /**
  * A room, in the list and wherever else conversations are listed (the search's): a row of two
@@ -54,15 +71,7 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
             <Icon name="call" />
           </span>
         )}
-        {unread > 0 && (
-          <span
-            className={named ? "badge mention" : "badge"}
-            aria-label={named ? t("{unread} unread, with a mention of you", { unread }) : t("{unread} unread", { unread })}
-          >
-            {named && "@"}
-            {unread > 99 ? "99+" : unread}
-          </span>
-        )}
+        {unread > 0 && <UnreadBadge unread={unread} named={named} />}
         {dotted && <span className="badge dot" role="img" aria-label={t("Marked as unread")} />}
       </span>
     ) : undefined;

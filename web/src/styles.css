@@ -1923,9 +1923,9 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 /* A room's: a call going on in it and how much waits to be read, side by side under the time
    (stacked, a row with both grew past its 72px). */
 .room-marks { display: flex; align-items: center; gap: var(--space-xs); }
-/* A room marked as unread with nothing new in it: a dot where its badge would be, in the
-   badge's colour, without a number (iOS's dot, as Mail has it; 10 px, as iOS's). */
-.room-marks .badge.dot { min-width: 0; width: 0.625rem; height: 0.625rem; padding: 0; }
+/* Unread counts turned off, or a room marked as unread with nothing new in it.
+   A dot in the badge's colour, 10 px as on iOS. */
+.room-marks .badge.dot, .section-header .badge.dot { min-width: 0; width: 0.625rem; height: 0.625rem; padding: 0; }
 .list-row-control, .list-row-chevron { flex: none; display: flex; align-items: center; }
 /* A setting's switch (Material's), drawn at the end of its row, which is the switch: a track of
    52 by 32 with a handle that grows when on. */

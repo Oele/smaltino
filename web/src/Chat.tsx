@@ -19,7 +19,7 @@ import { MediaAskedList, NOT_KNOWN_YET, PictureRulesContext, PictureSettingOpene
 import { showTheme } from "./appearance";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
-import { RailRoom, RoomRow } from "./RoomRow";
+import { RailRoom, RoomRow, UnreadBadge } from "./RoomRow";
 import { InvitationAnswers } from "./Invitation";
 import { SectionHeader } from "./SectionHeader";
 import { NewChat, STARTING, type Starting } from "./NewChat";
@@ -993,13 +993,7 @@ function Conversations({
                     count={closed ? shown.length : undefined}
                     expanded={!closed}
                     onFold={foldable ? () => fold(title) : undefined}
-                    badge={
-                      closed && title !== INVITES && unread > 0 ? (
-                        <span className="badge" aria-label={t("{unread} unread", { unread })}>
-                          {unread}
-                        </span>
-                      ) : undefined
-                    }
+                    badge={closed && title !== INVITES && unread > 0 ? <UnreadBadge unread={unread} section /> : undefined}
                   />}
                   {!closed && (
                     <ul className="rooms">
