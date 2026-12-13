@@ -19,7 +19,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.assertIsSelected
@@ -241,6 +240,19 @@ class RoomsLookTest : AppTest() {
             })
             if (active.isNotEmpty()) app.onNode(options and hasText(t("Clear"))).assertIsDisplayed()
         }
+        // A sliver passes assertIsDisplayed. Check the whole selected chip
+        // without moving the strip after the tap or after coming back.
+        fun fullyVisible(label: String) {
+            val chip = app.onNode(options and hasText(t(label)))
+            chip.assertIsSelected()
+            waitUntil("all of $label visible beside Clear") {
+                val whole = chip.getUnclippedBoundsInRoot()
+                val visible = chip.fetchSemanticsNode().boundsInRoot
+                val clear = app.onNodeWithTag("conversation-filter-clear").fetchSemanticsNode().boundsInRoot
+                val width = (whole.right.value - whole.left.value) * dp
+                visible.width > 0 && abs(visible.width - width) <= 1f && visible.right <= clear.left + 1f
+            }
+        }
         checkFilters()
         app.onNodeWithText(t("List layout")).assertDoesNotExist()
         app.onNodeWithTag("section-Favourites").assertDoesNotExist()
@@ -267,7 +279,7 @@ class RoomsLookTest : AppTest() {
         waitFor("the favourite DM", hasText(chatName))
         app.onNodeWithTag("section-Favourites").assertDoesNotExist()
         checkFilters("DMs", "Favourites")
-        app.onNode(options and hasText("Favourites")).performScrollTo().assertIsDisplayed()
+        fullyVisible("Favourites")
         shot("list-filters-combined")
 
         // Rooms replaces DMs but keeps Favourites. Each filter would find
@@ -282,8 +294,14 @@ class RoomsLookTest : AppTest() {
         waitFor("the invitation despite its folded section", hasText("Invitation only"))
         waitFor("accepting from the filtered list", hasTestTag("row-accept"))
         waitFor("declining from the filtered list", hasTestTag("row-decline"))
-        app.onNode(options and hasText("Invitations")).performScrollTo().assertIsDisplayed()
+        fullyVisible("Invitations")
         shot("list-filters-invitations")
+        app.onNodeWithTag("search-open").performClick()
+        waitFor("the search", hasTestTag("search"))
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        waitFor("the invitation on returning from search", hasText("Invitation only"))
+        checkFilters("Invitations")
+        fullyVisible("Invitations")
 
         toggleConversationFilter("Unread")
         checkFilters("Unread")
@@ -310,6 +328,7 @@ class RoomsLookTest : AppTest() {
         waitFor("deselecting the last filter restores the list", hasText(chatName))
         toggleConversationFilter("Mentions")
         waitFor("no mentions", hasText(t("No conversations match this filter.")))
+        fullyVisible("Mentions")
         toggleConversationFilter("Unread")
         checkFilters("Unread", "Mentions")
         clearConversationFilters()

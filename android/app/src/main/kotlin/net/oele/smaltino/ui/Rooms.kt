@@ -3,7 +3,11 @@ package net.oele.smaltino.ui
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
@@ -64,15 +68,18 @@ import net.oele.smaltino.core.LeftRoom
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -190,20 +197,39 @@ private val conversationFilters = listOf(
 
 @Composable
 private fun ConversationFilters(rooms: Rooms) {
+    val selected = rooms.selectedFilters
+    val latest = selected.lastOrNull()
+    val reveal = remember { BringIntoViewRequester() }
+    var width by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    // At large text sizes a long label may need to wrap beside Clear.
+    val fit = if (width > 0) Modifier.widthIn(max = with(density) { width.toDp() }) else Modifier
+    // Clear takes space and a tick changes the chip's width. Wait for the new
+    // layout, including when the list is shown again with the same selection.
+    LaunchedEffect(selected, width, density) {
+        if (latest != null && width > 0) {
+            withFrameNanos {}
+            reveal.bringIntoView()
+        }
+    }
     Row(
         Modifier.fillMaxWidth().testTag("conversation-filter").semantics { contentDescription = t("Conversation filters") },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChipSet(Modifier.weight(1f), scroll = true, inset = Space.m) {
+        ChipSet(Modifier.weight(1f).onSizeChanged { width = it.width }, scroll = true, inset = Space.m) {
             for ((choice, label) in conversationFilters) {
-                Chip(t(label), onClick = { rooms.toggleFilter(choice) }, chosen = choice in rooms.selectedFilters, ticked = true)
+                Chip(
+                    t(label), onClick = { rooms.toggleFilter(choice) },
+                    modifier = if (choice == latest) fit.bringIntoViewRequester(reveal) else fit,
+                    chosen = choice in selected, ticked = true,
+                )
             }
         }
         // Keep Clear within reach even if a selected chip has scrolled out of sight.
-        if (rooms.selectedFilters.isNotEmpty()) {
+        if (selected.isNotEmpty()) {
             Chip(
                 t("Clear"), onClick = rooms::clearFilters, kind = ChipKind.Suggestion,
-                modifier = Modifier.padding(end = Space.m).testTag("conversation-filter-clear"),
+                modifier = Modifier.padding(start = Space.s, end = Space.m).testTag("conversation-filter-clear"),
             )
         }
     }
