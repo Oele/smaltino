@@ -1,5 +1,6 @@
 package net.oele.smaltino
 
+import android.app.KeyguardManager
 import androidx.core.content.IntentCompat
 import android.net.Uri
 import net.oele.smaltino.ui.JoinFailedToast
@@ -260,9 +261,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         pip.value = isInPictureInPictureMode
     }
 
+    private var answerWhenVisible: Intent? = null
+
     override fun onResume() {
         super.onResume()
         Built.updates?.front(true)
+        // Joining opens the microphone. Wait for onStart to check the app lock, and
+        // require that the phone is unlocked too. If locked, the user can answer from
+        // the bar once they unlock. Don't save the tap for a future unlock.
+        val answer = answerWhenVisible ?: return
+        answerWhenVisible = null
+        if (AppLock.locked.value || getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
+        val rung = Ringing.live(answer) ?: return
+        Ringing.answer(rung.account, rung.ring.roomId)
     }
 
     override fun onPause() {
@@ -329,7 +340,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (intent.getBooleanExtra(Ringing.ANSWER, false) && account != null) {
             // Taken once: turning the screen must not answer again.
             intent.removeExtra(Ringing.ANSWER)
-            return Ringing.answer(account, room)
+            answerWhenVisible = intent
+            return
         }
         // A notification of another account than the one on screen: that one first.
         account?.let((application as SmaltinoApplication).account::show)

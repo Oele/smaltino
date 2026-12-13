@@ -29,7 +29,8 @@ data class Rung(val account: String, val ring: Ring)
  * seen: the phone's own ringtone, a bar over whatever screen is open, and a notification
  * with the same two answers while the app is not on screen.
  *
- * Only for as long as the app runs or stays connected: a ring does not wake it.
+ * A push wakes the syncing. Only a live ring from the core, after checking the caller
+ * and the account's rules, can ask Android to show the call over the lock screen.
  */
 object Ringing {
     /** What is on, for the screen. */
@@ -64,6 +65,10 @@ object Ringing {
         listening[client] = client.subscribeRings(
             object : RingListener {
                 override fun onRings(rings: List<Ring>) = onMain {
+                    if (client !in listening) return@onMain
+                    this@Ringing.rings.value = this@Ringing.rings.value.filter { it.account != account } + rings.map { Rung(account, it) }
+                    // Finish posting before letting a push service that woke us return.
+                    follow()
                     for (ring in rings) {
                         if (ring.eventId !in wereOn) {
                             wereOn.addLast(ring.eventId)
@@ -73,8 +78,6 @@ object Ringing {
                         }
                         if (wereOn.size > 32) wereOn.removeFirst()
                     }
-                    this@Ringing.rings.value = this@Ringing.rings.value.filter { it.account != account } + rings.map { Rung(account, it) }
-                    follow()
                 }
             },
         )
@@ -130,8 +133,10 @@ object Ringing {
     /** Has the sound and the notifications follow what is on. */
     private fun follow() {
         val app = app ?: return
-        val ringing = rings.value.filter { it.ring.rings }
-        if (ringing.isEmpty()) {
+        val now = System.currentTimeMillis().toULong()
+        val ringing = rings.value.filter { it.ring.rings && it.ring.until > now }
+        val announce = !inFront && app.notifier.enabled()
+        if (ringing.isEmpty() || !inFront && !announce) {
             sounding?.stop()
             sounding = null
         } else if (sounding == null) {
@@ -141,7 +146,7 @@ object Ringing {
         if (wasRinging && ringing.isEmpty()) Resting.ringsOver()
         wasRinging = ringing.isNotEmpty()
         val manager = NotificationManagerCompat.from(app)
-        val wanted = if (inFront) emptyList() else ringing
+        val wanted = if (announce) ringing else emptyList()
         val keys = wanted.map { it.ring.eventId }.toSet()
         for (gone in noticed.filter { it !in keys }) {
             manager.cancel(gone.hashCode())
@@ -168,6 +173,30 @@ object Ringing {
         null
     }
 
+    /** A notification can outlive its call. Never let it act on the next one in that room. */
+    internal fun live(intent: Intent): Rung? {
+        val event = intent.getStringExtra(EVENT) ?: return null
+        val account = intent.getStringExtra(Notifier.ACCOUNT) ?: return null
+        val room = intent.getStringExtra(Notifier.ROOM) ?: return null
+        return rings.value.firstOrNull {
+            it.account == account && it.ring.roomId == room && it.ring.eventId == event &&
+                it.ring.rings && it.ring.until > System.currentTimeMillis().toULong()
+        }
+    }
+
+    private fun Intent.forRing(rung: Rung) = putExtra(Notifier.ROOM, rung.ring.roomId)
+        .putExtra(Notifier.ACCOUNT, rung.account)
+        .putExtra(EVENT, rung.ring.eventId)
+
+    internal fun screen(context: Context, rung: Rung) = Intent(context, IncomingCallActivity::class.java)
+        .forRing(rung)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+
+    internal fun opening(context: Context, rung: Rung, answer: Boolean) = Notifier.opening(context)
+        .forRing(rung)
+        .putExtra(ANSWER, answer)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
     private fun notify(app: SmaltinoApplication, manager: NotificationManagerCompat, rung: Rung) {
         if (!app.notifier.enabled()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -178,37 +207,35 @@ object Ringing {
         }
         val ring = rung.ring
         val id = ring.eventId.hashCode()
-        fun toRoom(answer: Boolean) = PendingIntent.getActivity(
-            app,
-            id + if (answer) 1 else 0,
-            Notifier.opening(app)
-                .putExtra(Notifier.ROOM, ring.roomId)
-                .putExtra(Notifier.ACCOUNT, rung.account)
-                .putExtra(ANSWER, answer)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val fullScreen = PendingIntent.getActivity(app, id, screen(app, rung), flags)
+        val open = PendingIntent.getActivity(app, id, opening(app, rung, false).setAction(EVENT), flags)
+        val answer = PendingIntent.getActivity(app, id, opening(app, rung, true).setAction(ANSWER), flags)
         val decline = PendingIntent.getBroadcast(
             app,
             id,
-            Intent(app, Declined::class.java).putExtra(Notifier.ROOM, ring.roomId).putExtra(Notifier.ACCOUNT, rung.account),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            Intent(app, Declined::class.java).forRing(rung),
+            flags,
         )
+        val hideNames = app.notifier.shows() == NotificationShows.NOTHING || AppLock.on
         val notification = NotificationCompat.Builder(app, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFC98A12.toInt())
             // Who is calling, also with names only; where a notification shows nothing, that someone is.
-            .setContentTitle(if (app.notifier.shows() == NotificationShows.NOTHING) t("Incoming call") else wording(ring))
+            .setContentTitle(if (hideNames) t("Incoming call") else wording(ring))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true)
             .setShowWhen(false)
             // Gone with the ring at the latest, whatever becomes of the app meanwhile.
             .setTimeoutAfter((ring.until.toLong() - System.currentTimeMillis()).coerceAtLeast(1000))
-            .setContentIntent(toRoom(false))
-            .addAction(0, t("Answer"), toRoom(true))
+            // Android presents a heads-up notification instead when the screen is in
+            // use or the user has denied full-screen access. No settings prompt.
+            .setFullScreenIntent(fullScreen, true)
+            .setContentIntent(open)
+            .addAction(0, t("Answer"), answer)
             .addAction(0, t("Decline"), decline)
-            .apply { if (listening.size > 1) setSubText(rung.account) }
+            .apply { if (!hideNames && listening.size > 1) setSubText(rung.account) }
             .build()
         try {
             manager.notify(id, notification)
@@ -219,14 +246,14 @@ object Ringing {
 
     /** The extra of an intent that says the ring it comes from was answered. */
     const val ANSWER = "net.oele.smaltino.answer"
+    private const val EVENT = "net.oele.smaltino.ring.event"
     private const val CHANNEL = "rings"
 
     /** "Decline" on the notification of a ring. */
     class Declined : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            val room = intent.getStringExtra(Notifier.ROOM) ?: return
-            val account = intent.getStringExtra(Notifier.ACCOUNT) ?: return
-            decline(account, room)
+            val rung = live(intent) ?: return
+            decline(rung.account, rung.ring.roomId)
         }
     }
 }

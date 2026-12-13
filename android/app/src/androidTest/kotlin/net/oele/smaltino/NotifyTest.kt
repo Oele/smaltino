@@ -3,6 +3,7 @@ package net.oele.smaltino
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -734,6 +736,15 @@ class NotifyTest : AppTest() {
      */
     @Test
     fun aRingOutOfSightGoesAtOnceWhenItsCallerGivesUpLate() {
+        wakeForRing(showScreen = false)
+    }
+
+    @Test
+    fun aPushWakesAPrivateScreenForOnlyTheRingingEvent() {
+        wakeForRing(showScreen = true)
+    }
+
+    private fun wakeForRing(showScreen: Boolean) {
         val ann = register("ann$run", "ann-secret-1")
         val bob = register("bob$run", "bob-secret-1")
         val signedIn = JSONObject(
@@ -790,6 +801,50 @@ class NotifyTest : AppTest() {
         UnifiedPushing.messageArrived(context, pushed.toString().toByteArray())
         fun ringShown() = manager.activeNotifications.any { it.id == ring.hashCode() }
         waitUntil("the ring shown, out of sight") { ringShown() }
+
+        if (showScreen) {
+            val alert = manager.activeNotifications.single { it.id == ring.hashCode() }.notification
+            assertEquals(NotificationCompat.CATEGORY_CALL, alert.category)
+            assertEquals(listOf("Answer", "Decline"), alert.actions.orEmpty().map { it.title.toString() })
+            val requested = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions
+            assertTrue("declared for calls", Manifest.permission.USE_FULL_SCREEN_INTENT in requested.orEmpty())
+            if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
+                assertTrue(
+                    "the full-screen alert has its own intent",
+                    alert.fullScreenIntent != null && alert.fullScreenIntent != alert.contentIntent,
+                )
+            }
+            val live = Ringing.rings.value.single { it.ring.eventId == ring }
+            val screen = Ringing.screen(context, live)
+            val name = ComponentName(context, IncomingCallActivity::class.java)
+            assertEquals(name, screen.component)
+            assertFalse("another app cannot show it", context.packageManager.getActivityInfo(name, 0).exported)
+            assertEquals(live, Ringing.live(screen))
+            val answer = Ringing.opening(context, live, true)
+            assertEquals(Notifier.NOTIFIED, answer.component?.className)
+            assertEquals(live, Ringing.live(answer))
+            val stale = live.copy(ring = live.ring.copy(eventId = "\$older"))
+            assertEquals(null, Ringing.live(Ringing.opening(context, stale, true)))
+            assertEquals(null, Ringing.live(Ringing.screen(context, stale)))
+
+            // Android leaves an unlocked, in-use phone on its current screen. Exercise
+            // the actual window without changing the emulator's lock or permissions.
+            ActivityScenario.launch<IncomingCallActivity>(screen).use {
+                waitFor("the call screen", hasTestTag("incoming-call"))
+                waitFor("the generic lock-screen title", hasText("Incoming call"))
+                app.onNodeWithContentDescription("Answer").assertExists()
+                app.onNodeWithText("bob$run is calling, in Kiln").assertDoesNotExist()
+                assertTrue("the window didn't cancel its own notification", ringShown())
+                assertEquals(null, Calls.state.value)
+                app.onNodeWithContentDescription("Decline").performClick()
+                waitUntil("declined and closed") { Ringing.live(screen) == null && !ringShown() }
+                assertEquals(null, Ringing.live(answer))
+                assertEquals(null, Calls.state.value)
+            }
+            send("PUT", his, JSONObject(), token)
+            app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            return
+        }
 
         // Long after the push (whose work keeps the syncing awake for 18 seconds at most, and
         // it rested a second after), he gives up.

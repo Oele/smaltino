@@ -747,11 +747,15 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
     }
 
     override fun onActivityStarted(activity: Activity) {
+        // The call screen belongs to its notification. The app itself is still out of
+        // sight, so keep that notification (and don't post it again as the screen goes).
+        if (activity is IncomingCallActivity) return
         inFront += 1
         Ringing.shown(true)
     }
 
     override fun onActivityStopped(activity: Activity) {
+        if (activity is IncomingCallActivity) return
         inFront -= 1
         Ringing.shown(inFront > 0)
     }
