@@ -29,8 +29,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -38,6 +41,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +75,7 @@ import androidx.core.content.ContextCompat
 import io.livekit.android.renderer.TextureViewRenderer
 import net.oele.smaltino.Ringing
 import net.oele.smaltino.Rung
+import net.oele.smaltino.CallDevice
 import net.oele.smaltino.CallPicture
 import net.oele.smaltino.CallState
 import net.oele.smaltino.Calls
@@ -262,6 +267,16 @@ fun CallBar(
                         modifier = Modifier.testTag("call-speaker"),
                     )
                 }
+                if (state.offersDevices) {
+                    var choosing by remember(state.account, state.roomId) { mutableStateOf(false) }
+                    DrawnButton(
+                        Drawing.Settings,
+                        t("Call devices"),
+                        onClick = { choosing = true },
+                        modifier = Modifier.testTag("call-devices"),
+                    )
+                    if (choosing) CallDevices(state, onDismiss = { choosing = false })
+                }
                 // Lit while it is shown, as on the web.
                 DrawnButton(
                     Drawing.Screen,
@@ -315,6 +330,70 @@ fun CallBar(
             Icon(Drawing.Call.image, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
             saying(Modifier.weight(1f).padding(horizontal = Space.s))
             buttons()
+        }
+    }
+}
+
+private val CallState.offersDevices: Boolean
+    get() = !over && status != CallStatus.LEAVING && status != CallStatus.LEFT &&
+        (outputs.isNotEmpty() || microphones.isNotEmpty() || (camera && cameras.isNotEmpty()))
+
+/** Leave the choices open so a headset's output and microphone can be picked together. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CallDevices(
+    state: CallState,
+    onDismiss: () -> Unit,
+    chooseOutput: (String) -> Unit = Calls::chooseOutput,
+    preferMicrophone: (String) -> Unit = Calls::preferMicrophone,
+    chooseCamera: (String) -> Unit = Calls::chooseCamera,
+) {
+    if (!state.offersDevices) return
+    val title = t("Call devices")
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.semantics { paneTitle = title },
+    ) {
+        Column(Modifier.fillMaxWidth().testTag("call-devices-sheet").verticalScroll(rememberScrollState()).padding(bottom = Space.l)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = Space.l).semantics { heading() },
+            )
+            DeviceChoices(t("Audio output"), "output", state.outputs, chooseOutput)
+            DeviceChoices(
+                t("Preferred microphone"), "input", state.microphones, preferMicrophone,
+                note = t("Android may use a different microphone."),
+            )
+            if (state.camera) DeviceChoices(t("Camera"), "camera", state.cameras, chooseCamera)
+        }
+    }
+}
+
+/** Read the choices and selection afresh from the call, including when a device goes away. */
+@Composable
+private fun DeviceChoices(title: String, kind: String, devices: List<CallDevice>, choose: (String) -> Unit, note: String? = null) {
+    if (devices.isEmpty()) return
+    SectionHeader(title)
+    if (note != null) {
+        Text(
+            note,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = Space.l),
+        )
+    }
+    Column(Modifier.selectableGroup()) {
+        for (device in devices) {
+            key(device.id) {
+                ListRow(
+                    device.name,
+                    Modifier.testTag("call-$kind-${device.id}"),
+                    leading = Leading.Radio(device.selected) { if (!device.selected) choose(device.id) },
+                    wrap = true,
+                )
+            }
         }
     }
 }

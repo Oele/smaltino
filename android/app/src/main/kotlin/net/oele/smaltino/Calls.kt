@@ -2,7 +2,6 @@ package net.oele.smaltino
 
 import net.oele.smaltino.ui.localpart
 import android.Manifest
-import com.twilio.audioswitch.AudioDevice
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,12 +13,10 @@ import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.LocalVideoTrackOptions
-import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.VideoCaptureParameter
 import io.livekit.android.room.track.VideoEncoding
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import io.livekit.android.room.participant.VideoTrackPublishDefaults
-import android.hardware.camera2.CameraManager
 import io.livekit.android.RoomOptions
 import io.livekit.android.e2ee.BaseKeyProvider
 import io.livekit.android.e2ee.E2EEManager
@@ -75,7 +72,7 @@ data class CallState(
     val camera: Boolean = false,
     /** Whether it is the one on the back of the phone, rather than the one facing us. */
     val backCamera: Boolean = false,
-    /** Whether the phone has more than one camera to turn to. */
+    /** Whether the quick switch between front and back is available. */
     val cameraChoice: Boolean = false,
     /**
      * Whether our screen is shown to the others. (Not among [pictures]: the screen it shows
@@ -86,6 +83,12 @@ data class CallState(
     val speaker: Boolean = false,
     /** Whether there is a choice: the loudspeaker and something else (not so on a tablet). */
     val speakerChoice: Boolean = false,
+    /** Routes offered by the call, including any headset connected during it. */
+    val outputs: List<CallDevice> = emptyList(),
+    /** The selected input is a preference. Android decides the actual route. */
+    val microphones: List<CallDevice> = emptyList(),
+    /** Offered only while our camera is on. */
+    val cameras: List<CallDevice> = emptyList(),
     /** What there is to see, our own first. */
     val pictures: List<CallPicture> = emptyList(),
     /** The members, by the id they go by, whose sound or picture reached us and could be decrypted. */
@@ -187,6 +190,12 @@ object Calls {
 
     /** Turns to the other camera of the phone. */
     fun turnCamera() = session?.turnCamera()
+
+    fun chooseOutput(id: String) { session?.devices?.chooseOutput(id) }
+
+    fun preferMicrophone(id: String) { session?.devices?.preferMicrophone(id) }
+
+    fun chooseCamera(id: String) { session?.devices?.chooseCamera(id) }
 
     /** Keeps the microphone silent, or lets it be heard again. */
     fun mute(muted: Boolean) = session?.mute(muted)
@@ -300,6 +309,7 @@ internal class CallSession(
 ) {
     private val scope: CoroutineScope = MainScope()
     private var state = CallState(client.userId(), roomId, roomName)
+    val devices = CallDevices(context, scope, ::change)
     private var joined: Call? = null
     private val connections = mutableListOf<Connection>()
     private val keys = mutableListOf<CallKey>()
@@ -334,8 +344,6 @@ internal class CallSession(
 
     /** Begins: the membership first, then the SFU and the microphone. */
     fun start() {
-        val cameras = runCatching { context.getSystemService(CameraManager::class.java)?.cameraIdList?.size ?: 0 }.getOrDefault(0)
-        state = state.copy(cameraChoice = cameras > 1)
         tell(state)
         scope.launch {
             for (update in told) hear(update)
@@ -354,15 +362,11 @@ internal class CallSession(
                 // Left before it had begun: said to the others now that it can be, and over
                 // when the core says so.
                 if (leaving) return@launch call.leave()
-                val own = connect(call.ownSfu(), own = true)
-                if (ended) return@launch
+                val sfu = call.ownSfu()
+                if (ended || leaving) return@launch
+                val own = connect(sfu, own = true)
+                if (ended || leaving) return@launch
                 change { copy(connected = true) }
-                // Where the sound goes, and whether there is a choice, as it stands and as
-                // devices come and go (a headset plugged in).
-                own.room.audioSwitchHandler?.let { switch ->
-                    hearWhere(switch.availableAudioDevices, switch.selectedAudioDevice)
-                    switch.registerAudioDeviceChangeListener { devices, chosen -> scope.launch { hearWhere(devices, chosen) } }
-                }
                 if (allowed(Manifest.permission.RECORD_AUDIO)) {
                     beHeard(own)
                 } else {
@@ -496,6 +500,9 @@ internal class CallSession(
             throw e
         }
         connection.up = true
+        // Also on getting a new connection after losing the old one. The rooms through
+        // which we only hear other members must never supply our controls.
+        if (own && !ended && !leaving) devices.bind(room)
         return connection
     }
 
@@ -508,6 +515,7 @@ internal class CallSession(
     private fun lost(connection: Connection, reason: DisconnectReason?) {
         if (ended || !connection.up || !connections.remove(connection)) return
         val room = connection.room
+        if (connection.own) devices.unbind()
         // What came through it is gone.
         val unheard = heardThrough.filterValues { it === room }.keys
         heardThrough.keys.removeAll(unheard)
@@ -535,13 +543,15 @@ internal class CallSession(
             delay(BACK_AFTER_MS[minOf(attempt, BACK_AFTER_MS.size - 1)])
             attempt += 1
             val call = joined ?: return
-            if (ended) return
+            if (ended || leaving) return
             try {
                 if (lost.own) {
                     // (A token does not last: the core asks for a new one.)
-                    val own = connect(call.ownSfu(), own = true)
+                    val sfu = call.ownSfu()
+                    if (ended || leaving) return
+                    val own = connect(sfu, own = true)
                     // Left while it was being reached: let go of it again.
-                    if (ended) return hangUp()
+                    if (ended || leaving) return hangUp()
                     change { copy(connected = true, problem = null) }
                     // What went out before goes out again.
                     if (wantsMicrophone && allowed(Manifest.permission.RECORD_AUDIO)) beHeard(own)
@@ -568,6 +578,7 @@ internal class CallSession(
 
     /** What an SFU tells of what comes through it. */
     private fun on(connection: Connection, event: RoomEvent) {
+        if (connection !in connections) return
         val room = connection.room
         when (event) {
             is RoomEvent.TrackSubscribed -> (event.track as? VideoTrack)?.let {
@@ -610,7 +621,11 @@ internal class CallSession(
             // or by joining again when the SFU says so (a leave with action RECONNECT, as an SFU
             // that was restarted answers). Meanwhile the user is told.
             is RoomEvent.Reconnecting -> if (connection.own && connection.up && !ended) change { copy(problem = t("Reconnecting to the call…")) }
-            is RoomEvent.Reconnected -> if (connection.own) change { copy(connected = true, problem = null) }
+            is RoomEvent.Reconnected -> if (connection.own) {
+                devices.refresh()
+                if (state.camera) devices.watchCamera(room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack)
+                change { copy(connected = true, problem = null) }
+            }
             // What it does not get back, or what the SFU sent away for good, is ours to get back.
             is RoomEvent.Disconnected -> lost(connection, event.reason)
             else -> Unit
@@ -683,6 +698,8 @@ internal class CallSession(
      * stayed off for the rest of the call: here it would have stayed off without a word.)
      */
     private suspend fun beHeard(own: Connection, tries: Int = 0) {
+        // The user may just have allowed the microphone when unmuting.
+        if (tries == 0) devices.refreshInputs()
         val me = own.room.localParticipant
         var failure: Exception? = null
         val published = try {
@@ -712,27 +729,10 @@ internal class CallSession(
      * Has what the others say come from the loudspeaker, or from where it would otherwise:
      * the earpiece, or a headset that is connected.
      */
-    fun speak(on: Boolean) {
-        val switch = ownConnection()?.room?.audioSwitchHandler ?: return
-        val devices = switch.availableAudioDevices
-        val wanted = if (on) devices.firstOrNull { it is AudioDevice.Speakerphone } else devices.firstOrNull { it !is AudioDevice.Speakerphone }
-        if (wanted != null) switch.selectDevice(wanted)
-        hearWhere(devices, switch.selectedAudioDevice)
-    }
-
-    private fun hearWhere(devices: List<AudioDevice>, chosen: AudioDevice?) {
-        val choice = devices.any { it is AudioDevice.Speakerphone } && devices.any { it !is AudioDevice.Speakerphone }
-        change { copy(speaker = chosen is AudioDevice.Speakerphone, speakerChoice = choice) }
-    }
+    fun speak(on: Boolean) = devices.speak(on)
 
     /** Turns to the other camera of the phone: the one on its back, or the one facing us. */
-    fun turnCamera() {
-        val own = ownConnection() ?: return
-        val track = own.room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack ?: return
-        val back = track.options.position != CameraPosition.BACK
-        track.switchCamera(position = if (back) CameraPosition.BACK else CameraPosition.FRONT)
-        change { copy(backCamera = back) }
-    }
+    fun turnCamera() = devices.turnCamera()
 
     /** Turns our camera on or off. */
     fun film(on: Boolean) {
@@ -754,15 +754,16 @@ internal class CallSession(
         try {
             if (refused) error(t("Android has not allowed it."))
             own.room.localParticipant.setCameraEnabled(on)
+            if (own !== ownConnection() || ended || leaving) return
             val track = own.room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack
             if (on && track == null && again()) {
                 delay(1000)
                 return publishCamera(on, tries + 1)
             }
+            devices.watchCamera(if (on) track as? LocalVideoTrack else null)
             if (on && track != null) {
                 val picture = CallPicture(OWN_CAMERA, CallPicture.OWN, own.room, track)
-                // (A camera turned on is the one that faces us, whichever it was before.)
-                change { copy(camera = true, backCamera = false, problem = null, pictures = listOf(picture) + pictures.filter { it.id != OWN_CAMERA }) }
+                change { copy(camera = true, problem = null, pictures = listOf(picture) + pictures.filter { it.id != OWN_CAMERA }) }
                 // Android wants to be told what a call uses while it is not on screen.
                 InCall.want(context, true)
             } else {
@@ -770,10 +771,12 @@ internal class CallSession(
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
+            if (own !== ownConnection() || ended || leaving) return
             if (again()) {
                 delay(1000)
                 return publishCamera(on, tries + 1)
             }
+            devices.watchCamera(null)
             change {
                 copy(
                     camera = false,
@@ -839,6 +842,7 @@ internal class CallSession(
     private fun hangUp() {
         val rooms = connections.map { it.room }
         connections.clear()
+        devices.unbind()
         heardThrough.clear()
         if (state.pictures.isNotEmpty() || state.camera || state.screen || state.connected) {
             change { copy(pictures = emptyList(), camera = false, screen = false, connected = false) }

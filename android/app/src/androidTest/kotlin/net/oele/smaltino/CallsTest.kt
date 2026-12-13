@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -608,6 +609,36 @@ class CallsTest : AppTest() {
             cornered && shaped
         }
         shot("call-camera")
+        waitUntil("the live camera and audio output, and a microphone to choose") {
+            val now = Calls.state.value ?: return@waitUntil false
+            now.cameras.count { it.selected } == 1 && now.outputs.count { it.selected } == 1 && now.microphones.isNotEmpty()
+        }
+        fun openDevices() {
+            app.onNodeWithTag("call-devices").performClick()
+            waitFor("the devices offered in the call", hasTestTag("call-devices-sheet"))
+        }
+        fun closeDevices() {
+            UiDevice.getInstance(instrumentation).pressBack()
+            waitUntil("the choices put away") { app.onAllNodes(hasTestTag("call-devices-sheet")).fetchSemanticsNodes().isEmpty() }
+        }
+        openDevices()
+        val now = Calls.state.value!!
+        val output = now.outputs.single { it.selected }
+        waitFor("Android's current output", hasTestTag("call-output-${output.id}") and isSelected())
+        val original = now.cameras.single { it.selected }
+        waitFor("the current camera", hasTestTag("call-camera-${original.id}") and isSelected())
+        shot("call-devices")
+        // Ask by name as well as using the shortcut below. Check the picture at the other end.
+        now.cameras.firstOrNull { !it.selected }?.let { other ->
+            for (device in listOf(other, original)) {
+                val tag = "call-camera-${device.id}"
+                app.onNodeWithTag(tag).performScrollTo().performClick()
+                waitFor("the chosen camera active", hasTestTag(tag) and isSelected())
+                waitUntil("her camera still at bob") { atBob.get()?.pictures?.size == 1 }
+                framesOf("her chosen camera, at bob", atBob.get()!!.pictures.single())
+            }
+        }
+        closeDevices()
         // The other camera, where the phone has two: the one on its back, and the front one
         // again; bob goes on seeing her camera.
         if (Calls.state.value?.cameraChoice == true) {
@@ -627,6 +658,13 @@ class CallsTest : AppTest() {
         // The microphone can be kept silent and let be heard again.
         app.onNodeWithTag("call-microphone").performClick()
         waitFor("the microphone, silent", hasContentDescription(t("Unmute the microphone")))
+        openDevices()
+        val input = Calls.state.value!!.microphones.first()
+        val tag = "call-input-${input.id}"
+        app.onNodeWithTag(tag).performScrollTo().performClick()
+        waitFor("the microphone preference", hasTestTag(tag) and isSelected())
+        closeDevices()
+        assertTrue("choosing an input did not unmute the call or start the camera", Calls.state.value?.let { it.muted && !it.camera } == true)
         app.onNodeWithTag("call-microphone").performClick()
         waitFor("the microphone, heard again", hasContentDescription(t("Mute the microphone")))
 
@@ -1339,6 +1377,15 @@ class CallsTest : AppTest() {
         app.onNodeWithTag("call-camera").performClick()
         waitUntil("her camera, at bob") { atBob.get()?.pictures?.size == 1 }
         together("after the homeserver restarted")
+        waitUntil("a microphone to choose") { atAnn()?.microphones?.isNotEmpty() == true }
+        val preferred = atAnn()!!.microphones.first().id
+        instrumentation.runOnMainSync { Calls.preferMicrophone(preferred) }
+        fun choicesBack() = waitUntil("output, preferred microphone and camera on the new connection") {
+            val now = atAnn() ?: return@waitUntil false
+            now.outputs.any { it.selected } && now.microphones.any { it.id == preferred && it.selected } &&
+                now.cameras.any { it.selected }
+        }
+        choicesBack()
 
         // Ann mutes. It dies and comes straight back: Ann is told, and both are back by
         // themselves, Ann muted still. She unmutes. Through the new SFU, her camera, turned
@@ -1348,6 +1395,7 @@ class CallsTest : AppTest() {
         restartLab(proxy, "restart-server", "kill")
         waitUntil("ann told") { atAnn()?.problem == reconnecting }
         together("after the SFU came straight back", annMuted = true)
+        choicesBack()
         app.onNodeWithTag("call-microphone").performClick()
         waitUntil("ann unmuted") { atAnn()?.muted == false }
         together("after ann unmuted")
@@ -1371,6 +1419,7 @@ class CallsTest : AppTest() {
         restarting.join()
         failed?.let { throw it }
         together("after the SFU was back")
+        choicesBack()
         waitUntil("her camera on again, at bob") { atBob.get()?.pictures?.size == 1 }
         shot("call-back")
 

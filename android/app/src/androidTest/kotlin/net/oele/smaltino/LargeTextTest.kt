@@ -19,10 +19,15 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -36,6 +41,7 @@ import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MediaKind
 import net.oele.smaltino.ui.AnswerGreen
 import net.oele.smaltino.ui.Avatar
+import net.oele.smaltino.ui.CallDevices
 import net.oele.smaltino.ui.DraftCard
 import net.oele.smaltino.ui.Drawing
 import net.oele.smaltino.ui.RingCard
@@ -318,6 +324,66 @@ class LargeTextTest {
         }
         assertEquals("every language, width and size laid out", 3 * 3 * 41, layouts)
         assertTrue("commands cut where a line ends, ${cut.size}: ${cut.take(12)}", cut.isEmpty())
+    }
+
+    /** The emulator has no headset. Exercise the same sheet with a headset coming and going. */
+    @Test
+    fun callDevicesFollowTheHeadsetAndRemainReachableAtTwiceTheTextSize() {
+        val speaker = CallDevice("speaker", "Loudspeaker", true)
+        val headset = CallDevice("headset", "Bluetooth headset", false)
+        val phone = CallDevice("phone", "Built-in microphone", false)
+        var call by mutableStateOf(
+            CallState(
+                "ann", "wheel", "Wheel", connected = true, muted = true, camera = true,
+                outputs = listOf(speaker),
+                microphones = listOf(phone),
+                cameras = listOf(CallDevice("front", "Front camera", true), CallDevice("back", "Back camera", false)),
+            ),
+        )
+        var scale by mutableStateOf(1f)
+        fun List<CallDevice>.choose(id: String) = map { it.copy(selected = it.id == id) }
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    CallDevices(
+                        call, onDismiss = {},
+                        chooseOutput = { call = call.copy(outputs = call.outputs.choose(it)) },
+                        preferMicrophone = { call = call.copy(microphones = call.microphones.choose(it)) },
+                        chooseCamera = { call = call.copy(cameras = call.cameras.choose(it)) },
+                    )
+                }
+            }
+        }
+        fun row(tag: String) = compose.onNodeWithTag("call-$tag").performScrollTo().assertIsDisplayed()
+        row("output-speaker").assertIsSelected()
+        compose.onNodeWithTag("call-output-headset").assertDoesNotExist()
+        compose.runOnIdle {
+            call = call.copy(outputs = listOf(speaker, headset), microphones = listOf(phone, headset))
+        }
+        row("output-headset").assertIsNotSelected().performClick()
+        row("output-headset").assertIsSelected()
+        row("output-speaker").assertIsNotSelected()
+        row("input-headset").assertIsNotSelected()
+        shot("call-devices-usual")
+        compose.runOnIdle { scale = 2f }
+        row("input-headset").performClick()
+        row("input-headset").assertIsSelected()
+        row("camera-back").performClick()
+        row("camera-front").assertIsNotSelected()
+        row("camera-back").assertIsSelected()
+        shot("call-devices-large")
+        compose.runOnIdle {
+            assertTrue(call.muted)
+            call = call.copy(outputs = listOf(speaker), microphones = listOf(phone), camera = false)
+        }
+        row("output-speaker").assertIsSelected()
+        compose.onNodeWithTag("call-output-headset").assertDoesNotExist()
+        compose.onNodeWithTag("call-input-headset").assertDoesNotExist()
+        compose.onNodeWithTag("call-camera-back").assertDoesNotExist()
+        // Without permission there are no inputs to offer. The output remains available.
+        compose.runOnIdle { call = call.copy(microphones = emptyList()) }
+        compose.onNodeWithTag("call-input-phone").assertDoesNotExist()
+        row("output-speaker").assertIsSelected()
     }
 
     private fun tagged(tag: String) = Modifier.testTag(tag)
