@@ -426,10 +426,20 @@ final class RoomWatch {
     /// (`RoomSummary.latest`); 0 for none.
     private(set) var latestAt: UInt64 = 0
 
+    /// The row and the open invitation can both be on screen. Once a report has been
+    /// accepted neither should send it again, even if the invitation could not be declined.
+    enum InvitationReport: Equatable { case sending(UUID), sent, unconfirmed }
+    var invitationReport: InvitationReport?
+    var decliningWithReport: Bool { invitationReport != nil && invitationReport != .unconfirmed }
+
     init(_ id: String) { self.id = id }
 
     /// The room as the list has it now: told on where it changed.
     fileprivate func heard(_ summary: RoomSummary?) {
+        if invitationReport != nil,
+           summary?.membership != .invited || summary?.inviter?.userId != room?.inviter?.userId {
+            invitationReport = nil
+        }
         var steady = summary
         steady?.latest = nil
         steady?.unreadMessages = 0

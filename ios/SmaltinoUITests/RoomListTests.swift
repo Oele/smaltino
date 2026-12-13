@@ -484,6 +484,23 @@ final class RoomListTests: RoomListTest {
         shot("room-info-muted-again")
     }
 
+    /// Look at only these rooms. Other tests may be using the same proxy.
+    private func reports(in rooms: [String], through proxy: String) async throws -> [(room: String, reason: String)] {
+        let result = try await askProxy(proxy, "POST", "/_proxy/log", [
+            "method": "POST", "path": #"/rooms/[^/]+/report(?:\?|$)"#, "bodies": true,
+        ])
+        let requests = try XCTUnwrap(result as? [[String: Any]])
+        return try requests.compactMap { request in
+            let path = try XCTUnwrap(request["path"] as? String)
+            let decoded = try XCTUnwrap(URLComponents(string: path)?.path)
+            guard let room = rooms.first(where: { decoded.hasSuffix("/rooms/\($0)/report") }) else { return nil }
+            XCTAssertEqual(request["upstream"] as? Int, 200, "the server accepted the report")
+            let body = try XCTUnwrap(request["body"] as? String)
+            let json = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+            return (room, try XCTUnwrap(json?["reason"] as? String))
+        }
+    }
+
     /// The report goes to the server only after confirmation, for the room pressed then.
     func testReportingARoomFromTheListAsksBeforeSending() async throws {
         let lab = try Lab()
@@ -494,23 +511,6 @@ final class RoomListTests: RoomListTest {
         let quiet = "Clay \(run)", noisy = "Kiln \(run)"
         let clay = try await mine.createRoom(named: quiet, invite: [])
         let kiln = try await mine.createRoom(named: noisy, invite: [])
-
-        // Only these two rooms. Other tests may be using the same proxy.
-        func reports() async throws -> [(room: String, reason: String)] {
-            let result = try await askProxy(proxy, "POST", "/_proxy/log", [
-                "method": "POST", "path": #"/rooms/[^/]+/report(?:\?|$)"#, "bodies": true,
-            ])
-            let requests = try XCTUnwrap(result as? [[String: Any]])
-            return try requests.compactMap { request in
-                let path = try XCTUnwrap(request["path"] as? String)
-                let decoded = try XCTUnwrap(URLComponents(string: path)?.path)
-                guard let room = [clay, kiln].first(where: { decoded.hasSuffix("/rooms/\($0)/report") }) else { return nil }
-                XCTAssertEqual(request["upstream"] as? Int, 200, "the server accepted the report")
-                let body = try XCTUnwrap(request["body"] as? String)
-                let json = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
-                return (room, try XCTUnwrap(json?["reason"] as? String))
-            }
-        }
 
         signIn(Lab(through: proxy), me, "ida-secret-1")
         let asked = app.alerts["Report this room?"]
@@ -535,11 +535,11 @@ final class RoomListTests: RoomListTest {
         why.tap()
         why.typeText("Noise from the kiln")
         shot("report-from-list")
-        let before = try await reports()
+        let before = try await reports(in: [clay, kiln], through: proxy)
         XCTAssertTrue(before.isEmpty, "neither cancelling nor opening the question sent anything")
         asked.buttons["Report"].tap()
         XCTAssertTrue(showing("Reported.").waitForExistence(timeout: 30))
-        let sent = try await reports()
+        let sent = try await reports(in: [clay, kiln], through: proxy)
         XCTAssertEqual(sent.map { $0.room }, [kiln], "only the second room, once")
         XCTAssertEqual(sent.map { $0.reason }, ["Noise from the kiln"], "no words kept from the cancelled report")
         let joined = try await mine.joinedRooms()
@@ -622,6 +622,109 @@ final class RoomListTests: RoomListTest {
         shot("banned")
         app.buttons["close"].tap()
         XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the list again")
+    }
+
+    /// Both ways to decline and report target the named room. Cancelling leaves the
+    /// invitation unanswered and the next question empty. Neither path ignores the sender.
+    func testInvitationsCanBeDeclinedAndReportedFromTheListAndWhenOpened() async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy started by scripts/ios.sh test")
+        let run = Lab.run
+        let me = "lia\(run)"
+        let mine = try await lab.register(me, "lia-secret-1", signedIn: true)
+        let sender = try await lab.register("jon\(run)", "jon-secret-1", signedIn: true)
+        let first = "Flyers \(run)", second = "Adverts \(run)"
+        let flyers = try await sender.createRoom(named: first, invite: [mine.userId])
+        let adverts = try await sender.createRoom(named: second, invite: [mine.userId])
+        let rooms = [flyers, adverts]
+
+        signIn(Lab(through: proxy), me, "lia-secret-1")
+        expandSection("Invites")
+        let button = app.buttons["decline-report \(first)"]
+        XCTAssertTrue(button.waitForExistence(timeout: 60))
+        XCTAssertEqual(button.label, "Decline and report: \(first)")
+        let question = app.alerts["Decline and report \(first)?"]
+        let why = question.textFields.firstMatch
+        tap(button, until: why, "the report from the invitation's row")
+        XCTAssertEqual(why.placeholderValue, "Reason (optional)")
+        why.tap()
+        why.typeText("cancel this")
+        question.buttons["Cancel"].tap()
+        XCTAssertTrue(question.waitForNonExistence(timeout: 10))
+        let stillInvited = try await sender.invited(in: flyers)
+        XCTAssertEqual(stillInvited, [mine.userId])
+        tap(button, until: why, "the question again")
+        let draft = why.value as? String ?? ""
+        XCTAssertTrue(draft.isEmpty || draft == why.placeholderValue)
+        why.tap()
+        why.typeText(" Unwanted flyers ")
+        shot("invitation-report")
+        let before = try await reports(in: rooms, through: proxy)
+        XCTAssertTrue(before.isEmpty, "no report before confirmation")
+        question.buttons["Decline and report"].tap()
+        XCTAssertTrue(button.waitForNonExistence(timeout: 30))
+        try await eventually("the first invitation declined") { try await sender.invited(in: flyers).isEmpty }
+        let sent = try await reports(in: rooms, through: proxy)
+        XCTAssertEqual(sent.map { $0.room }, [flyers])
+        XCTAssertEqual(sent.map { $0.reason }, ["Unwanted flyers"])
+
+        let opened = app.buttons["invitation-decline-report"]
+        tap(app.buttons["invitation \(second)"], until: opened, "the other invitation")
+        let asked = app.alerts["Decline and report \(second)?"]
+        tap(opened, until: asked, "the report from the open invitation")
+        XCTAssertTrue(asked.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Nobody in it is told.")).firstMatch.exists)
+        asked.buttons["Decline and report"].tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the list again")
+        try await eventually("the second invitation declined") { try await sender.invited(in: adverts).isEmpty }
+        let both = try await reports(in: rooms, through: proxy)
+        XCTAssertEqual(both.map { $0.room }, rooms, "just one report for each invitation")
+        XCTAssertEqual(both.map { $0.reason }, ["Unwanted flyers", ""])
+        let ignored = try await mine.ignored()
+        XCTAssertEqual(ignored, [], "the person who invited was not ignored")
+    }
+
+    /// The report succeeded, but the server refused the decline. The invitation is
+    /// still answerable from either place without sending the report again.
+    func testAReportedInvitationCanStillBeDeclinedAfterARefusal() async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy started by scripts/ios.sh test")
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1", signedIn: true)
+        let sender = try await lab.register("lio\(run)", "lio-secret-1", signedIn: true)
+        let name = "Posters \(run)"
+        let room = try await sender.createRoom(named: name, invite: [mine.userId])
+        let opaque = room.dropFirst().prefix { $0 != ":" }
+        let path = "/rooms/[^/]*" + NSRegularExpression.escapedPattern(for: String(opaque)) + "[^/]*/leave"
+        let rule = try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "method": "POST", "path": path, "times": 1, "action": "answer", "status": 403,
+            "json": ["errcode": "M_FORBIDDEN", "error": "Not now."],
+        ]) as? [String: Any]
+        let id = try XCTUnwrap(rule?["id"] as? Int)
+        addTeardownBlock { _ = try? await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
+
+        signIn(Lab(through: proxy), me, "ida-secret-1")
+        expandSection("Invites")
+        let report = app.buttons["decline-report \(name)"]
+        let question = app.alerts["Decline and report \(name)?"]
+        tap(report, until: question, "the report from the invitation's row")
+        question.buttons["Decline and report"].tap()
+        let partial = element("invitation-report-unconfirmed")
+        XCTAssertTrue(partial.waitForExistence(timeout: 30))
+        XCTAssertEqual(partial.label, "The room was reported. The invitation may still be open.")
+        XCTAssertFalse(report.exists)
+        let stillInvited = try await sender.invited(in: room)
+        XCTAssertEqual(stillInvited, [mine.userId])
+
+        let decline = app.buttons["invitation-decline"]
+        tap(app.buttons["invitation \(name)"], until: decline, "the invitation still opens")
+        XCTAssertTrue(partial.exists)
+        XCTAssertFalse(app.buttons["invitation-decline-report"].exists)
+        decline.tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the list again")
+        try await eventually("the invitation declined") { try await sender.invited(in: room).isEmpty }
+        let sent = try await reports(in: [room], through: proxy)
+        XCTAssertEqual(sent.map { $0.room }, [room], "declining sent no second report")
     }
 
     /// An invitation declined with who sent it ignored from then on: asked once more.

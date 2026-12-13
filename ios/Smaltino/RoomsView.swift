@@ -699,6 +699,10 @@ struct InvitationRow: View {
                 }
             VStack(alignment: .leading, spacing: Space.s) {
                 answers
+                DeclineAndReport(session: session, room: room, inList: true)
+                    .id([room.id, room.inviter?.userId ?? ""])
+                    .font(.bodySmall)
+                    .disabled(busy)
                 // Suspended: accepting is joining, which is refused; declining still works. (In
                 // place of the refusal itself, which says the same.)
                 if session.account == .suspended {
@@ -750,7 +754,7 @@ struct InvitationRow: View {
                 .accessibilityLabel(t("Accept: {name}", ["name": named]))
                 .accessibilityIdentifier("accept \(room.name)")
         }
-        .disabled(busy)
+        .disabled(busy || session.watch(room.id).decliningWithReport)
     }
 
     /// The room's name, as the row shows it: what each answer is about, to VoiceOver.
