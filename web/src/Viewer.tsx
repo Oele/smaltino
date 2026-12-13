@@ -112,8 +112,9 @@ export function Viewer({
   const browsing = Boolean(previous || next);
   // A click after a drag on the backdrop should not dismiss the viewer.
   const dragged = useRef(false);
-  // The browser's own modal dialog: it keeps the keyboard inside and closes on Escape.
-  useEffect(() => {
+  // Give the dialog focus before the next key, even when a local preview
+  // is replaced by the uploaded file and the viewer is mounted again.
+  useLayoutEffect(() => {
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
   }, []);
 
@@ -268,6 +269,17 @@ export function Viewer({
       style={{ "--fade": fade, transition: gliding ? `background-color ${LEAVES_IN}ms` : "none" } as CSSProperties}
       onClose={onClose}
       onKeyDown={(event) => {
+        // The upload can replace this dialog between keydown and the browser's
+        // cancel event. Remember to close on keydown while it still owns focus.
+        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing &&
+            !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+            !picture.video && !document.fullscreenElement &&
+            event.target instanceof Element && event.target.closest("dialog") === event.currentTarget) {
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+          return;
+        }
         if (!browsing || closing || leaving || event.target instanceof HTMLVideoElement ||
             event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;

@@ -9545,6 +9545,43 @@ test("a large emoji pack only fetches pictures near the visible rows or found in
   await expect(composer(page)).toHaveValue(":yellow:");
 });
 
+test("Escape closes a local picture even when the upload replaces its dialog", async ({ browser }) => {
+  const run = runId();
+  const user = await register(`picclose${run}`);
+  const page = await openPage(browser);
+  await signIn(page, user);
+  await startNew(page, "New room");
+  await page.getByLabel("Room name").fill(`Local picture ${run}`);
+  await page.getByRole("button", { name: "Create room" }).click();
+  await expect(composer(page)).toBeEnabled();
+  let release!: () => void;
+  const uploading = new Promise<void>((done) => { release = done; });
+  await page.context().route(/\/media\/v3\/upload(?:\?|$)/, async (route) => {
+    if (route.request().method() === "POST") await uploading;
+    await route.continue();
+  });
+  const name = "upload.png";
+  const button = messages(page).getByRole("button", { name: `Show picture: ${name}` });
+  const row = messages(page).locator("li.message").filter({ has: page.getByRole("button", { name: `Show picture: ${name}` }) });
+  const viewer = page.getByRole("dialog", { name });
+  try {
+    await page.locator('.composer input[type="file"]').setInputFiles({ name, mimeType: "image/png", buffer: readFileSync(PICTURE) });
+    await composer(page).press("Enter");
+    await expect(row).toHaveAttribute("data-send-state", "sending");
+    await button.click();
+    await expect(viewer).toBeVisible();
+    // Send just keydown. A dialog replaced during upload never receives the
+    // browser's subsequent cancel event. The size test below uses real Escape.
+    await viewer.dispatchEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true });
+  } finally {
+    release();
+  }
+  await expect(viewer).toHaveCount(0);
+  await expect(row).toHaveAttribute("data-event-id", /^\$/);
+  await expect(row).not.toHaveAttribute("data-send-state", "sending");
+  await expect(viewer).toHaveCount(0);
+});
+
 // A photo larger than 2048 pixels goes smaller, saved again as JPEG, unless that is
 // switched off; then it goes as it is.
 test("photos are sent smaller, unless switched off", async ({ browser }) => {
