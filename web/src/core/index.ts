@@ -1537,6 +1537,11 @@ export class Client {
     return this.call("reportRoom", [roomId, reason]);
   }
 
+  /** False means the report succeeded but the decline was not confirmed. */
+  reportAndDecline(roomId: string, reason: string): Promise<boolean> {
+    return this.call("reportAndDecline", [roomId, reason]);
+  }
+
   /** Declines an invitation and ignores who sent it. */
   async declineAndIgnore(roomId: string): Promise<void> {
     await this.call("declineAndIgnore", [roomId]);

@@ -1665,6 +1665,19 @@ impl Client {
             .map_err(js_error)
     }
 
+    /// Reports an invited room. False means the report succeeded but the decline was not confirmed.
+    #[wasm_bindgen(js_name = reportAndDecline)]
+    pub async fn report_and_decline(
+        &self,
+        room_id: String,
+        reason: String,
+    ) -> Result<bool, JsError> {
+        self.app
+            .report_and_decline(&room_id, &reason)
+            .await
+            .map_err(js_error)
+    }
+
     /// Declines an invitation and ignores who sent it.
     #[wasm_bindgen(js_name = declineAndIgnore)]
     pub async fn decline_and_ignore(&self, room_id: String) -> Result<(), JsError> {

@@ -25,7 +25,7 @@ use matrix_sdk::{
                     invite_user::v3::{
                         InvitationRecipient, InviteUserId, Request as InviteUserRequest,
                     },
-                    joined_rooms,
+                    joined_rooms, leave_room,
                 },
                 room::{
                     Visibility,
@@ -823,6 +823,17 @@ async fn is_member(room: &Room) -> bool {
     )
 }
 
+/// A join from another device can reach the server before this device's next sync.
+/// Check again after the request in case our local view changed while it was in flight.
+async fn still_invited(room: &Room) -> Result<bool> {
+    let open = || room.state() == RoomState::Invited && !accepted_lately(room);
+    if !open() {
+        return Ok(false);
+    }
+    let joined = room.client().send(joined_rooms::v3::Request::new()).await?;
+    Ok(open() && !joined.joined_rooms.iter().any(|id| id == room.room_id()))
+}
+
 /// A room, for one of the accounts that this process may hold.
 type RoomOf = (OwnedUserId, OwnedRoomId);
 
@@ -1381,6 +1392,44 @@ impl App {
     /// room's alias if it has one, else by its ID and servers that can lead to it.
     pub async fn room_link(&self, room_id: &str) -> Result<String> {
         Ok(self.room(room_id)?.matrix_to_permalink().await?.to_string())
+    }
+
+    /// Report the room first. A refusal leaves the invitation open. Once the report
+    /// was accepted, false means we could not confirm the decline. Do not report again.
+    pub async fn report_and_decline(&self, room_id: &str, reason: &str) -> Result<bool> {
+        let room = self.room(room_id)?;
+        if !still_invited(&room).await? {
+            return Err(Error::InvitationClosed);
+        }
+        self.report_room(room_id, reason).await?;
+        // A report may take long enough for the invitation to have been accepted.
+        // Room::leave would also leave predecessors and treat a forbidden leave as
+        // successful. Only decline this particular room, as in leave_space.
+        let Ok(current) = self.room(room_id) else {
+            return Ok(false);
+        };
+        if !still_invited(&current).await.unwrap_or(false)
+            || self
+                .client
+                .send(leave_room::v3::Request::new(current.room_id().to_owned()))
+                .await
+                .is_err()
+        {
+            return Ok(false);
+        }
+        // As with an ordinary decline, forget the invitation once sync shows it
+        // as left. A later invitation or a failure to forget cannot undo the decline.
+        for _ in 0..SETTLE_CHECKS {
+            match current.state() {
+                RoomState::Invited => sleep(JOIN_CHECK_INTERVAL).await,
+                RoomState::Left => {
+                    let _ = current.forget().await;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        Ok(true)
     }
 
     /// Leaves a room; for a room one is only invited to, this declines the invitation, and

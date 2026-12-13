@@ -2445,6 +2445,15 @@ impl Client {
         in_runtime(async move { Ok(self.app.report_room(&room_id, &reason).await?) }).await
     }
 
+    /// Reports an invited room. False means the report succeeded but the decline was not confirmed.
+    pub async fn report_and_decline(
+        &self,
+        room_id: String,
+        reason: String,
+    ) -> Result<bool, ClientError> {
+        in_runtime(async { Ok(self.app.report_and_decline(&room_id, &reason).await?) }).await
+    }
+
     /// Declines an invitation and ignores who sent it.
     pub async fn decline_and_ignore(self: Arc<Self>, room_id: String) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.app.decline_and_ignore(&room_id).await?) }).await

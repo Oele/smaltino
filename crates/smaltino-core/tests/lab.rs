@@ -6852,6 +6852,118 @@ async fn a_password_changed_and_an_account_deleted() {
     );
 }
 
+/// No leave after a refused report, no second report on a partial failure, and
+/// no leave if the invitation became a joined room while the report was pending.
+#[tokio::test(flavor = "multi_thread")]
+async fn reporting_an_invited_room_only_declines_that_invitation() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (a, b) = (format!("ann{run}"), format!("bo{run}"));
+    let id = register(&lab, &a, "ann-secret-1").await;
+    let sender = register(&lab, &b, "bo-secret-1").await;
+    let (ann, _sub, mut rooms) = syncing(&store, proxy.url(), &a, "ann-secret-1").await;
+    let (bo, _other, _list) = syncing(&store, &lab, &b, "bo-secret-1").await;
+    let posts =
+        serde_json::json!({"method":"POST", "path":"/rooms/[^/]+/(report|leave)$", "bodies":true});
+    let invite = async |name: &str, rooms: &mut watch::Receiver<Vec<RoomSummary>>| {
+        let room = bo
+            .create_room(Some(name), &[id.to_string()], false, None)
+            .await
+            .unwrap();
+        wait_for(rooms, "the invitation", |list| {
+            find(list, &room)
+                .filter(|r| r.membership == Membership::Invited)
+                .map(|_| ())
+        })
+        .await;
+        room
+    };
+
+    // Refusing a report keeps the invitation. Refusing the decline after accepting
+    // the report leaves only the ordinary decline to do.
+    let room = invite("Unwanted", &mut rooms).await;
+    let reject = proxy
+        .add(&serde_json::json!({
+            "action":"answer", "method":"POST", "path":"/report$", "status":403,
+            "json":{"errcode":"M_FORBIDDEN","error":"not accepted"}
+        }))
+        .await;
+    assert!(ann.report_and_decline(&room, "refused").await.is_err());
+    proxy.remove(reject).await;
+    let requests = proxy.log(&posts).await;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].path.ends_with("/report"));
+    let refuse_leave = proxy
+        .add(&serde_json::json!({
+            "action":"answer", "method":"POST", "path":"/leave$", "status":403,
+            "json":{"errcode":"M_FORBIDDEN","error":"leave refused"}
+        }))
+        .await;
+    assert!(!ann.report_and_decline(&room, "  unwanted  ").await.unwrap());
+    proxy.remove(refuse_leave).await;
+    let requests = proxy.log(&posts).await;
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].path.ends_with("/report"));
+    let body: serde_json::Value =
+        serde_json::from_str(requests[1].body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["reason"], "unwanted");
+    assert!(requests[2].path.ends_with("/leave"));
+    assert_eq!(
+        find(&rooms.borrow(), &room).unwrap().membership,
+        Membership::Invited
+    );
+    ann.leave_room(&room).await.unwrap();
+    wait_for(&mut rooms, "the declined invitation gone", |list| {
+        find(list, &room).is_none().then_some(())
+    })
+    .await;
+
+    // Accept while the answer to the report is still on its way.
+    let room = invite("Accepted meanwhile", &mut rooms).await;
+    let hold = proxy
+        .add(&serde_json::json!({"action":"hold","method":"POST","path":"/report$"}))
+        .await;
+    let before = proxy.log(&posts).await.len();
+    let (declined, ()) = tokio::join!(ann.report_and_decline(&room, "late"), async {
+        proxy
+            .wait_for("report accepted", &posts, |entries| {
+                entries
+                    .iter()
+                    .any(|e| e.rule == Some(hold) && e.state == "held")
+                    .then_some(())
+            })
+            .await;
+        ann.join_room(&room).await.unwrap();
+        proxy.remove(hold).await;
+    });
+    assert!(!declined.unwrap());
+    assert!(matches!(
+        ann.report_and_decline(&room, "stale").await,
+        Err(Error::InvitationClosed)
+    ));
+    assert_eq!(proxy.log(&posts).await.len(), before + 1);
+    assert!(!ann.standing(&room, sender.as_str()).await.unwrap().ignored);
+
+    // A report with no reason also works, and leaves just this invitation.
+    let room = invite("Another room", &mut rooms).await;
+    let before = proxy.log(&posts).await.len();
+    assert!(ann.report_and_decline(&room, "").await.unwrap());
+    let sent = proxy.log(&posts).await;
+    assert_eq!(sent.len(), before + 2);
+    assert!(sent[before].path.ends_with("/report"));
+    assert!(sent[before + 1].path.ends_with("/leave"));
+    wait_for(&mut rooms, "the declined invitation gone", |list| {
+        find(list, &room).is_none().then_some(())
+    })
+    .await;
+}
+
 /// Someone and a whole room are reported to those who run the server; an invitation is
 /// declined and who sent it ignored at once.
 #[tokio::test(flavor = "multi_thread")]
