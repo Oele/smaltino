@@ -272,6 +272,7 @@ fun RoomsScreen(
     val context = LocalContext.current
     val settings = remember(context) { context.getSharedPreferences("smaltino", Context.MODE_PRIVATE) }
     val filters = rooms.selectedFilters
+    val told = remember(client) { mutableStateOf<Told?>(null) }
 
     // Beside the conversation on a wide window, as chosen over the list (Panes.kt): compact, a
     // rail of the rooms' pictures, as Material's navigation rail; else the list in full.
@@ -286,6 +287,7 @@ fun RoomsScreen(
         }
     }
     Scaffold(
+        snackbarHost = { Toast(told) },
         topBar = {
             if (compact) {
                 // The rail's head, as Material's: the account, how the list shows, the search
@@ -352,7 +354,7 @@ fun RoomsScreen(
             // list is compact or hidden beside it (ListNotices), not over both.
             if (!listFoldedAway()) ListNotices(trust, onAccount)
             // The room a long press asked about, while what can be done about it is shown.
-            var tended by remember { mutableStateOf<RoomSummary?>(null) }
+            var tended by remember(client) { mutableStateOf<RoomSummary?>(null) }
             var folded by remember {
                 mutableStateOf(settings.getStringSet(FOLDED, setOf(INVITES, "Low priority")).orEmpty().toSet())
             }
@@ -430,9 +432,24 @@ fun RoomsScreen(
             val shown = key(visible) { visible.list.collectAsStateWithLifecycle().value }
             val listed = shown?.rooms.orEmpty()
             tended?.let { room ->
-                // Keep following the room while the sheet is open, including changes
-                // that switch the inherited notification mode to the group default.
-                RoomMenu(client, listed.firstOrNull { it.id == room.id } ?: room, onDismiss = { tended = null })
+                // A filter or a new message can move this room off the page. Check by ID
+                // before closing its sheet. The old row cannot authorize a report.
+                val onPage = listed.firstOrNull { it.id == room.id }
+                val byId = if (onPage == null) key(client, room.id) {
+                    rememberRooms(client, RoomListFilter.ALL, listOf(room.id)).list.collectAsStateWithLifecycle().value
+                } else null
+                val current = onPage ?: byId?.rooms?.firstOrNull { it.id == room.id }
+                if (current == null && byId != null) {
+                    LaunchedEffect(room.id) { tended = null }
+                } else {
+                    RoomMenu(
+                        client,
+                        current ?: room,
+                        joined = current?.membership == Membership.JOINED,
+                        onDismiss = { tended = null },
+                        onReported = { told.value = Told(t("Reported.")) },
+                    )
+                }
             }
             val moreOnBasePage = space == null && filters.isEmpty() && list?.hasMore == true
             val more = if (filters.isEmpty() && space != null) {
@@ -1420,13 +1437,13 @@ internal fun RoomHearingChoices(now: RoomNotifications?, inSheet: Boolean = fals
 
 /**
  * What the user can do about a room from the list, after a long press on its row: keep it
- * among the favourites, mark it as unread or read, choose how much to hear of it, and leave
- * it, after saying so once more. How the room is kept now is asked
+ * among the favourites, mark it as unread or read, choose how much to hear of it, and report
+ * or leave it after confirming. How the room is kept now is asked
  * when this opens, and followed while it is open.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
+private fun RoomMenu(client: Client, room: RoomSummary, joined: Boolean, onDismiss: () -> Unit, onReported: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var problem by remember { mutableStateOf<String?>(null) }
@@ -1493,17 +1510,23 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
      * Does it, and closes; a refusal is said here, and this stays (such as a choice of how much
      * to hear that the server took but that has not come back to this device in time).
      */
-    fun act(doing: suspend () -> Unit) {
+    fun act(then: () -> Unit = {}, doing: suspend () -> Unit) {
         scope.launch {
             try {
                 doing()
-                backOnMain { onDismiss() }
+                backOnMain {
+                    onDismiss()
+                    then()
+                }
             } catch (e: ClientException) {
                 backOnMain { problem = e.message }
             }
         }
     }
     val name = room.name.ifEmpty { t("Unnamed room") }
+    val locked = LocalParentalLock.current
+    val mayReport = !locked && joined
+    var reporting by remember(client, room.id, mayReport) { mutableStateOf(false) }
     // Whether leaving was chosen, and is now asked to be made sure of.
     var leaving by remember { mutableStateOf(false) }
     // It comes up from below, as what can be done with a message does: a sheet, sent away
@@ -1545,10 +1568,18 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
                 }
             }
             // (Not while parental control holds.)
-            if (!LocalParentalLock.current) {
+            if (!locked) {
                 HorizontalDivider(Modifier.padding(vertical = Space.xs))
+                if (mayReport) {
+                    SheetAction(Drawing.Report, t("Report room"), danger = true, modifier = Modifier.testTag("report-room-list")) { reporting = true }
+                }
                 SheetAction(Drawing.Leave, t("Leave room"), danger = true) { leaving = true }
             }
+        }
+    }
+    if (mayReport && reporting) {
+        ReportRoomDialog(room, onDismiss = { reporting = false }) { reason ->
+            act(then = onReported) { client.reportRoom(room.id, reason) }
         }
     }
     if (leaving) {

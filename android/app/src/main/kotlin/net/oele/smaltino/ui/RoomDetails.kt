@@ -623,28 +623,8 @@ fun RoomDetailsScreen(
                 told.value = Told(t("Invited {who}.", "who" to (person.displayName ?: localpart(person.userId))))
             }
         }
-        "report" -> {
-            var why by rememberSaveable { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = { asking = null },
-                title = { Text(t("Report this room?")) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(Space.l)) {
-                        Text(t("It is reported to those who run your server. Nobody in it is told."))
-                        TextInput(why, { why = it }, Modifier.fillMaxWidth().testTag("report-room-reason"), label = t("Reason (optional)"), limit = 300)
-                    }
-                },
-                confirmButton = {
-                    DangerTextButton(
-                        onClick = {
-                            asking = null
-                            attempt(then = { told.value = Told(t("Reported.")) }) { client.reportRoom(room.id, why.trim()) }
-                        },
-                        modifier = Modifier.testTag("report-room-confirm"),
-                    ) { Text(t("Report")) }
-                },
-                dismissButton = { TextButton(onClick = { asking = null }) { Text(t("Cancel")) } },
-            )
+        "report" -> if (!locked) ReportRoomDialog(room, onDismiss = { asking = null }) { reason ->
+            attempt(then = { told.value = Told(t("Reported.")) }) { client.reportRoom(room.id, reason) }
         }
         "leave" -> AlertDialog(
             onDismissRequest = { asking = null },
@@ -705,6 +685,33 @@ fun RoomDetailsScreen(
             },
         )
     }
+}
+
+/** The same question from the room's info and from its sheet in the list. */
+@Composable
+internal fun ReportRoomDialog(room: RoomSummary, onDismiss: () -> Unit, onReport: (String) -> Unit) {
+    var why by rememberSaveable(room.id) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(t("Report this room?")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.l)) {
+                Text(room.name.ifEmpty { t("Unnamed room") }, modifier = Modifier.testTag("report-room-target"), style = MaterialTheme.typography.titleMedium)
+                Text(t("It is reported to those who run your server. Nobody in it is told."))
+                TextInput(why, { why = it }, Modifier.fillMaxWidth().testTag("report-room-reason"), label = t("Reason (optional)"), limit = 300)
+            }
+        },
+        confirmButton = {
+            DangerTextButton(
+                onClick = {
+                    onDismiss()
+                    onReport(why.trim())
+                },
+                modifier = Modifier.testTag("report-room-confirm"),
+            ) { Text(t("Report")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("Cancel")) } },
+    )
 }
 
 /**

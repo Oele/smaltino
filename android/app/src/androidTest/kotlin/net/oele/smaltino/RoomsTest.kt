@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import android.app.Activity
 import android.app.Instrumentation
@@ -408,6 +409,64 @@ class RoomsTest : AppTest() {
 
     /** The words of the choice to follow the account, which says what it has now. */
     private fun byDefault(mode: String) = t("Default ({mode})", "mode" to t(mode))
+
+    @Test
+    fun reportingARoomFromTheList() {
+        register("ivy$run", "ivy-secret-1")
+        signIn("ivy$run", "ivy-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val mine = account.everyone().single()
+        val shelf = runBlocking {
+            mine.createRoom("Kiln rota", emptyList(), false, null)
+            mine.createRoom("Glaze shelf", emptyList(), false, null)
+        }
+        waitFor("both rooms", hasText("Kiln rota"))
+        waitFor("both rooms", hasText("Glaze shelf"))
+
+        fun ask(name: String, why: String) {
+            app.onNodeWithText(name).performTouchInput { longClick() }
+            waitFor("the sheet for $name", hasTestTag("room-menu-head") and hasText(name))
+            expandSheet()
+            waitFor("reporting offered for the joined room", hasTestTag("report-room-list"))
+            val leave = app.onNodeWithText(t("Leave room")).performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val report = app.onNode(hasTestTag("report-room-list") and hasText(t("Report room"))).assertIsDisplayed()
+            assertEquals("Report immediately before Leave", leave.top, report.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+            report.performClick()
+            waitFor("the question", hasText(t("Report this room?")))
+            app.onNode(hasTestTag("report-room-target") and hasText(name)).assertIsDisplayed()
+            val reason = app.onNodeWithTag("report-room-reason")
+            assertEquals("a fresh reason", "", reason.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            reason.performTextReplacement(why)
+            waitFor("the reason for reporting $name", hasTestTag("report-room-reason") and hasText(why))
+            app.onNodeWithTag("report-room-confirm").assertIsDisplayed()
+        }
+
+        // Cancelling leaves the sheet open and must not carry a private reason into another room.
+        ask("Glaze shelf", "not meant for the other room")
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasTestTag("report-room-reason")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("report-room-list").assertIsDisplayed()
+        back()
+        waitUntil("the sheet gone") { app.onAllNodes(hasTestTag("room-menu-head")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Reported.")).assertDoesNotExist()
+
+        ask("Kiln rota", "nothing but noise")
+        shot("report-from-list")
+        app.onNodeWithTag("report-room-confirm").performClick()
+        waitFor("the server accepted the report", hasText(t("Reported.")) and hasAnyAncestor(hasTestTag("toast")))
+        app.onNodeWithTag("room-menu-head").assertDoesNotExist()
+        app.onNodeWithTag("report-room-confirm").assertDoesNotExist()
+        app.onNodeWithText("Kiln rota").assertIsDisplayed()
+        app.onNodeWithText("Glaze shelf").assertIsDisplayed()
+
+        // Membership can change while the confirmation is open.
+        ask("Glaze shelf", "never sent")
+        runBlocking { mine.leaveRoom(shelf) }
+        waitUntil("the sheet and question closed with the room") {
+            app.onAllNodes(hasTestTag("room-menu-head") or hasTestTag("report-room-confirm") or hasText("Glaze shelf")).fetchSemanticsNodes().isEmpty()
+        }
+        app.onNodeWithText("Kiln rota").assertIsDisplayed()
+    }
 
     /**
      * A room's sheet in the list follows how much is heard of the room while it is open: the

@@ -266,13 +266,18 @@ class ActionsLookTest : AppTest() {
             words("the sheet's head", hasText("Kiln club") and hasAnyAncestor(hasTestTag("room-menu-head")), 72f)
             row("the default", hasTestTag("hear-default"), 56)
             words("the default", hasText(t("Default ({mode})", "mode" to t("All messages"))), 56f)
-            for (action in listOf("Add to favourites", "Mark as low priority", "Mark as read", "All messages", "Mute", "Leave room")) {
+            for (action in listOf("Add to favourites", "Mark as low priority", "Mark as read", "All messages", "Mute", "Report room", "Leave room")) {
+                app.onNodeWithText(t(action)).performScrollTo()
                 row(action, hasText(t(action)), 56)
                 words(action, action, 56f)
+                when (action) {
+                    "Add to favourites" -> plain("a favourite", hasText(t(action)))
+                    "Report room" -> danger("reporting the room", hasText(t(action)))
+                    "Leave room" -> danger("leaving", hasText(t(action)))
+                }
             }
+            app.onNodeWithText(t("Notifications")).performScrollTo()
             words("the header over the choices", "Notifications", 16f)
-            danger("leaving", hasText(t("Leave room")))
-            plain("a favourite", hasText(t("Add to favourites")))
         }
         closeSheet()
         waitUntil("the room's sheet gone") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
