@@ -357,8 +357,10 @@ private struct RecentTile: View {
                 .overlay(alignment: .topTrailing) { circle }
                 .overlay(alignment: .bottomLeading) {
                     if video {
+                        // Keep the seconds even in a narrow grid tile at the largest text.
                         Text(verbatim: length)
                             .font(.labelSmall)
+                            .lineLimit(1).minimumScaleFactor(0.35)
                             .foregroundStyle(.white)
                             .padding(.horizontal, Space.xs)
                             .padding(.vertical, Space.xxs)

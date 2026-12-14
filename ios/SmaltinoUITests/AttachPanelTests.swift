@@ -662,6 +662,24 @@ final class AttachPanelTests: RoomTest {
         try await backIn(room)
     }
 
+    /// The two-second clip has a plain, dark picture. In "0:02" the 2 reaches the
+    /// top of the other digits. At AX5 we saw "0:…" with just dots at the foot.
+    private func videoLength(in grid: XCUIElement, _ name: String) {
+        let video = ourVideo
+        guard video.exists else { return note("\(name): video outside the visible grid") }
+        XCTAssertEqual(video.label, "Video, 0:02")
+        let tile = video.frame
+        // A short grid can show only the tops of the tiles. Measure where the
+        // lower half is visible, clear of the white selection ring and corners.
+        let foot = CGRect(x: tile.minX + 6, y: tile.midY, width: tile.width - 12, height: tile.height / 2 - 6)
+        guard !foot.isEmpty, grid.frame.contains(foot) else { return note("\(name): video foot outside the grid: \(tile)") }
+        let white = Colour(red: 255, green: 255, blue: 255)
+        guard let digits = box(of: white, in: foot) else { return XCTFail("\(name): the video's time missing") }
+        let last = CGRect(x: digits.maxX - digits.width / 4, y: digits.minY, width: digits.width / 4, height: digits.height / 2)
+        note("\(name): video \(tile), duration \(digits), last digit \(last)")
+        XCTAssertTrue(anyPixel(in: last) { white.near($0) }, "\(name): the final 2 of 0:02 in sight")
+    }
+
     /// Opens the panel (drawn up, `drawnUp`; a photo chosen first, `choosing`), brings its last
     /// button into sight by dragging over the buttons as a thumb does, and touches it: the
     /// panel goes. Pictures: reach-NAME, reach-NAME-last.
@@ -687,6 +705,7 @@ final class AttachPanelTests: RoomTest {
         settle()
         if panel.exists { still(panel) }
         shot("reach-\(name)")
+        if drawnUp && !choosing && grid.exists { videoLength(in: grid, name) }
         let ids = ["attach-pictures", "attach-photo", "attach-video", "attach-file", "attach-poll", "attach-location", "attach-formatting"]
         let frames = ids.map { element($0).frame }
         note("\(name): window \(window), panel \(panel.frame), grid \(grid.exists ? "\(grid.frame)" : "none"), "
