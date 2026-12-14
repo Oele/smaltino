@@ -1526,7 +1526,12 @@ button.icon-button.filled:hover:not(:disabled) {
       - var(--actions-gap) + 2 * var(--space-xxs) + 3px);
   }
 }
-.message:hover .message-actions, .message:focus-within .message-actions, .message[data-touched] .message-actions { display: flex; }
+/* A tap can leave :hover behind even after a second tap closes the actions.
+   On a touch screen that would keep them over the preceding message. */
+@media (hover: hover) {
+  .message:hover .message-actions { display: flex; }
+}
+.message:focus-within .message-actions, .message[data-touched] .message-actions { display: flex; }
 .message-actions button.icon-button { width: 2rem; height: 2rem; padding: 0; border-radius: var(--radius-full); }
 .message-actions .icon { width: 1.25rem; height: 1.25rem; }
 

@@ -16233,6 +16233,7 @@ test("on a touch screen, small things take a touch 48 px each way and are drawn 
   const fire = messages(a).getByRole("button", { name: /🔥/ });
   expect((await touched(fire)).missed).toEqual([]);
   await messages(a).getByText("the kiln is at 1200 degrees").tap();
+  await expect(actions).toHaveCount(0);
 
   // What has its area for a finger from the rules under "Touch" (styles.css) alone, being drawn
   // smaller than any icon button: who has read the newest message, a voice message's speed, the
@@ -16241,6 +16242,8 @@ test("on a touch screen, small things take a touch 48 px each way and are drawn 
   // the day's line takes the overlap of their areas, being later in the page: the day's line is
   // touched from above.)
   await say(a, "on Friday then");
+  await expect(composer(a)).toBeFocused();
+  await expect(actions).toHaveCount(0);
   const friday = async () =>
     ((await rawEvents(boToken, roomId)) as { event_id?: string; content: Record<string, unknown> }[]).find((e) => e.content.body === "on Friday then")?.event_id;
   await expect.poll(friday).toBeTruthy();
