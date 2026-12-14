@@ -612,6 +612,11 @@ internal class CallSession(
         if (connection !in connections) return
         val room = connection.room
         when (event) {
+            // On a full reconnect LiveKit can announce Reconnected before republishing
+            // the camera. Follow the local track when it actually comes back, too.
+            is RoomEvent.TrackPublished -> if (event.participant === room.localParticipant && event.publication.source == Track.Source.CAMERA) {
+                followCamera(connection)
+            }
             is RoomEvent.TrackSubscribed -> (event.track as? VideoTrack)?.let {
                 see(room, event.publication.sid, event.participant.identity?.value, it, event.publication.source == Track.Source.SCREEN_SHARE)
             }
@@ -660,15 +665,24 @@ internal class CallSession(
                 if (!microphone.wanted && me.getTrackPublication(Track.Source.MICROPHONE)?.muted == false) {
                     scope.launch { if (!microphone.wanted) publishMicrophone(connection) }
                 }
-                val video = me.getTrackPublication(Track.Source.CAMERA)
-                if (!cameraInput.wanted && video?.muted == false) {
-                    scope.launch { if (!cameraInput.wanted) publishCamera(connection) }
-                } else if (state.camera) devices.watchCamera(video?.track as? LocalVideoTrack)
+                followCamera(connection)
                 change { copy(connected = true, problem = null) }
             }
             // What it does not get back, or what the SFU sent away for good, is ours to get back.
             is RoomEvent.Disconnected -> lost(connection, event.reason)
             else -> Unit
+        }
+    }
+
+    private fun followCamera(connection: Connection) {
+        if (ended || leaving || connection !== ownConnection()) return
+        // A queued event can refer to an older publication. Use the one in the room now.
+        val video = connection.room.localParticipant.getTrackPublication(Track.Source.CAMERA)
+        if (!cameraInput.wanted) {
+            if (video?.muted == false) scope.launch { if (!cameraInput.wanted) publishCamera(connection) }
+        } else if (state.camera) {
+            // The camera selection belongs to the track even while LiveKit has it muted.
+            devices.watchCamera(video?.track as? LocalVideoTrack)
         }
     }
 

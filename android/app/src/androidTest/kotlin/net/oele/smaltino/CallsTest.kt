@@ -1448,10 +1448,26 @@ class CallsTest : AppTest() {
         waitUntil("a microphone to choose") { atAnn()?.microphones?.isNotEmpty() == true }
         val preferred = atAnn()!!.microphones.first().id
         instrumentation.runOnMainSync { Calls.preferMicrophone(preferred) }
-        fun choicesBack() = waitUntil("output, preferred microphone and camera on the new connection") {
-            val now = atAnn() ?: return@waitUntil false
-            now.outputs.any { it.selected } && now.microphones.any { it.id == preferred && it.selected } &&
-                now.cameras.any { it.selected }
+        fun choicesBack() {
+            var observed = "no call"
+            try {
+                waitUntil("output, preferred microphone and camera on the new connection") {
+                    val now = atAnn()
+                    if (now == null) {
+                        observed = "no call"
+                        return@waitUntil false
+                    }
+                    val output = now.outputs.any { it.selected }
+                    val microphone = now.microphones.any { it.id == preferred && it.selected }
+                    val camera = now.cameras.any { it.selected }
+                    // Report the last check without exposing device names or IDs.
+                    observed = "output=$output of ${now.outputs.size}, preferred mic=$microphone of ${now.microphones.size}, " +
+                        "camera=$camera of ${now.cameras.size}, muted=${now.muted}"
+                    output && microphone && camera
+                }
+            } catch (e: AssertionError) {
+                throw AssertionError("${e.message} ($observed)", e)
+            }
         }
         choicesBack()
 
