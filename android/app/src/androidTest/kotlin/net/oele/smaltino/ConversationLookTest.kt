@@ -297,6 +297,7 @@ class ConversationLookTest : AppTest() {
         // Reporting a message: its dialog.
         app.onNode(hasText("And another.")).performTouchInput { longClick() }
         waitFor("what can be done with it", hasText("Report"))
+        expandSheet()
         app.onNodeWithText("Report").performClick()
         waitFor("the dialog", hasText("Report this message?"))
         still("report")

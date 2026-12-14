@@ -431,6 +431,7 @@ class RoomsLookTest : AppTest() {
             }
         }
         waitFor("the way to mark the conversation as unread", hasText("Mark as unread"))
+        expandSheet()
         app.onNodeWithText("Mark as unread").performClick()
         waitFor("the dot, named, in ada's row", adaRow and hasContentDescription("Marked as unread"))
         still("marked-unread")
@@ -544,6 +545,7 @@ class RoomsLookTest : AppTest() {
         if (listsPublicRooms(piaToken, run)) {
             app.onNodeWithContentDescription("New chat, room or space").performClick()
             waitFor("what the + starts", hasTestTag("start-join"))
+            expandSheet()
             app.onNodeWithTag("start-join").performClick()
             waitFor("the field for a room to join", hasTestTag("join-sought"))
             app.onNodeWithTag("join-sought").performTextReplacement(run)

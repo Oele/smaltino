@@ -21,7 +21,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
@@ -992,12 +991,11 @@ private fun ViewerBar(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MediaDetails(details: List<Pair<String, String>>, onDismiss: () -> Unit) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        modifier = Modifier.semantics { paneTitle = t("Details") },
-    ) {
-        Column(Modifier.padding(start = Space.xl, end = Space.xl, bottom = Space.xl).verticalScroll(rememberScrollState())) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.semantics { paneTitle = t("Details") }.padding(start = Space.xl, end = Space.xl, bottom = Space.xl)
+                .verticalScroll(rememberScrollState()),
+        ) {
             Text(t("Details"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = Space.s))
             for ((what, value) in details) {
                 Column(Modifier.padding(vertical = Space.s).semantics(mergeDescendants = true) {}.testTag("detail")) {

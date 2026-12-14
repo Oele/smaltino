@@ -62,6 +62,7 @@ class SourcesTest : AppTest() {
                 waitFor("the way to its source", hasTestTag("view-source"))
             }
             app.waitForIdle()
+            expandSheet()
             app.onNodeWithTag("view-source").performScrollTo().performClick()
             try {
                 app.waitUntil(8_000) { app.onAllNodes(hasTestTag("event-source")).fetchSemanticsNodes().isNotEmpty() }

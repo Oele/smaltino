@@ -4,11 +4,16 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipboardManager
 import android.content.Intent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -81,6 +86,52 @@ class LinkTest : AppTest() {
         send()
     }
 
+    /** A long menu leaves the conversation in sight until its handle is dragged up. */
+    @Test
+    fun severalLinksCanBeCopiedFromAResizableSheet() {
+        val rik = register("rik$run", "rik-secret-1")
+        register("sem$run", "sem-secret-1")
+        val sem = peer("sem$run", "sem-secret-1")
+        signIn("rik$run", "rik-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        runBlocking { sem.createRoom("Links", listOf(rik), true, null) }
+        join("Links")
+        val links = (1..4).map { "https://glass.example.org/$it" }
+        val text = links.joinToString(" ")
+        say(text)
+        waitFor("the links", hasText(text))
+        app.onNode(hasText(text)).performTouchInput { longClick() }
+        val last = "Copy link: glass.example.org/4"
+        waitFor("the fourth link", hasText(last))
+        val window = app.activity.window.decorView.height.toFloat()
+        val list = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasAnyDescendant(hasText(last))
+        // On very tall screens all rows can fit below halfway without a second stop.
+        if (app.onNode(list).fetchSemanticsNode().size.height > window / 2) resizeLinkActions(window)
+        expandSheet()
+        app.onNodeWithText(last).performScrollTo().performClick()
+        instrumentation.runOnMainSync {
+            val clipboard = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)
+            assertEquals(links.last(), clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        }
+    }
+
+    private fun resizeLinkActions(window: Float) {
+        val handle = SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)
+        val smaller = app.onNode(handle and SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
+        val larger = app.onNode(handle and SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse))
+        val opening = smaller.fetchSemanticsNode().boundsInWindow.top
+        assertEquals("actions open halfway up", window / 2, opening, window * 0.06f)
+        shot("link-actions")
+
+        smaller.performTouchInput { swipe(center, center - Offset(0f, window * 0.35f), durationMillis = 600) }
+        val raised = larger.fetchSemanticsNode().boundsInWindow.top
+        assertTrue("the handle moved up from $opening to $raised", raised < opening)
+        shot("link-actions-expanded")
+
+        larger.performTouchInput { swipe(center, center + Offset(0f, opening - raised), durationMillis = 600) }
+        assertEquals("the handle returns to its first height", opening, smaller.fetchSemanticsNode().boundsInWindow.top, 2f)
+    }
+
     @Test
     fun aLinkGetsAPreviewInAnEncryptedRoomOnlyWhenSwitchedOn() {
         assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
@@ -123,7 +174,8 @@ class LinkTest : AppTest() {
             message.performTouchInput { longClick(onTheLink) }
             waitFor("the offer to copy the link", hasText("Copy link"))
             assertTrue("holding the link opened it", Intents.getIntents().none { it.action == Intent.ACTION_VIEW })
-            app.onNodeWithText("Copy link").performClick()
+            expandSheet()
+            app.onNodeWithText("Copy link").performScrollTo().performClick()
             var copied: String? = null
             instrumentation.runOnMainSync {
                 val clipboard = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)

@@ -263,6 +263,7 @@ class AttachPanelTest : PanelTest() {
             .getString("event_id")
         app.onNodeWithText(threadQuestion).performTouchInput { longClick() }
         waitFor("the thread action", hasText("Reply in thread"))
+        expandSheet()
         app.onNodeWithText("Reply in thread").performClick()
         waitFor("the thread opened", hasContentDescription("Back to the conversation"))
         val threadSeen = AtomicReference<List<TimelineItem>>(emptyList())

@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -63,6 +64,15 @@ class ActionsLookTest : AppTest() {
     private fun square(red: Int, green: Int, blue: Int): ByteArray {
         val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.rgb(red, green, blue)) }
         return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
+    /** Return the handle to its opening position before testing dismissal with Back. */
+    private fun closeSheet() {
+        val handle = SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss) and SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse)
+        if (app.onAllNodes(handle).fetchSemanticsNodes().isNotEmpty()) {
+            app.onNode(handle).performSemanticsAction(SemanticsActions.Collapse)
+        }
+        back()
     }
 
     /** A picture of the screen once what moves has come to rest. */
@@ -247,6 +257,7 @@ class ActionsLookTest : AppTest() {
             app.waitUntil(10_000) { app.onAllNodes(marked).fetchSemanticsNodes().isNotEmpty() }
         } catch (_: ComposeTimeoutException) {
         }
+        expandSheet()
         still("room-menu")
         if (checking) {
             // The head as a row of one line with the room's picture; each thing to do a row of
@@ -262,19 +273,20 @@ class ActionsLookTest : AppTest() {
             danger("leaving", hasText("Leave room"))
             plain("a favourite", hasText("Add to favourites"))
         }
-        back()
+        closeSheet()
         waitUntil("the room's sheet gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
 
         // What the "+" starts.
         app.onNodeWithContentDescription("New chat, room or space").performClick()
         waitFor("what the + starts", hasTestTag("start-person"))
+        expandSheet()
         still("new")
         if (checking) {
             for (kind in listOf("person", "room", "space", "join")) row("starting $kind", hasTestTag("start-$kind"), 56)
             words("a conversation with someone", "Chat with someone", 56f)
             words("joining", "Join a room", 56f)
         }
-        back()
+        closeSheet()
         waitUntil("the sheet of the + gone") { app.onAllNodes(hasTestTag("start-person")).fetchSemanticsNodes().isEmpty() }
 
         // What can be done with a message of ada's: all there is, as the room's admin.
@@ -284,6 +296,7 @@ class ActionsLookTest : AppTest() {
         app.onNode(hasText("The kiln is at 1200 degrees")).performTouchInput { longClick() }
         waitFor("what can be done with it", hasText("Reply"))
         waitFor("to the end of it", hasText("Delete"))
+        expandSheet()
         still("message-actions")
         if (checking) {
             for (action in listOf("Reply", "Copy text", "Reply in thread", "Forward", "Report", "Delete")) {
@@ -298,7 +311,7 @@ class ActionsLookTest : AppTest() {
             assertTrue("more reactions written as text", more.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty())
             drawn("more reactions", "more-reactions-drawing", 24f)
         }
-        back()
+        closeSheet()
         waitUntil("what can be done with it gone") { app.onAllNodes(hasText("Delete")).fetchSemanticsNodes().isEmpty() }
 
         // The search's filters, each a chip with the drawing of what it opens at its end.

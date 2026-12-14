@@ -19,6 +19,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performTextInput
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.printToString
 import androidx.test.core.app.ActivityScenario
@@ -234,6 +236,15 @@ abstract class AppTest {
         app.onNodeWithTag("username").performTextReplacement(name)
         app.onNodeWithTag("password").performTextReplacement(password)
         app.onNodeWithText("Sign in").performClick()
+    }
+
+    /** Reveal the lower rows before measuring or tapping them. Short sheets already fit. */
+    protected fun expandSheet() {
+        val handle = SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss) and SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)
+        if (app.onAllNodes(handle).fetchSemanticsNodes().isNotEmpty()) {
+            app.onNode(handle).performSemanticsAction(SemanticsActions.Expand)
+            app.waitForIdle()
+        }
     }
 
     /**

@@ -172,6 +172,7 @@ class MotionTest : AppTest() {
         runBlocking { account.everyone().single().createRoom("Notes", emptyList(), true, null) }
         app.onNode(hasText(second)).performTouchInput { longClick() }
         waitFor("the way to choose", hasText("Select"))
+        expandSheet()
         app.mainClock.autoAdvance = false
         app.onNodeWithText("Select").performClick()
         framesUntil("the bar", hasTestTag("choosing-bar"))

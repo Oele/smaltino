@@ -24,7 +24,6 @@ import net.oele.smaltino.core.Notifying
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
@@ -1173,12 +1172,8 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
     var leaving by remember { mutableStateOf(false) }
     // It comes up from below, as what can be done with a message does: a sheet, sent away
     // with a swipe down, a touch beside it or the back key.
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        modifier = Modifier.semantics { paneTitle = name },
-    ) {
-        Column(Modifier.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.semantics { paneTitle = name }.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
             // Which room it is about, as in the list: its picture and name, in a row of one
             // line, a heading (its name in weight 600, as the web's head of it has it).
             ListRow(
@@ -1195,15 +1190,15 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
             val favourite = now?.favourite ?: room.isFavourite
             val unread = (now?.markedUnread ?: room.markedUnread) || room.unreadMessages > 0u || room.unreadNotifications > 0u
             HorizontalDivider(Modifier.padding(vertical = Space.xs))
-            Action(Drawing.Favourite, if (favourite) t("Remove from favourites") else t("Add to favourites")) {
+            SheetAction(Drawing.Favourite, if (favourite) t("Remove from favourites") else t("Add to favourites")) {
                 act { client.setFavourite(room.id, !favourite) }
             }
             // Put aside, last in the list; a favourite no more (and the other way round).
             val low = now?.lowPriority ?: room.isLowPriority
-            Action(Drawing.LowPriority, if (low) t("Remove from low priority") else t("Mark as low priority")) {
+            SheetAction(Drawing.LowPriority, if (low) t("Remove from low priority") else t("Mark as low priority")) {
                 act { client.setLowPriority(room.id, !low) }
             }
-            Action(if (unread) Drawing.Read else Drawing.Unread, if (unread) t("Mark as read") else t("Mark as unread")) {
+            SheetAction(if (unread) Drawing.Read else Drawing.Unread, if (unread) t("Mark as read") else t("Mark as unread")) {
                 act { client.markRoomUnread(room.id, !unread) }
             }
             HorizontalDivider(Modifier.padding(top = Space.xs))
@@ -1217,7 +1212,7 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
             // (Not while parental control holds.)
             if (!LocalParentalLock.current) {
                 HorizontalDivider(Modifier.padding(vertical = Space.xs))
-                Action(Drawing.Leave, t("Leave room"), danger = true) { leaving = true }
+                SheetAction(Drawing.Leave, t("Leave room"), danger = true) { leaving = true }
             }
         }
     }
@@ -1250,14 +1245,10 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
 @Composable
 private fun NewSheet(onDismiss: () -> Unit, onChoose: (Starting) -> Unit) {
     val title = t("New chat, room or space")
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        modifier = Modifier.semantics { paneTitle = title },
-    ) {
-        Column(Modifier.padding(bottom = Space.s)) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.semantics { paneTitle = title }.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
             for (kind in Starting.entries) {
-                Action(kind.drawing, kind.title, modifier = Modifier.testTag("start-${kind.id}")) { onChoose(kind) }
+                SheetAction(kind.drawing, kind.title, modifier = Modifier.testTag("start-${kind.id}")) { onChoose(kind) }
             }
         }
     }

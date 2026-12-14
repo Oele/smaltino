@@ -118,6 +118,7 @@ class RoomListExtrasTest : AppTest() {
         // L3: muted from the room's sheet, the row is marked; heard of again from another
         // device, the mark goes.
         holdRow("Studio")
+        expandSheet()
         app.onNodeWithText("Mute").performClick()
         waitUntil("the sheet gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
         waitFor("the muted mark on Studio", hasText("Studio") and hasContentDescription("Muted"))

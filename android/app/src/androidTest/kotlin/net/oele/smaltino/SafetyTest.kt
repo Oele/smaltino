@@ -166,6 +166,7 @@ class SafetyTest : AppTest() {
         fun search() {
             app.onNodeWithContentDescription("New chat, room or space").performClick()
             waitFor("what the + starts", hasTestTag("start-join"))
+            expandSheet()
             app.onNodeWithTag("start-join").performClick()
             waitFor("the field for a room to join", hasTestTag("join-sought"))
             typeAtOnce("join-sought", "Glaze $run")

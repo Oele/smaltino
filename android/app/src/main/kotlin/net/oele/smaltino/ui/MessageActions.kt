@@ -4,15 +4,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.onClick
 import net.oele.smaltino.t
 import net.oele.smaltino.core.RoomSummary
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.lazy.items
@@ -234,13 +237,9 @@ fun MessageActions(
 
     // What can be done with a message comes up from below, as Material has it: a sheet,
     // sent away with a swipe down, a touch beside it or the back key.
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        modifier = Modifier.semantics { paneTitle = t("Message actions") },
-    ) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
         run {
-            Column(Modifier.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
+            Column(Modifier.semantics { paneTitle = t("Message actions") }.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
                 // Why the message carries a shield, where it does.
                 item.shield?.let {
                     ShieldWhy(it)
@@ -293,19 +292,19 @@ fun MessageActions(
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = Space.xs))
-                    Action(Drawing.Reply, t("Reply")) {
+                    SheetAction(Drawing.Reply, t("Reply")) {
                         onReply()
                         onDismiss()
                     }
                 }
                 if (item.editable && !suspended) {
-                    Action(Drawing.Edit, t("Edit")) {
+                    SheetAction(Drawing.Edit, t("Edit")) {
                         onEdit()
                         onDismiss()
                     }
                 }
                 if (text.isNotEmpty() && !standsIn) {
-                    Action(Drawing.Copy, t("Copy text")) {
+                    SheetAction(Drawing.Copy, t("Copy text")) {
                         context.getSystemService(ClipboardManager::class.java)
                             ?.setPrimaryClip(ClipData.newPlainText(t("Message"), text))
                         onDismiss()
@@ -316,7 +315,7 @@ fun MessageActions(
                 // its button. As on the web and iOS.
                 val code = remember(item.body) { codeBlocksOf(item.body).singleOrNull() }
                 if (code != null && !standsIn) {
-                    Action(Drawing.Copy, t("Copy code")) {
+                    SheetAction(Drawing.Copy, t("Copy code")) {
                         context.getSystemService(ClipboardManager::class.java)
                             ?.setPrimaryClip(ClipData.newPlainText(t("Code"), code))
                         onDismiss()
@@ -325,14 +324,14 @@ fun MessageActions(
                 // A link in it can be taken by itself: each one, when there are a few.
                 val links = remember(text) { linksIn(text) }
                 for (link in links) {
-                    Action(Drawing.Link, if (links.size == 1) t("Copy link") else t("Copy link: {link}", "link" to (link.substringAfter("://").take(32)))) {
+                    SheetAction(Drawing.Link, if (links.size == 1) t("Copy link") else t("Copy link: {link}", "link" to (link.substringAfter("://").take(32)))) {
                         context.getSystemService(ClipboardManager::class.java)
                             ?.setPrimaryClip(ClipData.newPlainText(t("Link"), link))
                         onDismiss()
                     }
                 }
                 if (item.actionable && permalink != null) {
-                    Action(Drawing.Link, t("Copy link to message")) {
+                    SheetAction(Drawing.Link, t("Copy link to message")) {
                         scope.launch {
                             try {
                                 val link = permalink()
@@ -345,13 +344,13 @@ fun MessageActions(
                         }
                     }
                     if (onChoose != null && !suspended) {
-                        Action(Drawing.Save, t("Select")) {
+                        SheetAction(Drawing.Save, t("Select")) {
                             onChoose()
                             onDismiss()
                         }
                     }
                     if (item.edited && versions != null) {
-                        Action(Drawing.Edit, t("Earlier versions")) {
+                        SheetAction(Drawing.Edit, t("Earlier versions")) {
                             scope.launch {
                                 history = try {
                                     versions()
@@ -363,25 +362,25 @@ fun MessageActions(
                         }
                     }
                     if (onThread != null) {
-                        Action(Drawing.Chat, t("Reply in thread")) {
+                        SheetAction(Drawing.Chat, t("Reply in thread")) {
                             onDismiss()
                             onThread()
                         }
                     }
                     if (pinned != null && !suspended) {
-                        Action(Drawing.Pin, if (pinned) t("Unpin") else t("Pin")) {
+                        SheetAction(Drawing.Pin, if (pinned) t("Unpin") else t("Pin")) {
                             onDismiss()
                             onPin(!pinned)
                         }
                     }
-                    if (rooms.isNotEmpty() && !suspended) Action(Drawing.Forward, t("Forward")) { forwarding = true }
+                    if (rooms.isNotEmpty() && !suspended) SheetAction(Drawing.Forward, t("Forward")) { forwarding = true }
                     // With developer mode on: the event as the server sent it, and decrypted.
-                    if (source != null) Action(Drawing.Code, t("View source"), modifier = Modifier.testTag("view-source")) { showingSource = true }
-                    if (!item.isOwn) Action(Drawing.Report, t("Report"), danger = true) { reporting = true }
+                    if (source != null) SheetAction(Drawing.Code, t("View source"), modifier = Modifier.testTag("view-source")) { showingSource = true }
+                    if (!item.isOwn) SheetAction(Drawing.Report, t("Report"), danger = true) { reporting = true }
                 }
                 // One's own, and anyone's for those who keep order in the room.
                 if ((item.isOwn || mayDeleteOthers) && item.actionable) {
-                    Action(Drawing.Delete, t("Delete"), danger = true) { confirming = true }
+                    SheetAction(Drawing.Delete, t("Delete"), danger = true) { confirming = true }
                 }
             }
         }
@@ -400,13 +399,23 @@ fun linksIn(text: String): List<String> =
         .map { withScheme(it.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '\'')) }
         .distinct().take(LINKS_OFFERED).toList()
 
-/**
- * One thing that can be done, in a sheet of them (also the room list's): a row of one line
- * with its drawing, in the error colour where it cannot be undone or takes the user out.
- */
+/** One action row, shared with the room details screen. */
 @Composable
-internal fun Action(drawing: Drawing, label: String, danger: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun Action(drawing: Drawing, label: String, danger: Boolean = false, modifier: Modifier = Modifier, onClick: (() -> Unit)?) {
     ListRow(label, modifier, leading = Leading.Icon(drawing), danger = danger, onClick = onClick)
+}
+
+@Composable
+internal fun SheetAction(drawing: Drawing, label: String, danger: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    // A partially expanded sheet can expose just a sliver of the next action
+    // (even Delete) at the bottom edge. Leave that space for dragging the sheet.
+    val minHeight = with(LocalDensity.current) { 48.dp.toPx() }
+    var clipped by remember { mutableStateOf(false) }
+    val row = modifier.onGloballyPositioned {
+        val visible = it.boundsInWindow().height
+        clipped = visible > 0 && visible < minHeight
+    }
+    Action(drawing, label, danger, if (clipped) row.alpha(0f) else row, if (clipped) null else onClick)
 }
 
 /**

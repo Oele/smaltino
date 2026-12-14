@@ -1369,7 +1369,8 @@ class FilesTest : AppTest() {
         waitFor("the room list", hasContentDescription("New chat, room or space"))
         app.onNode(hasText("Slips")).performTouchInput { longClick() }
         waitFor("what can be done about the room", hasText("Leave room"))
-        app.onNodeWithText("Leave room").performClick()
+        expandSheet()
+        app.onNodeWithText("Leave room").performScrollTo().performClick()
         waitFor("the question", hasText("Leave Slips?"))
         app.onNodeWithText("Leave").performClick()
         waitUntil("the room gone from the list") { app.onAllNodes(hasText("Slips")).fetchSemanticsNodes().isEmpty() }

@@ -296,18 +296,20 @@ class ChatTest : AppTest() {
             waitFor("what can be done about the room", hasText("Notifications"))
         }
         more()
-        // It comes up from below, as what can be done with a message does.
-        app.waitForIdle()
+        // Check the bottom edge with the notification choices in view.
+        expandSheet()
         val under = screen.bottom - app.onNodeWithText("Mute").fetchSemanticsNode().boundsInWindow.bottom
-        assertTrue("the sheet at the bottom, $under px under its last line", under < 120 * dp)
+        assertTrue("the sheet at the bottom, $under px under its last line", under >= 0f && under < 120 * dp)
         shot("room-sheet")
         app.onNodeWithText("Add to favourites").performClick()
         chooseConversationFilter("Favourites")
         waitFor("the room in Favourites", hasText("You: Poll: Which day?"))
         more()
+        expandSheet()
         app.onNodeWithText("Mute").performClick()
         waitUntil("the choices gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
         more()
+        expandSheet()
         app.onNodeWithText("All messages").performClick()
         waitUntil("the choices gone again") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
         more()
@@ -782,6 +784,7 @@ class ChatTest : AppTest() {
         // What it said before: from what can be done with it.
         app.onNode(hasText("yes, at the new place")).performTouchInput { longClick() }
         waitFor("the way to its versions", hasText("Earlier versions"))
+        expandSheet()
         app.onNodeWithText("Earlier versions").performClick()
         waitFor("its versions", hasTestTag("versions"))
         waitFor("as it was sent", hasText("yes, at the usual place"))
@@ -873,6 +876,7 @@ class ChatTest : AppTest() {
         // A link to a message, for others to open: copied from what can be done with it.
         app.onNode(lunchItself).performTouchInput { longClick() }
         waitFor("the way to a link", hasText("Copy link to message"))
+        expandSheet()
         app.onNodeWithText("Copy link to message").performClick()
         waitUntil("the link, copied") {
             var copied: String? = null
@@ -909,6 +913,7 @@ class ChatTest : AppTest() {
         // answered on a screen of its own; the conversation says how many answers it has.
         app.onNode(lunchItself).performTouchInput { longClick() }
         waitFor("the way into a thread", hasText("Reply in thread"))
+        expandSheet()
         app.onNodeWithText("Reply in thread").performClick()
         waitFor("the thread", hasText("Thread"))
         waitFor("the message it hangs under", hasText("lunch at one?"))
@@ -1103,7 +1108,8 @@ class ChatTest : AppTest() {
         // Deleting asks first, and deletes for both.
         app.onNode(hasText("yes, at the new place")).performTouchInput { longClick() }
         waitFor("the offer to delete", hasText("Delete"))
-        app.onNodeWithText("Delete").performClick()
+        expandSheet()
+        app.onNodeWithText("Delete").performScrollTo().performClick()
         waitFor("the question", hasText("Delete this message?"))
         app.onNodeWithText("Delete").performClick()
         waitUntil("the message gone at dee") { atDee().none { said(it) == "yes, at the new place" } }
@@ -1266,6 +1272,7 @@ class ChatTest : AppTest() {
         // The third first, from what can be done with it; then the first, with a touch.
         app.onNode(hasText("the third glaze")).performTouchInput { longClick() }
         waitFor("the way to choose", hasText("Select"))
+        expandSheet()
         app.onNodeWithText("Select").performClick()
         waitFor("the bar", hasTestTag("choosing-bar"))
         waitFor("one chosen", hasText("1 message chosen"))
@@ -2313,6 +2320,7 @@ class ChatTest : AppTest() {
         clear()
         copyButtons()[0].performTouchInput { longClick() }
         waitFor("the message's actions", hasText("Copy text"))
+        expandSheet()
         app.onNode(hasText("Copy code")).performClick()
         waitUntil("the block copied from the actions") { copied() == code }
 

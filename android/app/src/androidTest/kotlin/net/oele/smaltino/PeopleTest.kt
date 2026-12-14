@@ -161,6 +161,7 @@ class PeopleTest : AppTest() {
         // Where a message is forwarded to: one, and those chosen.
         app.onNode(hasText(said)).performTouchInput { longClick() }
         waitFor("the way to send it on", hasText("Forward"))
+        expandSheet()
         app.onNodeWithText("Forward").performClick()
         waitFor("where to", hasText("Forward to"))
         waitFor("the other room", hasText("Notes") and hasAnyAncestor(isDialog()))
@@ -170,6 +171,7 @@ class PeopleTest : AppTest() {
         waitUntil("the choice gone") { app.onAllNodes(hasText("Forward to")).fetchSemanticsNodes().isEmpty() }
         app.onNode(hasText(said)).performTouchInput { longClick() }
         waitFor("the way to choose", hasText("Select"))
+        expandSheet()
         app.onNodeWithText("Select").performClick()
         waitFor("the bar", hasTestTag("choosing-bar"))
         app.onNodeWithTag("forward-chosen").performClick()

@@ -132,7 +132,8 @@ class RoomsTest : AppTest() {
         waitFor("the mark that it was sent", hasContentDescription("Sent"))
         app.onNode(hasText("the rota hangs by the door")).performTouchInput { longClick() }
         waitFor("the way to pin it", hasText("Pin"))
-        app.onNodeWithText("Pin").performClick()
+        expandSheet()
+        app.onNodeWithText("Pin").performScrollTo().performClick()
         waitFor("the pinned ones, in the bar", hasContentDescription("1 pinned message"))
         // The room's info has a row for what is pinned, how many before its chevron, as in
         // Element X: it opens the same list, over the conversation.
@@ -478,6 +479,7 @@ class RoomsTest : AppTest() {
         waitFor("the room list", hasContentDescription("New chat, room or space"))
         app.onNode(hasText("Bell tower")).performTouchInput { longClick() }
         waitFor("mentions only, in the room's sheet", isSelected() and hasText("Mentions only"))
+        expandSheet()
         app.onNodeWithText("Mute").performClick()
         waitUntil("the sheet gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
         waitUntil("muted, at the server") { kept() == "mute" }

@@ -58,7 +58,11 @@ fun Dialog(onDismissRequest: () -> Unit, properties: DialogProperties = DialogPr
     androidx.compose.ui.window.Dialog(onDismissRequest, properties, content)
 }
 
-/** Material's sheet from below, while the app is not locked. */
+/**
+ * Short sheets fit their contents. Taller ones open halfway, with Material's handle
+ * to expand or collapse them. Keep the pane title on the moving content so its
+ * accessibility bounds follow the sheet when dragged.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModalBottomSheet(

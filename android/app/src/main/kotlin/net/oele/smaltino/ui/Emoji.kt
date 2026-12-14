@@ -6,7 +6,6 @@ import android.graphics.Paint
 import android.net.Uri
 import androidx.emoji2.text.EmojiCompat
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -286,12 +285,11 @@ class CustomEmoji(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EmojiPicker(onDismiss: () -> Unit, custom: CustomEmoji? = null, user: String? = custom?.client?.userId(), onPick: (String) -> Unit) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        modifier = Modifier.semantics { paneTitle = t("Emoji") },
-    ) {
-        Column(Modifier.fillMaxWidth().height(460.dp).padding(start = Space.m, end = Space.m, bottom = Space.m)) { EmojiBody(onPick, custom, user) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.semantics { paneTitle = t("Emoji") }.fillMaxWidth().height(460.dp)
+                .padding(start = Space.m, end = Space.m, bottom = Space.m),
+        ) { EmojiBody(onPick, custom, user) }
     }
 }
 

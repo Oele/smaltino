@@ -174,6 +174,7 @@ class SteadyTest : AppTest() {
         fun forward(words: String) {
             app.onNode(hasText(words)).performTouchInput { longClick() }
             waitFor("the way to send it on", hasText("Forward"))
+            expandSheet()
             app.onNodeWithText("Forward").performClick()
             waitFor("where to", hasText("Forward to"))
             app.onNodeWithText("Notes").performClick()
