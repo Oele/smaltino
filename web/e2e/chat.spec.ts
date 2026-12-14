@@ -19511,14 +19511,28 @@ test("creating an account asks the selected server for signup and leaves ordinar
   let hold!: (route: Route) => void;
   const pending = new Promise<Route>((resolve) => { hold = resolve; });
   await page.context().route(authorizing, (route) => hold(route), { times: 1 });
+  // Chromium defers scripts in the popup until navigation finishes. Observe
+  // the real blank window from the app, after its synchronous click handler.
+  const observed = await page.evaluateHandle(() => {
+    const open = window.open;
+    const state = { detached: false };
+    window.open = (...args) => {
+      window.open = open;
+      const child = open.call(window, ...args);
+      queueMicrotask(() => { state.detached = child !== null && child.opener === null; });
+      return child;
+    };
+    return state;
+  });
   const [blank, request] = await Promise.all([page.waitForEvent("popup"), pending, create.click()]);
   try {
     expect(blank.url()).toBe("about:blank");
-    expect(await blank.evaluate(() => window.opener === null)).toBe(true);
+    expect(await observed.evaluate((state) => state.detached)).toBe(true);
     await stop();
     await expect.poll(() => blank.isClosed()).toBe(true);
   } finally {
     await request.abort();
+    await observed.dispose();
   }
   await server.fill(OAUTH_LAB!);
   await expect(cancelled).toHaveCount(0);
@@ -19636,10 +19650,29 @@ test("signing in at the server's own page, and staying signed in as the tokens a
  * app the time to have taken it, had it taken it.
  */
 async function forgedAnswer(page: Page, query: string): Promise<void> {
+  const target = `${new URL(page.url()).origin}/oauth.html?${query}`;
   const forged = await page.context().newPage();
-  await forged.goto(`${new URL(page.url()).origin}/oauth.html?${query}`);
-  await page.waitForTimeout(1500);
-  if (!forged.isClosed()) await forged.close();
+  const listener = await page.evaluateHandle((target) => {
+    const channel = new BroadcastChannel("smaltino.oauth");
+    const seen = { channel, received: false };
+    channel.onmessage = ({ data }) => {
+      if (data?.url === target) seen.received = true;
+    };
+    return seen;
+  }, target);
+  try {
+    // oauth.js can close its page before Firefox returns a navigation response.
+    // Navigate in the browser and wait for the broadcast on the sign-in page.
+    await forged.evaluate((target) => {
+      setTimeout(() => location.assign(target), 0);
+    }, target);
+    await expect.poll(() => listener.evaluate((seen) => seen.received)).toBe(true);
+    await page.waitForTimeout(1500);
+  } finally {
+    if (!forged.isClosed()) await forged.close();
+    await listener.evaluate((seen) => seen.channel.close());
+    await listener.dispose();
+  }
 }
 
 test("signing in the older way through a browser: single sign-on", async ({ browser }) => {
