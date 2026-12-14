@@ -8818,6 +8818,9 @@ test("the list invites people to Smaltino with only the public link and respects
   await choose();
   const dialog = page.getByRole("dialog", { name: title });
   await expect(dialog).toContainText("The link could not be copied.");
+  // The dialog hides the background from role queries. Check the DOM now, before the toast expires.
+  const copied = page.locator(".toast").filter({ hasText: "Link copied." });
+  expect(await copied.count()).toBe(0);
   expect(await attempts.jsonValue()).toEqual([{ url: link }, link]);
   const field = dialog.getByRole("textbox", { name: "Link", exact: true });
   await expect(field).toBeFocused();
@@ -8827,6 +8830,7 @@ test("the list invites people to Smaltino with only the public link and respects
   if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/invite-app-manual.png" });
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
+  expect(await copied.count()).toBe(0);
   await expect(plus).toBeFocused();
   await expect(row(page, "Private studio")).toHaveAttribute("aria-current", "page");
   await expect(composer(page)).toHaveValue("An unfinished thought");

@@ -22,18 +22,26 @@ export interface Toasted {
 }
 
 /** What is being said, and the way to say something. */
-export function useToasts(): { shown?: Toasted; say: (text: string) => void } {
+export function useToasts(): { shown?: Toasted; say: (text: string) => () => void } {
   const [shown, setShown] = useState<Toasted>();
   const said = useRef(0);
-  const say = useCallback((text: string) => setShown({ text, key: ++said.current, going: false }), []);
+  const say = useCallback((text: string) => {
+    const key = ++said.current;
+    setShown({ text, key, going: false });
+    // The caller can dismiss just this toast, even if a later one has the same words.
+    return () => setShown((current) => current?.key === key ? undefined : current);
+  }, []);
   useEffect(() => {
     if (!shown) return;
     // Where less motion is asked for, it is simply gone after its time.
     const still = lessMotion();
     // (Going takes the motion token "medium", as styles.css has it fade.)
-    const next = shown.going
-      ? setTimeout(() => setShown(undefined), duration("medium"))
-      : setTimeout(() => setShown(still ? undefined : { ...shown, going: true }), TOAST_STAYS_MS);
+    const next = setTimeout(() => {
+      setShown((current) => {
+        if (current !== shown) return current;
+        return shown.going || still ? undefined : { ...shown, going: true };
+      });
+    }, shown.going ? duration("medium") : TOAST_STAYS_MS);
     return () => clearTimeout(next);
   }, [shown]);
   return { shown, say };

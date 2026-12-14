@@ -543,6 +543,7 @@ function Conversations({
   const [newMenu, setNewMenu] = useState<MenuPoint>();
   const [starting, setStarting] = useState<Starting>();
   const invite = useRef<AbortController>(undefined);
+  const dismissInviteCopy = useRef<() => void>(undefined);
   const [manualLink, setManualLink] = useState<HTMLElement>();
   useLayoutEffect(() => {
     const clear = () => {
@@ -562,13 +563,15 @@ function Conversations({
   async function inviteToApp() {
     const from = newMenu?.from;
     if (!from || account.state !== "usable") return;
+    dismissInviteCopy.current?.();
+    dismissInviteCopy.current = undefined;
     from.focus({ preventScroll: true });
     const request = new AbortController();
     invite.current = request;
     const result = await shareApp(request.signal);
     if (request.signal.aborted) return;
     invite.current = undefined;
-    if (result === "copied") overAll.say(t("Link copied."));
+    if (result === "copied") dismissInviteCopy.current = overAll.say(t("Link copied."));
     if (result === "failed") setManualLink(from);
   }
   const [showingSecurity, setShowingSecurity] = useState(false);
