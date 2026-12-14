@@ -245,12 +245,18 @@ class RoomsLookTest : AppTest() {
         fun fullyVisible(label: String) {
             val chip = app.onNode(options and hasText(t(label)))
             chip.assertIsSelected()
-            waitUntil("all of $label visible beside Clear") {
-                val whole = chip.getUnclippedBoundsInRoot()
-                val visible = chip.fetchSemanticsNode().boundsInRoot
-                val clear = app.onNodeWithTag("conversation-filter-clear").fetchSemanticsNode().boundsInRoot
-                val width = (whole.right.value - whole.left.value) * dp
-                visible.width > 0 && abs(visible.width - width) <= 1f && visible.right <= clear.left + 1f
+            var bounds = "no measurements"
+            try {
+                waitUntil("all of $label visible beside Clear") {
+                    val whole = chip.getUnclippedBoundsInRoot()
+                    val visible = chip.fetchSemanticsNode().boundsInRoot
+                    val clear = app.onNodeWithTag("conversation-filter-clear").fetchSemanticsNode().boundsInRoot
+                    val width = (whole.right.value - whole.left.value) * dp
+                    bounds = "whole=$whole, width=${width}px, visible=$visible, clear=$clear"
+                    visible.width > 0 && abs(visible.width - width) <= 1f && visible.right <= clear.left + 1f
+                }
+            } catch (e: AssertionError) {
+                throw AssertionError("${e.message} ($bounds)", e)
             }
         }
         checkFilters()

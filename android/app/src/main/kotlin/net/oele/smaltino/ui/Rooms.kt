@@ -90,6 +90,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import net.oele.smaltino.Client
@@ -201,26 +202,31 @@ private fun ConversationFilters(rooms: Rooms) {
     val latest = selected.lastOrNull()
     val reveal = remember { BringIntoViewRequester() }
     var width by remember { mutableIntStateOf(0) }
+    var latestWidth by remember(latest) { mutableIntStateOf(0) }
     val density = LocalDensity.current
     // At large text sizes a long label may need to wrap beside Clear.
     val fit = if (width > 0) Modifier.widthIn(max = with(density) { width.toDp() }) else Modifier
-    // Clear takes space and a tick changes the chip's width. Wait for the new
-    // layout, including when the list is shown again with the same selection.
-    LaunchedEffect(selected, width, density) {
-        if (latest != null && width > 0) {
+    // Clear shrinks the strip once. The tick can keep widening the chip over
+    // several frames. Observe both sizes, so scrolling by hand stays put.
+    LaunchedEffect(selected, width, latestWidth, density) {
+        if (latest != null && width > 0 && latestWidth > 0) {
             withFrameNanos {}
             reveal.bringIntoView()
         }
     }
     Row(
-        Modifier.fillMaxWidth().testTag("conversation-filter").semantics { contentDescription = t("Conversation filters") },
+        // A partly scrolled row can still extend into the strip in the accessibility tree.
+        // Keep the filters above the list while its rows move under them.
+        Modifier.fillMaxWidth().zIndex(1f).testTag("conversation-filter").semantics { contentDescription = t("Conversation filters") },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ChipSet(Modifier.weight(1f).onSizeChanged { width = it.width }, scroll = true, inset = Space.m) {
             for ((choice, label) in conversationFilters) {
                 Chip(
                     t(label), onClick = { rooms.toggleFilter(choice) },
-                    modifier = if (choice == latest) fit.bringIntoViewRequester(reveal) else fit,
+                    modifier = if (choice == latest) {
+                        fit.onSizeChanged { latestWidth = it.width }.bringIntoViewRequester(reveal)
+                    } else fit,
                     chosen = choice in selected, ticked = true,
                 )
             }
