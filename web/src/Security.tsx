@@ -2234,7 +2234,7 @@ function SignOutQuestion({
 
   async function check(event: FormEvent) {
     event.preventDefault();
-    if (!checking || key.trim() === "") return;
+    if (!checking || busy || right === true || key.trim() === "") return;
     setBusy(true);
     setProblem(undefined);
     setRight(undefined);
@@ -2273,23 +2273,27 @@ function SignOutQuestion({
       <form className="stack" onSubmit={check}>
         <p>{text}</p>
         {checking && (
-          <label>
-            {t("Recovery key")}
-            <input
-              value={key}
-              onChange={(e) => {
-                setKey(e.target.value);
-                setRight(undefined);
-              }}
-              placeholder="EsTc 5oNy …"
-              autoCapitalize="none"
-              autoCorrect="off"
-              autoComplete="off"
-              spellCheck={false}
-              autoFocus
-              readOnly={right === true}
-            />
-          </label>
+          <TextInput
+            // A new field masks the key again when it is checked. Keep Enter for checking even when shown.
+            key={busy ? "checking" : "key"}
+            kind="password"
+            reveal={{ show: t("Show recovery key"), hide: t("Hide recovery key") }}
+            monospace
+            label={t("Recovery key")}
+            value={key}
+            onChange={(value) => {
+              setKey(value);
+              setRight(undefined);
+            }}
+            placeholder="EsTc 5oNy …"
+            autoCapitalize="none"
+            autoCorrect="off"
+            autoComplete="off"
+            spellCheck={false}
+            autoFocus
+            disabled={busy}
+            readOnly={right === true}
+          />
         )}
         {right === true && <p role="status">{t("That is your recovery key.")}</p>}
         {right === false && (

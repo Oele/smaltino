@@ -1514,7 +1514,9 @@ async function themedShots(page: Page, name: string) {
 // leads back to the question. With a recovery key: whether the user has it, which is
 // checked in the dialog itself. Another device left: the messages stay readable there.
 // Signing out "anyway" signs out; "Cancel" keeps the session.
-test("signing out warns when encrypted messages would be lost", async ({ browser }) => {
+// Keep this test's one-time key out of failure traces and screenshots.
+const signOutTest = test.extend({ trace: "off", screenshot: "off" });
+signOutTest("signing out warns when encrypted messages would be lost", async ({ browser }) => {
   test.setTimeout(120_000);
   const run = runId();
   const tove = await register(`tove${run}`);
@@ -1541,25 +1543,71 @@ test("signing out warns when encrypted messages would be lost", async ({ browser
   await lost.getByRole("button", { name: "Set up recovery" }).click();
   await expect(lost).toHaveCount(0);
   await a.getByRole("button", { name: "Create recovery key" }).click();
-  const key = (await a.getByLabel("Recovery key").innerText()).trim();
+  const saved = await a.getByLabel("Recovery key").evaluateHandle((el) => ({ key: el.textContent!.trim() }));
   await a.getByRole("button", { name: "I have saved it" }).click();
   const keyAsked = a.getByRole("alertdialog", { name: "Do you have your recovery key?" });
   await expect(keyAsked).toContainText("You need it to read your encrypted messages");
   await expect(keyAsked.locator(".dialog-actions").getByRole("button")).toHaveText(["Cancel", "Check my key", "Sign out"]);
   await themedShots(a, "signout-key-needed");
 
-  // A key mistyped is refused in the dialog; the right one is taken (with Enter as well).
-  await keyAsked.getByRole("button", { name: "Check my key" }).click();
-  const field = keyAsked.getByLabel("Recovery key");
+  // Only a stand-in is revealed. Cancelling an open eye leaves no value or preference behind.
+  const check = keyAsked.getByRole("button", { name: "Check my key" });
+  const field = keyAsked.getByLabel("Recovery key", { exact: true });
+  const show = keyAsked.getByRole("button", { name: "Show recovery key", exact: true });
+  const hide = keyAsked.getByRole("button", { name: "Hide recovery key", exact: true });
+  await check.click();
   await expect(field).toBeFocused();
-  await field.fill(`${key.slice(0, -1)}${key.endsWith("a") ? "b" : "a"}`);
-  await keyAsked.getByRole("button", { name: "Check my key" }).click();
+  await expect(field).toHaveAttribute("type", "password");
+  await expect(check).toBeDisabled();
+  await field.fill("test entry");
+  await show.press("Enter");
+  await expect(field).toHaveJSProperty("type", "text");
+  await expect(field).toHaveValue("test entry");
+  await expect(field).toHaveAttribute("autocapitalize", "none");
+  await expect(field).toHaveAttribute("autocorrect", "off");
+  await expect(field).toHaveAttribute("autocomplete", "off");
+  await expect(field).toHaveAttribute("spellcheck", "false");
+  await hide.click();
+  await expect(field).toHaveAttribute("type", "password");
+  await expect(field).toHaveValue("test entry");
+  await show.click();
+  await field.press("Enter");
   await expect(keyAsked.getByRole("alert")).toHaveText("That is not your recovery key.");
+  await expect(field).toHaveAttribute("type", "password");
+  await show.click();
+  await keyAsked.getByRole("button", { name: "Cancel" }).click();
+  await expect(keyAsked).toHaveCount(0);
+  await a.getByRole("button", { name: "Sign out", exact: true }).click();
+  await check.click();
+  await expect(field).toHaveAttribute("type", "password");
+  await expect(field).toBeEmpty();
+  await expect(show).toBeVisible();
+
+  // Keep the generated key inside the page, out of Playwright's fill arguments and failure messages.
+  const enterKey = (mistype: boolean) =>
+    field.evaluate(
+      (input, { saved, mistype }) => {
+        const key = saved.key;
+        const value = mistype ? key.slice(0, -1) + (key.endsWith("a") ? "b" : "a") : ` ${key} `;
+        // Set the native value so React observes the edit on the input event.
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      },
+      { saved, mistype },
+    );
+  await enterKey(true);
+  await check.click();
+  await expect(keyAsked.getByRole("alert")).toHaveText("That is not your recovery key.");
+  await expect(field).toHaveAttribute("type", "password");
+  await expect(field).toBeEditable();
   await themedShots(a, "signout-key-wrong");
-  await field.fill(` ${key} `);
+  await enterKey(false);
+  await saved.dispose();
   await field.press("Enter");
   await expect(keyAsked.getByRole("status")).toHaveText("That is your recovery key.");
-  await expect(keyAsked.getByRole("button", { name: "Check my key" })).toHaveCount(0);
+  await expect(check).toHaveCount(0);
+  await expect(field).toHaveAttribute("type", "password");
+  await expect(field).toHaveJSProperty("readOnly", true);
   await themedShots(a, "signout-key-right");
   // Nothing was done with it: this device is as it was.
   await expect(keyAsked).toBeVisible();
