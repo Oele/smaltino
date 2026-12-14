@@ -103,11 +103,14 @@ sync() {
     local files
     files=$(mktemp)
     git ls-files -co --exclude-standard | grep -v '^scripts/channel\.sh$' > "$files"
-    rsync -a --files-from="$files" ./ "$mac:$copy/"
+    # A different checkout can have older sources, or the same sizes and timestamps.
+    # Compare contents in both passes and leave changed files at the Mac's write time
+    # so Cargo and Xcode notice them. Identical files keep their existing timestamps.
+    rsync -ac --no-times --files-from="$files" ./ "$mac:$copy/"
     rm -f "$files"
     # The app's sources as they are here, removals too: Xcode builds whatever is in the
     # folders, and a file left behind there would still be compiled.
-    rsync -a --delete --exclude generated/ --exclude build/ --exclude xcuserdata/ ios/ "$mac:$copy/ios/"
+    rsync -ac --no-times --delete --exclude generated/ --exclude build/ --exclude xcuserdata/ ios/ "$mac:$copy/ios/"
     # Reuse a local Cargo checkout of vermiculatum on the remote builder when available.
     local mirror
     for mirror in "$HOME"/.cargo/git/db/vermiculatum-*/; do
