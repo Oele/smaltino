@@ -186,6 +186,12 @@ final class ShareTests: AppTest {
         }
         element("sent-done").tap()
         XCTAssertTrue(refused.waitForNonExistence(timeout: 15), "what it said, put away")
+        if element("composer").exists { app.navigationBars.buttons.firstMatch.tap() }
+        let row = app.buttons["room \(hall)"]
+        try await eventually("the refused share in the hall's preview") {
+            row.isHittable && row.label.contains("Not sent: Kiln at noon")
+        }
+        shot("share-refused-preview")
     }
 
     func testALinkGivenAlsoAsWordsIsLaidReadyOnce() async throws {

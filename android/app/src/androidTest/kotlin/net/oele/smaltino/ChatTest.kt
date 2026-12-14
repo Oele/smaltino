@@ -684,6 +684,11 @@ class ChatTest : AppTest() {
         app.onNode(hasTestTag("sent-to-room") and hasText("Shed", substring = true)).performClick()
         waitFor("the shed, open", hasTestTag("composer"))
         waitFor("the file there", hasText("plans.txt", substring = true))
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        val refused = hasClickAction() and hasText("Hall") and hasText("Not sent:", substring = true)
+        waitFor("the refused share in the hall's preview", refused)
+        app.onNode(refused).assertIsDisplayed()
+        shot("share-refused-preview")
     }
 
     /**

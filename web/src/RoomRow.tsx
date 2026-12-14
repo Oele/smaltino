@@ -33,7 +33,7 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
           ? t("Invitation from {name}", { name: room.inviter.display_name ?? localpart(room.inviter.user_id) })
           : t("Invitation")
         : room.latest
-          ? `${room.latest.is_own ? t("You") : room.latest.sender}: ${oneLine(room.latest.text)}`
+          ? `${room.latest.is_failed ? t("Not sent") : room.latest.is_own ? t("You") : room.latest.sender}: ${oneLine(room.latest.text)}`
           : "";
   const calling = room.in_call.length > 0;
   // Marked as unread, with nothing new in it to count.

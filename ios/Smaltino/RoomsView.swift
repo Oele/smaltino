@@ -585,7 +585,9 @@ struct RoomRow: View {
     private var latestLine: String? {
         if room.membership == .knocked { return t("Asked to join") }
         guard let latest = room.latest else { return nil }
-        return "\(latest.isOwn ? t("You") : latest.sender): \(oneLine(latest.text))"
+        let sender = latest.isOwn ? t("You") : latest.sender
+        let prefix = latest.isFailed ? t("Not sent") : sender
+        return "\(prefix): \(oneLine(latest.text))"
     }
 }
 

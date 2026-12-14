@@ -11,4 +11,4 @@ sender: string, is_own: boolean, text: string,
 /**
  * Milliseconds since the Unix epoch.
  */
-timestamp: number, };
+timestamp: number, is_failed: boolean, };

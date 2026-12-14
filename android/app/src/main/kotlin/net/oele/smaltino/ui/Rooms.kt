@@ -989,7 +989,14 @@ internal fun RoomRow(
     val preview = when {
         room.membership == Membership.KNOCKED -> t("Asked to join")
         invited -> room.inviter?.let { t("Invitation from {name}", "name" to (it.displayName ?: localpart(it.userId))) } ?: t("Invitation")
-        latest != null -> "${if (latest.isOwn) t("You") else latest.sender}: ${oneLine(latest.text)}"
+        latest != null -> {
+            val who = when {
+                latest.isFailed -> t("Not sent")
+                latest.isOwn -> t("You")
+                else -> latest.sender
+            }
+            "$who: ${oneLine(latest.text)}"
+        }
         else -> ""
     }
     val calling = room.inCall.isNotEmpty()

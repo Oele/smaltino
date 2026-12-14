@@ -7853,6 +7853,14 @@ test("a message is forwarded to several conversations at once, and each says how
   // Why, in plain words: not what the server said (M_FORBIDDEN), which goes to the logs.
   await expect(outcome(`Hall ${run}`)).toContainText("Not sent: you may not send there, or you left it.");
   await expect(outcome(`Hall ${run}`)).not.toContainText("M_FORBIDDEN");
+  // The modal keeps the room list out of the accessibility tree. Its visible
+  // preview must distinguish the local copy from a message Bo actually got.
+  const preview = a.locator("button.room-row").filter({ hasText: `Hall ${run}` }).locator(".list-row-supporting");
+  const copies = async () =>
+    (await rawEvents(boToken, hall)).filter((e) => e.type === "m.room.message" && e.content.body === "the glaze is ready").length;
+  await expect(preview).toBeVisible();
+  await expect(preview).toHaveText("Not sent: the glaze is ready");
+  expect(await copies()).toBe(0);
   await themedShots(a, "multishare-summary-failed");
   // Allowed to write, "Try again" sends what waited there.
   await levels(0);
@@ -7860,6 +7868,8 @@ test("a message is forwarded to several conversations at once, and each says how
   const sent = a.getByRole("dialog", { name: "Sent to 3 conversations" });
   await expect(sent).toBeVisible();
   await expect(outcome(`Hall ${run}`)).toContainText("Sent");
+  await expect(preview).toHaveText("You: the glaze is ready");
+  await expect.poll(copies).toBe(1);
   await themedShots(a, "multishare-summary");
   // A click on one opens it, with the message there, forwarded, once.
   await sent.getByRole("button", { name: new RegExp(`^Hall ${run}`) }).click();

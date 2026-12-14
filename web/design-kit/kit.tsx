@@ -151,7 +151,9 @@ export function RoomRow({ name, hue, picture, said, sender, own, time, unread, m
     member_count: 2,
     inviter: invitedBy ? person(invitedBy) : null,
     in_call: callers.map(person),
-    latest: said === undefined || invitedBy ? null : { sender: sender ?? "", is_own: yes(own), text: said, timestamp: today(time) },
+    latest: said === undefined || invitedBy ? null : { sender: sender ?? "", is_own: yes(own), text: said, timestamp: today(time), is_failed: false },
+    is_muted: false,
+    group_notifications: false,
   };
   return <AppRoomRow client={KIT_CLIENT} room={room} current={yes(current)} onSelect={onSelect ?? (() => {})} />;
 }

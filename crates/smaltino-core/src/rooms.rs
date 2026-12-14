@@ -58,7 +58,7 @@ use matrix_sdk_ui::{
             new_filter_normalized_match_room_name,
         },
     },
-    timeline::{LatestEventValue, RoomExt, TimelineDetails},
+    timeline::{LatestEventValue, LatestEventValueLocalState, RoomExt, TimelineDetails},
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
@@ -195,6 +195,8 @@ pub struct LatestEvent {
     /// Milliseconds since the Unix epoch.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub timestamp: u64,
+    // This local message or an earlier one blocking it could not be sent.
+    pub is_failed: bool,
 }
 
 /// One row of the room list.
@@ -677,6 +679,40 @@ async fn muted(room: &Room, state: RoomState, heard: &NotificationSettings) -> b
             == Some(RoomNotificationMode::Mute)
 }
 
+fn latest_event(value: LatestEventValue) -> Option<LatestEvent> {
+    let (timestamp, sender, is_own, profile, content, is_failed) = match value {
+        LatestEventValue::Remote {
+            timestamp,
+            sender,
+            is_own,
+            profile,
+            content,
+        } => (timestamp, sender, is_own, profile, content, false),
+        LatestEventValue::Local {
+            timestamp,
+            sender,
+            profile,
+            content,
+            state,
+        } => {
+            let failed = matches!(state, LatestEventValueLocalState::CannotBeSent);
+            (timestamp, sender, true, profile, content, failed)
+        }
+        LatestEventValue::None | LatestEventValue::RemoteInvite { .. } => return None,
+    };
+    let name = match profile {
+        TimelineDetails::Ready(p) => p.display_name,
+        _ => None,
+    };
+    Some(LatestEvent {
+        text: describe(&content, &sender, name.as_deref()).preview(),
+        sender: name.unwrap_or_else(|| sender.to_string()),
+        is_own,
+        timestamp: timestamp.0.into(),
+        is_failed,
+    })
+}
+
 async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) -> RoomSummary {
     // Only the name the SDK has worked out itself. Computing it here as well would race
     // with the SDK doing so after each sync, and the older result could be the one that
@@ -684,35 +720,7 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
     let name = room
         .cached_display_name()
         .map_or_default(|name| crate::bidi::cleaned(name.to_string()));
-    let latest = match RoomExt::latest_event(room).await {
-        LatestEventValue::Remote {
-            timestamp,
-            sender,
-            is_own,
-            profile,
-            content,
-        } => Some((timestamp, sender, is_own, profile, content)),
-        LatestEventValue::Local {
-            timestamp,
-            sender,
-            profile,
-            content,
-            ..
-        } => Some((timestamp, sender, true, profile, content)),
-        LatestEventValue::None | LatestEventValue::RemoteInvite { .. } => None,
-    }
-    .map(|(timestamp, sender, is_own, profile, content)| {
-        let name = match profile {
-            TimelineDetails::Ready(p) => p.display_name,
-            _ => None,
-        };
-        LatestEvent {
-            text: describe(&content, &sender, name.as_deref()).preview(),
-            sender: name.unwrap_or_else(|| sender.to_string()),
-            is_own,
-            timestamp: timestamp.0.into(),
-        }
-    });
+    let latest = latest_event(RoomExt::latest_event(room).await);
     // What the SDK takes the room for. It can take a room the user is in for an invitation
     // again (see `settle`), and go on doing so until something happens in the room: for a
     // minute and more, on a busy machine.
