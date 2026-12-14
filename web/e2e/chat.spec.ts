@@ -8035,7 +8035,74 @@ test("unread counts can become dots on this device while mentions and totals sta
   await expect(named).toHaveText("@1");
   await expect(marked).toHaveText("");
   await expect(page).toHaveTitle("(3) Smaltino");
+
+  const wheelRow = row(page, "Wheel");
+  const more = nav.getByRole("button", { name: "More about Wheel", exact: true });
+  const wheelMenu = page.getByRole("menu", { name: "Wheel", exact: true });
+  const box = async (target: Locator) => (await target.boundingBox())!;
+  const end = (rect: { x: number; width: number }) => rect.x + rect.width;
+  const time = wheelRow.locator("time");
+  const position = () => wheelRow.evaluate((el) => ({
+    height: el.getBoundingClientRect().height,
+    picture: el.querySelector(".avatar")!.getBoundingClientRect().left,
+    words: el.querySelector(".list-row-text")!.getBoundingClientRect().left,
+  }));
+  // A badge can have the correct size yet be behind the menu button.
+  const unobstructed = async (mention: string) => {
+    await expect(more).toHaveCSS("opacity", "1");
+    await expect(named).toHaveText(mention);
+    const button = await box(more);
+    expect(button.width).toBe(28);
+    for (const part of [time, named]) {
+      await expect(part).toBeVisible();
+      expect(end(await box(part))).toBeLessThan(button.x);
+    }
+    return button;
+  };
+  const hover = async (mention: string) => {
+    await page.mouse.move(1, 1);
+    expect(await wheelRow.evaluate((el) => el.matches(":hover"))).toBe(false);
+    const resting = await position();
+    const edge = end(await box(wheelRow)) - 12; // 16px from the list edge.
+    for (const part of [time, named]) expect(Math.abs(end(await box(part)) - edge)).toBeLessThan(1.01);
+    await wheelRow.hover();
+    await unobstructed(mention);
+    expect(await position()).toEqual(resting);
+  };
+  const expanded = async (keys: boolean, mention: string) => {
+    const resting = await position();
+    if (keys) {
+      await page.mouse.move(1, 1);
+      await wheelRow.focus();
+      await page.keyboard.press("Tab");
+      await expect(more).toBeFocused();
+      await unobstructed(mention);
+      await page.keyboard.press("Enter");
+    } else {
+      await more.click();
+    }
+    await expect(wheelMenu.getByRole("menuitem", { name: "Mark as read", exact: true })).toBeVisible();
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+    await page.mouse.move(1, 1);
+    expect(await wheelRow.evaluate((el) => el.parentElement!.matches(":hover"))).toBe(false);
+    const button = await unobstructed(mention);
+    expect((await box(wheelMenu)).x).toBeGreaterThanOrEqual(button.x - 1);
+    expect(await position()).toEqual(resting);
+    await page.keyboard.press("Escape");
+    await expect(wheelMenu).toHaveCount(0);
+    if (keys) {
+      await expect(more).toBeFocused();
+      await unobstructed(mention);
+    }
+  };
+  await hover("@1");
   if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-counts.png" });
+  await expanded(false, "@1");
+  const width = page.getByRole("separator", { name: "Width of the list" });
+  await width.press("Home");
+  await expect(width).toHaveAttribute("aria-valuenow", "224");
+  await hover("@1");
+  await width.press("Enter");
 
   const dialog = page.getByRole("dialog", { name: "Account" });
   const choice = dialog.getByRole("switch", { name: "Show unread counts", exact: true });
@@ -8075,6 +8142,7 @@ test("unread counts can become dots on this device while mentions and totals sta
   await expect(named).toHaveCSS("color", "rgb(105, 0, 5)");
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(named).toBeInViewport();
+  await hover("@");
   if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-dots.png" });
   await page.setViewportSize({ width: 1280, height: 720 });
 
@@ -8092,7 +8160,9 @@ test("unread counts can become dots on this device while mentions and totals sta
   await expect(folded.locator(".section-header-title")).toHaveText("Low priority (1)");
   await expect(folded.getByRole("img", { name: "2 unread" })).toHaveText("");
   await expect(folded.locator(".badge")).toHaveCSS("width", "10px");
+  await hover("@");
   if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-section.png" });
+  await expanded(true, "@");
 
   await openRow(page, "Wheel");
   await expect(named).toHaveCount(0);
@@ -8148,6 +8218,7 @@ test("a room marked as unread has a dot in the list until it is marked as read",
     return colour;
   });
   expect(await dot.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(primary);
+  await j.mouse.move(1, 1); // Measure the resting dot after the menu closes.
   const [seen, whole] = await Promise.all([dot.boundingBox(), row(j, kettle).boundingBox()]);
   expect(Math.abs(seen!.width - 10)).toBeLessThan(1.01);
   expect(Math.abs(seen!.height - 10)).toBeLessThan(1.01);
@@ -18152,6 +18223,7 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
   near((await box(row(a, `Raku ${run}`))).height, 72, "a room read");
   // At its end the time, the call and the badge side by side under it, all ending 16 px
   // from the list's edge (12 in the row, which stands 4 in), 16 px from the words.
+  await a.mouse.move(1, 1); // Measure the resting row, with its menu button out of the way.
   const meta = kilnRow.locator(".list-row-meta");
   await expect(meta).toHaveCSS("font-variant-numeric", "tabular-nums");
   const [metaBox, timeBox, callBox, badgeBox, wordsBox] = await Promise.all([box(meta), box(kilnRow.locator("time")), box(call), box(badge), box(kilnRow.locator(".list-row-text"))]);

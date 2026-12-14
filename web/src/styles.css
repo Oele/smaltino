@@ -1176,11 +1176,26 @@ dialog:has(> .dialog-body > .staying) { scroll-padding-bottom: 6rem; }
 .spaces { flex: 1; min-width: 0; padding: var(--space-s) var(--space-m); }
 /* The rooms a server lists, as list rows (ListRow.tsx): a part of the dialog that scrolls. */
 .public-rooms { max-height: 45vh; overflow-y: auto; }
-/* The dots on a row of the list, and the menu behind them: an IconButton of 28 on the row's
-   ground, over its time and badges. */
+/* The dots on a row of the list. Keep the button in the tab order while out of sight. */
 .rooms li { position: relative; }
-button.icon-button.room-more { position: absolute; top: 50%; right: var(--space-s); transform: translateY(-50%); display: none; width: 1.75rem; height: 1.75rem; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg); color: var(--fg); }
-.rooms li:hover .room-more, button.icon-button.room-more:focus-visible, button.icon-button.room-more[aria-expanded="true"] { display: inline-flex; }
+button.icon-button.room-more { position: absolute; top: 50%; right: var(--space-s); transform: translateY(-50%); width: 1.75rem; height: 1.75rem; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg); color: var(--fg); }
+@media (hover: hover) {
+  .rooms li:not(:hover) > .room-more:not(:focus-visible, [aria-expanded="true"]) { opacity: 0; pointer-events: none; }
+  /* Leave 8px between the marks and the 28px button, including while its menu has the
+     focus. Where words wrap, keep that space so hovering never adds a line. */
+  .rooms .room-row:has(+ .room-more) { --more-reserve: 1.75rem; }
+  .rooms li:hover > .room-row:has(+ .room-more),
+  .rooms .room-row:has(+ .room-more:is(:focus-visible, [aria-expanded="true"])),
+  :root[data-large-text] .rooms .room-row:has(+ .room-more) {
+    --more-reserve: 0px;
+    padding-inline-end: calc(var(--space-xxl) + var(--space-s));
+  }
+  /* Use the same 40% limit with the dots hidden as with them shown. On a narrow list
+     a muted call and a mention can take two lines, but never change height on hover. */
+  .rooms .room-row:has(+ .room-more) > .list-row-meta { max-width: calc((100% - var(--more-reserve)) * 0.4); }
+  .rooms .room-row:has(+ .room-more) .room-marks { max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+  :root[data-large-text] .sidebar nav .section-header.folds > button:has(> .badge) { padding-inline-end: calc(var(--space-xxl) + var(--space-m)); }
+}
 /* Where nothing hovers, the dots are always there, at the list's edge: the rows' time and
    badges end before them, and a folded section's badge with them. */
 @media (hover: none) {
