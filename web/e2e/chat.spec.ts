@@ -19459,7 +19459,9 @@ test("creating an account asks the selected server for signup and leaves ordinar
   const target = new URL((await metadata.json()).authorization_endpoint);
   expect(target.hostname).toBe("localhost");
   const authorizing = (url: URL) => url.origin === target.origin && url.pathname === target.pathname;
-  await page.context().route(authorizing, (route) => route.fulfill({ contentType: "text/html", body: "<title>Local authorization</title>" }));
+  const stub = (route: Route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Local authorization</title>" });
+  await page.context().route(authorizing, stub);
+  const cancelled = page.getByRole("status").filter({ hasText: "Cancelled in Smaltino. Close the server's window if it is still open." });
   const start = async (button: Locator) => {
     const [popup] = await Promise.all([page.waitForEvent("popup"), button.click()]);
     await popup.waitForURL(authorizing);
@@ -19471,15 +19473,25 @@ test("creating an account asks the selected server for signup and leaves ordinar
     await expect(qr).toBeDisabled();
     await expect(server).not.toBeEditable();
     await expect(cancel).toBeEnabled();
+    await expect(cancelled).toHaveCount(0);
     return { popup, params };
+  };
+  const stop = async () => {
+    await cancel.click();
+    await expect(cancelled).toBeVisible();
+    await expect(cancel).toHaveCount(0);
+    await expect(signIn).toBeEnabled();
+    await expect(create).toBeEnabled();
+    await expect(qr).toBeEnabled();
+    await expect(server).toBeEditable();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    expect(await page.evaluate(() => localStorage.getItem("smaltino.sessions"))).toBeNull();
   };
   const signup = await start(create);
   expect(signup.params.getAll("prompt")).toEqual(["create"]);
   if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/signup-wait.png" });
-  await cancel.click();
-  await expect.poll(() => signup.popup.isClosed()).toBe(true);
-  await expect(signIn).toBeEnabled();
-  await expect(page.getByRole("alert")).toHaveCount(0);
+  await stop();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/signup-cancel.png" });
 
   const ordinary = await start(signIn);
   expect(ordinary.params.getAll("prompt")).not.toContain("create");
@@ -19488,10 +19500,28 @@ test("creating an account asks the selected server for signup and leaves ordinar
   await forgedAnswer(page, `state=${encodeURIComponent(signup.params.get("state")!)}&error=access_denied`);
   await expect(cancel).toBeEnabled();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await cancel.click();
-  await expect(signIn).toBeEnabled();
-  await expect.poll(() => ordinary.popup.isClosed()).toBe(true);
+  await stop();
+  // The browser can leave the server's isolated window open. The user can close
+  // it as instructed, even after starting another attempt.
+  for (const { popup } of [signup, ordinary]) {
+    if (!popup.isClosed()) await popup.close();
+  }
+  // Hold the first navigation. Before the server's page loads and isolates
+  // the popup, Cancel must still close the blank window itself.
+  let hold!: (route: Route) => void;
+  const pending = new Promise<Route>((resolve) => { hold = resolve; });
+  await page.context().route(authorizing, (route) => hold(route), { times: 1 });
+  const [blank, request] = await Promise.all([page.waitForEvent("popup"), pending, create.click()]);
+  try {
+    expect(blank.url()).toBe("about:blank");
+    expect(await blank.evaluate(() => window.opener === null)).toBe(true);
+    await stop();
+    await expect.poll(() => blank.isClosed()).toBe(true);
+  } finally {
+    await request.abort();
+  }
   await server.fill(OAUTH_LAB!);
+  await expect(cancelled).toHaveCount(0);
   await expect(create).toHaveCount(0);
   await server.blur();
   await expect(qr).toBeEnabled();

@@ -49,6 +49,7 @@
   "Join this room?": "¿Unirte a esta sala?",
   "The link leads to {address}, a room you are not in.": "El enlace lleva a {address}, una sala en la que no estás.",
   "Cancel": "Cancelar",
+  "Cancelled in Smaltino. Close the server's window if it is still open.": "Operación cancelada en Smaltino. Cierra la ventana del servidor si sigue abierta.",
   "Opening…": "Abriendo…",
   "Pick a conversation, or start a new one.": "Elige una conversación o empieza una nueva.",
   "Offline. Reconnecting…": "Sin conexión. Reconectando…",
