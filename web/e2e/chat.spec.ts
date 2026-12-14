@@ -8180,6 +8180,131 @@ test("unread counts can become dots on this device while mentions and totals sta
   await expect(page).toHaveTitle("Smaltino");
 });
 
+// All three marks together, with the longest count. Let the device count up to the
+// mention before muting the room. Bo's call membership needs no media server.
+async function mutedCallRow(page: Page, touch: boolean) {
+  const run = runId();
+  const ada = await register(`ada${run}`), bo = await register(`bo${run}`);
+  const token = await apiToken(bo);
+  const room = await createPlainRoom(token, "Kiln", [ada]);
+  await inCallByState(token, room, bo, true);
+  await joinRoom(await apiToken(ada), room);
+  for (let n = 1; n < 100; n++) await sendRaw(token, room, { msgtype: "m.text", body: `Tile ${n}` });
+  await sendRaw(token, room, { msgtype: "m.text", body: "Ready to fire", "m.mentions": { user_ids: [ada.userId] } });
+  await signIn(page, ada);
+  const kiln = row(page, "Kiln");
+  const badge = kiln.locator(".badge.mention");
+  const muted = kiln.getByRole("img", { name: "Muted", exact: true });
+  const call = kiln.getByRole("img", { name: "A call is going on" });
+  const more = page.getByRole("button", { name: "More about Kiln", exact: true });
+  const menu = page.getByRole("menu", { name: "Kiln", exact: true });
+  const mute = menu.getByRole("menuitemradio", { name: "Mute", exact: true });
+  await expect(badge).toHaveText("@99+");
+  await expect(call).toBeVisible();
+  if (touch) {
+    await more.tap();
+    await mute.tap();
+  } else {
+    await kiln.click({ button: "right" });
+    await mute.click();
+  }
+  await expect(menu).toHaveCount(0);
+  await expect(muted).toBeVisible();
+
+  const box = async (target: Locator) => (await target.boundingBox())!;
+  const right = (rect: { x: number; width: number }) => rect.x + rect.width;
+  const layout = async (shown = true) => {
+    await expect(more).toHaveCSS("opacity", shown ? "1" : "0");
+    await expect(badge).toHaveText("@99+");
+    await expect(badge).toHaveAccessibleName("100 unread, with a mention of you");
+    await expect(kiln).toBeInViewport({ ratio: 1 });
+    const [whole, picture, words, time, bell, phone, count, button] = await Promise.all([
+      box(kiln), box(kiln.locator(".avatar")), box(kiln.locator(".list-row-text")), box(kiln.locator("time")),
+      box(muted), box(call), box(badge), box(more),
+    ]);
+    expect([bell.width, phone.width, count.height, button.width, button.height]).toEqual([16, 16, 20, 28, 28]);
+    expect(words.width).toBeGreaterThan(0);
+    for (const part of [time, bell, phone, count]) {
+      expect(part.x).toBeGreaterThan(right(words));
+      expect(part.y + part.height).toBeLessThanOrEqual(whole.y + whole.height);
+      if (shown) expect(right(part)).toBeLessThan(button.x);
+    }
+    // At minimum width the two icons can stand above the badge.
+    expect(time.y + time.height).toBeLessThanOrEqual(bell.y);
+    expect(right(bell)).toBeLessThan(phone.x);
+    expect(right(phone) < count.x || phone.y + phone.height < count.y).toBe(true);
+    expect(Math.abs(right(time) - right(count))).toBeLessThan(1.01);
+    return { height: whole.height, picture: picture.x, words: words.x };
+  };
+  return { kiln, badge, more, menu, layout };
+}
+
+test("a muted room keeps its call and large mention clear of the menu on a narrow list", async ({ browser }) => {
+  const page = await openPage(browser);
+  const { kiln, more, menu, layout } = await mutedCallRow(page, false);
+  const width = page.getByRole("separator", { name: "Width of the list" });
+  await page.mouse.move(1, 1);
+  await width.press("Home");
+  await expect(width).toHaveAttribute("aria-valuenow", "224");
+  const resting = await layout(false);
+  await kiln.hover();
+  expect(await layout()).toEqual(resting);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/room-marks-hover.png" });
+  await page.mouse.move(1, 1);
+  await kiln.focus();
+  await page.keyboard.press("Tab");
+  await expect(more).toBeFocused();
+  expect(await layout()).toEqual(resting);
+  await page.keyboard.press("Enter");
+  await expect(menu.getByRole("menuitemradio", { name: "Mute", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  expect((await menu.boundingBox())!.x).toBeGreaterThanOrEqual((await more.boundingBox())!.x - 1);
+  expect(await layout()).toEqual(resting);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/room-marks-menu.png" });
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(more).toBeFocused();
+  expect(await layout()).toEqual(resting);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/room-marks-focus.png" });
+});
+
+test("a tap on the edge of a large mention opens the muted room during a call", async ({ browser }) => {
+  const page = await openPage(browser, undefined, { hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  expect(await page.evaluate(() => matchMedia("(hover: none) and (pointer: coarse)").matches)).toBe(true);
+  const { badge, more, menu, layout } = await mutedCallRow(page, true);
+  const edge = async () => {
+    await layout();
+    const end = await badge.evaluate((el) => {
+      const { right, top, height } = el.getBoundingClientRect();
+      const x = right - 2, y = top + height / 2;
+      return { x, y, right, row: document.elementFromPoint(x, y)?.closest("button") === el.closest("button") };
+    });
+    expect(end.row, "a touch inside the badge belongs to the room").toBe(true);
+    // A touch 23px left of the dots' centre still belongs to the menu.
+    expect(await more.evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return document.elementFromPoint(x + width / 2 - 23, y + height / 2)?.closest("button") === el;
+    })).toBe(true);
+    return end;
+  };
+  await edge();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/room-marks-touch.png" });
+  await page.setViewportSize({ width: 320, height: 844 });
+  const before = await edge();
+  await more.tap();
+  await menu.getByRole("menuitem", { name: "Mark as low priority" }).tap();
+  const folded = page.getByRole("heading", { name: /^Low priority/ }).getByRole("button");
+  const total = folded.getByRole("img", { name: "100 unread" });
+  await expect(total).toHaveText("100");
+  expect(Math.abs(await total.evaluate((el) => el.getBoundingClientRect().right) - before.right)).toBeLessThan(1.01);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/room-marks-folded.png" });
+  await folded.tap();
+  const target = await edge();
+  await page.touchscreen.tap(target.x, target.y);
+  await expect(page.locator(".room > header").getByRole("heading", { name: "Kiln" })).toBeVisible();
+  await expect(menu).toHaveCount(0);
+});
+
 // A room marked as unread with nothing new in it has a dot where its count would stand, in
 // the badge's colour and without a number, beside its name in bold (iOS's dot, as Mail has
 // it); marked as read again, the dot goes, and so it does when the room is opened and read.

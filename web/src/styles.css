@@ -1203,6 +1203,13 @@ button.icon-button.room-more { position: absolute; top: 50%; right: var(--space-
   .rooms .list-row { padding-inline-end: var(--space-xxl); }
   .sidebar nav .section-header.folds > button { padding-inline-end: calc(var(--space-xxl) + var(--space-xs)); }
 }
+/* The dots are centred 1rem from the edge. Their touch area reaches 24px further
+   in (see Touch below). Tapping the end of a badge must still open its room. */
+@media (hover: none) and (pointer: coarse) {
+  .sidebar nav { --room-end: max(calc(var(--space-xxl) + var(--space-xs)), calc(1rem + 24px)); }
+  .rooms .room-row:has(+ .room-more) { padding-inline-end: calc(var(--room-end) - var(--row-inset)); }
+  .sidebar nav .section-header.folds > button { padding-inline-end: var(--room-end); }
+}
 /* Under a menu over the page, which a click beside it closes (the menu itself: "Menus", below). */
 .menu-backdrop { position: fixed; inset: 0; z-index: 30; }
 /* What the writer hid: covered until it is opened, as other clients have it, and until then
