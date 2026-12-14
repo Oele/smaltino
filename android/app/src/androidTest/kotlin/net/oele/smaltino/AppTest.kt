@@ -36,6 +36,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.printToString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -552,6 +553,20 @@ abstract class AppTest {
             val shown = app.onAllNodes(isRoot()).printToString(Int.MAX_VALUE)
             throw AssertionError("timed out waiting for $what; ${more()}\nshowing:\n$shown", e)
         }
+    }
+
+    // Compose can keep the Password flag while the eye is open. Check what it actually
+    // lays out, including the masking dots before and after each reveal.
+    protected fun checkSecret(tag: String, typed: String, hidden: Boolean) {
+        val field = app.onNodeWithTag(tag).fetchSemanticsNode().config
+        val expected = if (hidden) "•".repeat(typed.length) else typed
+        if (hidden) {
+            assertTrue("$tag marked as a password", SemanticsProperties.Password in field)
+            assertTrue("$tag masked for accessibility", field[SemanticsProperties.EditableText].text == expected)
+        }
+        val laid = mutableListOf<TextLayoutResult>()
+        field[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
+        assertTrue("$tag drawn ${if (hidden) "as dots" else "as typed"}", laid.first().layoutInput.text.text == expected)
     }
 
     /**

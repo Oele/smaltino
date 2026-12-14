@@ -2273,6 +2273,8 @@ private fun SignOutQuestion(
                         },
                         label = t("Recovery key"),
                         placeholder = "EsTc 5oNy …",
+                        kind = FieldKind.Lines(3, monospaced = true, hidden = true),
+                        reveal = t("Show recovery key") to t("Hide recovery key"),
                         readOnly = right == true,
                         // As a password is typed: no capitals, no corrections, nothing learnt.
                         keyboard = KeyboardOptions(

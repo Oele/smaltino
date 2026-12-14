@@ -187,14 +187,31 @@ class TrustTest : AppTest() {
         themedShots("signout-key-needed")
         app.onNodeWithTag("sign-out-check").performClick()
         waitFor("the field for the key", hasTestTag("sign-out-key"))
-        app.onNodeWithTag("sign-out-key").performTextReplacement(key.dropLast(1) + if (key.endsWith("a")) "b" else "a")
+        // Exercise the eye without showing any of the account's key.
+        val sample = "example key"
+        val field = app.onNodeWithTag("sign-out-key")
+        field.performTextReplacement(sample)
+        checkSecret("sign-out-key", sample, hidden = true)
+        app.onNodeWithContentDescription(t("Show recovery key")).performClick()
+        waitFor("the option to hide the key", hasContentDescription(t("Hide recovery key")))
+        checkSecret("sign-out-key", sample, hidden = false)
+        app.onNodeWithContentDescription(t("Hide recovery key")).performClick()
+        waitFor("the option to show the key", hasContentDescription(t("Show recovery key")))
+        checkSecret("sign-out-key", sample, hidden = true)
+
+        val wrong = key.dropLast(1) + if (key.endsWith("a")) "b" else "a"
+        field.performTextReplacement(wrong)
+        checkSecret("sign-out-key", wrong, hidden = true)
         app.onNodeWithTag("sign-out-check").performClick()
         waitFor("a mistyped key refused", hasText(t("That is not your recovery key.")))
+        checkSecret("sign-out-key", wrong, hidden = true)
         themedShots("signout-key-wrong")
-        app.onNodeWithTag("sign-out-key").performTextReplacement(" $key ")
+        field.performTextReplacement(" $key ")
+        checkSecret("sign-out-key", " $key ", hidden = true)
         app.onNodeWithTag("sign-out-check").performClick()
         waitFor("the right key taken", hasText(t("That is your recovery key.")))
         assertTrue("nothing left to check", app.onAllNodes(hasTestTag("sign-out-check")).fetchSemanticsNodes().isEmpty())
+        checkSecret("sign-out-key", " $key ", hidden = true)
         themedShots("signout-key-right")
 
         // "Cancel" keeps the session, also over a new start.

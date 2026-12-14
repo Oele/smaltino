@@ -1,7 +1,5 @@
 package net.oele.smaltino
 
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -13,7 +11,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
@@ -47,20 +44,6 @@ class SettingsExtrasTest : AppTest() {
 
     private fun accountData(userId: String, token: String, type: String): JSONObject =
         JSONObject(send("GET", "/_matrix/client/v3/user/${path(userId)}/account_data/$type", JSONObject(), token))
-
-    // Compose can keep the Password flag while the eye is open. Check what it actually
-    // lays out, including the masking dots before and after each reveal.
-    private fun checkSecret(tag: String, typed: String, hidden: Boolean) {
-        val field = app.onNodeWithTag(tag).fetchSemanticsNode().config
-        val expected = if (hidden) "•".repeat(typed.length) else typed
-        if (hidden) {
-            assertTrue("$tag marked as a password", SemanticsProperties.Password in field)
-            assertTrue("$tag masked for accessibility", field[SemanticsProperties.EditableText].text == expected)
-        }
-        val laid = mutableListOf<TextLayoutResult>()
-        field[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
-        assertTrue("$tag drawn ${if (hidden) "as dots" else "as typed"}", laid.first().layoutInput.text.text == expected)
-    }
 
     private fun none(tag: String) = app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()
 
