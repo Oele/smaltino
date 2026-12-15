@@ -66,7 +66,8 @@ type Picked = LaidReady;
 function pickedForDisplay(picked: readonly Picked[]) {
   // Never show or announce a path or a name containing control characters.
   function safe(name?: string) {
-    return name && !/[\\/\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(name) ? name.trim() : "";
+    // Ignore invisible breaks and soft hyphens here, keeping joiners in emoji and words.
+    return name && !/[\\/\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(name) ? name.replace(/[\u00ad\u200b\ufeff]/g, "").trim() : "";
   }
   const names = picked.map((one) =>
     one.file ? safe(one.file.name) || t("file") : safe(one.sticker?.body) || safe(one.sticker?.name) || t("picture"),

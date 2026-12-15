@@ -14611,6 +14611,22 @@ test("what lies ready to be sent is there again after a reload, until it is sent
   await ready.getByRole("button", { name: "Remove sticker (3)", exact: true }).click();
   await expect.poll(laid).toEqual(["Remove picture.png", "Remove tone.ogg", "Remove sticker"]);
 
+  // Invisible breaks and soft hyphens do not distinguish two actions. Keep the actual names on disk.
+  const likeAudio = "to\u200bn\u00ade.ogg";
+  const likeSticker = "sti\ufeffcker";
+  await a.locator('.composer input[type="file"][multiple]').setInputFiles([note(likeAudio), note(likeSticker)]);
+  const alike = ["Remove picture.png (1)", "Remove tone.ogg (2)", "Remove sticker (3)", "Remove tone.ogg (4)", "Remove sticker (5)"];
+  await expect.poll(laid).toEqual(alike);
+  await expect.poll(() => laidReadyKept(a)).toEqual({ lists: [5], files: ["picture.png", "tone.ogg", likeAudio, likeSticker].sort() });
+  await a.reload();
+  await expect(composer(a)).toBeEnabled();
+  await expect.poll(laid).toEqual(alike);
+  await ready.getByRole("button", { name: "Remove tone.ogg (4)", exact: true }).press("Enter");
+  await expect.poll(laid).toEqual(alike.slice(0, 3).concat("Remove sticker (4)"));
+  await ready.getByRole("button", { name: "Remove sticker (4)", exact: true }).click();
+  await expect.poll(laid).toEqual(["Remove picture.png", "Remove tone.ogg", "Remove sticker"]);
+  await expect.poll(() => laidReadyKept(a)).toEqual({ lists: [3], files: ["picture.png", "tone.ogg"].sort() });
+
   // Sent: the picture with the words under it, the file, the sticker, in that order. Nothing
   // lies ready any more, nor is kept, nor comes back with another reload.
   await composer(a).press("Enter");
