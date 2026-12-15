@@ -14533,8 +14533,24 @@ test("what lies ready to be sent is there again after a reload, until it is sent
   await ready.getByRole("button", { name: "Remove wall.png" }).click();
   await expect.poll(laid).toEqual(["Remove picture.png", "Remove tone.ogg", "Remove sticker"]);
   await expect.poll(() => laidReadyKept(a)).toEqual({ lists: [3], files: ["picture.png", "tone.ogg"].sort() });
+
+  // A file named like the sticker and one named like its numbered label.
+  const note = (name: string) => ({ name, mimeType: "text/plain", buffer: Buffer.from("notes") });
+  await a.locator('.composer input[type="file"][multiple]').setInputFiles([note("sticker"), note("sticker (3)")]);
+  const numbered = ["Remove picture.png (1)", "Remove tone.ogg (2)", "Remove sticker (3)", "Remove sticker (4)", "Remove sticker (3) (5)"];
+  await expect.poll(laid).toEqual(numbered);
+  await expect.poll(() => laidReadyKept(a)).toEqual({ lists: [5], files: ["picture.png", "tone.ogg", "sticker", "sticker (3)"].sort() });
   await a.reload();
   await expect(composer(a)).toBeEnabled();
+  await expect.poll(laid).toEqual(numbered);
+  const removeFile = ready.getByRole("button", { name: "Remove sticker (4)", exact: true });
+  await expect(removeFile).toHaveAttribute("title", "Remove sticker (4)");
+  await removeFile.focus();
+  await expect(removeFile).toBeFocused();
+  await a.keyboard.press("Enter");
+  await expect.poll(laid).toEqual(["Remove picture.png", "Remove tone.ogg", "Remove sticker", "Remove sticker (3)"]);
+  await expect(ready.getByRole("listitem").filter({ has: a.getByRole("button", { name: "Remove sticker", exact: true }) }).locator("img")).toBeVisible();
+  await ready.getByRole("button", { name: "Remove sticker (3)", exact: true }).click();
   await expect.poll(laid).toEqual(["Remove picture.png", "Remove tone.ogg", "Remove sticker"]);
 
   // Sent: the picture with the words under it, the file, the sticker, in that order. Nothing

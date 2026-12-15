@@ -61,7 +61,25 @@ type MediaBody = Extract<EventBody, { type: "media" }>;
 
 /** Something laid ready to send: a file, or a sticker from a pack; `url` shows a picture. */
 type Picked = LaidReady;
-const pickedName = (one: Picked) => one.file?.name ?? one.sticker?.body ?? "";
+
+/** Give each remove button a distinct name without changing the file or sticker sent. */
+function pickedForDisplay(picked: readonly Picked[]) {
+  // Never show or announce a path or a name containing control characters.
+  function safe(name?: string) {
+    return name && !/[\\/\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(name) ? name.trim() : "";
+  }
+  const names = picked.map((one) =>
+    one.file ? safe(one.file.name) || t("file") : safe(one.sticker?.body) || safe(one.sticker?.name) || t("picture"),
+  );
+  // Number the whole queue on a tie, even if a literal name already ends in "(1)".
+  const numbered = new Set(names.map((name) => name.normalize().toLowerCase().replace(/\s+/g, " "))).size !== names.length;
+  return picked.map((one, index) => {
+    const name = names[index]!;
+    const remove = t("Remove {name}", { name: numbered ? `${name} (${index + 1})` : name });
+    return { one, name, remove };
+  });
+}
+
 /** What the composer is writing: a new message, an answer to one, or a change to one's own. */
 type Draft = { kind: "new" } | { kind: "reply"; to: EventItem } | { kind: "edit"; item: EventItem };
 
@@ -4553,6 +4571,7 @@ function Composer({
   // back to it, also after the page was loaded anew (drafts.ts). What shows a picture is let
   // go of when the picture is sent or taken away, not when the conversation is left.
   const [picked, setPicked] = useState<Picked[]>(() => laidReadyIn<Picked>(client.userId, kept));
+  const attachments = useMemo(() => pickedForDisplay(picked), [picked]);
   // After a new load of the page, what was kept comes back from the browser's database in
   // its own time, before anything laid ready since. What the box holds is kept from then on
   // only: until then it does not know all that lies ready here.
@@ -5148,19 +5167,19 @@ function Composer({
       )}
       {hasFiles && (
         <ul className="picked" aria-label={t("Files to send")}>
-          {picked.map((one) => (
+          {attachments.map(({ one, name, remove }) => (
             <li key={one.key}>
               {one.sticker ? (
                 <span className="picked-sticker">
                   <Sticker client={client} image={one.sticker} />
                 </span>
               ) : one.url ? (
-                <img src={one.url} alt={pickedName(one)} />
+                <img src={one.url} alt={name} />
               ) : (
-                <span className="file-name">{pickedName(one)}</span>
+                <span className="file-name">{name}</span>
               )}
               {one.file && <span className="muted">{fileSize(one.file.size)}</span>}
-              <IconButton icon="close" label={t("Remove {name}", { name: pickedName(one) })} onClick={() => unpick(one)} />
+              <IconButton icon="close" label={remove} onClick={() => unpick(one)} />
             </li>
           ))}
         </ul>
