@@ -212,7 +212,7 @@ private struct SignOutDevices: View {
         Asked(title: title, cancel: cancel) {
             // (A field of a form, with the eye that shows what was typed: Fields.swift.)
             Field(ids.count == 1 ? t("Your password, to sign this device out") : t("Your password, to sign these devices out"),
-                  text: $password, id: "sign-out password", kind: .password, row: true, focus: $typing)
+                  text: $password, prompt: t("Password"), id: "sign-out password", kind: .password, row: true, focus: $typing)
             if let problem { ErrorText(problem, id: "sign-out problem") }
             Button(role: .destructive) {
                 busy = true
