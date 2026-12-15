@@ -3741,6 +3741,16 @@ test("naming someone: an @ completes their name, and the message stands out for 
   await composer(p).pressSequentially("i");
   await expect(people.getByRole("option")).toHaveCount(1);
 
+  // Removing the only attachment brings focus back to the unfinished name.
+  await p.locator('.composer input[type="file"][multiple]').setInputFiles(WALL);
+  await p.getByRole("list", { name: "Files to send" }).getByRole("button", { name: "Remove wall.png" }).focus();
+  await p.keyboard.down("Enter");
+  await expect(composer(p)).toBeFocused();
+  await p.keyboard.down("Enter");
+  await p.keyboard.up("Enter");
+  await expect(composer(p)).toHaveValue("for @qui");
+  await expect(people.getByRole("option")).toHaveCount(1);
+
   // Enter takes the name; the message goes on after it.
   await composer(p).press("Enter");
   await expect(people).toHaveCount(0);

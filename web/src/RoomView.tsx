@@ -5081,6 +5081,12 @@ function Composer({
       if (onEditLast?.()) event.preventDefault();
       return;
     }
+    // Enter may still be down when the last removal returns focus here.
+    // Wait for a new press to take a name or send. Shift+Enter can still type newlines.
+    if (event.key === "Enter" && event.repeat && !event.nativeEvent.isComposing && (choices.length > 0 || !event.shiftKey)) {
+      event.preventDefault();
+      return;
+    }
     if (choices.length > 0) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
