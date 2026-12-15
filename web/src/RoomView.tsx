@@ -4812,7 +4812,21 @@ function Composer({
     };
   }, [draft.kind]);
 
-  function unpick(one: Picked) {
+  // A keyboard user stays at the same place in the list. Wait for the new
+  // numbers on the buttons before the next one is read out.
+  const afterUnpick = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const next = afterUnpick.current;
+    afterUnpick.current = null;
+    if (next?.isConnected && document.activeElement === document.body) next.focus();
+  }, [picked]);
+
+  function unpick(one: Picked, from: HTMLButtonElement | null) {
+    if (from && from === document.activeElement) {
+      const row = from.closest("li");
+      const next = row?.nextElementSibling ?? row?.previousElementSibling;
+      afterUnpick.current = next?.querySelector("button") ?? box.current;
+    }
     if (one.url) URL.revokeObjectURL(one.url);
     setPicked((were) => were.filter((other) => other.key !== one.key));
   }
@@ -5126,7 +5140,8 @@ function Composer({
     }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      send();
+      // Focus can arrive here while Enter is still down after the last removal.
+      if (!event.repeat) send();
     } else if (event.key === "Escape" && draft.kind !== "new") {
       cancel();
     }
@@ -5188,7 +5203,15 @@ function Composer({
                 <span className="file-name">{name}</span>
               )}
               {one.file && <span className="muted">{fileSize(one.file.size)}</span>}
-              <IconButton icon="close" label={remove} onClick={() => unpick(one)} />
+              <IconButton
+                icon="close"
+                label={remove}
+                onKeyDown={(e) => {
+                  // Holding Enter must not remove the next file too.
+                  if (e.key === "Enter" && e.repeat) e.preventDefault();
+                }}
+                onClick={(e) => unpick(one, e.detail === 0 ? e.currentTarget : null)}
+              />
             </li>
           ))}
         </ul>

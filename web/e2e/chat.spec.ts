@@ -14607,6 +14607,7 @@ test("what lies ready to be sent is there again after a reload, until it is sent
   await expect(removeFile).toBeFocused();
   await a.keyboard.press("Enter");
   await expect.poll(laid).toEqual(["Remove picture.png", "Remove tone.ogg", "Remove sticker", "Remove sticker (3)"]);
+  await expect(ready.getByRole("button", { name: "Remove sticker (3)", exact: true })).toBeFocused();
   await expect(ready.getByRole("listitem").filter({ has: a.getByRole("button", { name: "Remove sticker", exact: true }) }).locator("img")).toBeVisible();
   await ready.getByRole("button", { name: "Remove sticker (3)", exact: true }).click();
   await expect.poll(laid).toEqual(["Remove picture.png", "Remove tone.ogg", "Remove sticker"]);
@@ -14623,6 +14624,7 @@ test("what lies ready to be sent is there again after a reload, until it is sent
   await expect.poll(laid).toEqual(alike);
   await ready.getByRole("button", { name: "Remove tone.ogg (4)", exact: true }).press("Enter");
   await expect.poll(laid).toEqual(alike.slice(0, 3).concat("Remove sticker (4)"));
+  await expect(ready.getByRole("button", { name: "Remove sticker (4)", exact: true })).toBeFocused();
   await ready.getByRole("button", { name: "Remove sticker (4)", exact: true }).click();
   await expect.poll(laid).toEqual(["Remove picture.png", "Remove tone.ogg", "Remove sticker"]);
   await expect.poll(() => laidReadyKept(a)).toEqual({ lists: [3], files: ["picture.png", "tone.ogg"].sort() });
@@ -14647,6 +14649,24 @@ test("what lies ready to be sent is there again after a reload, until it is sent
   await expect(composer(a)).toBeEnabled();
   await expect(messages(a).getByRole("button", { name: "Show picture: from the kiln" })).toBeVisible();
   await expect(ready).toHaveCount(0);
+
+  // Holding Enter removes one file, then on a new press the last one.
+  // The words stay in the box even while Enter is still down.
+  await composer(a).fill("still a draft");
+  await a.locator('.composer input[type="file"][multiple]').setInputFiles([WALL, TONE]);
+  await ready.getByRole("button", { name: "Remove tone.ogg", exact: true }).focus();
+  await a.keyboard.down("Enter");
+  await expect(ready.getByRole("button", { name: "Remove wall.png", exact: true })).toBeFocused();
+  await a.keyboard.down("Enter");
+  await a.keyboard.up("Enter");
+  await expect.poll(laid).toEqual(["Remove wall.png"]);
+  await a.keyboard.down("Enter");
+  await expect(composer(a)).toBeFocused();
+  await a.keyboard.down("Enter");
+  await a.keyboard.up("Enter");
+  await expect(ready).toHaveCount(0);
+  await expect(composer(a)).toHaveValue("still a draft");
+  await expect.poll(() => laidReadyKept(a)).toEqual({ lists: [], files: [] });
 
   // Laid ready again and signed out: nothing is kept, the database itself is gone.
   await a.locator('.composer input[type="file"][multiple]').setInputFiles(WALL);
