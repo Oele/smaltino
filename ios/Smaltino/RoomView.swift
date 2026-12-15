@@ -209,6 +209,36 @@ final class Conversation {
     @ObservationIgnored private var opened: (at: String?, thread: String?) = (nil, nil)
     var threadRoot: String? { opened.thread }
 
+    #if DEBUG
+    // Only for the older quoted answer in ThreadTests. After both pictures have been
+    // taken, compare the changes we applied with a fresh whole list from the core.
+    // Report counts and positions alone, never event IDs or the words of a message.
+    static let orderEvents = ProcessInfo.processInfo.environment["SMALTINO_THREAD_ORDER"]?.components(separatedBy: "\n") ?? []
+    private(set) var orderReading = "idle"
+    @ObservationIgnored private var batchesWhileWaiting: Int?
+
+    private func positions(_ list: [TimelineItem]) -> String {
+        let ids = list.compactMap { $0.message?.eventId }
+        let places = Self.orderEvents.map { String(ids.firstIndex(of: $0) ?? -1) }
+        return ([String(ids.count), String(Set(ids).count)] + places).joined(separator: ",")
+    }
+
+    func askForOrder() {
+        guard let timeline, !lost, orderReading == "idle", Self.orderEvents.count == 4,
+              threadRoot == Self.orderEvents.first else { return }
+        orderReading = "before \(positions(told)) shown \(positions(items))"
+        batchesWhileWaiting = 0
+        timeline.resend()
+    }
+
+    private func recordOrder(_ changes: [TimelineChange]) {
+        guard let batches = batchesWhileWaiting, changes.count == 1, case let .reset(all) = changes[0] else { return }
+        batchesWhileWaiting = nil
+        orderReading = "whole \(positions(all)) applied \(positions(told)) shown \(positions(items)) "
+            + "intervening \(batches - 1) \(orderReading)"
+    }
+    #endif
+
     /// Tries again to open a conversation that could not be opened.
     func again() async {
         guard let session, failed != nil else { return }
@@ -229,6 +259,10 @@ final class Conversation {
             let heard = TimelineChangesHeard { [weak self] changes in
                 onMain {
                     guard let self, self.timelines == mine else { return }
+                    #if DEBUG
+                    // Count every batch, including any that could not be applied.
+                    if let n = self.batchesWhileWaiting { self.batchesWhileWaiting = n + 1 }
+                    #endif
                     let before = self.items
                     let after: [TimelineItem]
                     if !self.lost, let set = setInPlace(changes, to: &self.told, shown: before) {
@@ -250,6 +284,9 @@ final class Conversation {
                     }
                     // (Its start cut off by a gap in what the sync brought: CatchingUp.swift.)
                     self.cuts.heard(before, after) { [weak self] in self?.resets += 1 }
+                    #if DEBUG
+                    self.recordOrder(changes)
+                    #endif
                     // At the start while the core shows where the room begins, as on Android:
                     // a timeline begun anew after a gap (a sync that started over, as after
                     // the extension for notifications fetched a key) loads older ones again.
@@ -640,7 +677,19 @@ struct RoomView: View {
     /// line, the line under it left out (`oneLine`), at an accessibility size of text.
     @ViewBuilder private func title(_ room: RoomSummary?, oneLine: Bool = false) -> some View {
         if thread != nil {
-            ThreadTitle(room: room?.name ?? "", oneLine: oneLine)
+            let heading = ThreadTitle(room: room?.name ?? "", oneLine: oneLine)
+            #if DEBUG
+            if Conversation.orderEvents.count == 4, thread == Conversation.orderEvents.first {
+                heading
+                    .contentShape(Rectangle())
+                    .onTapGesture { conversation.askForOrder() }
+                    .accessibilityValue(Text(verbatim: conversation.orderReading))
+            } else {
+                heading
+            }
+            #else
+            heading
+            #endif
         } else {
             RoomTitle(session: session, roomId: roomId, oneLine: oneLine) { openInfo($0) }
         }
@@ -734,7 +783,9 @@ struct RoomView: View {
             // (So that it can be told which messages are in sight: ConversationFurniture.swift.)
             .modifier(MessagesInSight())
             .padding(.leading, MessageMeasure.inset.leading)
-            .padding(.trailing, MessageMeasure.inset.trailing)
+            // In a thread leave the way down its own space beside the messages. Keep it
+            // even at the end so showing the button never rewraps the conversation.
+            .padding(.trailing, MessageMeasure.inset.trailing + (thread == nil ? 0 : Touch.least))
             // Under the latest, the place of the line of who is typing, which stands over it
             // (not in a thread, where nobody is said to type): no band of its own between the
             // messages and the box, and nothing moves as people start and stop.
@@ -766,7 +817,7 @@ struct RoomView: View {
             }
         }
         // Moved up from the end, a button in the corner leads back down (ConversationFurniture.swift):
-        // over the messages, above what stands on the box (a bar, as an identity's change).
+        // beside the messages in a thread, over them in a room, above what stands on the box.
         // (In a part of the room around an older message, where the box stands in the banner's place.)
         .overlay(alignment: .bottomTrailing) { ToLatest(around: at != nil, downInstead: at != nil && !older) { toLatest() } }
         .messageWork(work, session: session, roomId: roomId, conversation: conversation, scroller: scroller,
@@ -1793,6 +1844,7 @@ struct MessageView: View {
     @Environment(\.showInConversation) private var showInConversation
     @Environment(\.messageShields) private var shields
     @Environment(\.messageSharers) private var sharers
+    @Environment(Conversation.self) private var conversation: Conversation?
     @Environment(\.roomIsPublic) private var roomIsPublic
     /// Whether a link, a search or what is pinned led to it (Found.swift): its ground is
     /// marked then, and it says so.
@@ -1811,7 +1863,7 @@ struct MessageView: View {
         }
         // (One's own has no picture beside it to keep clear of.)
         let start = message.isOwn ? 0 : MessageMeasure.gutter - MessageMeasure.across
-        MessageAndReactions(own: message.isOwn, start: start) {
+        MessageAndReactions(own: message.isOwn, start: start, reserved: conversation?.threadRoot == nil ? 0 : Touch.least) {
             ZStack(alignment: .topLeading) {
                 // The message gone to says so first, as on the web and Android.
                 if found { FoundSaid() }

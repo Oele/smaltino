@@ -69,6 +69,9 @@ struct MessageAndReactions: Layout {
     let own: Bool
     /// Where the message's ground begins in it: past the sender's picture.
     let start: CGFloat
+    /// Space already set aside for the way down in a thread. Count it towards the
+    /// screen width when working out the message's share, then fit the space left.
+    let reserved: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let (message, reactions) = measured(proposal, subviews)
@@ -92,7 +95,7 @@ struct MessageAndReactions: Layout {
 
     private func measured(_ proposal: ProposedViewSize, _ subviews: Subviews) -> (CGSize, CGSize?) {
         guard let first = subviews.first else { return (.zero, nil) }
-        let room = proposal.width.map { min($0, start + MessageMeasure.widest(in: $0)) }
+        let room = proposal.width.map { min($0, start + MessageMeasure.widest(in: $0 + reserved)) }
         let message = first.sizeThatFits(ProposedViewSize(width: room, height: nil))
         let reactions = subviews.count > 1 ? subviews[1].sizeThatFits(ProposedViewSize(width: proposal.width.map { max($0 - start - MessageMeasure.across, 0) }, height: nil)) : nil
         return (message, reactions)

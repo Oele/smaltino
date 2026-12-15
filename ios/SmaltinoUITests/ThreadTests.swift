@@ -78,7 +78,12 @@ final class ThreadTests: RoomTest {
         let root = try await me.send("a thread about linen", to: roomId)
         let original = "the first skein"
         let target = try await me.sayInThread(original, under: root, in: roomId)
-        for n in 1...200 { try await me.sayInThread("thread note \(n)", under: root, in: roomId) }
+        var events = [root, target]
+        for n in 1...200 {
+            let id = try await me.sayInThread("thread note \(n)", under: root, in: roomId)
+            if n == 1 || n == 200 { events.append(id) }
+        }
+        app.launchEnvironment["SMALTINO_THREAD_ORDER"] = events.joined(separator: "\n")
         try await me.sayInThread("is this the first one?", under: root, in: roomId, replyingTo: target)
 
         signIn(lab, name, "weaver-secret-1")
@@ -96,9 +101,106 @@ final class ThreadTests: RoomTest {
         try await eventually("the marked original in reach after the earlier pages arrive", seconds: 10) { marked.isHittable }
         shot("reply-original-in-thread")
         XCTAssertFalse(marked.label.contains("is this the first one?"))
+
+        // A reachable original can still have the newest page above the root.
+        // Keep the first picture, then check the order again after scrolling settles.
+        let start = message("a thread about linen")
+        let first = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message' AND label MATCHES %@", "(?s).*thread note 1([^0-9].*)?"
+        )).firstMatch
+        let last = message("thread note 200")
+        func atStart() -> [CGRect] {
+            guard [start, marked, first].allSatisfy({ $0.exists && $0.isHittable }),
+                  !(last.exists && last.isHittable) else { return [] }
+            let frames = [start.frame, marked.frame, first.frame]
+            guard frames.allSatisfy({ !$0.isEmpty }), frames[0].maxY <= frames[1].minY,
+                  frames[1].maxY <= frames[2].minY else { return [] }
+            return frames
+        }
+        let until = Date().addingTimeInterval(10)
+        var previous = atStart()
+        var settled = false
+        repeat {
+            try await Task.sleep(for: .milliseconds(500))
+            let frames = atStart()
+            settled = !frames.isEmpty && frames.elementsEqual(previous) { a, b in
+                a.insetBy(dx: -0.1, dy: -0.1).contains(b) && b.insetBy(dx: -0.1, dy: -0.1).contains(a)
+            }
+            previous = frames
+        } while !settled && Date() < until
+        // Save the second frame even when the pages are still out of order.
+        shot("reply-thread-settled")
+        if !settled { recordOrder([start, marked, first, last]) }
+        XCTAssertTrue(settled, "the root, the marked answer and note 1 should settle in order, without note 200")
+        for (row, frame) in zip([start, marked, first], previous) {
+            standsStill(row, at: frame, "the start of the thread during capture")
+        }
+        XCTAssertFalse(last.exists && last.isHittable, "the end of the thread must not precede its start")
         inThread(of: room)
+
+        // The way down used to hide the time on note 16, then on note 19 after the drag.
+        // Check the whole message on either side of the button, including in a mirrored layout.
+        func numbered(_ number: Int) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == 'message' AND label MATCHES %@", "(?s).*thread note \(number)([^0-9].*)?"
+            )).firstMatch
+        }
+        let jump = app.buttons["jump-latest"]
+        let sixteenth = numbered(16)
+        let nineteenth = numbered(19)
+        let composer = element("composer")
+        let window = app.windows.firstMatch
+        let messages = app.scrollViews.containing(.any, identifier: "message").firstMatch
+        func beside(_ row: CGRect, _ button: CGRect, _ which: String) {
+            XCTAssertTrue(!row.isEmpty && window.frame.contains(row) && row.maxY < composer.frame.minY, which)
+            XCTAssertTrue(row.maxX < button.minX || button.maxX < row.minX, "\(which) clear of the way down")
+            XCTAssertTrue(window.frame.contains(button) && min(button.width, button.height) >= 44, "the full touch target")
+            XCTAssertEqual(jump.label, "Jump to the latest message")
+        }
+        XCTAssertTrue(jump.exists && jump.isHittable && sixteenth.exists)
+        let before = sixteenth.frame
+        let settledButton = jump.frame
+        note("thread before swipe note16=\(before) jump=\(settledButton)")
+        beside(before, settledButton, "note 16 before the swipe")
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            .press(forDuration: 0.1, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.43)),
+                   withVelocity: .slow, thenHoldForDuration: 0.2)
+        if sixteenth.exists { still(sixteenth) }
+        let row = sixteenth.exists ? sixteenth.frame : .zero
+        let button = jump.exists ? jump.frame : .zero
+        let view = messages.exists ? messages.frame.intersection(window.frame) : .zero
+        note("thread after swipe note16=\(row) jump=\(button) view=\(view)")
+        shot("reply-thread-time")
+        let next = nineteenth.exists ? nineteenth.frame : .zero
+        note("thread after swipe note19=\(next) jump=\(button)")
+        XCTAssertTrue(nineteenth.exists && nineteenth.isHittable && view.contains(next), "the whole of note 19 in sight")
+        beside(next, button, "note 19 after the swipe")
+        XCTAssertTrue(!row.isEmpty && view.contains(row) && sixteenth.isHittable, "the whole of note 16 in sight")
+        XCTAssertTrue(!button.isEmpty && jump.isHittable && jump.isEnabled, "the way down still in reach")
+        XCTAssertLessThan(row.minY, before.minY, "the finger moved the note up")
+        XCTAssertLessThanOrEqual(row.maxY, button.minY, "the time on note 16 clear of the way down")
+        standsStill(sixteenth, at: row, "note 16 during capture")
+        standsStill(jump, at: button, "the way down during capture")
+        XCTAssertTrue(element("day-chip").waitForNonExistence(timeout: 5), "the floating day goes away")
+        shot("reply-thread-clear")
+        standsStill(nineteenth, at: next, "note 19 after the day disappears")
+        standsStill(jump, at: button, "the way down after the day disappears")
+        inThread(of: room)
+
+        jump.tap()
+        let reply = message("is this the first one?")
+        try await eventually("back at the quoted answer at the end of the thread", seconds: 10) {
+            guard !jump.exists, reply.exists, quote.exists, quote.isHittable,
+                  messages.exists, composer.exists else { return false }
+            let frame = reply.frame
+            return frame.intersects(quote.frame) && messages.frame.intersection(window.frame).contains(frame)
+                && frame.maxY < composer.frame.minY
+        }
+        inThread(of: room)
+        shot("reply-thread-latest")
         back()
         XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30), "a single back returns to the room")
+        shot("reply-thread-room")
     }
 
     func testAThreadIsBegunReadAndAnsweredApartFromTheConversation() async throws {
@@ -494,6 +596,31 @@ final class ThreadTests: RoomTest {
         }
         shot("threads-encrypted")
         _ = (said, thread)
+    }
+
+    /// On failure only, after both pictures. A fresh list might put the rows right,
+    /// so take the readings first and never decide the assertion on the new list.
+    private func recordOrder(_ rows: [XCUIElement]) {
+        let bounds = rows.map { row -> String in
+            guard row.exists else { return "missing" }
+            let frame = row.frame
+            return "\(row.isHittable),\(frame.minY),\(frame.maxY)"
+        }
+        note("thread rows root original first last " + bounds.joined(separator: " "))
+        let title = element("thread-title")
+        guard title.exists, title.isHittable, title.value as? String == "idle" else {
+            note("thread order unavailable")
+            return
+        }
+        title.tap()
+        let reset = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH 'whole '"), object: title)
+        _ = XCTWaiter().wait(for: [reset], timeout: 5)
+        guard title.exists, let reading = title.value as? String,
+              reading.hasPrefix("whole ") || reading.hasPrefix("before ") else {
+            note("thread order unavailable")
+            return
+        }
+        note("thread order \(reading)")
     }
 
     /// Waits for a thread of `room` to be what is on screen: its bar says so, and the
