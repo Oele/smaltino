@@ -6,6 +6,29 @@ import XCTest
 /// left; an invitation that says who sent it by Matrix ID, declined with its sender ignored.
 /// Spaces, the open conversation and what was written in it are in `RoomListMoreTests`.
 final class RoomListTests: RoomListTest {
+    /// A clipped chip can still be tapped. Compare with its full width before
+    /// Clear appeared, keeping the picture even if the bounds fail the check.
+    private func checkFavourite(_ before: CGRect, picture: String) {
+        let favourite = roomFilter("Favourites")
+        let strip = element("conversation-filters")
+        let clear = app.buttons["conversation-filter-clear"]
+        if favourite.exists { still(favourite) }
+        let chip = favourite.exists ? favourite.frame : .zero
+        let row = strip.exists ? strip.frame : .zero
+        let button = clear.exists ? clear.frame : .zero
+        let screen = app.windows.firstMatch.frame
+        note("\(picture): before \(before), favourite \(chip), strip \(row), clear \(button), screen \(screen)")
+        shot(picture)
+        XCTAssertTrue(favourite.isSelected && favourite.isHittable)
+        XCTAssertTrue(clear.isHittable)
+        XCTAssertTrue([before, chip, row, button, screen].allSatisfy { !$0.isEmpty })
+        XCTAssertEqual(chip.width, before.width, accuracy: 0.5, "the whole chip")
+        XCTAssertTrue(screen.insetBy(dx: -0.5, dy: -0.5).contains(button), "Clear on screen")
+        XCTAssertTrue(row.intersection(screen).insetBy(dx: -0.5, dy: -0.5).contains(chip), "inside the visible strip")
+        XCTAssertTrue(chip.maxX <= button.minX + 0.5 || chip.minX >= button.maxX - 0.5, "beside Clear")
+        standsStill(favourite, at: chip, "Favourites while taking the picture")
+    }
+
     /// A single timeline, filters with overlapping room types, compact invitations,
     /// and a room moving above a DM when a new message arrives.
     func testConversationsFollowRecentActivityAndFilterWithChips() async throws {
@@ -61,6 +84,7 @@ final class RoomListTests: RoomListTest {
         XCTAssertFalse(app.buttons["conversation-filter-clear"].exists)
         XCTAssertLessThan(unread.frame.midX, direct.frame.midX)
         XCTAssertEqual(unread.frame.midY, direct.frame.midY, accuracy: 1, "the choices share a row")
+        let unfiltered = roomFilter("Favourites").frame
         chooseRoomFilter("DMs")
         XCTAssertTrue(room.waitForNonExistence(timeout: 30))
         XCTAssertTrue(person.waitForExistence(timeout: 30))
@@ -71,11 +95,12 @@ final class RoomListTests: RoomListTest {
 
         // The only favourite is a DM. Changing the kind keeps the other choice
         // and leaves no result, even though each filter on its own has a match.
+        XCTAssertTrue(app.buttons["conversation-filter-clear"].isHittable)
         chooseRoomFilter("Favourites")
         XCTAssertTrue(person.waitForExistence(timeout: 30))
         XCTAssertTrue(direct.isSelected)
         XCTAssertFalse(room.exists)
-        shot("conversation-filter-chips")
+        checkFavourite(unfiltered, picture: "conversation-filter-chips")
         chooseRoomFilter("Rooms")
         XCTAssertTrue(showing("No conversations match this filter.").waitForExistence(timeout: 30))
         XCTAssertFalse(direct.isSelected)
@@ -152,9 +177,11 @@ final class RoomListTests: RoomListTest {
         // A favourite remains in the timeline and also appears under its filter.
         tend(name, "room-favourite", says: "Add to favourites", picture: "room-menu")
         try await eventually("a favourite, as the server has it") { try await mine.tags(of: roomId) == ["m.favourite"] }
+        XCTAssertFalse(app.buttons["conversation-filter-clear"].exists)
+        let unfiltered = roomFilter("Favourites").frame
         chooseRoomFilter("Favourites")
         XCTAssertTrue(row.waitForExistence(timeout: 30))
-        shot("favourite")
+        checkFavourite(unfiltered, picture: "favourite")
 
         // Putting a favourite aside removes it from the filter and folds it in the timeline.
         tend(name, "room-low-priority", says: "Mark as low priority")

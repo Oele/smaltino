@@ -212,6 +212,8 @@ struct RoomListView<Notices: View>: View {
     @ViewBuilder let notices: () -> Notices
 
     @State private var folded = Arranged.folded
+    /// The first choice needs the width left over once Clear has appeared.
+    @State private var revealAfterClear: RoomListFilter?
     /// The room that leaving was chosen for, and whether that is being asked once more.
     @State private var asked: RoomSummary?
     @State private var leaving = false
@@ -705,17 +707,26 @@ struct RoomListView<Notices: View>: View {
                 SidewaysRow {
                     HStack(spacing: Space.s) {
                         ForEach(RoomListFilter.choices, id: \.self) { filter in
-                            Chip(t(filter.name), chosen: state.filters.contains(filter)) { state.toggle(filter) }
-                                .accessibilityIdentifier("conversation-filter-\(filter.name)")
-                                .id(filter)
+                            Chip(t(filter.name), chosen: state.filters.contains(filter)) {
+                                revealAfterClear = state.filters.isEmpty ? filter : nil
+                                state.toggle(filter)
+                            }
+                            .accessibilityIdentifier("conversation-filter-\(filter.name)")
+                            .id(filter)
                         }
                     }
                     .padding(.horizontal, Space.l)
                 }
                 .accessibilityIdentifier("conversation-filters")
+                // At the first tap scrollTo still sees the full row. Wait for the
+                // smaller viewport, then leave any further scrolling to the reader.
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    guard width > 0, let first = revealAfterClear else { return }
+                    revealAfterClear = nil
+                    if state.filters.last == first { row.scrollTo(first) }
+                }
                 .onChange(of: state.filters) { old, now in
-                    // Clear may have taken the place of the chip just touched.
-                    if let added = now.last, !old.contains(added) { row.scrollTo(added) }
+                    if !old.isEmpty, let added = now.last, !old.contains(added) { row.scrollTo(added) }
                 }
             }
             if !state.filters.isEmpty {
@@ -730,6 +741,8 @@ struct RoomListView<Notices: View>: View {
                 .accessibilityIdentifier("conversation-filter-clear")
             }
         }
+        // The list animates changes to its rooms. Give Clear all its space at once.
+        .animation(nil, value: state.filters.isEmpty)
         .frame(minHeight: Touch.least)
         .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
