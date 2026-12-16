@@ -11,10 +11,22 @@ final class HearingHeard: HearingListener, @unchecked Sendable {
 /// much is heard of a room, which then asks again (a choice made on another device, or one
 /// made a moment ago that the core learnt of only after it had answered). As on the web.
 func followHearing(_ client: Client, _ brought: @escaping @MainActor () -> Void) async {
-    let subscription = await client.subscribeHearing(listener: HearingHeard { _ in onMain(brought) })
-    // (Until the screen is gone: its task is cancelled then, and the wait with it.)
-    while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
-    subscription.cancel()
+    guard !Task.isCancelled else { return }
+    // The first update can arrive before the subscription itself. Keep every update in
+    // the screen's task so leaving the screen cancels its wait for the next one.
+    let (again, ask) = AsyncStream.makeStream(of: Void.self)
+    let subscription = await client.subscribeHearing(listener: HearingHeard { _ in ask.yield() })
+    defer {
+        subscription.cancel()
+        ask.finish()
+    }
+    for await _ in again {
+        guard !Task.isCancelled else { break }
+        await MainActor.run {
+            // The screen may have gone away while we waited for the main actor.
+            if !Task.isCancelled { brought() }
+        }
+    }
 }
 
 /// What the user hears of across the account, kept up to date while the settings are open:
