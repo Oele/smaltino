@@ -66,7 +66,7 @@ struct SignInView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, Space.s)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.filledPrimary)
                 .disabled(!complete || busy)
                 .accessibilityIdentifier("sign-in")
                 // Read again, where it may be read now: its store could not be opened for a

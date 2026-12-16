@@ -237,6 +237,7 @@ final class FieldsLookTests: RoomTest {
             password.typeText("fen-secret-1")
             settle()
             shot("step8a-sign-in-typed-\(look)")
+            checkPrimaryLabel("sign-in")
             if let box = outlined(server, look, "\(look): the server") { label(above: box, look, "\(look): the server's label") }
             outlined(app.textFields["username"], look, "\(look): the username")
             if let box = outlined(password, look, edge: .primary, "\(look): the password, with the keyboard") {
