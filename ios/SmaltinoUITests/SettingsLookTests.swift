@@ -1071,6 +1071,7 @@ final class SettingsLookTests: RoomTest {
             quietInk(app.staticTexts[mine.userId].firstMatch, day: day, "\(look): one's Matrix ID")
             tap(element("own-status"), until: app.buttons["save-status"], "\(look): one's status")
             settle()
+            statusAudienceInSight("in \(look)")
             shot("step9d-status-\(look)")
             app.buttons["cancel"].tap()
             XCTAssertTrue(app.buttons["save-status"].waitForNonExistence(timeout: 10), "\(look): the status's sheet, gone")
@@ -1637,6 +1638,7 @@ final class SettingsLookTests: RoomTest {
         let answer = app.buttons[id]
         tap(opener, until: answer, what)
         settle()
+        if id == "save-status" { statusAudienceInSight("in \(picture)") }
         shot(picture)
         inTheBar(answer, wayOut: app.buttons["cancel"], what, file: file, line: line)
         app.buttons["cancel"].tap()

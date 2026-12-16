@@ -1,4 +1,5 @@
 import ImageIO
+import UIKit
 import XCTest
 
 /// The account's screen, from the person over the rooms: one's own name and picture, the
@@ -60,8 +61,11 @@ final class AccountTests: AppTest {
         status.tap()
         let holiday = app.buttons["🌴 On holiday"]
         XCTAssertTrue(holiday.waitForExistence(timeout: 30), "the suggestions")
+        statusAudienceInSight("on opening")
         shot("status")
         holiday.tap()
+        XCTAssertEqual(element("status-text").value as? String, "On holiday")
+        statusAudienceInSight("after choosing a suggestion")
         app.buttons["save-status"].tap()
         try await eventually("the status under her name") { status.exists && status.label.contains("🌴 On holiday") }
         try await eventually("the status with the account") {
@@ -76,6 +80,82 @@ final class AccountTests: AppTest {
         clear.tap()
         try await eventually("no status under her name") { status.exists && status.label.contains("No status") }
         try await eventually("none with the account") { try await other.client.statusOf(userId: ann.userId) == nil }
+    }
+
+    /// On a short screen the last suggestion needs a scroll. Choosing it should bring
+    /// the field and the words about who can see it back into view together.
+    func testTheStatusAudienceReturnsAfterChoosingASuggestionInLandscape() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "a phone on its side")
+        let lab = try Lab()
+        let me = "ann\(Lab.run)"
+        try await lab.register(me, "ann-secret-1")
+        signIn(lab, me, "ann-secret-1")
+        openAccount()
+        addTeardownBlock { MainActor.assumeIsolated { XCUIDevice.shared.orientation = .portrait } }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        try await eventually("the phone on its side") { window.frame.width > window.frame.height }
+        let save = app.buttons["save-status"]
+        tap(element("own-status"), until: save, "the status sheet")
+        let keyboard = app.keyboards.firstMatch
+        let field = element("status-text")
+        let audience = statusAudience
+
+        // In landscape XCTest reports the keys alone. The predictions above
+        // them start 44 points higher on the lab phone. Leave a gap as well.
+        func bottom(_ clearance: CGFloat = 48) -> CGFloat {
+            keyboard.exists ? keyboard.frame.minY - clearance : window.frame.maxY
+        }
+        func visible(_ item: XCUIElement, clearance: CGFloat = 48) -> Bool {
+            guard item.exists else { return false }
+            let frame = item.frame
+            return !frame.isEmpty && window.frame.contains(frame) && frame.minY >= save.frame.maxY && frame.maxY <= bottom(clearance)
+        }
+        func checkEntry(_ when: String, shot name: String) {
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+            still(keyboard)
+            still(field)
+            shot(name)
+            note("status entry \(when): \(field.frame) in \(window.frame), keyboard \(keyboard.frame)")
+            XCTAssertGreaterThan(window.frame.width, window.frame.height)
+            statusAudienceInSight(when)
+            XCTAssertTrue(visible(field) && field.isHittable && field.frame.maxY <= audience.frame.minY)
+            XCTAssertTrue(visible(audience), "the whole note above the predictions \(when)")
+        }
+        checkEntry("in landscape on opening", shot: "status-landscape")
+
+        // Use the stretch of form we just saw, even if a drag puts the keyboard
+        // away. The field must move up at least a line or leave the list.
+        let holiday = app.buttons["🌴 On holiday"]
+        XCTAssertFalse(visible(holiday, clearance: 24), "the last suggestion starts out of view")
+        let entry = field.frame
+        let start = audience.frame.midY
+        let centre = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+        func scrolled() -> Bool { !field.exists || field.frame.maxY <= entry.minY }
+        for _ in 0..<8 {
+            if scrolled() && visible(holiday) && holiday.isHittable { break }
+            let from = min(start, bottom() - 8) - window.frame.minY
+            let to = max(save.frame.maxY + 8, entry.minY - 8) - window.frame.minY
+            XCTAssertGreaterThan(from, to, "space to scroll the form")
+            centre.withOffset(CGVector(dx: 0, dy: from))
+                .press(forDuration: 0.05, thenDragTo: centre.withOffset(CGVector(dx: 0, dy: to)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        shot("status-landscape-last")
+        XCTAssertTrue(scrolled(), "the form scrolled up to reach the last suggestion")
+        XCTAssertFalse(save.isEnabled, "no prediction typed by the drag")
+        XCTAssertTrue(visible(holiday) && holiday.isHittable, "the last suggestion in reach")
+        let keptKeyboard = keyboard.exists
+        note("last status suggestion \(holiday.frame) between \(save.frame.maxY) and \(bottom()), keyboard up \(keptKeyboard)")
+        holiday.tap()
+        try await eventually("the chosen status and its audience back in sight without scrolling") {
+            visible(field) && field.isHittable && field.value as? String == "On holiday" && visible(audience)
+        }
+        if !keptKeyboard && !keyboard.exists { field.tap() }
+        checkEntry("in landscape after choosing a suggestion", shot: "status-landscape-chosen")
+        XCTAssertTrue(save.isEnabled && save.isHittable)
+        app.buttons["cancel"].tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
     }
 
     /// The account's password changed after the one it has (a wrong one refused), and the
@@ -280,6 +360,31 @@ extension AppTest {
         let account = app.buttons["account"]
         XCTAssertTrue(account.waitForExistence(timeout: 60), "the person over the rooms")
         tap(account, until: element("sign-out"), "the account's screen")
+    }
+
+    fileprivate var statusAudience: XCUIElement {
+        showing("Everyone who shares a room with you can see your status. It is not encrypted.")
+    }
+
+    /// The field gets the keyboard on opening. Without scrolling, the whole note
+    /// under it must stand clear of the keyboard's glass as well (Audit.swift).
+    func statusAudienceInSight(_ when: String) {
+        let keyboard = app.keyboards.firstMatch
+        let audience = statusAudience
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "the status keyboard up \(when)")
+        XCTAssertTrue(audience.waitForExistence(timeout: 10), "who can see the status \(when)")
+        let window = app.windows.firstMatch.frame
+        let keys = keyboard.frame
+        XCTAssertTrue(!keys.isEmpty && window.intersects(keys), "the status keyboard on screen \(when)")
+        let frame = audience.frame
+        let top = app.buttons["save-status"].frame.maxY
+        // The prediction strip starts about 44 points above the reported
+        // keyboard in portrait as well as landscape. Leave a gap above it.
+        let bottom = keys.minY - 48
+        note("status note \(when): \(frame) between \(top) and \(bottom)")
+        XCTAssertTrue(!frame.isEmpty && window.contains(frame), "the whole note on screen \(when)")
+        XCTAssertGreaterThanOrEqual(frame.minY, top, "the note below the bar \(when)")
+        XCTAssertLessThanOrEqual(frame.maxY, bottom, "the note above the keyboard \(when)")
     }
 
     /// Touches "Sign out" on the account's screen, which is open. Where signing out would

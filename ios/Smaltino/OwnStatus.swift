@@ -64,6 +64,7 @@ private struct StatusSheet: View {
     @State private var text: String
     @State private var problem: String?
     @FocusState private var writing: Bool
+    @Environment(\.verticalSizeClass) private var height
 
     init(status: Status?, cancel: @escaping () -> Void, save: @escaping (Status?) async throws -> Void) {
         had = status != nil
@@ -73,20 +74,19 @@ private struct StatusSheet: View {
         _text = State(initialValue: status?.text ?? "")
     }
 
+    private static let entry = "status-entry"
+
     var body: some View {
+        ScrollViewReader { page in form(page) }
+    }
+
+    private func form(_ page: ScrollViewProxy) -> some View {
         Asked(title: t("Your status"), cancel: cancel,
               answer: SheetAnswer(title: t("Save"), id: "save-status", enabled: !text.trimmed.isEmpty) {
                   attempt(Status(emoji: emoji.isEmpty ? "💬" : emoji, text: text.trimmed))
               }) {
-            Section {
-                ForEach(suggested, id: \.emoji) { one in
-                    Button("\(one.emoji) \(one.words)") {
-                        emoji = one.emoji
-                        text = one.words
-                    }
-                    .foregroundStyle(Theme.onSurface)
-                }
-            }
+            // iOS brings the focused field above the keyboard, but leaves its footer
+            // under it if the suggestions come first.
             Section {
                 HStack(spacing: Space.m) {
                     // One emoji, from the keyboard's own: what is written last is the one.
@@ -103,11 +103,14 @@ private struct StatusSheet: View {
                           focus: $writing)
                         .focusedAtOnce($writing)
                 }
+                .id(Self.entry)
             } footer: {
                 // (How much of a status is typed, at the end, from 80% of what it may be.)
                 HStack(alignment: .firstTextBaseline, spacing: Space.l) {
                     Text(t("Everyone who shares a room with you can see your status. It is not encrypted."))
                         .formNote()
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let count = FieldCount.shown(text, of: statusLimit) {
                         FieldCount(typed: count.typed, limit: count.limit)
@@ -122,7 +125,22 @@ private struct StatusSheet: View {
                         .accessibilityIdentifier("clear-status")
                 }
             }
+            Section {
+                ForEach(suggested, id: \.emoji) { one in
+                    Button("\(one.emoji) \(one.words)") {
+                        emoji = one.emoji
+                        text = one.words
+                        // A suggestion near the end may have taken the field and its note out of sight.
+                        page.scrollTo(Self.entry, anchor: .top)
+                    }
+                    .foregroundStyle(Theme.onSurface)
+                }
+            }
         }
+        // On a phone on its side the form's top margin pushes the audience
+        // under the keyboard's predictions. Keep the whole note and the row's
+        // usual touch area, starting just below the bar.
+        .contentMargins(.top, height == .compact ? 0 : nil, for: .scrollContent)
     }
 
     private func attempt(_ chosen: Status?) {
