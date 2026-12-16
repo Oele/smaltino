@@ -1676,6 +1676,11 @@ struct MessageView: View {
 
     var body: some View {
         let introduced = first && !message.isOwn
+        let audioFile: Bool = if case .media(.audio, _, _, _, _, _, _, _, _, _, _, false, _) = message.body {
+            true
+        } else {
+            false
+        }
         // (One's own has no picture beside it to keep clear of.)
         let start = message.isOwn ? 0 : MessageMeasure.gutter - MessageMeasure.across
         MessageAndReactions(own: message.isOwn, start: start) {
@@ -1710,10 +1715,12 @@ struct MessageView: View {
                         .padding(.top, Space.xxs)
                 }
             }
-            // A long press anywhere on it offers what can be done with it.
+            // A shared audio file leaves the slider to dragging and VoiceOver. Its own
+            // header handles a long press, so holding the thumb cannot open the menu.
             .contentShape(Rectangle())
-            .onLongPressGesture(minimumDuration: 0.4, perform: held)
-            .accessibilityElement(children: .combine)
+            .gesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in held() },
+                     including: audioFile ? .subviews : .all)
+            .accessibilityElement(children: audioFile ? .contain : .combine)
             .accessibilityIdentifier("message")
             .accessibilityAction(named: t("Message actions")) { if offers(message) { act(message) } }
             .accessibilityAction(named: t("About {sender}", ["sender": message.who])) { showPerson(message.sender) }

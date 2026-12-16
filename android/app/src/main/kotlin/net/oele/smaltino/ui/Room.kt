@@ -8,6 +8,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -2622,6 +2624,7 @@ private fun EventRow(
         // be and where one would be, with its time on it, as in Element X. With words, an answered or forwarded message, or a highlight, it is on
         // the ground.
         val media = item.body as? EventBody.Media
+        val seekArea = if (media?.media == MediaKind.AUDIO && !media.voice) remember { SeekArea() } else null
         val bare = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) &&
             ending == Ending.OTHER && item.replyTo == null && item.forwardedFrom == null && !found && !item.highlighted
         val edited = item.edited
@@ -2719,7 +2722,8 @@ private fun EventRow(
                         // A long press offers what can be done with the message, also a long press
                         // on a link or a picture in it, which would otherwise keep the touch to
                         // itself. It is felt, once, wherever it was.
-                        .longPressAnywhere {
+                        .then(seekArea?.message ?: Modifier)
+                        .longPressAnywhere(except = seekArea) {
                             feel.performHapticFeedback(Haptics.opens)
                             actNow()
                         }
@@ -2763,6 +2767,7 @@ private fun EventRow(
                             onProblem,
                             wide = if (bare) widest + HALO_ACROSS + HALO_END else widest,
                             on = if (bare) stampIn else null,
+                            slider = seekArea?.slider ?: Modifier,
                             // (To those who hear the screen read: a touch held is caught above.)
                             also = if (bare) {
                                 Modifier.semantics { onLongClick(t("Message actions")) { actNow(); true } }
@@ -3090,10 +3095,11 @@ private fun Attached(
     wide: Dp,
     on: (@Composable (Color) -> Unit)?,
     also: Modifier,
+    slider: Modifier = Modifier,
     onOpen: () -> Unit,
 ) {
     if (body.media == MediaKind.AUDIO) {
-        Sound(client, body, onKeep = onOpen, onProblem = onProblem)
+        Sound(client, body, onKeep = onOpen, onProblem = onProblem, slider = slider)
         return
     }
     if (body.media == MediaKind.VIDEO) {
@@ -4538,6 +4544,20 @@ private const val AWAY_FROM_END = 3
 /** How long, in milliseconds, a link in the box stands before its preview is fetched by itself. */
 private const val PREVIEW_SETTLES = 700L
 
+/** A finger can rest on the thumb before dragging. Leave only that slider out of the message's long press. */
+private class SeekArea : (Offset) -> Boolean {
+    private var row: LayoutCoordinates? = null
+    private var bar: LayoutCoordinates? = null
+    val message = Modifier.onPlaced { row = it }
+    val slider = Modifier.onPlaced { bar = it }
+
+    override fun invoke(at: Offset): Boolean {
+        val parent = row?.takeIf { it.isAttached } ?: return false
+        val control = bar?.takeIf { it.isAttached } ?: return false
+        return parent.localBoundingBoxOf(control).contains(at)
+    }
+}
+
 /**
  * Calls `onLongPress` when a finger rests on this or on anything inside it, whatever that
  * is: a link in a text takes touches for itself, and the long press its parent listens for
@@ -4546,13 +4566,13 @@ private const val PREVIEW_SETTLES = 700L
  * A touch that begins where `except` says so is left alone.
  */
 private fun Modifier.longPressAnywhere(
-    except: (Offset) -> Boolean = { false },
+    except: ((Offset) -> Boolean)? = null,
     onLongPress: () -> Unit,
-): Modifier = pointerInput(Unit) {
+): Modifier = pointerInput(except) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         // A place that has a long press of its own keeps it.
-        if (except(down.position)) return@awaitEachGesture
+        if (except?.invoke(down.position) == true) return@awaitEachGesture
         val held = try {
             withTimeout(viewConfiguration.longPressTimeoutMillis) {
                 // Lifted, or moved as for scrolling: not a long press.

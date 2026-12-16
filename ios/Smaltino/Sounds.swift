@@ -20,8 +20,9 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
 
     /// The sound in the player, by what it is fetched with; nil when there is none.
     private(set) var current: String?
-    /// The sound that is being fetched and made ready.
-    private(set) var readying: String?
+    /// Two requests for the same file may straddle another track or leaving the room.
+    private var loading: (source: String, id: UUID)?
+    var readying: String? { loading?.source }
     private(set) var isPlaying = false
     /// How far it has played, and how long it is, in seconds.
     private(set) var position: TimeInterval = 0
@@ -39,34 +40,37 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
     /// words for the user, if something did.
     func toggle(_ session: Session, source: String, filename: String, voice: Bool) async -> String? {
         if current == source, let player {
-            if player.isPlaying { pause() } else { play(player) }
+            if player.isPlaying { pause() } else { return play(player) }
             return nil
         }
         stop()
-        readying = source
-        defer { readying = nil }
-        guard let fetched = await session.file(source, named: filename) else {
-            return t("That sound could not be fetched.")
-        }
+        let id = UUID()
+        loading = (source, id)
+        defer { if loading?.id == id { loading = nil } }
+        let fetched = await session.file(source, named: filename)
+        guard loading?.id == id else { return nil }
+        guard let fetched else { return t("That sound could not be fetched.") }
         // Reading a long sound into samples takes a moment: not on the screen's thread.
         let ready = await Task.detached { Self.playable(fetched) }.value
+        guard loading?.id == id else { return nil }
         guard let ready, let player = try? AVAudioPlayer(contentsOf: ready), player.prepareToPlay() else {
             return t("That sound could not be played.")
         }
-        // Another was asked for meanwhile: that one has the player.
-        guard readying == source else { return nil }
         player.delegate = self
         player.enableRate = true
         player.rate = voice ? speed : 1
         self.player = player
         current = source
-        length = player.duration
+        length = player.duration.isFinite ? max(0, player.duration) : 0
         position = 0
-        play(player)
-        return nil
+        return play(player)
     }
 
-    private func play(_ player: AVAudioPlayer) {
+    private func play(_ player: AVAudioPlayer) -> String? {
+        if length > 0 && position >= length {
+            player.currentTime = 0
+            position = 0
+        }
         // Heard with the ring switch off too, as a voice message is meant to be; during a
         // call, in the call's sound as it is set (Calls.swift), which this must not undo.
         if !Calls.shared.going {
@@ -78,7 +82,10 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
         // the speaker of the Mac it runs on.
         if ProcessInfo.processInfo.arguments.contains("--mute") { player.volume = 0 }
         #endif
-        player.play()
+        guard player.play() else {
+            stop()
+            return t("That sound could not be played.")
+        }
         isPlaying = true
         ticking?.invalidate()
         ticking = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -87,6 +94,7 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
                 self.position = player.currentTime
             }
         }
+        return nil
     }
 
     func pause() {
@@ -98,6 +106,7 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
 
     /// Lets go of what is in the player: the room is left, or another sound is asked for.
     func stop() {
+        loading = nil
         ticking?.invalidate()
         player?.stop()
         player = nil
@@ -108,9 +117,9 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
     }
 
     /// Moves to a place in the sound, from 0 (its start) to 1 (its end).
-    func seek(to place: Double) {
-        guard let player else { return }
-        player.currentTime = max(0, min(1, place)) * player.duration
+    func seek(_ source: String, to place: Double) {
+        guard current == source, let player, length > 0, place.isFinite else { return }
+        player.currentTime = max(0, min(1, place)) * length
         position = player.currentTime
     }
 
@@ -165,9 +174,8 @@ func played(_ seconds: TimeInterval) -> String {
     return String(format: "%d:%02d", whole / 60, whole % 60)
 }
 
-/// A sound in a message. A voice message is drawn as its loudness, which fills with colour
-/// as it plays and is touched or dragged to move through it; another sound is a button that
-/// plays it, with its name and length. As on Android (ui/Sounds.kt) and the web.
+/// A sound in a message. Move through a voice message on its waveform, or through a shared
+/// file on the slider below its name. Neither needs fetching until the user presses play.
 struct SoundView: View {
     let session: Session
     let source: String
@@ -186,7 +194,32 @@ struct SoundView: View {
     private var playing: Bool { mine && sounds.isPlaying }
     /// The sound's length: the player's own once it has the sound, else the sender's word.
     private var length: TimeInterval { mine && sounds.length > 0 ? sounds.length : TimeInterval(duration ?? 0) / 1000 }
-    private var done: Double { mine && sounds.length > 0 ? sounds.position / sounds.length : 0 }
+    private var canSeek: Bool { mine && sounds.length > 0 }
+    private var done: Double { canSeek ? min(1, max(0, sounds.position / sounds.length)) : 0 }
+    private var fileTime: String {
+        let elapsed = played(mine ? sounds.position : 0)
+        let total = length > 0 ? played(length) : "–:––"
+        return "\(elapsed) / \(total)"
+    }
+
+    /// The native slider handles dragging and VoiceOver. Tapping the track also jumps
+    /// straight to that point without having to drag the thumb there.
+    private var filePosition: some View {
+        GeometryReader { space in
+            Slider(value: Binding(get: { done }, set: { sounds.seek(source, to: $0) }))
+                .tint(Theme.primary)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .simultaneousGesture(SpatialTapGesture().onEnded { tap in
+                    if space.size.width > 0 { sounds.seek(source, to: tap.location.x / space.size.width) }
+                })
+                .accessibilityLabel(t("Playback position"))
+                .accessibilityValue(fileTime)
+                .accessibilityIdentifier("sound-position")
+                .disabled(!canSeek)
+        }
+        .frame(minWidth: 120, maxWidth: 260, minHeight: Touch.least, maxHeight: Touch.least)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
@@ -208,42 +241,51 @@ struct SoundView: View {
                     .touchArea()
                 }
                 .buttonStyle(.pressed)
+                .disabled(sounds.readying == source)
                 .accessibilityIdentifier("sound-play")
                 if voice {
                     GeometryReader { space in
                         Bars(levels: waveform, played: done)
                             .contentShape(Rectangle())
                             .gesture(DragGesture(minimumDistance: 0).onChanged { touch in
-                                if mine, space.size.width > 0 { sounds.seek(to: touch.location.x / space.size.width) }
+                                if space.size.width > 0 { sounds.seek(source, to: touch.location.x / space.size.width) }
                             })
                     }
                     .frame(minWidth: 120, maxWidth: 220, minHeight: 32, maxHeight: 32)
                     .accessibilityElement()
                     .accessibilityLabel([t("Voice message"), length > 0 ? played(length) : nil].compactMap { $0 }.joined(separator: ", "))
                     .accessibilityIdentifier("voice-bars")
-                } else {
-                    Text(filename).lineLimit(2)
-                }
-                if length > 0 {
-                    Text(played(mine && sounds.position > 0 ? sounds.position : length))
-                        .font(.labelMedium.monospacedDigit())
-                        .foregroundStyle(InChat.onSurfaceVariant)
-                        .accessibilityIdentifier("sound-time")
-                }
-                if voice {
+                    if length > 0 {
+                        Text(played(mine && sounds.position > 0 ? sounds.position : length))
+                            .font(.labelMedium.monospacedDigit())
+                            .foregroundStyle(InChat.onSurfaceVariant)
+                            .accessibilityIdentifier("sound-time")
+                    }
                     Button(speedText(sounds.speed)) { sounds.nextSpeed() }
                         .font(.labelMedium.monospacedDigit())
                         .buttonStyle(.bordered)
                         .accessibilityLabel(t("Playback speed: {speed}", ["speed": speedText(sounds.speed)]))
                         .accessibilityIdentifier("voice-speed")
+                } else {
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(filename).lines(2)
+                        Text(fileTime)
+                            .font(.labelMedium.monospacedDigit())
+                            .foregroundStyle(InChat.onSurfaceVariant)
+                            .accessibilityIdentifier("sound-time")
+                    }
                 }
             }
+            // A long press on the name still opens the message actions. Holding the
+            // slider while choosing a position must not open them over the fingers.
+            .contentShape(Rectangle())
+            .onLongPressGesture(minimumDuration: 0.4) { held() }
+            if !voice { filePosition }
             if let problem {
                 // (In its place, small as the sound's own words are; in the error role.)
                 Text(problem).font(.bodySmall).foregroundStyle(Theme.error).accessibilityIdentifier("sound-problem")
             }
         }
-        .onLongPressGesture(minimumDuration: 0.4) { held() }
     }
 }
 

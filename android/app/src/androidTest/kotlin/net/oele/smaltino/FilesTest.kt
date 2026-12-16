@@ -1174,7 +1174,7 @@ class FilesTest : AppTest() {
         quins.close()
     }
 
-    /** A second of a low tone, as a WAV file: one channel, 8000 samples a second, 16 bits each. */
+    /** A low tone as a WAV file: one channel, 8000 samples a second, 16 bits each. */
     private fun tone(seconds: Int): ByteArray {
         val rate = 8000
         val samples = rate * seconds
@@ -1184,6 +1184,68 @@ class FilesTest : AppTest() {
         out.put("data".toByteArray()).putInt(samples * 2)
         for (n in 0 until samples) out.putShort((kotlin.math.sin(n * 2 * Math.PI * 220 / rate) * 8000).toInt().toShort())
         return out.array()
+    }
+
+    /** An ordinary file, with neither a waveform nor a duration supplied by its sender. */
+    @Test
+    fun seekInASharedAudioFile() {
+        val una = register("una$run", "una-secret-1")
+        register("vos$run", "vos-secret-1")
+        val vos = peer("vos$run", "vos-secret-1")
+        val room = runBlocking { vos.createRoom("Sounds", listOf(una), false, null) }
+        signIn("una$run", "una-secret-1")
+        waitFor("the invitation in the list", hasText("Sounds"))
+        app.onNodeWithText("Sounds").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val timeline = runBlocking {
+            vos.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
+        }
+        val wav = tone(seconds = 12)
+        runBlocking { timeline.sendFile(Attachment("tone.wav", "audio/wav", wav, null, null, null, null, null, null)) }
+        waitFor("the file, named", hasText("tone.wav"))
+        val slider = app.onNode(hasTestTag("sound-position") and hasContentDescription("Playback position"), useUnmergedTree = true)
+        fun position() = slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+        slider.assertIsNotEnabled()
+        waitFor("the length still unknown", hasText("0:00 / –:––"))
+        app.onNode(hasContentDescription("Play")).performClick()
+        waitFor("the sound playing", hasContentDescription("Pause"))
+        slider.assertIsEnabled()
+        waitUntil("progress as it plays") { position() > 0.02f }
+        app.onNode(hasContentDescription("Pause")).performClick()
+        waitFor("paused", hasContentDescription("Play"))
+
+        slider.performTouchInput { click(Offset(width * 0.75f, centerY)) }
+        waitUntil("a tap moves ahead") { position() in 0.69f..0.81f }
+        slider.performTouchInput {
+            down(Offset(width * 0.75f, centerY))
+            advanceEventTime(android.view.ViewConfiguration.getLongPressTimeout().toLong() + 150)
+            moveTo(Offset(width * 0.6f, centerY))
+            moveTo(Offset(width * 0.2f, centerY))
+            up()
+        }
+        app.onNodeWithText("Reply").assertDoesNotExist()
+        waitUntil("a drag after a hold moves back") { position() in 0.08f..0.32f }
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(0.5f) }
+        waitFor("halfway through the measured length", hasText("0:06 / 0:12"))
+        assertEquals("0:06 / 0:12", slider.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        waitFor("still paused", hasContentDescription("Play"))
+        shot("audio-paused")
+
+        app.onNode(hasContentDescription("Play")).performClick()
+        waitUntil("resumed from halfway") { position() in 0.52f..0.8f }
+        slider.performTouchInput { click(Offset(width * 0.9f, centerY)) }
+        waitUntil("a seek during playback") { position() > 0.87f }
+        waitFor("at the start again with the length still known", hasText("0:00 / 0:12"))
+        slider.assertIsNotEnabled()
+        val kept = File(cache, "kept-$run.wav")
+        answer(Intent.ACTION_CREATE_DOCUMENT, atHand(kept.name))
+        app.onNodeWithText("Save").performClick()
+        waitUntil("the original file kept") { kept.isFile && kept.readBytes().contentEquals(wav) }
+        app.onNodeWithText("tone.wav", useUnmergedTree = true).performTouchInput { longClick() }
+        waitFor("holding the file name still opens message actions", hasText("Reply"))
+        timeline.close()
     }
 
     /** A voice message is recorded with the button that otherwise sends, and reaches the other as one. */

@@ -1792,6 +1792,76 @@ test("a missing thumbnail still lets the reader open the original picture", asyn
   expect(await pictureNames(token, room)).toEqual(["drawing.png"]);
 });
 
+test("a shared audio file can be scrubbed while playing and paused, even without a stated length", async ({ browser }, testInfo) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const room = await createPlainRoom(token, "Sounds");
+  const path = testInfo.outputPath("tone.wav");
+  ffmpeg("ffmpeg", ["-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=12", path]);
+  const upload = await fetch(`${LAB}/_matrix/media/v3/upload?filename=tone.wav`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "audio/wav" },
+    body: readFileSync(path),
+  });
+  expect(upload.ok).toBe(true);
+  const url = ((await upload.json()) as { content_uri: string }).content_uri;
+  await sendRaw(token, room, { msgtype: "m.audio", body: "tone.wav", url, info: { mimetype: "audio/wav" } });
+  const touch = browser.browserType().name() === "chromium";
+  const page = await openPage(browser, undefined, { hasTouch: touch, viewport: { width: 360, height: 780 } });
+  await signIn(page, ann);
+  await openRow(page, "Sounds");
+  const sound = messages(page).getByRole("group", { name: "tone.wav" });
+  const play = sound.getByRole("button", { name: "Play sound: tone.wav" });
+  const slider = sound.getByRole("slider", { name: "Playback position" });
+  const audio = sound.locator("audio");
+  const seconds = () => audio.evaluate((el: HTMLAudioElement) => el.currentTime);
+  await expect(slider).toBeDisabled();
+  await expect(audio).toHaveCount(0);
+  await play.click();
+  await expect(slider).toBeEnabled();
+  await expect.poll(() => slider.evaluate((el: HTMLInputElement) => el.valueAsNumber)).toBeGreaterThan(0);
+  await sound.getByRole("button", { name: "Pause sound: tone.wav" }).click();
+  await expect(play).toBeVisible();
+  const box = (await slider.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(360);
+  const middle = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  if (touch) {
+    expect(box.height).toBeGreaterThanOrEqual(48);
+    await page.touchscreen.tap(middle, y);
+  } else {
+    await page.mouse.click(middle, y);
+  }
+  const message = messages(page).getByRole("listitem").filter({ has: page.getByRole("slider", { name: "Playback position" }) });
+  await expect(message).toHaveCount(1);
+  await expect(message).not.toHaveAttribute("data-touched");
+  await slider.dispatchEvent("contextmenu", { clientX: middle, clientY: y });
+  await expect(page.getByRole("menu", { name: "Message actions" })).toHaveCount(0);
+  await expect(slider).toHaveAttribute("aria-valuetext", "0:06 / 0:12");
+  await expect(sound).toContainText("0:06 / 0:12");
+  await expect.poll(seconds).toBeCloseTo(6, 0);
+  await sound.screenshot({ path: testInfo.outputPath("audio-paused.png") });
+  await page.mouse.move(middle, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 4, y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(seconds).toBeCloseTo(3, 0);
+  const before = await seconds();
+  await slider.press("ArrowRight");
+  await expect.poll(seconds).toBeGreaterThan(before);
+  await expect(audio).toHaveJSProperty("paused", true);
+  await play.click();
+  await expect.poll(seconds).toBeGreaterThan(4);
+  await page.mouse.click(box.x + box.width * 0.9, y);
+  await expect.poll(seconds).toBeGreaterThan(10);
+  await expect(play).toBeVisible();
+  await expect(sound).toContainText("0:00 / 0:12");
+  await play.click();
+  await expect.poll(seconds).toBeLessThan(3);
+  const [saved] = await Promise.all([page.waitForEvent("download"), sound.getByRole("button", { name: "Save" }).click()]);
+  expect(readFileSync(await saved.path()).equals(readFileSync(path))).toBe(true);
+});
+
 // A name and a picture for oneself, seen by someone else; a picture and a file sent in an
 // encrypted conversation, shown and saved on the other side.
 test("names, pictures and files", async ({ browser }) => {
@@ -1997,8 +2067,10 @@ test("names, pictures and files", async ({ browser }) => {
   const playSound = messages(a).getByRole("button", { name: "Play sound: tone.ogg" });
   // A video shows as its still picture with a play button over it and its length in a corner.
   await expect(playVideo).toContainText("0:01");
-  // A sound: play, its name and length, and "Save", as on Android.
-  await expect(messages(a).locator(".sound").filter({ has: a.getByRole("button", { name: "Play sound: tone.ogg" }) })).toContainText("tone.ogg · 0:01");
+  // The sender's length is visible even before the file has been fetched.
+  const soundFile = messages(a).getByRole("group", { name: "tone.ogg" });
+  await expect(soundFile).toContainText("tone.ogg");
+  await expect(soundFile).toContainText("0:00 / 0:01");
   // A frame of the video stands in for it until it is played.
   await expect(playVideo.locator("img.poster")).toBeVisible();
   await expect(messages(a).locator("video, audio")).toHaveCount(0);

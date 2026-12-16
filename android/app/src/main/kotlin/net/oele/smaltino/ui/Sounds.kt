@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -15,9 +16,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -134,10 +137,14 @@ object Sounds {
      */
     @Throws(ClientException::class, IOException::class)
     suspend fun seek(context: Context, client: Client, sound: EventBody.Media, fraction: Float) = turn.withLock {
-        val here = player?.takeIf { loaded == sound.source }
-            ?: load(context, client, sound)?.also(::play)
-            ?: return@withLock
-        val to = (fraction.coerceIn(0f, 1f) * here.duration.coerceAtLeast(0)).toInt()
+        if (loaded != sound.source) load(context, client, sound)?.let(::play)
+        seekLoaded(sound, fraction)
+    }
+
+    /** A drag finishing after playback ended or another file started must not restart this one. */
+    fun seekLoaded(sound: EventBody.Media, fraction: Float) {
+        val here = player?.takeIf { loaded == sound.source && length > 0 } ?: return
+        val to = (fraction.coerceIn(0f, 1f) * length).toInt()
         here.seekTo(to)
         position = to
     }
@@ -160,7 +167,7 @@ object Sounds {
             throw IOException(e)
         }
         // At its end it is put away: played again, it starts from the beginning.
-        starting.setOnCompletionListener { stop() }
+        starting.setOnCompletionListener { if (player === it) stop() }
         player = starting
         loaded = sound.source
         position = 0
@@ -202,11 +209,11 @@ internal fun played(milliseconds: Int): String = "%d:%02d".format(milliseconds /
 
 /**
  * A sound in a message. A voice message is drawn as its loudness, which fills with colour
- * as it plays and is touched or dragged to move through it; another sound is a button that
- * plays it, its name and length, and a way to keep it.
+ * as it plays and is touched or dragged to move through it. Other sounds have a slider
+ * under their name, time and controls.
  */
 @Composable
-fun Sound(client: Client, sound: EventBody.Media, onKeep: () -> Unit, onProblem: (String) -> Unit) {
+fun Sound(client: Client, sound: EventBody.Media, onKeep: () -> Unit, onProblem: (String) -> Unit, slider: Modifier = Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     fun act(what: suspend () -> Unit) {
@@ -228,16 +235,39 @@ fun Sound(client: Client, sound: EventBody.Media, onKeep: () -> Unit, onProblem:
         Voice(sound, here, isPlaying, length, toggle) { fraction -> act { Sounds.seek(context, client, sound, fraction) } }
         return
     }
-    val time = if (here) Sounds.position else length
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-        // A drawing that plays and pauses: a button of drawings, as everywhere (a drawing in a
-        // text button before).
-        DrawnButton(if (isPlaying) Drawing.Pause else Drawing.Play, if (isPlaying) t("Pause") else t("Play"), onClick = toggle)
-        Text(
-            listOfNotNull(sound.filename, time.takeIf { it > 0 }?.let(::played)).joinToString(" · "),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+    // Keep the measured length in the row even when the file ends. Some senders give none.
+    var duration by remember(sound.source) { mutableIntStateOf(length) }
+    val canSeek = here && Sounds.length > 0
+    if (canSeek && duration != length) SideEffect { duration = length }
+    val total = if (canSeek) length else duration
+    val position = if (here) Sounds.position.coerceAtLeast(0) else 0
+    // Preview a drag without the player's updates moving the thumb under the finger.
+    var dragged by remember(sound.source, here) { mutableStateOf<Float?>(null) }
+    val shown = dragged ?: if (canSeek) (position.toFloat() / total).coerceIn(0f, 1f) else 0f
+    val elapsed = dragged?.let { (it * total).toInt() } ?: position
+    val time = played(elapsed) + " / " + (total.takeIf { it > 0 }?.let(::played) ?: "–:––")
+    Column(Modifier.widthIn(min = 260.dp, max = 300.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            DrawnButton(if (isPlaying) Drawing.Pause else Drawing.Play, if (isPlaying) t("Pause") else t("Play"), onClick = toggle)
+            Column(Modifier.weight(1f)) {
+                Text(sound.filename)
+                Text(time, style = MaterialTheme.typography.labelMedium.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = onKeep, contentPadding = PaddingValues(horizontal = Space.s)) { Text(t("Save")) }
+        }
+        Slider(
+            value = shown,
+            enabled = canSeek,
+            onValueChange = { dragged = it },
+            onValueChangeFinished = {
+                dragged?.let { Sounds.seekLoaded(sound, it) }
+                dragged = null
+            },
+            modifier = slider.testTag("sound-position").semantics {
+                contentDescription = t("Playback position")
+                stateDescription = time
+            },
         )
-        TextButton(onClick = onKeep, contentPadding = PaddingValues(horizontal = Space.s)) { Text(t("Save")) }
     }
 }
 

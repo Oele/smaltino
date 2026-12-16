@@ -2761,7 +2761,7 @@ function ReaderRow({
         ) : body.voice ? (
           <Voice client={client} body={body} />
         ) : body.media === "audio" ? (
-          <Sound client={client} body={body} />
+          <Sound key={body.source} client={client} body={body} />
         ) : (
           <Player client={client} body={body} />
         ))
@@ -3175,7 +3175,7 @@ const EventRow = memo(function EventRow({
           // hover with. With a mouse, hovering does that, and a click marks nothing.
           if (window.matchMedia("(hover: hover)").matches) return;
           // (Code among words copies itself: MessageText.tsx.)
-          if (!(e.target as HTMLElement).closest("button, a, audio, video, [role=button]")) setTouched((was) => !was);
+          if (!(e.target as HTMLElement).closest("button, a, audio, video, input, [role=button]")) setTouched((was) => !was);
         }}
       >
         {item.forwarded_from && <Forwarded from={item.forwarded_from} />}
@@ -3207,7 +3207,7 @@ const EventRow = memo(function EventRow({
           ) : item.body.voice ? (
             <Voice client={client} body={item.body} />
           ) : item.body.media === "audio" ? (
-            <Sound client={client} body={item.body} />
+            <Sound key={item.body.source} client={client} body={item.body} choosing={isChoosing} />
           ) : (
             <Player client={client} body={item.body} />
           ))}
@@ -3980,15 +3980,12 @@ function FileChip({ client, body }: { client: Client; body: MediaBody }) {
   );
 }
 
-/**
- * A sound that is not a voice message, as on Android: a button that plays and pauses it,
- * its name and length (where it is, while it plays), and "Save". It is fetched when it is
- * first played.
- */
-function Sound({ client, body }: { client: Client; body: MediaBody }) {
+/** Fetch on first play. The file's own length then takes precedence over the sender's estimate. */
+function Sound({ client, body, choosing }: { client: Client; body: MediaBody; choosing?: boolean }) {
   const [wanted, setWanted] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const [at, setAt] = useState<number>();
+  const [at, setAt] = useState(0);
+  const [duration, setDuration] = useState(0);
   const [problem, setProblem] = useState<string>();
   const player = useRef<HTMLAudioElement>(null);
   const url = useMedia(client, wanted ? body.source : undefined, body.mime);
@@ -4001,15 +3998,16 @@ function Sound({ client, body }: { client: Client; body: MediaBody }) {
     else audio.pause();
   }
 
-  const time = at ?? body.duration ?? undefined;
+  const length = duration || body.duration || 0;
+  const time = `${playTime(at)} / ${length > 0 ? playTime(length) : "–:––"}`;
   return (
-    <span className="sound">
+    <span className="sound" role="group" aria-label={body.filename}>
       <IconButton
         icon={playing ? "pause" : "play"}
         label={playing ? t("Pause sound: {name}", { name: body.filename }) : t("Play sound: {name}", { name: body.filename })}
         onClick={toggle}
       />
-      <span className="muted">{[body.filename, time ? playTime(time) : undefined].filter(Boolean).join(" · ")}</span>
+      <span className="sound-name">{body.filename}</span>
       <button
         type="button"
         className="link"
@@ -4017,6 +4015,31 @@ function Sound({ client, body }: { client: Client; body: MediaBody }) {
       >
         {t("Save")}
       </button>
+      <span className="sound-position">
+        <input
+          type="range"
+          aria-label={t("Playback position")}
+          aria-valuetext={time}
+          min={0}
+          max={duration}
+          step="any"
+          value={Math.min(at, duration)}
+          disabled={!duration || choosing}
+          onContextMenu={(e) => {
+            // Holding the thumb should not bring up the message menu.
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onChange={(e) => {
+            const audio = player.current;
+            if (!audio) return;
+            const ms = e.currentTarget.valueAsNumber;
+            audio.currentTime = ms / 1000;
+            setAt(ms);
+          }}
+        />
+        <span className="muted">{time}</span>
+      </span>
       {(problem || url === "failed") && (
         <span className="error-text" role="alert">
           {problem ?? t("This sound could not be loaded.")}
@@ -4029,9 +4052,17 @@ function Sound({ client, body }: { client: Client; body: MediaBody }) {
           autoPlay
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
+          onDurationChange={(e) => {
+            const seconds = e.currentTarget.duration;
+            setDuration(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0);
+          }}
           onTimeUpdate={(e) => setAt(e.currentTarget.currentTime * 1000)}
-          onEnded={() => setAt(undefined)}
-          onError={() => (setPlaying(false), setProblem(t("This sound could not be played here.")))}
+          onEnded={() => setAt(0)}
+          onError={() => {
+            setPlaying(false);
+            setDuration(0);
+            setProblem(t("This sound could not be played here."));
+          }}
         />
       )}
     </span>

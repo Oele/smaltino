@@ -1,8 +1,7 @@
 import XCTest
 
-/// Voice messages: one that came in is drawn as its loudness and played, paused, played
-/// faster; one of the user's own is recorded, thrown away or sent, and is then a voice
-/// message as the other Matrix apps send them (Opus in an Ogg file), which plays here too.
+/// Shared audio files and voice messages. Seek in a file, change the speed of a voice
+/// message and play a recording sent as Opus in an Ogg file.
 final class SoundTests: AppTest {
     /// Five seconds of a tone, Opus in an Ogg file, as another app's encoder wrote it
     /// (ffmpeg with libopus, for voice, at 12 kbit/s): long enough to be paused in.
@@ -12,6 +11,64 @@ final class SoundTests: AppTest {
     private func wait(_ element: XCUIElement, says label: String, _ what: String, timeout: TimeInterval = 20) {
         let said = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", label), object: element)
         XCTAssertEqual(XCTWaiter().wait(for: [said], timeout: timeout), .completed, "\(what): it says \"\(element.label)\"")
+    }
+
+    func testSeekingWhilePausedAndPlayingInASharedAudioFileWithoutDuration() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "lyra\(run)"
+        let lyra = try await lab.register(me, "lyra-secret-1", signedIn: true)
+        let room = "Music \(run)"
+        let roomId = try await lyra.createRoom(named: room, invite: [])
+        // A WAV header for twenty seconds of 16-bit mono at 8 kHz, followed by silence.
+        // No duration in the message: only the player can know it.
+        let header = try XCTUnwrap(Data(base64Encoded: "UklGRiTiBABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQDiBAA="))
+        let wave = header + Data(repeating: 0, count: 20 * 8000 * 2)
+        try await lyra.sendFile(wave, named: "Quiet.wav", mime: "audio/wav", as: "m.audio", to: roomId)
+
+        signIn(lab, me, "lyra-secret-1")
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room")
+        let play = app.buttons["sound-play"]
+        tap(row, until: play, "the shared audio file")
+        let slider = app.sliders["sound-position"]
+        let time = element("sound-time")
+        XCTAssertTrue(app.staticTexts["Quiet.wav"].exists)
+        XCTAssertFalse(element("voice-bars").exists)
+        XCTAssertFalse(app.buttons["voice-speed"].exists)
+        XCTAssertEqual(time.label, "0:00 / –:––")
+        XCTAssertEqual(slider.label, "Playback position")
+        XCTAssertFalse(slider.isEnabled)
+
+        play.tap()
+        wait(play, says: "Pause", "playing")
+        XCTAssertTrue(slider.isEnabled)
+        try await eventually("the elapsed time advances and the player knows the length") {
+            time.label.hasSuffix(" / 0:20") && !time.label.hasPrefix("0:00")
+        }
+        play.tap()
+        wait(play, says: "Play", "paused")
+        XCTAssertTrue(slider.isEnabled)
+        let middle = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.tap()
+        try await eventually("a tap halfway through the file") {
+            ["0:09 / 0:20", "0:10 / 0:20"].contains(time.label)
+        }
+        XCTAssertEqual(play.label, "Play", "seeking did not start playback")
+        shot("audio-file-paused")
+        middle.press(forDuration: 0.5, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)))
+        try await eventually("dragging back towards the beginning") {
+            let elapsed = time.label
+            return (2...6).contains { elapsed == "0:0\($0) / 0:20" }
+        }
+        XCTAssertEqual(play.label, "Play", "still paused")
+
+        play.tap()
+        wait(play, says: "Pause", "playing on")
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
+        wait(play, says: "Play", "jumped ahead to the last few seconds and finished", timeout: 9)
+        XCTAssertEqual(time.label, "0:00 / 0:20", "ready to play again from the beginning")
+        XCTAssertTrue(slider.isEnabled, "still available for seeking")
     }
 
     func testAVoiceMessageIsPlayedPausedAndPlayedAtAnotherSpeed() async throws {
