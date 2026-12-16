@@ -300,9 +300,9 @@ private struct AddEmail: View {
     @FocusState private var typingCode: Bool
 
     var body: some View {
-        Asked(title: t("Add an email address"), cancel: { done(nil) }, answer: answer) {
-            if !mailed {
-                Section {
+        Asked(title: "", cancel: { done(nil) }, answer: answer) {
+            Section {
+                if !mailed {
                     TextField(t("Email address"), text: $address)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -310,23 +310,29 @@ private struct AddEmail: View {
                         .focused($typingAddress)
                         .focusedAtOnce($typingAddress)
                         .accessibilityIdentifier("email-address")
-                } footer: {
+                } else {
+                    Text(t("A mail is on its way to {address}. Give the code from it here, or open the link in it and leave the code empty.", ["address": address.trimmed]))
+                    TextField(t("Code from the mail"), text: $code)
+                        .keyboardType(.numberPad)
+                        .focused($typingCode)
+                        .focusedAtOnce($typingCode)
+                        .accessibilityIdentifier("email-code")
+                    Field(t("Password"), text: $password, id: "email-password", kind: .password, row: true)
+                    if again { Quiet(t("Another mail is on its way.")) }
+                    Button(t("Send again")) {
+                        attempt({ try await session.client.sendEmailCode(address: address) }) { again = true }
+                    }
+                    .disabled(busy)
+                    .accessibilityIdentifier("email-again")
+                }
+            } header: {
+                SectionHeader(tone: .primary, atTop: true, inCards: true) {
+                    Text(t("Add an email address")).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                }
+            } footer: {
+                if !mailed {
                     Text(t("Your server mails a code to it, to be sure it is yours.")).formNote()
                 }
-            } else {
-                Text(t("A mail is on its way to {address}. Give the code from it here, or open the link in it and leave the code empty.", ["address": address.trimmed]))
-                TextField(t("Code from the mail"), text: $code)
-                    .keyboardType(.numberPad)
-                    .focused($typingCode)
-                    .focusedAtOnce($typingCode)
-                    .accessibilityIdentifier("email-code")
-                Field(t("Password"), text: $password, id: "email-password", kind: .password, row: true)
-                if again { Quiet(t("Another mail is on its way.")) }
-                Button(t("Send again")) {
-                    attempt({ try await session.client.sendEmailCode(address: address) }) { again = true }
-                }
-                .disabled(busy)
-                .accessibilityIdentifier("email-again")
             }
             if let problem { ErrorText(problem, id: "email-problem") }
         }
