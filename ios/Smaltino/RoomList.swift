@@ -381,7 +381,8 @@ struct RoomListView<Notices: View>: View {
         // The chosen space's rooms, asked again when a room was joined or left, and when
         // one was made here.
         .task(id: SpaceAsked(space: state.space, joined: whole.joined, made: state.made)) { await askSpace() }
-        .task { await followHearing(session.client) { rules += 1 } }
+        // Register this observer at normal priority. It can wait on the SDK's event handler lock at sign-in.
+        .task(priority: .medium) { await followHearing(session.client) { rules += 1 } }
         .onChange(of: session.rooms, initial: true) { settle() }
         .onChange(of: scope, initial: true) { state.show(scope, for: session.client) }
         .onChange(of: sought) { settle() }
