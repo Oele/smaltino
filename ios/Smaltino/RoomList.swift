@@ -465,7 +465,9 @@ struct RoomListView<Notices: View>: View {
                 .contextMenu { tending(room) }
                 // (How much is heard of it, for its menu to tick: asked before the menu opens,
                 // and again as the account's rules come.)
-                .task(id: HearingAsked(room: room.id, rules: rules)) { await askHearing(room.id) }
+                .task(id: HearingAsked(room: room.id, rules: rules), priority: .medium) {
+                    await askHearing(room.id)
+                }
         }
     }
 
@@ -550,17 +552,18 @@ struct RoomListView<Notices: View>: View {
     private func hear(_ room: RoomSummary, _ how: Notifying) {
         guard state.heard[room.id] != how else { return }
         let listState = state
-        tend { client in
+        // Both the change and the row's readback can wait on SDK work at normal priority.
+        tend(priority: .medium) { client in
             try await client.setNotifying(roomId: room.id, how: how)
             listState.heard[room.id] = (try? await client.tending(roomId: room.id))?.notifying ?? how
         }
     }
 
     /// Does something about a room; a refusal is said above the list.
-    private func tend(_ work: @escaping (Client) async throws -> Void) {
+    private func tend(priority: TaskPriority? = nil, _ work: @escaping (Client) async throws -> Void) {
         problem = nil
         let client = session.client
-        Task {
+        Task(priority: priority) {
             do {
                 try await work(client)
             } catch {

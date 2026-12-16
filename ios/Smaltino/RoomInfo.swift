@@ -505,11 +505,12 @@ struct RoomInfoView: View {
             started = true
             go(start == .people ? .people : .settings)
         }
-        .task { await askTending() }
+        // As in the list, read and change notification rules at normal priority alongside sync.
+        .task(priority: .medium) { await askTending() }
         // And again whenever sync brings the account's rules: a choice made on another device,
         // or one the core learnt of only after it had answered. As on the web.
         .task { await followHearing(client) { if choosing == 0 { rules += 1 } } }
-        .task(id: rules) { if rules > 0 { await askAgain() } }
+        .task(id: rules, priority: .medium) { if rules > 0 { await askAgain() } }
         .onChange(of: chosen) { takePicture() }
         // (What the list says once the server has it: the choice made here is that now.)
         .onChange(of: room?.isFavourite) { favouriteNow = nil }
@@ -701,7 +702,7 @@ struct RoomInfoView: View {
         guard tending?.notifying != how else { return }
         asked += 1
         choosing += 1
-        attempt(nil) {
+        attempt(nil, priority: .medium) {
             defer { choosing -= 1 }
             try await client.setNotifying(roomId: roomId, how: how)
             let now = try await client.tending(roomId: roomId)
@@ -717,7 +718,7 @@ struct RoomInfoView: View {
         asked += 1
         choosing += 1
         unmuting = true
-        attempt(nil) {
+        attempt(nil, priority: .medium) {
             defer {
                 choosing -= 1
                 unmuting = false
@@ -800,9 +801,9 @@ struct RoomInfoView: View {
     }
 
     /// Does `work`, and says `done` (if anything) when it went well, or what went wrong.
-    private func attempt(_ done: String?, _ work: @escaping () async throws -> Void) {
+    private func attempt(_ done: String?, priority: TaskPriority? = nil, _ work: @escaping () async throws -> Void) {
         problem = nil
-        Task {
+        Task(priority: priority) {
             do {
                 try await work()
                 if let done { tell(done) }
