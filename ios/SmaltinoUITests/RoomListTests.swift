@@ -248,9 +248,8 @@ final class RoomListTests: RoomListTest {
         putAway(item("mute"))
     }
 
-    /// A room's info follows how much is heard of the room while it is open: muted, heard of
-    /// again on another device meanwhile, it shows that without being opened again. As on the
-    /// web.
+    /// A change on another device reaches the open room info. After a trip back to the list,
+    /// the room's menu and the reopened info both show the next change.
     func testARoomsInfoFollowsHowMuchIsHeardOfItWhileOpen() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -263,16 +262,45 @@ final class RoomListTests: RoomListTest {
 
         signIn(lab, me, "vic-secret-1")
         let row = app.buttons["room \(name)"]
-        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room in the list")
-        tap(row, until: message("the clay is wedged"), "the conversation")
-        let info = app.buttons["room-title"]
-        XCTAssertTrue(info.waitForExistence(timeout: 30), "the way to the room's info")
-        tap(info, until: element("people-row"), "the room's info")
-        reach(element("hear-mute"), "how much is heard of the room, in its info")
+        func openInfo() {
+            XCTAssertTrue(row.waitForExistence(timeout: 60), "the room in the list")
+            tap(row, until: message("the clay is wedged"), "the conversation")
+            let info = app.buttons["room-title"]
+            XCTAssertTrue(info.waitForExistence(timeout: 30), "the way to the room's info")
+            tap(info, until: element("people-row"), "the room's info")
+            reach(element("hear-mute"), "how much is heard of the room, in its info")
+        }
+
+        openInfo()
         chosen(element("hear-mute"), "muted, in the info")
         try await elsewhere.unmute(roomId)
         chosen(element("hear-all"), "all messages again, from the other device, in the info that stayed open")
         XCTAssertFalse(element("hear-mute").isSelected, "muted no more")
+
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation again")
+        back()
+
+        // An open menu keeps its original tick. Reopen it as sync catches up, first checking
+        // that the list has lost the original mute before the other device mutes again.
+        func checkMenu(_ which: String, picture: String? = nil) async throws {
+            try await eventually("only \(which) ticked in the room's menu") {
+                let item = openHearing(name)
+                defer { putAway(item("all")) }
+                guard ticked(item) == [which] else { return false }
+                if let picture { shot(picture) }
+                return true
+            }
+        }
+        try await checkMenu("all")
+        try await elsewhere.mute(roomId)
+        try await checkMenu("mute", picture: "room-menu-muted-again")
+
+        openInfo()
+        chosen(element("hear-mute"), "muted again on the other device while back in the list")
+        XCTAssertFalse(element("hear-all").isSelected)
+        XCTAssertFalse(element("hear-mentions").isSelected)
+        shot("room-info-muted-again")
     }
 
     /// Leaving from the long press asks first. A room that was left is kept at the list's
