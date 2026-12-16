@@ -273,6 +273,8 @@ final class FieldsLookTests: RoomTest {
             tap(view, until: app.navigationBars["Asking to join"], "\(look): who ask, and why")
             let refuse = app.buttons["refuse"].firstMatch
             XCTAssertTrue(refuse.waitForExistence(timeout: 30), "\(look): the way to refuse")
+            settle()
+            checkPrimaryLabel("let-in")
             refuse.tap()
             write("full until the spring", in: "refuse-why")
             settle()

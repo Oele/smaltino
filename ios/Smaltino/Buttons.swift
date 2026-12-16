@@ -6,8 +6,8 @@ import SwiftUI
 //   .borderedProminent   filled: the one thing a view, or a row of a list, is for (Join,
 //                        Accept, Let in, Create). One per view. Never one of an alert's
 //                        answers, nor in a sheet's bar.
-//   .filledPrimary       the same button with the theme's label colour for Scan a code,
-//                        They match, I have saved it and Link.
+//   .filledPrimary       the same button with the theme's label colour for Let in,
+//                        Scan a code, They match, I have saved it and Link.
 //   .bordered            what matters beside or under the main thing, or what a page offers
 //                        that is not why one is there (Verify a device, Send this place).
 //   a plain Button       the way out (Cancel, Not now, Decline, Back), every answer of an

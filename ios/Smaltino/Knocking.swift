@@ -310,7 +310,7 @@ struct JoinRequestsList: View {
                 .accessibilityLabel(t("Refuse {name}", ["name": name]))
                 .accessibilityIdentifier("refuse")
                 Button(t("Let in")) { answer(request.userId, letIn: true) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filledPrimary)
                     .accessibilityLabel(t("Let {name} in", ["name": name]))
                     .accessibilityIdentifier("let-in")
             }
