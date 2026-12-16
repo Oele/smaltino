@@ -293,10 +293,16 @@ class AppTest: XCTestCase {
     /// "app-" there, which is what scripts/ios-device.sh keeps. Says whether it took one.
     @discardableResult
     func shot(_ name: String) -> Bool {
+        shot(name, when: { _ in true })
+    }
+
+    /// Keep the very picture that passed the check, even when the screen is changing.
+    func shot(_ name: String, when ready: (XCUIScreenshot) -> Bool) -> Bool {
         if Phone.here, !Phone.onlySmaltino(app) { return false }
         let screenshot = XCUIScreen.main.screenshot()
         // (Something that came over the app while the picture was taken is in it.)
         if Phone.here, !Phone.onlySmaltino(app) { return false }
+        guard ready(screenshot) else { return false }
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = Phone.here ? "app-\(name)" : name
         attachment.lifetime = .keepAlways
