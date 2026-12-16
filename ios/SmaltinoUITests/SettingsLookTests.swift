@@ -266,30 +266,47 @@ final class SettingsLookTests: RoomTest {
         let mine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'device ' AND label CONTAINS 'Smaltino on'")).firstMatch
         rowHeight(mine, least: 72, "this device")
         check(wordsBegin(mine).map { abs($0 - inCard) < 2 } == true, "this device: its words from \(wordsBegin(mine) ?? -1)")
-        let last = element("device \(more[1].client.deviceId())")
-        reach(last, "the last device")
+        // The last sign-in need not be last in the list. At the usual text size
+        // both rows fit together, including the trust labels below the names.
+        let count = element("devices-selected")
+        let signOut = app.buttons["sign out chosen"]
+        let selected = more.map { other in
+            let id = other.client.deviceId()
+            return (row: element("device \(id)"), verify: app.buttons["verify \(id)"])
+        }
+        for (row, button) in selected {
+            bringVerifyIntoView(button, above: count, including: row)
+        }
         settle()
+        let window = app.windows.firstMatch.frame
+        let bar = count.frame
+        let action = signOut.frame
+        let frames = selected.map { pair in
+            let row = pair.row.frame
+            let button = pair.verify.frame
+            let bounds = row.union(button)
+            check(clearOfBar(bounds, in: window, above: bar) && bounds.maxY < action.minY - 16,
+                  "the whole device row and Verify above the selection bar \(bounds), \(bar), \(action)")
+            check(pair.verify.exists && pair.verify.isEnabled && pair.verify.isHittable, "the way to verify this device")
+            return (row: row, button: button)
+        }
+        check(frames[0].row.maxY <= frames[1].row.minY || frames[1].row.maxY <= frames[0].row.minY,
+              "two distinct devices chosen")
         shot("settings-devices-chosen")
-        var outlined = 0
-        for other in more {
-            let row = element("device \(other.client.deviceId())")
+        check(count.frame == bar && signOut.frame == action, "the selection bar stayed in place for the picture")
+        for (index, pair) in selected.enumerated() {
+            let (row, button) = pair
+            check(row.frame == frames[index].row && button.frame == frames[index].button && button.isHittable,
+                  "the device and Verify stayed in place for the picture")
+            note("chosen device \(index + 1) \(row.frame), Verify \(button.frame), selection bar \(bar), sign out \(action)")
             rowHeight(row, least: 84, "a device not verified")
             markedRow(row, "a device not verified", box: measured["choosing all"], words: measured["choosing all"]?.words)
             check(row.isSelected, "a device not verified, chosen")
-            let verify = app.buttons["verify \(other.client.deviceId())"]
-            check(verify.exists, "the way to verify it, at its end")
-            // (Outlined: a ground of its own, as on Android and the web. Where it is clear of the
-            // bar under the list, which the list goes on under.)
-            if verify.exists && verify.frame.maxY < app.buttons["sign out chosen"].frame.minY - 16 {
-                looks(ownGround(verify) != nil, "verifying a device: outlined, a ground of its own")
-                outlined += 1
-            }
+            looks(ownGround(button) != nil, "verifying a device: outlined, a ground of its own")
         }
-        looks(outlined > 0, "verifying a device: one of them clear of the bar, to be seen")
 
         // Signing them out asks for the password, on a sheet whose answer, which cannot be
         // undone, is a red row at its end, not in its bar.
-        let signOut = app.buttons["sign out chosen"]
         tap(signOut, until: app.secureTextFields["sign-out password"], "the password asked for")
         settle()
         shot("settings-sign-out-devices")
@@ -421,7 +438,7 @@ final class SettingsLookTests: RoomTest {
         // many are chosen, which covers the foot of the screen at this size (and whose words
         // were measured instead where the row lay under it): the list drawn up until the row
         // stands clear of it, in the margin beside the cards, as `bringInto` drags.
-        let clear = { all.frame.maxY < count.frame.minY - 24 && all.frame.minY > window.frame.minY + 140 }
+        let clear = { self.clearOfBar(all.frame, in: window.frame, above: count.frame) }
         for _ in 0..<6 where !clear() {
             window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 8, dy: 0))
                 .press(forDuration: 0.05,
@@ -442,15 +459,23 @@ final class SettingsLookTests: RoomTest {
         check(abs(signOut.frame.minX - count.frame.minX) < 2, "the way to sign them out where how many begins: \(signOut.frame), \(count.frame)")
         // Each one's Verify under its words, at the row's foot, where they begin (after the
         // box to tick), the words keeping the width of the row. (The row is known as a whole:
-        // beside its words, the Verify stood at its end, in its middle.)
+        // beside its words, the Verify stood at its end, in its middle.) The other row's
+        // button can be in plain sight while this one is behind the bar and still reports
+        // itself hittable. Check this device's button on both sides of the screenshot.
         for (at, other) in more.enumerated() {
             let verify = app.buttons["verify \(other.client.deviceId())"]
-            bringInto(verify, "a device's Verify", seconds: 30)
+            bringVerifyIntoView(verify, above: count)
             settle()
-            shot("largest-devices-verify-\(at + 1)")
             let row = element("device \(other.client.deviceId())").frame
             let button = verify.frame
+            let bar = count.frame
+            let name = "largest-devices-verify-\(at + 1)"
+            check(verify.isEnabled && verify.isHittable && clearOfBar(button, in: window.frame, above: bar),
+                  "\(name): the whole Verify button \(button) above the selection bar \(bar)")
+            shot(name)
+            check(verify.frame == button && count.frame == bar && verify.isHittable, "\(name): Verify stayed in place for the picture")
             note("largest: a device \(row), its Verify \(button)")
+            note("\(name): Verify ends at \(button.maxY), the selection count begins at \(bar.minY)")
             check(button.minY > row.midY && button.maxY <= row.maxY + 1, "a device's Verify under its words, at the row's foot: \(button), \(row)")
             check(button.minX > row.minX + 24 && button.minX < row.midX, "a device's Verify where its words begin: \(button), \(row)")
         }
@@ -1348,6 +1373,54 @@ final class SettingsLookTests: RoomTest {
     /// The error colour and the primary, as the light theme has them (Theme.swift).
     private let error = Colour(red: 0xBA, green: 0x1A, blue: 0x1A)
     private let primary = Colour(red: 0x7E, green: 0x57, blue: 0x0F)
+
+    /// The selection count is inside the bar. Leave room for its padding and the
+    /// glass edge, and for the navigation bar at the top of the list.
+    private func clearOfBar(_ frame: CGRect, in window: CGRect, above count: CGRect) -> Bool {
+        window.contains(frame) && frame.minY > window.minY + 140 && frame.maxY < count.minY - 24
+    }
+
+    /// Either device can come first. At AX5 a long drag can take Verify from
+    /// behind the selection bar straight under the navigation bar. Once the
+    /// row is known, move a short way at a time and check again after each drag.
+    private func bringVerifyIntoView(_ verify: XCUIElement, above count: XCUIElement, including row: XCUIElement? = nil) {
+        let window = app.windows.firstMatch
+        func frame() -> CGRect {
+            let button = verify.frame
+            return row.map { $0.frame.union(button) } ?? button
+        }
+        let until = Date().addingTimeInterval(30)
+        var up = true
+        var unseen = 0
+        repeat {
+            notNowToSavingThePassword(seconds: 0)
+            guard count.exists else { return XCTFail("the device selection bar disappeared") }
+            let bar = count.frame
+            let known = verify.exists && (row?.exists ?? true)
+            if known {
+                let bounds = frame()
+                if clearOfBar(bounds, in: window.frame, above: bar), verify.isEnabled, verify.isHittable { return }
+                up = bounds.minY > window.frame.minY + 140
+                unseen = 0
+                note("moving Verify \(bounds) clear of the bar \(bar)")
+            } else {
+                // A lazy list can omit the other device altogether until scrolled back.
+                if unseen == 4 {
+                    up.toggle()
+                    unseen = 0
+                }
+                unseen += 1
+            }
+            let middle = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.4))
+                .withOffset(CGVector(dx: 8, dy: 0))
+            let half: CGFloat = known ? 48 : 100
+            let start = middle.withOffset(CGVector(dx: 0, dy: up ? half : -half))
+            let end = middle.withOffset(CGVector(dx: 0, dy: up ? -half : half))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        } while Date() < until
+        XCTAssertTrue(verify.exists && verify.isEnabled && verify.isHittable && count.exists && (row?.exists ?? true)
+                      && clearOfBar(frame(), in: window.frame, above: count.frame), "a device's Verify")
+    }
 
     /// What is asserted where the looks are checked; noted either way.
     /// Draws the page up under a finger, then down, until `element` is there to be touched,
