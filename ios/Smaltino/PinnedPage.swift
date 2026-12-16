@@ -26,7 +26,8 @@ struct PinnedBar: View {
             .touchArea()
         }
         .buttonStyle(.lit())
-        .background(.bar)
+        // Keep the button's accessibility frame below the navigation bar.
+        .background(.bar, ignoresSafeAreaEdges: [])
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityIdentifier("pinned-open")
     }

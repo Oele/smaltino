@@ -733,7 +733,7 @@ struct RoomView: View {
                                             if let target, draft.replyId == target { write(.new) }
                                             toLatest()
                                         },
-                                        tell: { work.tell($0) }, onAt: { place in
+                                        work: work, onAt: { place in
                                             if let place, let onPlace { onPlace(place) } else { onAt(place) }
                                         }))
         // (With nothing between: the messages keep their own room under the latest, as on

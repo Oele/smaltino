@@ -439,6 +439,159 @@ final class ConversationTests: FurnitureTest {
         XCTAssertFalse(jump.exists, "no way down at the end")
     }
 
+    /// At AX2 the way up has its own row below the pinned bar. A touch must give
+    /// that space back to the conversation and leave the right messages in sight.
+    func testAtAX2TheUnreadButtonBelowThePinLeadsToTheFirstNewMessage() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let ida = try await lab.register(me, "ida-secret-1", signedIn: true)
+        let ole = try await lab.register("ole\(run)", "ole-secret-1", signedIn: true)
+        let room = "Clay \(run)"
+        let roomId = try await ole.createRoom(named: room, invite: [ida.userId])
+        try await ida.join(roomId)
+        let pin = try await ole.send("Kiln times", to: roomId)
+        try await ole.setState("m.room.pinned_events", ["pinned": [pin]], in: roomId)
+        let read = try await ole.send("Last read", to: roomId)
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        signIn(lab, me, "ida-secret-1")
+        let row = app.buttons["room \(room)"]
+        let before = message("Last read")
+        let pinned = app.buttons["pinned-open"]
+        tap(row, until: before, "the conversation")
+        try await eventually("Ida has read to the end of the pinned conversation") { inSight(pinned) && inSight(before) }
+        back()
+        try await eventually("where Ida left, at the server") { await ida.leftAt(in: roomId) == read }
+        try await eventually("caught up in Ida's room list") {
+            guard row.exists else { return false }
+            let label = row.label
+            return label.contains("Last read") && !label.contains(" unread")
+        }
+
+        // Distinct words: a query for number 1 alone could match number 10.
+        try await ole.send("First new", to: roomId)
+        for n in 1...14 { try await ole.send("Later batch \(n)", to: roomId) }
+        try await ole.send("Final batch", to: roomId)
+        // Opening during a partial sync could put the new line in sight and
+        // dismiss the unread button before the last messages arrive.
+        try await eventually("all 16 messages in Ida's room list", seconds: 60) {
+            guard row.exists else { return false }
+            let label = row.label
+            return label.contains("Final batch") && label.contains("16 unread")
+        }
+        let first = message("First new"), last = message("Final batch")
+        let jump = app.buttons["jump-unread"], line = element("new-line")
+        let messages = app.scrollViews.containing(.any, identifier: "message").firstMatch
+        let composer = element("composer")
+        let window = app.windows.firstMatch.frame
+        tap(row, until: last, "at the latest message")
+
+        // A failed guard used to hide all later measurements. Keep the actual bounds
+        // and each comparison, including the scroll view's own frame before clipping.
+        struct Reading {
+            let bounds: [(String, CGRect)]
+            let checks: [(String, Bool)]
+            let tracked: [CGRect]
+            var priorPassed = false
+            var same = false
+
+            var nonempty: Bool { !tracked.isEmpty && tracked.allSatisfy { !$0.isEmpty } }
+            var passed: Bool { nonempty && checks.allSatisfy { $0.1 } }
+
+            func report(_ phase: String) -> String {
+                let boxes = bounds.map { name, rect in name + "=" + (rect.isNull ? "none" : "\(rect)") }
+                let results = checks.map { "\($0.0)=\($0.1)" }
+                return "jump-ax2-\(phase) " + (boxes + results).joined(separator: " ")
+                    + " nonempty=\(nonempty) passed=\(passed) priorPassed=\(priorPassed) same=\(same)"
+            }
+        }
+
+        func observeBounds(top: CGFloat?) -> Reading {
+            // As in inSight, an element must exist and be hittable. Never ask an
+            // absent element for its frame. A missing element is distinct from a zero rect.
+            func position(_ item: XCUIElement) -> (CGRect, Bool) {
+                guard item.exists else { return (.null, false) }
+                return (item.frame, item.isHittable)
+            }
+            let (bar, pinSeen) = position(pinned)
+            let hasJump = jump.exists
+            let up = hasJump ? jump.frame : CGRect.null
+            let (end, lastSeen) = position(last)
+            let (old, beforeSeen) = position(before)
+            let (mark, lineSeen) = position(line)
+            let (new, firstSeen) = position(first)
+            let navigation = app.navigationBars.firstMatch
+            let nav = navigation.exists ? navigation.frame : .null
+            let hasMessages = messages.exists, hasComposer = composer.exists
+            let view = hasMessages ? messages.frame : CGRect.null
+            let field = hasComposer ? composer.frame : CGRect.null
+            let bounds = [("window", window), ("nav", nav), ("pin", bar), ("jump", up), ("messages", view),
+                          ("composer", field), ("last", end), ("before", old), ("line", mark), ("first", new)]
+            let common = [("pinSeen", pinSeen), ("hasMessages", hasMessages), ("hasComposer", hasComposer),
+                          ("pinInWindow", window.contains(bar)), ("belowNav", !nav.isNull && bar.minY >= nav.maxY)]
+            if let top {
+                let day = element("day-chip")
+                let hasDay = day.exists
+                let chip = hasDay ? day.frame : CGRect.null
+                let checks = [("noJump", !hasJump), ("noDay", !hasDay), ("lastAway", !lastSeen),
+                              ("beforeSeen", beforeSeen), ("lineSeen", lineSeen), ("firstSeen", firstSeen),
+                              ("reclaimed", view.minY <= top + 1),
+                              ("inView", view.intersection(window).contains(old.union(mark).union(new))),
+                              ("belowPin", bar.maxY <= old.minY), ("beforeLine", old.maxY <= mark.minY),
+                              ("afterLine", mark.maxY <= new.minY), ("aboveComposer", new.maxY < field.minY)]
+                return Reading(bounds: bounds + [("day", chip)], checks: common + checks, tracked: [bar, view, old, mark, new])
+            }
+            let checks = [("jumpSeen", hasJump && jump.isHittable), ("enabled", hasJump && jump.isEnabled), ("lastSeen", lastSeen),
+                          ("beforeAway", !beforeSeen), ("lineAway", !lineSeen), ("firstAway", !firstSeen),
+                          ("jumpInWindow", window.contains(up)), ("belowPin", up.minY >= bar.maxY),
+                          ("aboveView", up.maxY <= view.minY), ("inView", view.intersection(window).contains(end)),
+                          ("aboveComposer", end.maxY < field.minY)]
+            return Reading(bounds: bounds, checks: common + checks, tracked: [bar, up, view, end])
+        }
+
+        // Same deadline, password handling and polling as eventually. Capture a timeout
+        // before XCTFail ends the test. Do no logging between a successful read and the tap.
+        func settled(top: CGFloat? = nil) async throws -> Reading? {
+            let until = Date().addingTimeInterval(30)
+            var previous: Reading?, latest: Reading?
+            while Date() < until {
+                var current = observeBounds(top: top)
+                previous = latest
+                current.priorPassed = previous?.passed == true
+                if let previous, current.nonempty && previous.nonempty {
+                    current.same = current.tracked.elementsEqual(previous.tracked) { a, b in
+                        a.insetBy(dx: -0.1, dy: -0.1).contains(b) && b.insetBy(dx: -0.1, dy: -0.1).contains(a)
+                    }
+                }
+                if current.passed && current.priorPassed && current.same { return current }
+                latest = current
+                notNowToSavingThePassword(seconds: 0)
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            if top == nil { shot("jump-ax2-ready-timeout") } else { shot("jump-ax2-landed-timeout") }
+            let phase = top == nil ? "ready-timeout" : "landed-timeout"
+            let reference = top.map { " top=\($0)" } ?? ""
+            if let previous { note(previous.report(phase + "-prior") + reference) }
+            if let latest { note(latest.report(phase) + reference) }
+            return nil
+        }
+        guard let ready = try await settled() else {
+            return XCTFail("not within 30 s: the unread row below the pin and above the conversation")
+        }
+        XCTAssertEqual(pinned.label, "1 pinned message")
+        XCTAssertEqual(jump.label, "Jump to first unread")
+        let top = jump.frame.minY
+        shot("jump-ax2-ready")
+        jump.tap()
+        guard let landed = try await settled(top: top) else {
+            note(ready.report("ready"))
+            return XCTFail("not within 30 s: the read marker between Ida's last read and first new messages, clear of the pin")
+        }
+        shot("jump-ax2-landed")
+        note(ready.report("ready"))
+        note(landed.report("landed") + " top=\(top)")
+    }
+
     /// The line above what is new stands where the reader left the conversation, which the
     /// account's server is told as she leaves; a button leads up to it when it is out of
     /// sight, also where it lies further back than what is at hand; and a day's line leads to
@@ -509,7 +662,12 @@ final class ConversationTests: FurnitureTest {
         tap(app.buttons["room \(room)"], until: latest, "the conversation, at its latest")
         XCTAssertTrue(jump.waitForExistence(timeout: 30), "the way to what is new")
         XCTAssertFalse(inSight(message("and one thing more")), "where she left is far up")
+        let pinned = app.buttons["pinned-open"]
+        XCTAssertTrue(pinned.waitForExistence(timeout: 60), "the bar of what is pinned")
+        still(pinned)
         shot("jump-unread")
+        XCTAssertGreaterThanOrEqual(jump.frame.minY, pinned.frame.maxY, "the way up stands below the pinned bar")
+        XCTAssertTrue(inSight(pinned) && inSight(jump), "both ways can be touched")
         // Its arrow a drawing before the words, not a glyph in them.
         looks(jump.label == "Jump to first unread", "the way to what is new, in words without a glyph: \(jump.label)")
 
@@ -626,7 +784,7 @@ final class ConversationTests: FurnitureTest {
         ]) as? [String: Any]
         let room = "Still \(run)"
         let roomId = try await tam.createRoom(named: room, invite: ["@\(me):\(tam.server)"])
-        try await tam.send("the kiln is cooling", to: roomId)
+        let target = try await tam.send("the kiln is cooling", to: roomId)
         let link = try await tam.send("the notes are on https://still.example.org/cobalt", to: roomId)
         try await tam.react(to: link, with: "🔥", in: roomId)
         try await tam.send("and the lid stays on until morning", to: roomId)
@@ -638,6 +796,13 @@ final class ConversationTests: FurnitureTest {
         let said = message("and the lid stays on until morning")
         XCTAssertTrue(element("link-card").waitForExistence(timeout: 30), "the preview of the page")
         XCTAssertTrue(element("reaction").waitForExistence(timeout: 30), "the reaction")
+
+        func refusePinChange() async throws -> [String: Any]? {
+            try await askProxy(proxy, "POST", "/_proxy/rules", [
+                "action": "answer", "method": "PUT", "path": "/state/m\\.room\\.pinned_events", "status": 403, "times": 1,
+                "json": ["errcode": "M_FORBIDDEN", "error": "Pinning is not allowed here."],
+            ]) as? [String: Any]
+        }
 
         // By day, then by night: the same, and a picture of each.
         for look in ["Light", "Dark"] {
@@ -679,14 +844,12 @@ final class ConversationTests: FurnitureTest {
             // Something that could not be done (a pin the server refuses): said in the same
             // toast, for a moment, and nothing moves (it was a red line over the messages).
             if look == "Light" {
-                let refusal = try await askProxy(proxy, "POST", "/_proxy/rules", [
-                    "action": "answer", "method": "PUT", "path": "/state/m\\.room\\.pinned_events", "status": 403, "times": 1,
-                    "json": ["errcode": "M_FORBIDDEN", "error": "Pinning is not allowed here."],
-                ]) as? [String: Any]
+                let refusal = try await refusePinChange()
                 press(message("the kiln is cooling"), until: element("action-pin"), "pinning offered")
                 element("action-pin").tap()
                 let toast = element("toast")
                 XCTAssertTrue(toast.waitForExistence(timeout: 30), "word that it could not be pinned")
+                XCTAssertEqual(toast.label, "You do not have permission to pin messages here.")
                 try await Task.sleep(for: .milliseconds(600))
                 shot("still-refused")
                 standsStill(said, at: place, "the conversation stands still as what could not be done is said")
@@ -694,6 +857,32 @@ final class ConversationTests: FurnitureTest {
                 if let id = refusal?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
             }
         }
+        // A refusal from the pinned list must be visible on that sheet. The server
+        // still has the pin, and removing it succeeds once the refusal is gone.
+        press(message("the kiln is cooling"), until: element("action-pin"), "pinning offered again")
+        XCTAssertEqual(element("action-pin").label, "Pin")
+        element("action-pin").tap()
+        let bar = app.buttons["pinned-open"]
+        let unpin = app.buttons["pinned-unpin"]
+        touch(bar, until: unpin, "now pinned and unpinning offered")
+        let refusal = try await refusePinChange()
+        unpin.tap()
+        let notice = element("pinned-refusal")
+        XCTAssertTrue(notice.waitForExistence(timeout: 30), "the refusal over the pinned list")
+        XCTAssertEqual(notice.label, "You do not have permission to unpin messages here.")
+        still(notice)
+        if notice.exists {
+            shot("pinned-unpin-refused")
+        } else {
+            XCTFail("the refusal left the pinned list before its picture")
+        }
+        let kept = try await tam.pinnedEvents(in: roomId)
+        XCTAssertTrue(kept == [target], "the message is still pinned")
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 15), "the refusal goes away")
+        if let id = refusal?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
+        unpin.tap()
+        XCTAssertTrue(element("pinned-none").waitForExistence(timeout: 30), "unpinned on a second try")
+        try await eventually("the server keeps no pin") { try await tam.pinnedEvents(in: roomId).isEmpty }
         if let id = rule?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
     }
 
@@ -891,5 +1080,141 @@ final class ConversationTests: FurnitureTest {
     /// The point `by` points under the middle of `element`.
     private func under(_ element: XCUIElement, by: CGFloat) -> XCUICoordinate {
         element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: by))
+    }
+
+    /// With ordinary text the way up floats clear of the messages even after
+    /// she scrolls. The day appears below the button and leaves the messages
+    /// where she stopped once it fades.
+    func testScrollingRevealsMessagesBeneathTheUnreadButtonAndDay() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ila\(run)"
+        let ila = try await lab.register(me, "ila-secret-1", signedIn: true)
+        let ben = try await lab.register("ben\(run)", "ben-secret-1", signedIn: true)
+        let room = "Shelves \(run)"
+        let roomId = try await ben.createRoom(named: room, invite: [ila.userId])
+        try await ila.join(roomId)
+        let pinned = try await ben.send("The list", to: roomId)
+        try await ben.setState("m.room.pinned_events", ["pinned": [pinned]], in: roomId)
+        let read = try await ben.send("The shelves", to: roomId)
+        signIn(lab, me, "ila-secret-1")
+        let row = app.buttons["room \(room)"]
+        let pin = app.buttons["pinned-open"]
+        tap(row, until: message("The shelves"), "the conversation")
+        try await eventually("the pin in sight") { inSight(pin) }
+        back()
+        try await eventually("where Ila left, at the server") { await ila.leftAt(in: roomId) == read }
+        try await eventually("caught up in Ila's room list") {
+            guard row.exists else { return false }
+            let label = row.label
+            return label.contains("The shelves") && !label.contains(" unread")
+        }
+
+        // Wait for the whole batch before opening. Seeing the line in a partly
+        // caught-up conversation would take the button away.
+        for n in 1...48 { try await ben.send("shelf \(n) is ready now", to: roomId) }
+        try await eventually("all the shelves in the room list", seconds: 60) {
+            guard row.exists else { return false }
+            let label = row.label
+            return label.contains("shelf 48 is ready now") && label.contains("48 unread")
+        }
+        let last = message("shelf 48 is ready now")
+        let jump = app.buttons["jump-unread"]
+        let day = element("day-chip")
+        let view = app.scrollViews.containing(.any, identifier: "message").firstMatch
+        let composer = element("composer")
+        tap(row, until: last, "at the latest message")
+        try await eventually("the pin, way up and latest message in sight") {
+            inSight(pin) && inSight(jump) && jump.isEnabled && inSight(last) && view.exists && composer.exists
+        }
+        still(last)
+        let window = app.windows.firstMatch.frame
+
+        // Find the first whole row below each bar by its words. Take one look
+        // at the messages and both chips together while the day is still there.
+        struct Look {
+            var up = CGRect.null, day = CGRect.null
+            var rows: [String: CGRect] = [:]
+
+            func first(below bar: CGRect, in view: CGRect) throws -> (String, CGRect) {
+                let whole = rows.filter { $0.value.minY >= bar.maxY && view.contains($0.value) }
+                let first = try XCTUnwrap(whole.min { $0.value.minY < $1.value.minY })
+                return (first.key, first.value)
+            }
+        }
+        func look() throws -> Look {
+            var seen = Look()
+            func visit(_ item: any XCUIElementSnapshot) {
+                if item.identifier == "jump-unread" { seen.up = item.frame }
+                if item.identifier == "day-chip" { seen.day = item.frame }
+                if item.identifier == "message", !item.frame.isEmpty, window.contains(item.frame),
+                   let found = item.label.range(of: #"shelf \d+ is ready now"#, options: .regularExpression) {
+                    seen.rows[String(item.label[found])] = item.frame
+                }
+                item.children.forEach(visit)
+            }
+            visit(try app.snapshot())
+            return seen
+        }
+
+        // A whole row below the button can look fine while the button covers
+        // the one just above. Check the scroll view itself, allowing for the
+        // chip's 44 pt touch area beyond its VoiceOver frame (Tokens.swift).
+        func clear(_ button: CGRect, of messages: CGRect) {
+            XCTAssertLessThan(button.width, messages.width, "a chip at ordinary sizes")
+            XCTAssertEqual(button.midX, messages.midX, accuracy: 1, "the way up in the middle")
+            let extra = max(0, 44 - button.height) / 2
+            XCTAssertLessThanOrEqual(button.maxY + extra, messages.minY, "the way up clear of every message")
+        }
+
+        let start = try look()
+        let viewport = view.frame
+        let (top, before) = try start.first(below: pin.frame, in: viewport)
+        XCTAssertTrue(start.day.isNull, "no day over the latest message")
+        XCTAssertFalse(start.up.isEmpty)
+        XCTAssertTrue(window.contains(start.up) && start.up.minY >= pin.frame.maxY)
+        note("floating-start \(top) \(before), jump \(start.up), pin \(pin.frame), overlap \(before.intersects(start.up))")
+        shot("floating-start")
+        clear(start.up, of: viewport)
+        XCTAssertFalse(before.intersects(start.up))
+        XCTAssertTrue(inSight(message(top)), "the first whole message within reach")
+
+        // As in testGoingBackShowsTheDay, another short drag if the look was late.
+        var stop = Look()
+        for _ in 0..<3 where stop.day.isNull {
+            goBack(by: 0.15, times: 1)
+            stop = try look()
+        }
+        shot("floating-day")
+        XCTAssertFalse(stop.up.isEmpty || stop.day.isEmpty, "the way up and the day together")
+        XCTAssertTrue(window.contains(stop.up) && window.contains(stop.day))
+        XCTAssertGreaterThanOrEqual(stop.up.minY, pin.frame.maxY)
+        XCTAssertGreaterThanOrEqual(stop.day.minY, stop.up.maxY, "the day below the way up")
+        standsStill(view, at: viewport, "no room taken by the day")
+        clear(stop.up, of: viewport)
+        let (next, underDay) = try stop.first(below: stop.up, in: viewport)
+        let moved = try XCTUnwrap(stop.rows[top])
+        XCTAssertGreaterThan(moved.minY, before.minY, "the message moved with her hand")
+        XCTAssertLessThan(underDay.midY, moved.midY, "an older message below the button")
+        note("floating-day \(top) \(moved), \(next) \(underDay), jump \(stop.up), day \(stop.day), overlap \(underDay.intersects(stop.day))")
+
+        XCTAssertTrue(day.waitForNonExistence(timeout: 15), "the day gone again")
+        XCTAssertTrue(inSight(pin) && inSight(jump) && jump.isEnabled, "both buttons still within reach")
+        standsStill(jump, at: stop.up, "the way up stays in place")
+        standsStill(view, at: viewport, "the messages keep their room when the day fades")
+        let visible = view.frame.intersection(window)
+        clear(jump.frame, of: visible)
+        for (text, frame) in [(top, moved), (next, underDay)] {
+            let item = message(text)
+            XCTAssertTrue(inSight(item), "\(text) within reach")
+            standsStill(item, at: frame, "\(text) stayed where she stopped")
+            let now = item.frame, up = jump.frame, box = composer.frame
+            XCTAssertTrue(visible.contains(now), "\(text) whole in the conversation")
+            XCTAssertGreaterThanOrEqual(now.minY, up.maxY, "\(text) clear of the way up")
+            XCTAssertLessThan(now.maxY, box.minY, "\(text) above the box")
+            note("floating-clear \(text) \(now), jump \(up), view \(visible), box \(box)")
+        }
+        XCTAssertFalse(day.exists, "the day stays gone")
+        shot("floating-clear")
     }
 }

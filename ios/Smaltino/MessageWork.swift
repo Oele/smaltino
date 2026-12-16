@@ -15,6 +15,8 @@ final class MessageWork {
     var sending: SendingTo?
     /// What was done, said for a moment where it cannot be seen otherwise ("Reported.").
     private(set) var told: String?
+    /// A refusal while the pinned list is open must appear over the sheet covering the room.
+    private(set) var toldOnPins: String?
     /// What the room keeps pinned, as last asked (PinnedPage.swift).
     private(set) var pins: Pins?
     /// Whether the list of what is pinned is shown.
@@ -74,13 +76,17 @@ final class MessageWork {
     var sinceOpened: TimeInterval { opened.map { Date.now.timeIntervalSince($0) } ?? 0 }
 
     /// Says what was done, for four seconds.
-    func tell(_ words: String) {
-        told = words
+    func tell(_ words: String, onPins: Bool = false) {
+        told = onPins ? nil : words
+        toldOnPins = onPins ? words : nil
         tellings += 1
         let mine = tellings
         Task {
             try? await Task.sleep(for: .seconds(4))
-            if tellings == mine { told = nil }
+            if tellings == mine {
+                told = nil
+                toldOnPins = nil
+            }
         }
     }
 
@@ -234,14 +240,37 @@ final class MessageWork {
     /// Pins a message, or takes it off the pinned ones.
     func pin(_ eventId: String, _ pinned: Bool) {
         guard let session else { return }
-        Task {
+        let here = roomId
+        Task { [weak self] in
             do {
-                try await session.client.setPinned(roomId: roomId, eventId: eventId, pinned: pinned)
+                try await session.client.setPinned(roomId: here, eventId: eventId, pinned: pinned)
+                guard let self, self.session === session, self.roomId == here else { return }
                 await askPins()
                 pinChanges += 1
             } catch {
-                conversation?.tell(said(error))
+                guard let self, self.session === session, self.roomId == here, !Task.isCancelled else { return }
+                let words = pinFailure(said(error), pinning: pinned)
+                tell(words, onPins: showingPinned)
+                if UIAccessibility.isVoiceOverRunning {
+                    UIAccessibility.post(notification: .announcement, argument: words)
+                }
             }
+        }
+    }
+
+    /// The server's explanation can include technical details and private identifiers.
+    private func pinFailure(_ reason: String, pinning: Bool) -> String {
+        switch reason {
+        case "your account is locked": t("Your account is locked")
+        case "your account is suspended: you can read, but not send": suspendedWords()
+        case "parental control does not allow that": t("Parental control on")
+        case "not signed in": t("This account is not signed in here.")
+        case "you are not in this room": t("Not in this room.")
+        case _ where reason.contains("M_FORBIDDEN") || reason.contains("[403]"):
+            pinning ? t("You do not have permission to pin messages here.")
+                : t("You do not have permission to unpin messages here.")
+        default:
+            pinning ? t("Could not pin this message.") : t("Could not unpin this message.")
         }
     }
 
@@ -326,9 +355,8 @@ private struct PinsAsked: ViewModifier {
     }
 }
 
-/// What `MessageWork` puts around a conversation: the bar of what is pinned over it, what
-/// was done said over its foot, the lists and questions that lie over it, the going to a
-/// message, and the following of links in its messages.
+/// Shows the toast, lists and questions over a conversation and follows links to messages.
+/// The pinned bar sits above the other controls in `ConversationFurniture`.
 private struct MessageWorking: ViewModifier {
     let work: MessageWork
     let session: Session
@@ -353,14 +381,6 @@ private struct MessageWorking: ViewModifier {
             .environment(\.showReactions) { work.reactions = $0 }
             // (What a button in a message says it did: a block of code copied, MessageWords.swift.)
             .environment(\.tell) { words in work.tell(words) }
-            // (It may come a while after the conversation, asked again for half a minute
-            // below: it then comes in over the top of the conversation as a bar does,
-            // `View.bar`, and the conversation does not move for it.)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                BarOf(.top, work.pins.map(\.messages.count).flatMap { $0 > 0 ? $0 : nil }) { count in
-                    PinnedBar(count: count) { work.showingPinned = true }
-                }
-            }
             // What was done, said for a moment over the foot of the conversation (Toast.swift).
             .toast(work.told)
             .onAppear { work.open(session, roomId: roomId, conversation: conversation) }
@@ -476,7 +496,7 @@ private struct MessageWorking: ViewModifier {
                 }
             }
             .sheet(isPresented: $work.showingPinned) {
-                PinnedPage(work: work)
+                PinnedPage(work: work).toast(work.toldOnPins, id: "pinned-refusal")
             }
             .sheet(isPresented: Binding(get: { work.readers != nil }, set: { if !$0 { work.readers = nil } }), onDismiss: {
                 // Who was touched in the list is shown once the list is gone.

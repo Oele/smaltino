@@ -184,14 +184,15 @@ struct ConversationFurniture: ViewModifier {
     let replyTo: String?
     /// Called when a poll or a place was sent: the reader is brought to the latest.
     let sent: (String?) -> Void
-    /// Says something for a moment, as the conversation's toast (Toast.swift).
-    let tell: (String) -> Void
+    /// The room's pinned messages and the conversation's toast.
+    let work: MessageWork
     /// Opens the room at a message that is not among those at hand.
     let onAt: (String?) -> Void
 
     @State private var furniture = Furniture()
     @Environment(\.scenePhase) private var phase
     @Environment(\.roomStay) private var stay
+    @Environment(\.dynamicTypeSize) private var size
     /// Whether the system is asked for less motion: the ways to the line above what is new and
     /// to a day then lead there at once.
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -212,13 +213,14 @@ struct ConversationFurniture: ViewModifier {
     private var room: RoomSummary? { session.watch(roomId).room }
 
     func body(content: Content) -> some View {
-        content
-            .modifier(ScrollWatched(furniture: furniture))
-            .environment(furniture)
-            .environment(conversation)
-            .environment(\.conversationRoom, ConversationRoom(id: roomId, sealed: room?.isEncrypted ?? true))
-            .overlay { EffectLayer(playing: playing) { playing = nil } }
-            .overlay(alignment: .top) { over }
+        messages(content)
+            // Keep the day and unread button below the pin bar, even when it arrives
+            // after the conversation opens or grows with the size of the text.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                BarOf(.top, work.pins.map(\.messages.count).flatMap { $0 > 0 ? $0 : nil }) { count in
+                    PinnedBar(count: count) { work.showingPinned = true }
+                }
+            }
             .safeAreaInset(edge: .top, spacing: 0) { SharingHereBar(session: session, roomId: roomId) }
             .task(id: conversation.isEmpty) {
                 guard !conversation.isEmpty else { return }
@@ -263,13 +265,30 @@ struct ConversationFurniture: ViewModifier {
             }
     }
 
-    /// Over the messages, at their top: the way to what is new, and the day of what is at
-    /// the top. (What there is to tell is said over their foot, as a toast.)
+    /// The way up can stay in sight after the day fades. Keep the messages
+    /// clear of it even at ordinary sizes, where it floats on the conversation's
+    /// own ground. Keep the same scroll view as the button comes and goes.
+    private func messages(_ content: Content) -> some View {
+        VStack(spacing: 0) {
+            if !looking {
+                UnreadAbove(conversation: conversation, furniture: furniture, leftAt: leftAt, around: around,
+                            fullWidth: size.isAccessibilitySize, go: toUnread)
+                    .zIndex(1)
+            }
+            content
+                .modifier(ScrollWatched(furniture: furniture))
+                .environment(furniture)
+                .environment(conversation)
+                .environment(\.conversationRoom, ConversationRoom(id: roomId, sealed: room?.isEncrypted ?? true))
+                .overlay { EffectLayer(playing: playing) { playing = nil } }
+                .overlay(alignment: .top) { over }
+        }
+        .background(InChat.surface, ignoresSafeAreaEdges: [])
+    }
+
+    /// The day fades in below the way to what is new, without moving the messages.
     @ViewBuilder private var over: some View {
         VStack(spacing: Space.s) {
-            if !looking {
-                UnreadAbove(conversation: conversation, furniture: furniture, leftAt: leftAt, around: around, go: toUnread)
-            }
             if dayShown, let topDay {
                 // (In the role of a chip's words, as Android's day chip: as high as a chip, by
                 // its height, the words in its middle.) It fades in and out as the web's does,
@@ -375,7 +394,7 @@ struct ConversationFurniture: ViewModifier {
         Task {
             do {
                 guard let found = try await session.client.eventAt(roomId: roomId, timestamp: from) else {
-                    tell(t("Nothing was said from then on."))
+                    work.tell(t("Nothing was said from then on."))
                     return
                 }
                 if let atHand = conversation.items.first(where: { $0.message?.eventId == found }) {
@@ -384,7 +403,7 @@ struct ConversationFurniture: ViewModifier {
                     onAt(found)
                 }
             } catch {
-                tell(said(error))
+                work.tell(said(error))
             }
         }
     }
@@ -407,7 +426,7 @@ struct ConversationFurniture: ViewModifier {
     }
 }
 
-/// Over the messages, at their top, where what is new begins further up than what is on
+/// Above the messages, where what is new begins further up than what is on
 /// screen: the way up to it. A view of its own, which reads the conversation's items: the
 /// furniture around it is not evaluated again at every change to them.
 private struct UnreadAbove: View {
@@ -417,6 +436,8 @@ private struct UnreadAbove: View {
     let leftAt: String?
     /// Whether this is a part of the room around an older message.
     let around: Bool
+    /// At accessibility sizes the button takes the full width of the conversation.
+    let fullWidth: Bool
     /// Leads up to what is new.
     let go: () -> Void
 
@@ -453,13 +474,36 @@ private struct UnreadAbove: View {
     var body: some View {
         if unreadAbove {
             // (A drawing of an arrow before the words, as on Android and the web: no glyph.)
-            Button(action: go) { Label(t("Jump to first unread"), systemImage: "arrow.up") }
+            let words = t("Jump to first unread")
+            let label = Label(words, systemImage: "arrow.up")
+            Button(action: go) {
+                // Wrap the words where they fit. In a short space keep the
+                // arrow, with the whole name for VoiceOver and a long press.
+                ViewThatFits(in: .vertical) {
+                    label.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                    label.labelStyle(.iconOnly).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                }
                 .font(.labelLarge)
+                .foregroundStyle(Theme.primary)
                 .padding(.horizontal, Space.l)
-                .padding(.vertical, Space.s)
-                .background(.regularMaterial, in: Capsule())
-                .elevation(.raised)
-                .accessibilityIdentifier("jump-unread")
+                .padding(.vertical, fullWidth ? 0 : Space.s)
+                .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: fullWidth ? Touch.least : nil)
+                .touchArea()
+            }
+            .buttonStyle(.pressed)
+            .background {
+                if fullWidth {
+                    InChat.surface.overlay(alignment: .bottom) { Divider() }
+                } else {
+                    Capsule().fill(.regularMaterial).elevation(.raised)
+                }
+            }
+            .accessibilityLabel(words)
+            .accessibilityShowsLargeContentViewer { label }
+            .accessibilityIdentifier("jump-unread")
+            // Leave room on both sides for the touch beyond the chip's drawing.
+            .padding(.vertical, fullWidth ? 0 : Space.s)
+            .transition(.identity)
         }
     }
 }
