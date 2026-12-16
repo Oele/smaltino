@@ -114,16 +114,78 @@ struct AskedToJoin: View {
 final class JoinRequests {
     private(set) var requests: [JoinRequest] = []
     private(set) var mayInvite = false
-    @ObservationIgnored private var heard: [Subscription] = []
+    @ObservationIgnored private var client: Client?
+    @ObservationIgnored private var roomId: String?
+    @ObservationIgnored private var requestTask: Task<Void, Never>?
+    @ObservationIgnored private var detailTask: Task<Void, Never>?
+
+    deinit {
+        requestTask?.cancel()
+        detailTask?.cancel()
+    }
+
+    fileprivate func matches(_ session: Session, roomId: String) -> Bool {
+        client === session.client && self.roomId == roomId
+    }
 
     func open(_ session: Session, roomId: String) {
-        guard heard.isEmpty else { return }
-        if let asking = try? session.client.subscribeJoinRequests(roomId: roomId, listener: JoinRequestsHeard { [weak self] now in
-            onMain { self?.requests = now }
-        }) { heard.append(asking) }
-        if let details = try? session.client.subscribeRoomDetails(roomId: roomId, listener: RoomDetailsHeard { [weak self] details in
-            onMain { self?.mayInvite = details.canInvite }
-        }) { heard.append(details) }
+        guard !Task.isCancelled else { return }
+        let client = session.client
+        if !matches(session, roomId: roomId) {
+            requestTask?.cancel()
+            detailTask?.cancel()
+            requestTask = nil
+            detailTask = nil
+            requests = []
+            mayInvite = false
+            self.client = client
+            self.roomId = roomId
+        }
+        // The bar or info and its sheet share these watches. Keep a pending registration
+        // through another appearance and retry only a failed one.
+        if requestTask == nil {
+            requestTask = Self.listen { send in
+                try client.subscribeJoinRequests(roomId: roomId, listener: JoinRequestsHeard(send))
+            } update: { [weak self] (now: [JoinRequest]) in
+                self?.requests = now
+            } failed: { [weak self] in
+                self?.requestTask = nil
+            }
+        }
+        if detailTask == nil {
+            detailTask = Self.listen { send in
+                try client.subscribeRoomDetails(roomId: roomId, listener: RoomDetailsHeard(send))
+            } update: { [weak self] (details: RoomDetails) in
+                self?.mayInvite = details.canInvite
+            } failed: { [weak self] in
+                self?.detailTask = nil
+            }
+        }
+    }
+
+    // Installing a handler can wait on sync in the SDK. Keep that synchronous call off
+    // the main actor. Each update is a complete snapshot, including the first one which
+    // can arrive before the subscription returns.
+    private nonisolated static func listen<Value: Sendable>(
+        _ subscribe: @escaping @Sendable (@escaping @Sendable (Value) -> Void) throws -> Subscription,
+        update: @escaping @MainActor @Sendable (Value) -> Void,
+        failed: @escaping @MainActor @Sendable () -> Void
+    ) -> Task<Void, Never> {
+        Task.detached(priority: .medium) {
+            guard !Task.isCancelled else { return }
+            let (values, send) = AsyncStream.makeStream(of: Value.self, bufferingPolicy: .bufferingNewest(1))
+            defer { send.finish() }
+            guard let subscription = try? subscribe({ send.yield($0) }) else {
+                await MainActor.run { if !Task.isCancelled { failed() } }
+                return
+            }
+            defer { subscription.cancel() }
+            guard !Task.isCancelled else { return }
+            for await value in values {
+                guard !Task.isCancelled else { break }
+                await MainActor.run { if !Task.isCancelled { update(value) } }
+            }
+        }
     }
 }
 
@@ -257,6 +319,7 @@ struct JoinRequestsList: View {
     }
 
     private func answer(_ userId: String, letIn: Bool, why: String? = nil) {
+        guard asking.matches(session, roomId: roomId) else { return }
         busy = userId
         problem = nil
         Task {
