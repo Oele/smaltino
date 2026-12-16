@@ -691,6 +691,9 @@ struct RoomView: View {
         .defaultScrollAnchor(.bottom)
         // (And further up, what is read stays where it is as older messages load above it.)
         .modifier(HoldsThePlaceRead(conversation: conversation))
+        // After a cut, follow the latest until the reader moves the messages (CatchingUp.swift).
+        // Observe the messages here, before the composer adds the picker's own scroll views.
+        .modifier(LatestAfterACut(conversation: conversation, scroller: scroller, all: Self.all, going: looking, enabled: at == nil))
         // On the conversation's own ground, under the bars too: black or white in smaltino's
         // own, as iOS's page was; a known scheme's ground in it (Palette.swift, `InChat`).
         .background(InChat.surface)
@@ -871,9 +874,6 @@ struct RoomView: View {
         // they were reading (as in Element): to the foot of all the messages, where the
         // one that was sent comes in and is followed. So does the button in the corner.
         .onChange(of: latestAsked) { scroller.scrollTo(Self.all, anchor: .bottom) }
-        // So does a conversation whose start was cut off: what it was scrolled to is gone
-        // (CatchingUp.swift). Not while a message is gone to, nor in a part of the room around one.
-        .modifier(LatestAfterACut(conversation: conversation, scroller: scroller, all: Self.all, going: looking, enabled: at == nil))
         // Typed in the box, or emptied by sending: words put there to correct a message are
         // not typing.
         .onChange(of: words) { _, now in
