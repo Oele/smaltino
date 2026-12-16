@@ -101,8 +101,9 @@ private struct ChangePassword: View {
     @FocusState private var typing: Bool
 
     var body: some View {
-        Asked(title: t("Change password"), cancel: { done(false) },
-              answer: SheetAnswer(title: busy ? t("Saving…") : t("Change password"), id: "password-change",
+        // The full question fits above the fields, where it can wrap even on a narrow sheet.
+        Asked(title: "", cancel: { done(false) },
+              answer: SheetAnswer(title: busy ? t("Saving…") : t("Save"), id: "password-change",
                                   enabled: !(busy || old.isEmpty || password.isEmpty || password != again), action: change)) {
             Section {
                 // (Each with its eye, to see what was typed: Fields.swift.)
@@ -110,6 +111,10 @@ private struct ChangePassword: View {
                     .focusedAtOnce($typing)
                 Field(t("New password"), text: $password, id: "password-new", kind: .password, row: true)
                 Field(t("New password again"), text: $again, id: "password-again", kind: .password, row: true)
+            } header: {
+                SectionHeader(tone: .primary, atTop: true, inCards: true) {
+                    Text(t("Change password")).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                }
             } footer: {
                 // (Under the field it is about: the section's footer.)
                 if !again.isEmpty && again != password {
