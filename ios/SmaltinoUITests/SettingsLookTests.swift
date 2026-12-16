@@ -951,6 +951,7 @@ final class SettingsLookTests: RoomTest {
             tap(app.buttons["sign-in-qr"], until: element("qr-stage"), "\(look): a QR sign-in")
             settle()
             shot("step9d-qr-\(look)")
+            checkPrimaryLabel("qr-scan")
             quietInk(element("qr-stage"), day: look == "light", "\(look): the step of a QR sign-in")
             app.buttons["qr-cancel"].tap()
             XCTAssertTrue(element("qr-stage").waitForNonExistence(timeout: 10), "\(look): the QR sign-in, left")
@@ -1002,6 +1003,7 @@ final class SettingsLookTests: RoomTest {
             XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 30), "\(look): the emoji")
             settle()
             shot("step9d-verification-emoji-\(look)")
+            checkPrimaryLabel("verification-match")
             element("verification-no-match").tap()
             try await eventually("\(look): the verification called off at the first device") {
                 if case .cancelled = first.verification { return true }
@@ -1080,6 +1082,7 @@ final class SettingsLookTests: RoomTest {
             XCTAssertTrue(element("recovery-key").waitForExistence(timeout: 60), "\(look): the new key, shown")
             settle()
             shot("step9d-security-key-\(look)")
+            checkPrimaryLabel("I have saved it")
             if look == "black" { onBlacksRaised(at: element("recovery-key").frame.midY, x: 22, "\(look): the new key's ground") }
             app.buttons["I have saved it"].tap()
             app.buttons["security-close"].tap()
@@ -1150,6 +1153,7 @@ final class SettingsLookTests: RoomTest {
             XCTAssertTrue(element("device \(first.client.deviceId())").waitForExistence(timeout: 60), "\(look): the first device, listed")
             settle()
             shot("step9d-devices-\(look)")
+            checkPrimaryLabel("link-device-open")
             closeAccount()
         }
     }

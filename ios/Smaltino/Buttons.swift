@@ -4,8 +4,10 @@ import SwiftUI
 // and the web's Button.tsx have the same set, each drawn as iOS draws its own:
 //
 //   .borderedProminent   filled: the one thing a view, or a row of a list, is for (Join,
-//                        Accept, Let in, Create, They match). One per view; never one of an
-//                        alert's answers, nor in a sheet's bar.
+//                        Accept, Let in, Create). One per view. Never one of an alert's
+//                        answers, nor in a sheet's bar.
+//   .filledPrimary       the same button with the theme's label colour for Scan a code,
+//                        They match, I have saved it and Link.
 //   .bordered            what matters beside or under the main thing, or what a page offers
 //                        that is not why one is there (Verify a device, Send this place).
 //   a plain Button       the way out (Cancel, Not now, Decline, Back), every answer of an
@@ -27,6 +29,29 @@ import SwiftUI
 // end (`.confirmationAction`: `SheetAnswer`); one whose answer cannot be undone keeps
 // it as a red row at its form's end, as iOS's own settings do (Delete account, Sign out).
 // Words in a bar are on glass, and take the accent made for it (`onGlass()`).
+
+/// Keep the native filled button and give its label the ink for the theme's primary colour.
+/// The default white is too close to the gold used by night. Leave disabled labels to iOS.
+struct FilledPrimary: PrimitiveButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role) {
+            configuration.trigger()
+        } label: {
+            if enabled {
+                configuration.label.foregroundStyle(Theme.onPrimary)
+            } else {
+                configuration.label
+            }
+        }
+        .buttonStyle(.borderedProminent)
+    }
+}
+
+extension PrimitiveButtonStyle where Self == FilledPrimary {
+    static var filledPrimary: FilledPrimary { FilledPrimary() }
+}
 
 /// The words of an action that cannot be undone (`role: .destructive`) where the app draws
 /// them, as the button's label: a form's row, a `.borderless` button outside a form. In the

@@ -645,7 +645,7 @@ struct QrSignInScreen: View {
                 Text(t("Scan the code shown by a device where you are signed in (Smaltino or Element: Account, Devices, “Link a new device”)."))
                     .multilineTextAlignment(.center)
                 Button(t("Scan a code")) { flow.scan { begin($0) } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filledPrimary)
                     .accessibilityIdentifier("qr-scan")
                 if let server, !server.isEmpty {
                     Button(t("Show a code instead")) { begin(nil) }
@@ -737,7 +737,7 @@ struct LinkDeviceRow: View {
         Section {
             // A row (`ListRow`) with what it does under it, and its button at its end.
             let link = Button(t("Link")) { linking = true }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.filledPrimary)
                 .accessibilityIdentifier("link-device-open")
             ListRow(t("Link a new device"),
                     supporting: t("Sign in on another device by a QR code, verified at once. Your server must allow signing in with a QR code."),

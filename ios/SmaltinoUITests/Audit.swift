@@ -117,6 +117,23 @@ extension AppTest {
         audit(screen, picture, for: XCUIAccessibilityAuditType.all.subtracting(Self.sizing))
     }
 
+    /// Check a known filled button even when XCTest reports no contrast issue.
+    func checkPrimaryLabel(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard auditing else { return }
+        let button = app.buttons[id]
+        guard button.exists, button.isEnabled, button.isHittable else {
+            XCTFail("Expected an active button: \(id)", file: file, line: line)
+            return
+        }
+        let scene = AuditScene(app, XCUIScreen.main.screenshot())
+        guard let ratio = scene.buttonLabelContrast(in: button.frame) else {
+            XCTFail("Could not measure the label of \(id)", file: file, line: line)
+            return
+        }
+        note("\(id) label contrast \(String(format: "%.2f", ratio)):1")
+        XCTAssertGreaterThanOrEqual(ratio, 4.5, id, file: file, line: line)
+    }
+
     /// Looks over the screen the test ended on for the size of its text, where the app is still
     /// up. (From `setUp`'s teardown block, before what was found is said.)
     func auditTheEnd() {
@@ -347,6 +364,11 @@ final class AuditScene {
             return "grows, partly out of the audit's sight: a larger size pushes it off the screen"
         case .contrast:
             if !item.isEnabled { return "switched off" }
+            // A rounded button includes the page behind its corners. That colour can
+            // pass against the fill even when the words at the centre fail. A flat
+            // centre (for instance between two lines) says nothing about the words.
+            if item.elementType == .button, words, let centre = buttonLabelContrast(in: item.frame),
+               centre >= 1.2, centre < 4.5 { return nil }
             if let (ratio, _) = contrast(in: item.frame) {
                 let said = String(format: "%.1f", ratio)
                 if ratio >= 4.5 { return "its ink is \(said):1 on its ground in the picture" }
@@ -479,11 +501,18 @@ final class AuditScene {
         frames.contains { abs($0.minX - frame.minX) < 1 && abs($0.minY - frame.minY) < 1 && abs($0.width - frame.width) < 1 && abs($0.height - frame.height) < 1 }
     }
 
+    /// Sample the middle 60% of the width and half the height, inside the rounded
+    /// ends. Require at least eight pixels of ink to exclude isolated edge pixels.
+    func buttonLabelContrast(in frame: CGRect) -> Double? {
+        let middle = frame.insetBy(dx: frame.width * 0.2, dy: frame.height * 0.25)
+        return contrast(in: middle, minimumPixels: 8)?.ratio
+    }
+
     /// The contrast of the words in `frame` with their ground, as the picture of the screen
     /// has them: the ground the colour most of it has, the words (`ink`, 0xRRGGBB) the one
     /// furthest from that (WCAG's ratio of their luminances, 1 to 21). Nil where nothing of it
     /// is in the picture.
-    func contrast(in frame: CGRect) -> (ratio: Double, ink: UInt32)? {
+    func contrast(in frame: CGRect, minimumPixels: Int = 1) -> (ratio: Double, ink: UInt32)? {
         guard let image else { return nil }
         let pixels = CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale, height: frame.height * scale)
             .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
@@ -507,7 +536,7 @@ final class AuditScene {
         }
         guard let ground = counts.max(by: { $0.value < $1.value })?.key else { return nil }
         let under = Self.luminance(ground)
-        return counts.keys.map { colour in
+        return counts.filter { $0.value >= minimumPixels }.keys.map { colour in
             let over = Self.luminance(colour)
             return (ratio: (max(over, under) + 0.05) / (min(over, under) + 0.05), ink: colour)
         }.max { $0.ratio < $1.ratio }

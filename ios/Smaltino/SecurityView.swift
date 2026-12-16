@@ -261,7 +261,7 @@ private struct NewKeyView: View {
             UIPasteboard.general.string = key
             copied = true
         }
-        Button(t("I have saved it"), action: saved).buttonStyle(.borderedProminent)
+        Button(t("I have saved it"), action: saved).buttonStyle(.filledPrimary)
     }
 }
 
@@ -340,7 +340,7 @@ private struct ComparisonView: View {
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("verification-no-match")
                 Button(t("They match")) { attempt { try await client.confirmVerification() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filledPrimary)
                     .accessibilityIdentifier("verification-match")
             }
         case .confirmed:
