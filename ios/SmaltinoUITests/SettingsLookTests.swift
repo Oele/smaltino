@@ -712,6 +712,7 @@ final class SettingsLookTests: RoomTest {
         shot("ends-\(size)-answering")
         note("\(size): Ada's message in the card, \(lines) lines")
         if large { check(lines == 3, "the message's lines in the card: \(lines)") }
+        if large { showBodyLines(drafting, above: field) }
         element("draft-cancel").tap()
         XCTAssertTrue(drafting.waitForNonExistence(timeout: 10), "\(size): the answer given up again")
         back()
@@ -751,6 +752,67 @@ final class SettingsLookTests: RoomTest {
         }
     }
 
+    /// At AX5 only the top of the first line of the long reply is in sight at first.
+    /// Draw each line into view in turn. DraftCard puts a heading and three lines of
+    /// the same height in drafting, with 2 points between heading and body. Its scroll
+    /// view starts level with the cross and ends 8 points above the field.
+    private func showBodyLines(_ drafting: XCUIElement, above field: XCUIElement) {
+        let close = element("draft-cancel")
+        let cancel = close.frame
+        let start = drafting.frame
+        let pitch = (start.height - 2) / 4
+        let visible = CGRect(x: start.minX - 2, y: cancel.minY, width: start.width + 3,
+                             height: field.frame.minY - 8 - cancel.minY)
+        guard pitch > 0, visible.height > pitch + 8, visible.width > 44 else {
+            XCTFail("No room to scroll the reply: \(start), \(visible)")
+            return
+        }
+        let from = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: start.minX + 40, dy: visible.maxY - 4))
+        var previous = start
+        for i in 1...3 {
+            // Aim for the middle, allowing for the first 10 points of the drag before
+            // the scroll view moves. Hold before lifting to come to rest at the foot.
+            let centre = 2 + (CGFloat(i) + 0.5) * pitch
+            let drag = min(visible.height - 8, previous.minY + centre - visible.midY + 10)
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -drag)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+            settle()
+            let moved = drafting.frame
+            let still = close.frame
+            let box = field.frame
+            let keyboard = app.keyboards.firstMatch
+            let keys = keyboard.exists ? keyboard.frame : .zero
+            var bands: [(rows: ClosedRange<CGFloat>, runs: [ClosedRange<CGFloat>])] = []
+            let kept = shot("ends-large-answering-line\(i)") { picture in
+                bands = self.inkLines(in: visible, gap: 9, picture: picture)
+                return true
+            }
+            note("reply-body \(i): card \(moved), cancel \(still), field \(box), keyboard \(keys), ink \(bands)")
+            let shift = previous.minY - moved.minY
+            check(shift > 8 && shift < visible.height, "overlapping views for reply line \(i): \(shift)")
+            check(abs(moved.minX - start.minX) < 1 && abs(moved.height - start.height) < 1 && abs(moved.width - start.width) < 1,
+                  "the same text scrolling for reply line \(i): \(start), \(moved)")
+            check(abs(still.minX - cancel.minX) < 1 && abs(still.minY - cancel.minY) < 1,
+                  "the × fixed beside reply line \(i): \(cancel), \(still)")
+            check(keys.height > 0 && min(box.maxY, keys.minY) - box.minY >= 44 && abs(box.minY - visible.maxY - 8) < 1,
+                  "the field still above the keyboard for reply line \(i): \(box), \(keys)")
+            // Count ink in this line's own place in the moving text. Include separate
+            // dots above letters. A whole line has clear space at both clipping edges.
+            let expected = moved.minY + centre
+            let ink = bands.filter { band in
+                let middle = (band.rows.lowerBound + band.rows.upperBound) / 2
+                return abs(middle - expected) < pitch / 2
+            }
+            let top = ink.first?.rows.lowerBound ?? visible.maxY
+            let foot = ink.last?.rows.upperBound ?? visible.minY
+            check(kept && top > visible.minY + 1 && foot < visible.maxY - 1 && foot - top >= pitch * 0.45,
+                  "reply line \(i) in sight: \(visible), \(bands)")
+            previous = moved
+        }
+        check(abs(previous.maxY - visible.maxY) < 2, "the foot of the reply in sight: \(previous), \(visible)")
+    }
+
     /// Presses the part of `target` that is in sight, between the bar over the conversation
     /// and the box, long, until `then` appears: at AX5 a message is often taller than that,
     /// or above it, where the conversation is drawn down to it first.
@@ -783,8 +845,8 @@ final class SettingsLookTests: RoomTest {
     /// where it begins to where it ends, with the runs of ink along it as `inkRuns` has them
     /// (ink less than `gap` apart is one run: the letters of a word; a space between words is
     /// wider at the largest size of text).
-    private func inkLines(in rect: CGRect, gap: CGFloat) -> [(rows: ClosedRange<CGFloat>, runs: [ClosedRange<CGFloat>])] {
-        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return [] }
+    private func inkLines(in rect: CGRect, gap: CGFloat, picture: XCUIScreenshot? = nil) -> [(rows: ClosedRange<CGFloat>, runs: [ClosedRange<CGFloat>])] {
+        guard let image = (picture ?? XCUIScreen.main.screenshot()).image.cgImage else { return [] }
         let scale = CGFloat(image.width) / app.windows.firstMatch.frame.width
         let x0 = max(0, Int(rect.minX * scale)), x1 = min(image.width, Int(rect.maxX * scale))
         let y0 = max(0, Int(rect.minY * scale)), y1 = min(image.height, Int(rect.maxY * scale))
