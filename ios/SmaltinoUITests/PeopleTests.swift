@@ -543,6 +543,105 @@ final class PeopleTests: RoomTest {
         shot("step9c-room-info-largest-light")
     }
 
+    /// A touch can reach part of a row while the keyboard still covers its last line.
+    /// Keep the pictures on both sides of a drag, including where iOS puts the keyboard.
+    func testReachingTheLastAddressAndReportAfterSearching() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let pia = try await named(lab, "pia", "Pia Vermeer", picture: green)
+        let ada = try await named(lab, "ada", "Ada Vermeer", picture: blue)
+        let bas = try await named(lab, "bas", "Bas Vermeer")
+        let cor = try await named(lab, "cor", "Cor Vermeer", picture: orange)
+        let eve = try await named(lab, "eve", "Eve Vermeer")
+        let kiln = "Kiln club \(run)"
+        let room = try await pia.createRoom(named: kiln, invite: [ada.userId, bas.userId, cor.userId])
+        for one in [ada, bas, cor] { try await one.join(room) }
+        try await pia.setPower(of: bas.userId, to: 50, in: room)
+        try await pia.ban(eve.userId, saying: "never fired a pot", in: room)
+        signIn(lab, "pia\(run)", "pia-secret-1")
+        let entry = app.buttons["room \(kiln)"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 60))
+
+        let window = app.windows.firstMatch
+        let keyboard = app.keyboards.firstMatch
+        let marks = element("person-marks")
+        func scroll(to row: XCUIElement, from anchor: XCUIElement, height: CGFloat, _ name: String, typing: Bool = false) {
+            let screen = window.frame
+            let top = app.navigationBars.firstMatch.frame.maxY
+            // Include the glass above the keys, as in Audit. A drag can dismiss the keyboard.
+            func bottom() -> CGFloat {
+                keyboard.exists ? min(screen.maxY, keyboard.frame.minY - 24) : screen.maxY
+            }
+            func visible() -> Bool {
+                guard row.exists else { return false }
+                let frame = row.frame
+                return !frame.isEmpty && frame.height >= height - 1 && screen.contains(frame)
+                    && frame.minY >= top && frame.maxY <= bottom() && row.isHittable
+            }
+            func record(_ phase: String) {
+                let frame = row.exists ? row.frame : .zero
+                let keys = keyboard.exists ? keyboard.frame : .zero
+                note("\(name) \(phase) screen \(screen) top \(top) row \(frame) keyboard \(keys)")
+            }
+
+            record("start")
+            XCTAssertTrue(shot("\(name)-start"))
+            XCTAssertEqual(keyboard.exists, typing, "\(name) keyboard before the drag")
+            for attempt in 1...3 {
+                // Start on Ada's row or the moderator's marks, away from Report and the keys.
+                guard anchor.exists else { return XCTFail("\(name) lost its drag origin") }
+                let y = anchor.frame.midY
+                let distance = min(136, y - top - 16)
+                guard y < bottom(), distance >= 44 else { return XCTFail("\(name) has no clear drag path") }
+                let start = window.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: screen.width / 2, dy: y - screen.minY))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)),
+                            withVelocity: .slow, thenHoldForDuration: 0.3)
+                settle()
+                record("drag \(attempt)")
+                if visible() { break }
+            }
+            let keys = keyboard.exists ? keyboard.frame : .zero
+            let frame = row.exists ? row.frame : .zero
+            XCTAssertTrue(shot("\(name)-end"))
+            XCTAssertTrue(visible(), "\(name) entirely in view")
+            XCTAssertEqual(keyboard.exists ? keyboard.frame : .zero, keys, "\(name) keyboard through the picture")
+            standsStill(row, at: frame, "\(name) stayed put through the picture")
+        }
+
+        for look in ["light", "dark", "black"] {
+            startAgain(in: look)
+            touch(entry, until: app.buttons["room-title"], "\(look) conversation")
+            touch(app.buttons["room-title"], until: element("people-row"), "\(look) room info")
+            touch(element("people-row"), until: element("people-search"), "\(look) people")
+            let moderator = element("member Bas Vermeer")
+            XCTAssertTrue(moderator.waitForExistence(timeout: 30))
+            write("Vermeer", in: "people-search")
+            XCTAssertEqual(element("people-search").value as? String, "Vermeer")
+            XCTAssertTrue(showing("Members (2)").waitForExistence(timeout: 30))
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+            settle()
+            XCTAssertTrue(window.frame.intersects(keyboard.frame) && !keyboard.frame.isEmpty)
+            let last = element("member Cor Vermeer")
+            scroll(to: last, from: element("member Ada Vermeer"), height: 72, "people-last-\(look)", typing: true)
+            XCTAssertTrue(last.label.contains(cor.userId), "the full address in the row's label")
+            XCTAssertLessThanOrEqual(showing("Members (2)").frame.maxY, last.frame.minY + 0.1)
+
+            touch(moderator, until: marks, "\(look) Bas's page")
+            XCTAssertEqual(element("person-id").label, bas.userId)
+            XCTAssertTrue(marks.label.contains("Moderator"))
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(element("person-ignore").waitForExistence(timeout: 30))
+            settle()
+            let report = element("report-person")
+            scroll(to: report, from: marks, height: 56, "people-report-\(look)")
+            XCTAssertTrue(report.label.contains("Report"))
+            XCTAssertFalse(element("person-reported").exists)
+            back()
+            XCTAssertTrue(moderator.waitForExistence(timeout: 30))
+        }
+    }
+
     // MARK: - Measures
 
     /// The colours of the pictures people are given here, and as they show on screen.
