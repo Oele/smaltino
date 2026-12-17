@@ -16,6 +16,11 @@ final class PersonMenuTests: RoomTest {
             said.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 16, dy: 18))
                 .press(forDuration: 1.2)
             if then.waitForExistence(timeout: 8) { return }
+            // A retry over the message sheet can activate one of its rows.
+            if element("action-reply").exists {
+                XCTFail("\(what) opened message actions when holding the sender")
+                return
+            }
         }
         XCTAssertTrue(then.waitForExistence(timeout: 30), what)
     }
