@@ -622,7 +622,7 @@ private struct JoinRoom: View {
         if room.joined {
             AnyView(Button(t("Open")) { open(room.id) }.buttonStyle(.borderless))
         } else {
-            AnyView(Button(t("Join")) { join(room.alias ?? room.id) }.buttonStyle(.borderedProminent))
+            AnyView(Button(t("Join")) { join(room.alias ?? room.id) }.buttonStyle(.filledPrimary))
         }
     }
 

@@ -587,7 +587,7 @@ struct RoomListView<Notices: View>: View {
                 }
             }
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.filledPrimary)
         // (Suspended: joining is refused: Restricted.swift.)
         .disabled(session.account == .suspended)
         .accessibilityLabel(t("Join: {name}", ["name": name]))
@@ -758,7 +758,7 @@ private struct LeftRooms: View {
                                         joined(room.roomId)
                                     }
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.filledPrimary)
                                 .disabled(session.account == .suspended)
                                 .accessibilityLabel(t("Join again: {name}", ["name": room.name]))
                                 .accessibilityIdentifier("join-again \(room.name)")

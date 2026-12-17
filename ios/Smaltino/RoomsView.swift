@@ -550,7 +550,7 @@ struct InvitationRow: View {
                 .accessibilityLabel(t("Decline: {name}", ["name": named]))
                 .accessibilityIdentifier("decline \(room.name)")
             Button(t("Accept")) { answer(join: true) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.filledPrimary)
                 .disabled(session.account == .suspended)
                 .accessibilityLabel(t("Accept: {name}", ["name": named]))
                 .accessibilityIdentifier("accept \(room.name)")
