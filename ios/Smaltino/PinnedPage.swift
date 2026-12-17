@@ -33,6 +33,21 @@ struct PinnedBar: View {
     }
 }
 
+/// The light row in this sheet needs a stronger accent for small text.
+private struct UnpinLabel: View {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let title = Text(t("Unpin"))
+        if enabled && scheme == .light && !Look.shared.known {
+            title.foregroundStyle(Theme.onPrimaryContainer)
+        } else {
+            title
+        }
+    }
+}
+
 /// What the room keeps pinned, the one pinned last first: a touch leads to the message,
 /// and who may takes one off the pinned ones.
 struct PinnedPage: View {
@@ -70,7 +85,7 @@ struct PinnedPage: View {
                             .accessibilityIdentifier("pinned-message")
                             if pins.mayChange {
                                 // (Words a line high, touched over `Touch.least`.)
-                                Button { work.pin(pinned.eventId, false) } label: { Text(t("Unpin")).touchArea() }
+                                Button { work.pin(pinned.eventId, false) } label: { UnpinLabel().touchArea() }
                                     .buttonStyle(.borderless)
                                     .accessibilityIdentifier("pinned-unpin")
                             }
