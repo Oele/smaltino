@@ -1642,6 +1642,18 @@ extension ItemView {
     }
 }
 
+private extension View {
+    /// A shared audio file handles a long press on its header, leaving the slider free.
+    @ViewBuilder
+    func messageHold(audioFile: Bool, held: @escaping () -> Void) -> some View {
+        if audioFile {
+            self
+        } else {
+            self.onLongPressGesture(minimumDuration: 0.4, perform: held)
+        }
+    }
+}
+
 /// A message as Element X lays one out, as on Android (Room.kt, `EventRow`) and the web, with
 /// their measures (MessageLook.swift): on a ground of its own, as wide as what it says up to
 /// 78% of the screen, its time in the ground's bottom right corner. Everyone else's on the
@@ -1715,11 +1727,8 @@ struct MessageView: View {
                         .padding(.top, Space.xxs)
                 }
             }
-            // A shared audio file leaves the slider to dragging and VoiceOver. Its own
-            // header handles a long press, so holding the thumb cannot open the menu.
             .contentShape(Rectangle())
-            .gesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in held() },
-                     including: audioFile ? .subviews : .all)
+            .messageHold(audioFile: audioFile, held: held)
             .accessibilityElement(children: audioFile ? .contain : .combine)
             .accessibilityIdentifier("message")
             .accessibilityAction(named: t("Message actions")) { if offers(message) { act(message) } }
