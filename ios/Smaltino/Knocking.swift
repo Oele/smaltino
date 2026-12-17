@@ -118,6 +118,7 @@ final class JoinRequests {
     @ObservationIgnored private var roomId: String?
     @ObservationIgnored private var requestTask: Task<Void, Never>?
     @ObservationIgnored private var detailTask: Task<Void, Never>?
+    @ObservationIgnored private var appearance = 0
 
     deinit {
         requestTask?.cancel()
@@ -141,25 +142,36 @@ final class JoinRequests {
             self.client = client
             self.roomId = roomId
         }
-        // The bar or info and its sheet share these watches. Keep a pending registration
-        // through another appearance and retry only a failed one.
-        if requestTask == nil {
-            requestTask = Self.listen { send in
-                try client.subscribeJoinRequests(roomId: roomId, listener: JoinRequestsHeard(send))
-            } update: { [weak self] (now: [JoinRequest]) in
-                self?.requests = now
-            } failed: { [weak self] in
-                self?.requestTask = nil
-            }
+        // Keep both watches through another appearance. If registration fails
+        // after one or more such appearances, give just that watch one more try.
+        appearance += 1
+        if requestTask == nil { watchRequests(client, roomId: roomId) }
+        if detailTask == nil { watchDetails(client, roomId: roomId) }
+    }
+
+    private func watchRequests(_ client: Client, roomId: String) {
+        let started = appearance
+        requestTask = Self.listen { send in
+            try client.subscribeJoinRequests(roomId: roomId, listener: JoinRequestsHeard(send))
+        } update: { [weak self] (now: [JoinRequest]) in
+            self?.requests = now
+        } failed: { [weak self] in
+            guard let self else { return }
+            self.requestTask = nil
+            if self.appearance != started { self.watchRequests(client, roomId: roomId) }
         }
-        if detailTask == nil {
-            detailTask = Self.listen { send in
-                try client.subscribeRoomDetails(roomId: roomId, listener: RoomDetailsHeard(send))
-            } update: { [weak self] (details: RoomDetails) in
-                self?.mayInvite = details.canInvite
-            } failed: { [weak self] in
-                self?.detailTask = nil
-            }
+    }
+
+    private func watchDetails(_ client: Client, roomId: String) {
+        let started = appearance
+        detailTask = Self.listen { send in
+            try client.subscribeRoomDetails(roomId: roomId, listener: RoomDetailsHeard(send))
+        } update: { [weak self] (details: RoomDetails) in
+            self?.mayInvite = details.canInvite
+        } failed: { [weak self] in
+            guard let self else { return }
+            self.detailTask = nil
+            if self.appearance != started { self.watchDetails(client, roomId: roomId) }
         }
     }
 
