@@ -11333,6 +11333,126 @@ async fn pinned_on_a_fresh_device(
     assert_eq!(told, [rota, hot], "and so on the new device");
 }
 
+/// The list of pins asked for just before a pin is made, its answer held up on the way (by
+/// the lab proxy, as a slow network can) until the pin has been answered and the list read
+/// again, on a device whose SDK holds no pins (sync stopped): the late answer, from before
+/// the pin, is neither told to the call that asked for it nor kept for the next look at the
+/// list; both tell what the server keeps. (Both told the list without the new pin.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_about_pins_cannot_undo_a_new_pin() {
+    use serde_json::json;
+
+    fn ids(list: smaltino_core::Pins) -> Vec<String> {
+        list.messages.into_iter().map(|p| p.event_id).collect()
+    }
+
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("latepin{}", common::run());
+    register(&lab, &name, "latepin-secret-1").await;
+    let (app, _sub, mut rooms) = syncing(&store, proxy.url(), &name, "latepin-secret-1").await;
+    let room = app
+        .create_room(Some("Shelf"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the shelf in the list", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+
+    // Keep sync from bringing the pins to the SDK. Seed directly at the homeserver,
+    // outside both the app's cache and the proxy that watches this device.
+    app.stop_sync().await;
+    let http = reqwest::Client::new();
+    let access = token(&app);
+    let blue = api_say_id(&http, &lab, &access, &room, "blue").await;
+    let green = api_say_id(&http, &lab, &access, &room, "green").await;
+    let red = api_say_id(&http, &lab, &access, &room, "red").await;
+    let state = format!("{lab}/_matrix/client/v3/rooms/{room}/state/m.room.pinned_events/");
+    http.put(&state)
+        .bearer_auth(&access)
+        .json(&json!({"pinned": [blue]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let room_id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+    let sdk = app.client().get_room(&room_id).unwrap();
+    assert!(sdk.pinned_event_ids().is_none());
+
+    let path = r"/state/m\.room\.pinned_events/?(?:\?.*)?$";
+    let query = json!({"path": path, "token": access});
+    let rule = proxy
+        .add(&json!({
+            "action": "hold", "method": "GET", "path": path, "token": access,
+            "times": 1, "seconds": TIMEOUT.as_secs(),
+        }))
+        .await;
+    let held = |p: &Passed| p.rule == Some(rule) && p.state == "held" && p.upstream == Some(200);
+    let change = async {
+        // Wait for the actual reply. Keep the token-bearing log out of timeout reports.
+        while !proxy.log(&query).await.iter().any(held) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        app.set_pinned(&room, &green, true).await.unwrap();
+        let updated = ids(app.pins(&room).await.unwrap());
+        let calls = proxy.log(&query).await;
+        proxy.remove(rule).await;
+        let methods: Vec<_> = calls.iter().map(|p| p.method.as_str()).collect();
+        assert_eq!(methods, ["GET", "GET", "PUT", "GET"]);
+        assert!(calls.iter().all(|p| p.upstream == Some(200)));
+        assert!(
+            held(&calls[0]),
+            "the first reply stayed held through refresh"
+        );
+        updated
+    };
+    let (first, updated) =
+        tokio::time::timeout(TIMEOUT, async { tokio::join!(app.pins(&room), change) })
+            .await
+            .expect("the change and refresh can finish while the first answer waits");
+    let next = ids(app.pins(&room).await.unwrap());
+    assert!(sdk.pinned_event_ids().is_none());
+
+    // What the server keeps, asked of it directly.
+    let at_server = || async {
+        let state: serde_json::Value = (http.get(&state).bearer_auth(&access).send().await)
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        state["pinned"].clone()
+    };
+    assert_eq!(
+        updated,
+        [green.clone(), blue.clone()],
+        "read again after the pin"
+    );
+    assert_eq!(
+        ids(first.unwrap()),
+        updated,
+        "the first call, answered late"
+    );
+    assert_eq!(next, updated, "the next look at the list");
+    assert_eq!(at_server().await, json!([blue, green]), "at the server");
+
+    // A further change keeps both pins. Asking twice sends just one more write.
+    app.set_pinned(&room, &red, true).await.unwrap();
+    app.set_pinned(&room, &red, true).await.unwrap();
+    let writes = proxy.log(&json!({"path": path, "method": "PUT"})).await;
+    assert_eq!(writes.len(), 2);
+    assert_eq!(at_server().await, json!([blue, green, red]));
+    assert_eq!(ids(app.pins(&room).await.unwrap()), [red, green, blue]);
+}
+
 /// Asks for what came before until `done` holds, as a view does with a timeline that the
 /// SDK emptied; whether it came to hold.
 async fn paginate_until(
