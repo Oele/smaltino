@@ -134,7 +134,7 @@ private struct RecoverView: View {
             let key = key
             attempt { try await session.client.recover(recoveryKey: key) }
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.filledPrimary)
         .disabled(busy || key.trimmed.isEmpty)
         .accessibilityIdentifier("verify-with-key")
         Quiet(t("No recovery key at hand, but signed in somewhere else?"))
@@ -221,7 +221,7 @@ private struct ResetIdentityView: View {
                     done()
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.filledPrimary)
             .disabled(withPassword && password.isEmpty)
             .accessibilityIdentifier("reset-confirm")
         }

@@ -65,7 +65,7 @@ struct PlaceSheet: View {
                         Button(t("Send my location")) {
                             if let here { send(here.latitude, here.longitude, here.accuracy, whereIAm: true) }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.filledPrimary)
                         .disabled(busy || here == nil)
                         .accessibilityIdentifier("send-my-location")
                     }

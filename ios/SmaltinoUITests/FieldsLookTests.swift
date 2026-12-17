@@ -364,6 +364,7 @@ final class FieldsLookTests: RoomTest {
             if let box = outlined(password, look, edge: .primary, "\(look): the password to start over") {
                 label(above: box, look, tone: .primary, "\(look): the password's label")
             }
+            checkFormAction("reset-confirm", label: "Continue", in: look)
             // Then the key, at the page's top again.
             let entry = element("recovery-key-entry")
             XCTAssertTrue(entry.waitForExistence(timeout: 30), "\(look): the field for the key")
@@ -376,6 +377,7 @@ final class FieldsLookTests: RoomTest {
             entry.typeText("EsTc 5oNy QEDE")
             settle()
             shot("step8a-recovery-key-\(look)")
+            checkFormAction("verify-with-key", label: "Verify this device", in: look)
             if let box = outlined(entry, look, edge: .primary, "\(look): the recovery key") {
                 label(above: box, look, tone: .primary, "\(look): the recovery key's label")
             }
@@ -586,11 +588,41 @@ final class FieldsLookTests: RoomTest {
             }
             clear()
             shot("step8b-share-for-\(look)")
+            checkFormAction("send-my-location", label: "Send my location", in: look)
             app.terminate()
         }
     }
 
     // MARK: Measuring
+
+    /// Measure only an active button whose whole frame is clear of the bars and keyboard.
+    private func checkFormAction(_ id: String, label: String, in look: String) {
+        guard auditing else { return }
+        let matches = app.buttons.matching(identifier: id)
+        let button = matches.element
+        guard matches.count == 1, button.identifier == id, button.label == label, button.isEnabled else {
+            XCTFail("\(look) expected one active \(label) button")
+            return
+        }
+        // Keep the password picture as taken. Continue may still be under the keyboard's
+        // glass, even when hittable. Scroll in the empty margin of the security page.
+        if id == "reset-confirm", !AuditScene(app, XCUIScreen.main.screenshot()).inSight(button.frame) {
+            let window = app.windows.firstMatch
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.34)).withOffset(CGVector(dx: 8, dy: 0))
+                .press(forDuration: 0.05,
+                       thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.14)).withOffset(CGVector(dx: 8, dy: 0)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+            settle()
+        }
+        let frame = button.frame
+        let scene = AuditScene(app, XCUIScreen.main.screenshot())
+        guard !frame.isEmpty, scene.inSight(frame), button.isHittable, button.frame == frame else {
+            XCTFail("\(look) expected \(label) wholly in view at \(frame)")
+            return
+        }
+        note("\(look): \(id) in view at \(frame)")
+        checkPrimaryLabel(id)
+    }
 
     /// The theme's roles that a field is drawn in (Theme.swift): black keeps the dark ones.
     private enum Tone { case outline, primary, error, variant }
