@@ -203,12 +203,12 @@ struct AccountView: View {
         }
     }
 
-    /// This build: its version, its number, and the commit it was made from.
+    /// The build number and commit, in the same order as on Android and the web.
     private var version: String {
-        let facts = Bundle.main.infoDictionary ?? [:]
-        let short = facts["CFBundleShortVersionString"] as? String ?? ""
-        let number = facts["CFBundleVersion"] as? String ?? ""
-        return "\(short) (\(number)) \(Build.version)"
+        guard Build.version != "dev",
+              let number = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              !number.isEmpty else { return Build.version }
+        return "\(number) (\(Build.version))"
     }
 
     /// Asks first what signing out would cost; with nothing to lose, signs out at once.

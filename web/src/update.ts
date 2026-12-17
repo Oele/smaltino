@@ -11,6 +11,9 @@
 import { anythingUnkept } from "./drafts";
 
 const BUILT_AS: string | undefined = import.meta.env.VITE_SMALTINO_VERSION;
+const buildNumber: string | undefined = import.meta.env.VITE_SMALTINO_BUILD;
+export const versionLabel = buildNumber && BUILT_AS ? `${buildNumber} (${BUILT_AS})` : BUILT_AS || "dev";
+
 const LOOK_EVERY = 5 * 60_000;
 const WAIT_FOR_A_GOOD_MOMENT = 5_000;
 /**

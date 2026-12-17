@@ -123,8 +123,9 @@ sync() {
 build() {
     sync
     local home=
+    build_number=$(scripts/mobile-build-number.sh)
     [ ! -s ~/.config/smaltino/home-url ] || home=$(tr -d '[:space:]' < ~/.config/smaltino/home-url)
-    on_mac env SMALTINO_HOME="$home" SMALTINO_TEAM="$team" SMALTINO_VERSION="$(git rev-parse --short HEAD)" \
+    on_mac env SMALTINO_HOME="$home" SMALTINO_TEAM="$team" SMALTINO_VERSION="$(git rev-parse --short HEAD)" SMALTINO_BUILD_NUMBER="$build_number" \
         SMALTINO_IOS_SIGN_IN_LINKS="${SMALTINO_IOS_SIGN_IN_LINKS:-0}" scripts/build-ios.sh "$@"
 }
 
@@ -318,7 +319,7 @@ case "$command" in
         on_mac xcodebuild build-for-testing -project ios/Smaltino.xcodeproj -scheme Smaltino \
             -destination "generic/platform=iOS Simulator" -derivedDataPath ios/build -quiet \
             -clonedSourcePackagesDirPath "../smaltino.packages-$(sha256sum ios/Smaltino.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved | cut -c1-12)" \
-            -disableAutomaticPackageResolution \
+            -disableAutomaticPackageResolution "CURRENT_PROJECT_VERSION=$build_number" \
             ${team:+"DEVELOPMENT_TEAM=$team"}
         xctestrun=$(on_mac sh -c 'ls ios/build/Build/Products/*.xctestrun')
         mac_home=$(ssh -o BatchMode=yes "$mac" 'echo $HOME')

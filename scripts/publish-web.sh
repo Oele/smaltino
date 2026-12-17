@@ -16,6 +16,8 @@ remote=(-e "ssh -i $publish_key -o IdentitiesOnly=yes -o BatchMode=yes")
 git diff --quiet HEAD -- web crates \
     || { echo "publish-web: web/ or crates/ has uncommitted changes" >&2; exit 1; }
 
+revision=$(git rev-parse --short HEAD)
+build=$(scripts/mobile-build-number.sh)
 scripts/build-web.sh
 # The sign-in form starts with this server filled in.
 # The page is told which version it is: it compares that with version.txt (web/src/update.ts).
@@ -23,10 +25,12 @@ scripts/build-web.sh
 # for GIFs; without one it does not. With the push gateway's address (~/.config/smaltino/push-url,
 # as for the Android app), a browser is woken with no tab open (Web Push); without, not.
 (cd web \
-    && VITE_SMALTINO_SERVER=cluephone.org VITE_SMALTINO_VERSION=$(git rev-parse --short HEAD) \
+    && VITE_SMALTINO_SERVER=cluephone.org VITE_SMALTINO_VERSION="$revision" VITE_SMALTINO_BUILD="$build" \
         VITE_GIPHY_KEY=$(cat ~/.config/smaltino/giphy.key 2>/dev/null || true) \
         VITE_SMALTINO_PUSH=$(tr -d '[:space:]' < ~/.config/smaltino/push-url 2>/dev/null || true) pnpm build)
-git rev-parse --short HEAD > web/dist/version.txt
+# Existing pages compare the revision alone when checking for updates.
+[ "$(git rev-parse --short HEAD)" = "$revision" ] || { echo "publish-web: HEAD changed during build" >&2; exit 1; }
+printf '%s\n' "$revision" > web/dist/version.txt
 
 # A copy made right after a file is written can come out as zeroes on this machine.
 sync web/dist/assets/* web/dist/core/* web/dist/sw.js
@@ -44,4 +48,4 @@ copy=(rsync -rlt --chmod=D755,F644 "${remote[@]}" --exclude '/app-*/')
 # be one line here.
 differ=$("${copy[@]}" --delete --checksum --dry-run --itemize-changes web/dist/ "$host:./")
 [ -z "$differ" ] || { echo "publish-web: the server's files differ from this build:" >&2; echo "$differ" >&2; exit 1; }
-echo "published $(cat web/dist/version.txt) to https://chat.cluephone.org"
+echo "published $build ($revision) to https://chat.cluephone.org"

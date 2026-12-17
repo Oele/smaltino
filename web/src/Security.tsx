@@ -14,6 +14,7 @@ import { ShortcutsDialog } from "./Shortcuts";
 import { type TextSize, chooseTextSize, chosenTextSize } from "./textSize";
 import { EmojiPicker } from "./EmojiPicker";
 import { statusLine, useStatus } from "./presence";
+import { versionLabel } from "./update";
 import { LinkDeviceDialog } from "./QrSignIn";
 import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
@@ -866,7 +867,7 @@ export function SecurityDialog({
           <Part title={t("About")} rows className="about">
             <Fact label={t("Account")} value={client.userId} />
             <Fact label={t("This device")} value={client.deviceId} />
-            <Fact label={t("Version")} value={import.meta.env.VITE_SMALTINO_VERSION ?? "dev"} />
+            <Fact label={t("Version")} value={versionLabel} />
             {/* Where to turn, as both app stores ask an app to say in it; the same on Android and iOS. */}
             <LinkRow icon="mail" label={t("Contact")} value={CONTACT_ADDRESS} href={`mailto:${CONTACT_ADDRESS}`} />
             <LinkRow icon="help" label={t("Help")} value={<>smaltino.org/<wbr />help</>} href={HELP_PAGE} />

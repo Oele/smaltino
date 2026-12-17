@@ -88,4 +88,4 @@ signer=$("$JAVA_HOME/bin/keytool" -printcert -jarfile "$aab" | sed -n 's/^Owner:
 mkdir -p .lab/android
 cp "$aab" ".lab/android/smaltino-$name-play.aab"
 python3 scripts/play-upload.py ".lab/android/smaltino-$name-play.aab" --version-code "$code" \
-    --name "$name ($code)" --track "$track" --status "$status" "${dry[@]}"
+    --track "$track" --status "$status" "${dry[@]}"

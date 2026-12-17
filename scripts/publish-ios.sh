@@ -128,7 +128,7 @@ if [ -n "$only_export" ]; then
             codesign -d --entitlements - --xml \"\$part\" 2> /dev/null | plutil -p - || true
             security cms -D -i \"\$part/embedded.mobileprovision\" 2> /dev/null | plutil -extract Name raw - || true
         done"
-    echo "exported $commit (build $build) on the Mac, not uploaded: $copy/ios/build/export"
+    echo "exported $build ($commit) on the Mac, not uploaded: $copy/ios/build/export"
 else
-    echo "uploaded $commit (build $build) to App Store Connect: TestFlight offers it once Apple has processed it"
+    echo "uploaded $build ($commit) to App Store Connect: TestFlight offers it once Apple has processed it"
 fi

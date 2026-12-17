@@ -92,8 +92,11 @@ final class SafetyTests: AppTest {
         signIn(lab, me, "cas-secret-1")
         openAccount()
         reach(element("about-rules"), "the rules, under About")
-        XCTAssertTrue(element("about-version").exists, "the version")
-        for (id, words) in [("about-contact", ["Contact", "hello@smaltino.org"]), ("about-help", ["Help", "smaltino.org/help"]),
+        // The app and its UI tests share CURRENT_PROJECT_VERSION and the generated Build.swift.
+        let number = try XCTUnwrap(Bundle(for: SafetyTests.self).object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+        let version = Build.version == "dev" ? "dev" : "\(number) (\(Build.version))"
+        for (id, words) in [("about-version", ["Version", version]), ("about-contact", ["Contact", "hello@smaltino.org"]),
+                            ("about-help", ["Help", "smaltino.org/help"]),
                             ("about-rules", ["Community rules", "smaltino.org/terms"])] {
             let label = element(id).label
             for word in words { XCTAssertTrue(label.contains(word), "\(id) says \(word): \(label)") }

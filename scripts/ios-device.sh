@@ -148,7 +148,8 @@ MAC
 
 # The build itself, into $kept/build.log (see `build`). Each step's failure is the end of it.
 build_steps() {
-    local id=$1 config team key_id issuer home packages attempt status
+    local id=$1 config team key_id issuer home packages attempt status build_number
+    build_number=$(scripts/mobile-build-number.sh) || return
     config=$HOME/.config/smaltino/app-store-connect
     [ -s "$config" ] || { echo "ios-device: no $config (TEAM_ID, KEY_ID, ISSUER_ID)"; return 1; }
     team=$(sed -n 's/^TEAM_ID=//p' "$config")
@@ -175,7 +176,7 @@ build_steps() {
             && xcodebuild build-for-testing -project ios/Smaltino.xcodeproj -scheme Smaltino \
             -configuration Debug -destination 'platform=iOS,id=$id' -derivedDataPath ios/build/device \
             -clonedSourcePackagesDirPath $packages -disableAutomaticPackageResolution \
-            DEVELOPMENT_TEAM=$team -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+            DEVELOPMENT_TEAM=$team CURRENT_PROJECT_VERSION=$build_number -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
             -authenticationKeyPath \$HOME/.appstoreconnect/private_keys/AuthKey_$key_id.p8 \
             -authenticationKeyID $key_id -authenticationKeyIssuerID $issuer -quiet" || status=$?
         # Once more from nothing where a module of an earlier build stands in the way.

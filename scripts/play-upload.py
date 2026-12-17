@@ -250,7 +250,7 @@ def main() -> int:
     asked = parser.parse_args()
     try:
         found = check(asked.bundle, asked.version_code)
-        name = asked.name or f"{found['version']} ({asked.version_code})"
+        name = asked.name or found["version"]
         size = asked.bundle.stat().st_size / 1048576
         print(f"publish-play: {PACKAGE} {name}, {size:.1f} MB, for {', '.join(found['abis']) or 'no processor'};"
               f" {len(found['permissions'])} permissions, none that Play forbids", flush=True)

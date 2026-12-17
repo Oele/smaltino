@@ -881,7 +881,13 @@ test("About says where to write, where help is, and the rules", async ({ browser
   await page.getByTitle("Account", { exact: true }).click();
   await page.getByRole("tab", { name: "Profile" }).click();
   const about = page.locator(".about");
-  await expect(about).toContainText("Version");
+  const version = about.locator(".list-row").filter({ has: page.getByText("Version", { exact: true }) }).locator(".list-row-supporting");
+  const { VITE_SMALTINO_BUILD: build, VITE_SMALTINO_VERSION: revision } = process.env;
+  if (build && revision) {
+    await expect(version).toHaveText(`${build} (${revision})`);
+  } else {
+    await expect(version).toHaveText(/^(dev|test-built|[1-9]\d* \([0-9a-f]{7,40}\))$/);
+  }
   const contact = about.getByRole("link", { name: /^Contact\s*hello@smaltino\.org$/ });
   const help = about.getByRole("link", { name: /^Help\s*smaltino\.org\/help$/ });
   const rules = about.getByRole("link", { name: /^Community rules\s*smaltino\.org\/terms$/ });

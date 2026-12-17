@@ -139,7 +139,7 @@ class NewVersionTest : AppTest() {
             assertEquals("fetched once, before any press", 1, site.fetched.get())
             assertEquals(listOf("99999-${site.offer.sha256}.apk"), kept())
             // Said as any offer is: nothing about the fetching.
-            waitFor("the offer", hasTestTag("new-version") and hasText("A new version of smaltino is ready (9.9.99999)."))
+            waitFor("the offer", hasTestTag("new-version") and hasText("smaltino 99999 (9.9.99999) is available."))
             assertTrue("no Install now", app.onAllNodes(hasText("Install now")).fetchSemanticsNodes().isEmpty())
 
             press("Install")
@@ -154,7 +154,7 @@ class NewVersionTest : AppTest() {
             assertTrue("the site was asked again", Updater.look())
             waitUntil("the newer version fetched ahead") { Updater.progress.value == Updater.Progress.Fetched(site.offer, asked = false) }
             assertEquals("only the newer one is kept", listOf("100000-${site.offer.sha256}.apk"), kept())
-            waitFor("the newer offer", hasText("A new version of smaltino is ready (9.9.100000)."))
+            waitFor("the newer offer", hasText("smaltino 100000 (9.9.100000) is available."))
 
             // Installed: the site has nothing newer than this version, and nothing is kept.
             site.code = BuildConfig.VERSION_CODE
@@ -170,7 +170,7 @@ class NewVersionTest : AppTest() {
         Site(99_999, Random(3).nextBytes(1 shl 20), slow = true).use { site ->
             on(site, unmetered = false)
             assertTrue("the site was asked", Updater.look())
-            waitFor("the offer", hasTestTag("new-version") and hasText("A new version of smaltino is ready (9.9.99999)."))
+            waitFor("the offer", hasTestTag("new-version") and hasText("smaltino 99999 (9.9.99999) is available."))
             assertEquals("not fetched ahead over a network that costs", 0, site.fetched.get())
             assertEquals(Updater.Progress.Idle, Updater.progress.value)
 
@@ -178,7 +178,7 @@ class NewVersionTest : AppTest() {
             waitFor("how far the fetching is", hasTestTag("new-version-fetching"))
             shot("new-version-fetching")
             assertTrue("nothing to press while it is fetched", app.onAllNodes(hasText("Install")).fetchSemanticsNodes().isEmpty())
-            waitFor("word that it is fetched", hasTestTag("new-version-fetched") and hasText("The new version of smaltino has been fetched (9.9.99999)."))
+            waitFor("word that it is fetched", hasTestTag("new-version-fetched") and hasText("smaltino 99999 (9.9.99999) has been downloaded."))
             waitFor("the way to install it", hasText("Install now") and hasClickAction())
             // Android is not asked by itself, not even a while later: the user may be typing.
             Thread.sleep(2_000)
@@ -331,7 +331,7 @@ class NewVersionTest : AppTest() {
         shotInEach("banner-new-version-failed")
         Updater.offer.value = wanted.copy(code = wanted.code + 1, name = "10.0")
         waitFor("the next update can be installed", hasText("Install"))
-        waitFor("the next version is named", hasText("A new version of smaltino is ready (10.0)."))
+        waitFor("the next version is named", hasText("smaltino 100000 (10.0) is available."))
     }
 
     @Test

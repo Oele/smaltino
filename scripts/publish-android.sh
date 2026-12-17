@@ -95,4 +95,4 @@ served=$(curl -fsS "$url/version.json")
 [ "$(curl -fsS "$url/smaltino-$name.apk" | sha256sum | cut -d' ' -f1)" = "$sum" ] \
     || { echo "publish-android: the site serves another file" >&2; exit 1; }
 cp "$apk" ".lab/android/smaltino-$name-arm64.apk"
-echo "published $name (version $code) for Android"
+echo "published $code ($name) for Android"

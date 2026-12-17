@@ -304,7 +304,7 @@ class StatesTest {
                     )
                     Banner(
                         Tone.Info,
-                        "A new version of smaltino is ready (9.9.9).",
+                        "smaltino 1791 (9fb2495) is available.",
                         icon = Drawing.Download,
                         actions = listOf(BannerAction("Install", {}, main = true)),
                         onDismiss = {},

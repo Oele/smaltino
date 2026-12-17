@@ -48,6 +48,7 @@ fun NewVersion(modifier: Modifier = Modifier) {
         val fetched = (state as? Updater.Progress.Fetched)?.takeIf { it.offer == shown }
         // Asked for before, and fetched since: pressed again, Android asks.
         val installNow = fetched?.asked == true || failed?.kept == true
+        val version = "${shown.code} (${shown.name})"
         Banner(
             if (failed != null) Tone.Error else Tone.Info,
             when {
@@ -56,8 +57,8 @@ fun NewVersion(modifier: Modifier = Modifier) {
                 // has answered, so that one press is one installation.
                 asking -> t("Installing…")
                 failed != null -> failed.why
-                installNow -> t("The new version of smaltino has been fetched ({name}).", "name" to shown.name)
-                else -> t("A new version of smaltino is ready ({name}).", "name" to shown.name)
+                installNow -> t("smaltino {name} has been downloaded.", "name" to version)
+                else -> t("smaltino {name} is available.", "name" to version)
             },
             Modifier.testTag(
                 when {

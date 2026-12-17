@@ -130,7 +130,13 @@ class SafetyTest : AppTest() {
         waitFor("the contact", hasTestTag("about-contact") and hasText("Contact") and hasText("hello@smaltino.org"))
         waitFor("the help", hasTestTag("about-help") and hasText("Help") and hasText("smaltino.org/help"))
         waitFor("the rules", hasTestTag("about-rules") and hasText("Community rules") and hasText("smaltino.org/terms"))
-        waitFor("the version", hasText("Version"))
+        val version = BuildConfig.VERSION_NAME
+        if (BuildConfig.VERSION_CODE == 1) {
+            assertEquals("dev", version)
+        } else {
+            assertTrue("the build number followed by the revision", version.startsWith("${BuildConfig.VERSION_CODE} (") && version.endsWith(")"))
+        }
+        waitFor("the installed version", hasText("Version") and hasText(version))
         shot("about")
     }
 

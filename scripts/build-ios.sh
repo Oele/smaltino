@@ -168,5 +168,5 @@ team=()
 xcodebuild -project ios/Smaltino.xcodeproj -scheme Smaltino -configuration "$configuration" \
     -destination "generic/platform=iOS Simulator" -derivedDataPath ios/build \
     -clonedSourcePackagesDirPath "$packages" -disableAutomaticPackageResolution \
-    -quiet build "${team[@]}"
+    -quiet build "CURRENT_PROJECT_VERSION=${SMALTINO_BUILD_NUMBER:-1}" "${team[@]}"
 ls -d "ios/build/Build/Products/$configuration-iphonesimulator/Smaltino.app"

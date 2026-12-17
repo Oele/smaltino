@@ -31,8 +31,11 @@ android {
         // Which version this is, and where newer ones are to be found: said by
         // scripts/build-android.sh for a build that is meant for a phone (Updater.kt). A
         // build for the emulator and the tests is version 1 of nothing, and looks nowhere.
-        versionCode = providers.gradleProperty("smaltino.versionCode").orNull?.toInt() ?: 1
-        versionName = providers.gradleProperty("smaltino.versionName").orNull ?: "dev"
+        val number = providers.gradleProperty("smaltino.versionCode").orNull?.toInt()
+        val revision = providers.gradleProperty("smaltino.versionName").orNull
+        versionCode = number ?: 1
+        // Android's app info and the Version row in About both use this label.
+        versionName = if (number != null && !revision.isNullOrBlank()) "$number ($revision)" else revision ?: "dev"
         buildConfigField("String", "UPDATES", "\"${providers.gradleProperty("smaltino.updates").orNull.orEmpty()}\"")
         // A key for Giphy, where the build was given one; without it there is no GIF search.
         buildConfigField("String", "GIPHY", "\"${providers.gradleProperty("smaltino.giphy").orNull.orEmpty()}\"")
