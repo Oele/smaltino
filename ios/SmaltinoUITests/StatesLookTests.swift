@@ -326,12 +326,18 @@ final class StatesLookTests: RoomTest {
         XCTAssertTrue(spanish.isSelected)
         let menu = element("font-interface")
         reach(menu, "the interface typeface")
-        let face = element("font-interface-chosen")
-        XCTAssertEqual(face.label, "Roboto")
+        // Read the choice in one query. Asking for .label on a missing
+        // element would fail the test before the next poll.
+        func chosen(_ face: String) -> XCUIElement {
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'font-interface-chosen' AND label == %@", face))
+                .firstMatch
+        }
+        XCTAssertTrue(chosen("Roboto").waitForExistence(timeout: 10), "the interface starts in Roboto")
         let mono = app.buttons["Roboto Mono"]
         tap(menu, until: mono, "the typefaces")
         mono.tap()
-        try await eventually("Roboto Mono for the interface") { face.label == "Roboto Mono" }
+        try await eventually("Roboto Mono for the interface") { chosen("Roboto Mono").exists }
         closeAccount()
         XCTAssertTrue(app.navigationBars["Salas"].waitForExistence(timeout: 30))
 
