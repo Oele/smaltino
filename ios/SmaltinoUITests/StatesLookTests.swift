@@ -180,6 +180,107 @@ final class StatesLookTests: RoomTest {
         XCTAssertGreaterThan(heights[1], heights[0], "the same body text grew from XXXL to AX1")
     }
 
+    /// The Spanish admin mark is longer than the English one. Look for its last
+    /// letter and the end of the address in the pictures, before and after a visit.
+    func testMyLongAddressAsAnAdminInSpanish() async throws {
+        let lab = try Lab()
+        let login = "wwwwww\(Lab.run)"
+        let password = UUID().uuidString.lowercased()
+        let me = try await lab.register(login, password, signedIn: true)
+        XCTAssertTrue(me.userId.hasPrefix("@\(login):"))
+        let user = try XCTUnwrap(me.userId.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(user)/displayname", ["displayname": "Jo"], token: me.token)
+
+        // The creator leaves so the admin is the first row even at AX5.
+        let host = try await lab.register("pim\(Lab.run)", UUID().uuidString.lowercased(), signedIn: true)
+        let title = "Ink \(Lab.run)"
+        let room = try await host.createRoom(named: title, invite: [me.userId])
+        try await me.join(room)
+        try await host.promote(me.userId, in: room)
+        let id = try XCTUnwrap(room.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        _ = try await lab.call("POST", "/_matrix/client/v3/rooms/\(id)/leave", [:], token: host.token)
+        try await eventually("only Jo, an admin, remains") {
+            let joined = try await me.joined(in: room)
+            let power = try await me.power(of: me.userId, in: room)
+            return joined == [me.userId] && power == 100
+        }
+        try await me.send("Ochre", to: room)
+        signIn(lab, login, password)
+        let entry = app.buttons["room \(title)"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 60))
+        openSettings()
+        let spanish = element("language-es")
+        reach(spanish, "the languages")
+        spanish.tap()
+        XCTAssertTrue(app.navigationBars["Ajustes"].waitForExistence(timeout: 10))
+        XCTAssertTrue(spanish.isSelected)
+        closeAccount()
+
+        let initial = app.launchArguments.filter { $0 != "--forget-everything" }
+        let window = app.windows.firstMatch.frame
+        let marks = "Tú · Administrador"
+        var heights: [CGFloat] = []
+        for (size, category) in [("xxxl", UIContentSizeCategory.extraExtraExtraLarge),
+                                 ("ax5", UIContentSizeCategory.accessibilityExtraExtraExtraLarge)] {
+            app.terminate()
+            app.launchArguments = initial + ["-UIPreferredContentSizeCategoryName", category.rawValue]
+            app.launch()
+            XCTAssertTrue(entry.waitForExistence(timeout: 60))
+            reach(entry, "the same room")
+            touch(entry, until: message("Ochre"), "the conversation")
+            touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+            reach(element("people-row"), "the way to the people")
+            let search = element("people-search")
+            touch(element("people-row"), until: search, "the room's people")
+            let row = app.buttons["member Jo"]
+            let header = showing("Administradores (1)")
+            let person = element("person-id")
+            var before: String?
+            for phase in ["before", "back"] {
+                try await eventually("the admin in the full list in Spanish") {
+                    search.exists && header.exists && row.exists && !person.exists
+                        && !self.element("loading-inline").exists && !self.element("loading-rows").exists
+                }
+                settle()
+                let frame = row.frame
+                let screen = app.windows.firstMatch.frame
+                let label = row.label
+                note("admin es \(size) \(phase) screen \(screen) row \(frame) header \(header.frame) search \(search.frame)")
+                XCTAssertTrue(shot("step7b-admin-es-\(size)-\(phase)-light"))
+                standsStill(row, at: frame, "the admin stayed put for the picture")
+                XCTAssertEqual(screen.width, window.width, accuracy: 0.1)
+                XCTAssertTrue(row.isHittable && screen.contains(frame))
+                XCTAssertLessThanOrEqual(header.frame.maxY, frame.minY + 0.1)
+                XCTAssertTrue(label.contains("Jo") && label.contains(me.userId) && label.contains(marks))
+                if let before {
+                    XCTAssertEqual(label, before)
+                    continue
+                }
+                before = label
+                heights.append(search.frame.height)
+
+                let point = size == "xxxl" ? CGVector(dx: 0.79, dy: 0.5) : CGVector(dx: 0.34, dy: 0.81)
+                row.coordinate(withNormalizedOffset: point).tap()
+                XCTAssertTrue(person.waitForExistence(timeout: 30))
+                XCTAssertEqual(person.label, me.userId)
+                XCTAssertEqual(element("person-name").label, "Jo")
+                let role = element("person-marks")
+                XCTAssertTrue(role.waitForExistence(timeout: 30))
+                XCTAssertEqual(role.label, marks)
+                back()
+            }
+            if size == "xxxl" {
+                back()
+                XCTAssertTrue(element("people-row").waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(entry.waitForExistence(timeout: 30))
+            }
+        }
+        XCTAssertGreaterThan(heights[1], heights[0], "the same body text grew from XXXL to AX5")
+    }
+
     /// The app's words stay English. Check that the page really turned around,
     /// with a Hebrew name, a long address and both marks in the same row.
     func testMyLongAddressInARightToLeftPeopleList() async throws {
