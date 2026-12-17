@@ -559,6 +559,8 @@ struct RoomView: View {
     /// How high the line of who is typing is (one line of its words, as the text size has
     /// it): the place the messages keep for it under the latest.
     @State private var typingHigh: CGFloat = 16
+    /// The space the message stack and the tall picker both keep below the receipts.
+    private var messagePadding: CGFloat { thread == nil ? max(Space.s, typingHigh) : Space.s }
 
     init(session: Session, roomId: String, sought: String? = nil, marking: Bool = true, at: String? = nil, thread: String? = nil,
          conversation: Conversation? = nil,
@@ -685,7 +687,7 @@ struct RoomView: View {
             // Under the latest, the place of the line of who is typing, which stands over it
             // (not in a thread, where nobody is said to type): no band of its own between the
             // messages and the box, and nothing moves as people start and stop.
-            .padding(.bottom, thread == nil ? max(Space.s, typingHigh) : Space.s)
+            .padding(.bottom, messagePadding)
             .id(Self.all)
         }
         .defaultScrollAnchor(.bottom)
@@ -727,6 +729,13 @@ struct RoomView: View {
         .environment(\.roomIsPublic, room?.isPublic ?? true)
         // Back from a picture by itself leads here, by the room's name (OwnPicture.swift).
         .environment(\.pictureBackTo, room.map { $0.name.isEmpty ? t("Unnamed room") : $0.name })
+        // Measure the safe top of the messages inside ConversationFurniture, below
+        // both the pin bar and the way to what is new. This edge stays put as the
+        // picker is dragged up from the foot of the conversation (PickerSize.swift).
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Color.clear.frame(height: 0)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { pickerRoom.top = $0 }
+        }
         // What stands around the messages: the day at the top, the way to what is new, effects.
         .modifier(ConversationFurniture(session: session, roomId: roomId, conversation: conversation, around: at != nil,
                                         looking: looking, scroller: scroller, making: $making, replyTo: draft.replyId, sent: { target in
@@ -747,14 +756,6 @@ struct RoomView: View {
         .bar(.top, thread == nil ? CallsAround.of(session, room: room) : nil) { CallsAround(session: session, room: room, told: $0) }
         // Those asking to join, for those who may let them in (Knocking.swift).
         .safeAreaInset(edge: .top) { if thread == nil { JoinRequestsBar(session: session, roomId: roomId) } }
-        // Where the conversation begins, under the room's bar: what the picker under the box
-        // measures its height against (PickerSize.swift). Told by nothing at the top of the safe
-        // area, which stands there whatever the view's own frame says (the messages' scroll
-        // view's begins under the bar and still has the bar in its insets).
-        .safeAreaInset(edge: .top, spacing: 0) {
-            Color.clear.frame(height: 0)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { pickerRoom.top = $0 }
-        }
         // A conversation that could not be opened: why, and the way to try again, in its place
         // (States.swift); cross-faded with what was there. While it opens with nothing to show
         // yet: a spinner, after a moment, or at once where "Try again" asked for it.
@@ -1248,7 +1249,7 @@ struct RoomView: View {
                             picked.append($0)
                             picking = false
                         },
-                        room: pickerRoom)
+                        room: pickerRoom, messagePadding: messagePadding)
                 }
             }
         }

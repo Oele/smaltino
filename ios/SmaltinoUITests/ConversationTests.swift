@@ -1220,4 +1220,136 @@ final class ConversationTests: FurnitureTest {
         XCTAssertFalse(day.exists, "the day stays gone")
         shot("floating-clear")
     }
+
+    /// Even at the picker's highest stop a strip of the conversation stays in
+    /// sight. A pin and the way to what is new take room under the bar too.
+    func testTheTallestPickerLeavesRoomBelowThePinAndTheUnreadButton() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "lia\(run)"
+        let lia = try await lab.register(me, "lia-secret-1", signedIn: true)
+        let tom = try await lab.register("tom\(run)", "tom-secret-1", signedIn: true)
+        let room = "Tiles \(run)"
+        let roomId = try await tom.createRoom(named: room, invite: [lia.userId])
+        try await lia.join(roomId)
+        let pinned = try await tom.send("The colours", to: roomId)
+        try await tom.setState("m.room.pinned_events", ["pinned": [pinned]], in: roomId)
+        let read = try await tom.send("The first tiles", to: roomId)
+        signIn(lab, me, "lia-secret-1")
+        let row = app.buttons["room \(room)"]
+        let pin = app.buttons["pinned-open"]
+        tap(row, until: message("The first tiles"), "the conversation")
+        try await eventually("the pin in sight") { inSight(pin) }
+        back()
+        try await eventually("where Lia left, at the server") { await lia.leftAt(in: roomId) == read }
+        try await eventually("caught up in Lia's room list") {
+            guard row.exists else { return false }
+            let label = row.label
+            return label.contains("The first tiles") && !label.contains(" unread")
+        }
+        for n in 1...32 { try await tom.send("Tile \(n) is blue", to: roomId) }
+        try await eventually("all the tiles before opening", seconds: 60) {
+            guard row.exists else { return false }
+            let label = row.label
+            return label.contains("Tile 32 is blue") && label.contains("32 unread")
+        }
+
+        let last = message("Tile 32 is blue")
+        let jump = app.buttons["jump-unread"]
+        let messages = app.scrollViews.containing(.any, identifier: "message").firstMatch
+        let box = element("composer"), emoji = element("emoji-button")
+        let picker = element("picker"), handle = element("picker-handle")
+        let window = app.windows.firstMatch.frame
+        tap(row, until: last, "at the latest message")
+        try await eventually("the pin, way up, latest message and picker button") {
+            inSight(pin) && inSight(jump) && jump.isEnabled && inSight(last) && inSight(emoji)
+        }
+        still(last)
+        let place = last.frame
+
+        // The picker's frame may include the bottom safe area or leave it out.
+        // Track the top, like PickerTests. Never wait for the disputed strip.
+        func atRest(open: Bool) async throws -> Bool {
+            var previous: [CGFloat] = []
+            let until = Date().addingTimeInterval(15)
+            while Date() < until {
+                if box.exists, picker.exists == open, handle.exists == open {
+                    var positions = [box.frame.minY]
+                    if open { positions += [picker.frame.minY, handle.frame.midY] }
+                    for item in [pin, jump, messages, last] {
+                        let bounds = item.exists ? item.frame : .zero
+                        positions += [bounds.minY, bounds.maxY]
+                    }
+                    if positions.elementsEqual(previous, by: { abs($0 - $1) < 0.5 }) { return true }
+                    previous = positions
+                } else {
+                    previous = []
+                }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            return false
+        }
+
+        // Save the bounds even if a control or the scroll view disappeared.
+        // The scroll view can extend behind the box. Its outer padding takes
+        // 8 pt above the field. The way up is touched over at least 44 pt.
+        func check(_ phase: String, settled: Bool, open: Bool, raisedFrom: CGFloat? = nil) -> CGFloat {
+            func frame(_ item: XCUIElement) -> CGRect { item.exists ? item.frame : .null }
+            let nav = frame(app.navigationBars.firstMatch), bar = frame(pin), up = frame(jump)
+            let view = frame(messages), field = frame(box), end = frame(last)
+            let panel = frame(picker), grip = frame(handle)
+            let bounds = [("window", window), ("nav", nav), ("pin", bar), ("jump", up), ("messages", view),
+                          ("box", field), ("last", end), ("picker", panel), ("handle", grip)]
+            let edge = up.maxY + max(0, 44 - up.height) / 2
+            let above = max(nav.maxY, bar.maxY, edge), below = min(window.maxY, field.minY - 8)
+            let top = max(above, view.minY), bottom = min(below, view.maxY)
+            let present = [nav, bar, up, field].allSatisfy { !$0.isEmpty }
+            let gap = present ? "\(below - above)" : "unknown"
+            let strip = present && !view.isEmpty ? "\(bottom - top)" : "unknown"
+            let report = bounds.map { name, rect in name + "=" + (rect.isNull ? "none" : "\(rect)") }
+            let buttons = inSight(pin) && inSight(jump) && jump.isEnabled && inSight(emoji)
+            let keyboard = app.keyboards.firstMatch.exists
+            note("jump-picker-\(phase) " + report.joined(separator: " ")
+                 + " gap=\(gap) strip=\(strip) buttons=\(buttons) keyboard=\(keyboard) settled=\(settled)")
+            XCTAssertTrue(settled && !keyboard, "the box and picker at rest without a keyboard")
+            if open {
+                XCTAssertFalse(panel.isEmpty || grip.isEmpty)
+                XCTAssertTrue(inSight(handle) && window.contains(grip))
+                XCTAssertLessThanOrEqual(field.maxY, panel.minY + 1, "the box over the picker")
+                if let raisedFrom {
+                    XCTAssertGreaterThan(raisedFrom - panel.minY, window.height * 0.1, "dragged from open to high")
+                } else {
+                    XCTAssertGreaterThanOrEqual(window.maxY - panel.minY, window.height * 0.45 - 2)
+                }
+            } else {
+                XCTAssertTrue(panel.isNull && grip.isNull)
+            }
+            XCTAssertTrue(present && buttons && !view.isEmpty, "messages and both ways up still in reach")
+            XCTAssertTrue(window.contains(bar) && window.contains(up) && window.contains(field))
+            XCTAssertGreaterThanOrEqual(bar.minY, nav.maxY)
+            XCTAssertGreaterThanOrEqual(up.minY, bar.maxY)
+            XCTAssertGreaterThanOrEqual(view.minY, edge)
+            XCTAssertGreaterThanOrEqual(bottom - top, 30, "a strip for messages below both buttons")
+            XCTAssertTrue(inSight(last) && view.contains(end) && end.minY >= top && end.maxY <= bottom,
+                          "the last tile in view")
+            return panel.minY
+        }
+
+        emoji.tap()
+        let opened = try await atRest(open: true)
+        shot("jump-picker-open")
+        let start = check("open", settled: opened, open: true)
+        // Of the three stops only high is above the opening one.
+        let from = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -0.3 * window.height)),
+                   withVelocity: .slow, thenHoldForDuration: 0.4)
+        let high = try await atRest(open: true)
+        shot("jump-picker-high")
+        _ = check("high", settled: high, open: true, raisedFrom: start)
+        emoji.tap()
+        let closed = try await atRest(open: false)
+        shot("jump-picker-closed")
+        _ = check("closed", settled: closed, open: false)
+        standsStill(last, at: place, "the latest back where it was before opening the picker")
+    }
 }

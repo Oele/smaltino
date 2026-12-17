@@ -38,7 +38,7 @@ struct PickerStops: Equatable {
     private static let lowShare: CGFloat = 0.3
     /// Of the conversation, at least this share stays in sight as the picker opens.
     private static let keepShare: CGFloat = 0.25
-    /// At its highest, this much of the conversation stays in sight under the room's bar.
+    /// At its highest, this much of the messages stays in sight above the receipt and typing line.
     private static let highStrip: CGFloat = 48
 
     subscript(stop: PickerStop) -> CGFloat {
@@ -49,10 +49,10 @@ struct PickerStops: Equatable {
         }
     }
 
-    /// The stops for a window `window` high, a conversation `whole` high (under the room's bar,
+    /// The stops for a window `window` high, a conversation `whole` high (from the top of the messages
     /// down to the keyboard or the window's foot) with a box `box` high at its foot, and a
     /// keyboard that was `keyboard` high.
-    static func of(window: CGFloat, whole: CGFloat, box: CGFloat, keyboard: CGFloat) -> PickerStops {
+    static func of(window: CGFloat, whole: CGFloat, box: CGFloat, keyboard: CGFloat, messagePadding: CGFloat) -> PickerStops {
         guard whole > 0 else {
             // Not laid out yet: by the window alone.
             let open = max(keyboard, window * openShare)
@@ -60,7 +60,9 @@ struct PickerStops: Equatable {
         }
         // The room for the messages and the picker together, under the bar and over the box.
         let room = max(whole - box, 0)
-        let high = max(room - highStrip, 0)
+        // Keep room for the receipt even while absent, so its arrival cannot resize the picker.
+        let belowMessage = MessageMeasure.receipt + Space.xxs + messagePadding
+        let high = max(room - belowMessage - highStrip, 0)
         // As it opens: the box and a quarter of the conversation stay in sight.
         let most = min(max(room - whole * keepShare, 0), high)
         let low = min(window * lowShare, most)
@@ -83,21 +85,24 @@ struct PickerStops: Equatable {
 /// in the window's points.
 @MainActor @Observable
 final class PickerRoom {
-    /// The conversation's top, under the room's bar.
+    /// The safe top of the messages, below any bars and the way to what is new.
     var top: CGFloat = 0
     /// What stands under the messages: the box, and the picker under it, down to the
     /// keyboard or the foot of the window's safe area.
     var below: CGRect = .zero
 
     /// The stops for the picker, with its own frame where it is laid out.
-    func stops(picker: CGRect) -> PickerStops {
+    func stops(picker: CGRect, messagePadding: CGFloat) -> PickerStops {
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.bounds.height
             ?? UIScreen.main.bounds.height
-        guard below.height > 0 else { return .of(window: window, whole: 0, box: 0, keyboard: KeptKeyboard.height) }
+        guard below.height > 0 else {
+            return .of(window: window, whole: 0, box: 0, keyboard: KeptKeyboard.height, messagePadding: messagePadding)
+        }
         // The box, and whatever else stands over the picker: down to the picker, or, before
         // it is there, down to the conversation's foot.
         let box = (picker.height > 0 ? picker.minY : below.maxY) - below.minY
-        return .of(window: window, whole: below.maxY - top, box: max(box, 0), keyboard: KeptKeyboard.height)
+        return .of(window: window, whole: below.maxY - top, box: max(box, 0), keyboard: KeptKeyboard.height,
+                   messagePadding: messagePadding)
     }
 }
 

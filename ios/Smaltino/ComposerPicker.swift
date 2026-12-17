@@ -29,6 +29,7 @@ struct ComposerPicker: View {
     var searching: (Bool) -> Void = { _ in }
     /// The conversation it stands in, which its height is measured against (PickerSize.swift).
     var room: PickerRoom?
+    let messagePadding: CGFloat
 
     @State private var tab = PickerTab(rawValue: UserDefaults.standard.string(forKey: PickerTab.key) ?? "") ?? .emoji
     /// How tall it stands: at one of its three heights, which is kept, or where its handle is
@@ -48,7 +49,7 @@ struct ComposerPicker: View {
     private var shown: PickerTab { tabs.contains(tab) ? tab : .emoji }
 
     var body: some View {
-        let stops = (room ?? PickerRoom()).stops(picker: placed)
+        let stops = (room ?? PickerRoom()).stops(picker: placed, messagePadding: messagePadding)
         let height = min(max(dragged ?? stops[stop], 0), stops.high)
         VStack(spacing: 0) {
             Divider()
