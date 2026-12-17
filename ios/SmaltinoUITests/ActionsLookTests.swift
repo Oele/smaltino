@@ -401,6 +401,7 @@ final class ActionsLookTests: RoomTest {
             tap(bar, until: app.buttons["pinned-message"], "\(look): what is pinned")
             settle()
             shot("step9c-pinned-\(look)")
+            checkUnpinContrast(look)
             element("pinned-close").tap()
             XCTAssertTrue(app.buttons["pinned-message"].waitForNonExistence(timeout: 15), "\(look): what is pinned, closed")
 
@@ -456,6 +457,63 @@ final class ActionsLookTests: RoomTest {
             element("cancel").tap()
             XCTAssertTrue(element("export-go").waitForNonExistence(timeout: 15), "\(look): the export's form, gone")
         }
+    }
+
+    /// One pinned message here, on a plain row. Compare the two most frequent
+    /// exact sRGB colours before any rounding, ignoring isolated edge pixels.
+    private func checkUnpinContrast(_ look: String) {
+        guard auditing else { return }
+        let matches = app.buttons.matching(identifier: "pinned-unpin")
+        let unpin = matches.firstMatch
+        guard matches.count == 1, unpin.isEnabled, unpin.isHittable else {
+            XCTFail("\(look) expected one enabled Unpin button")
+            return
+        }
+        let frame = unpin.frame
+        let screenWidth = app.windows.firstMatch.frame.width
+        guard screenWidth > 0, let image = XCUIScreen.main.screenshot().image.cgImage else {
+            XCTFail("\(look) missing Unpin picture")
+            return
+        }
+        let scale = CGFloat(image.width) / screenWidth
+        let box = frame.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+        guard !box.isEmpty, CGRect(x: 0, y: 0, width: image.width, height: image.height).contains(box),
+              let crop = image.cropping(to: box), let space = CGColorSpace(name: CGColorSpace.sRGB) else {
+            XCTFail("\(look) cannot sample Unpin in \(frame)")
+            return
+        }
+        let (w, h) = (crop.width, crop.height)
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
+            let format = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            guard let context = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: w * 4, space: space, bitmapInfo: format) else { return false }
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        var counts: [Int: Int] = [:]
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            let rgb = Int(bytes[i]) << 16 | Int(bytes[i + 1]) << 8 | Int(bytes[i + 2])
+            counts[rgb, default: 0] += 1
+        }
+        let ranked = counts.sorted { $0.value > $1.value }
+        guard drawn, ranked.count >= 2, ranked[0].value * 2 > w * h, ranked[1].value >= 32,
+              ranked.count == 2 || ranked[1].value > ranked[2].value else {
+            XCTFail("\(look) ambiguous ground or ink for Unpin in \(frame)")
+            return
+        }
+        func luminance(_ colour: Int) -> Double {
+            func channel(_ v: Int) -> Double {
+                let x = Double(v & 255) / 255
+                return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(colour >> 16) + 0.7152 * channel(colour >> 8) + 0.0722 * channel(colour)
+        }
+        let (a, b) = (luminance(ranked[0].key), luminance(ranked[1].key))
+        let ratio = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        let colours = ranked.prefix(2).map { String(format: "#%06X", $0.key) }
+        note("\(look) Unpin in \(frame) ground and ink \(colours) contrast \(ratio)")
+        XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(look) Unpin in \(frame) ground and ink \(colours)")
     }
 
     private let checking = true
