@@ -116,6 +116,8 @@ enum Trailing {
     /// That a touch leads further, to a page behind it, as iOS's own rows show it; with what
     /// is known of it before it (`aside`, as `meta`).
     case chevron(aside: String? = nil)
+    /// A room member's chevron and any marks shown with their address.
+    case memberRole(String?)
     /// A switch, on or off, that the whole row turns (`change` is given what it is to be):
     /// the row is that switch, to a touch and to VoiceOver. A setting.
     case toggle(Bool, change: (Bool) -> Void)
@@ -365,7 +367,13 @@ struct ListRow: View {
     private func parts(end: Bool) -> some View {
         HStack(alignment: tall ? .top : .center, spacing: Space.l) {
             lead
-            if end && metaInWords {
+            if case let .memberRole(.some(role)) = trailing {
+                // The chevron stays beside the words even when the role moves below them.
+                HStack(spacing: large ? Space.l : Space.s) {
+                    wordsWithMemberRole(role)
+                    if end { self.end }
+                }
+            } else if end && metaInWords {
                 wordsThenMeta {
                     words
                     self.end
@@ -402,6 +410,28 @@ struct ListRow: View {
             : AnyLayout(HStackLayout(alignment: tall ? .top : .center, spacing: Space.l))
     }
 
+    /// The same role beside the address at usual sizes and under it from AX1.
+    private func wordsWithMemberRole(_ role: String) -> some View {
+        wordsThenMeta {
+            words
+            Text(role)
+                .font(.labelSmall.monospacedDigit())
+                .foregroundStyle(Theme.onSurfaceVariant)
+                .lines(2)
+                .multilineTextAlignment(large ? .leading : .trailing)
+        }
+    }
+
+    /// Show the full address for every room member. Even two lines can hide the server
+    /// on a narrow screen. A short address still takes only the height it needs.
+    private var supportingLayout: (limit: Int?, fullHeight: Bool) {
+        if wrap { return (nil, true) }
+        if large { return (largeLines, true) }
+        if thirdLine != nil { return (1, false) }
+        if case .memberRole = trailing { return (nil, true) }
+        return (min(max(supportingLines, 1), 2), false)
+    }
+
     /// Its words: its headline, its mark, and the lines under them.
     private var words: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -422,11 +452,12 @@ struct ListRow: View {
                 .foregroundStyle(mark.colour)
             }
             if let supporting {
+                let layout = supportingLayout
                 selectableIf(Text(supporting)
                     .font(.bodyMedium)
                     .foregroundStyle(Theme.onSurfaceVariant)
-                    .lineLimit(wrap ? nil : large ? largeLines : thirdLine == nil ? min(max(supportingLines, 1), 2) : 1)
-                    .fixedSize(horizontal: false, vertical: wrap || large)
+                    .lineLimit(layout.limit)
+                    .fixedSize(horizontal: false, vertical: layout.fullHeight)
                     .identified(preview ? previewId : nil))
                 if let thirdLine {
                     selectableIf(Text(thirdLine)
@@ -509,14 +540,19 @@ struct ListRow: View {
         case let .chevron(text):
             HStack(spacing: Space.s) {
                 if let text { aside(text) }
-                // (A drawing, not words: kept outside the type roles, as the chevron of a section
-                // that folds.)
-                Image(systemName: "chevron.forward")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.onSurfaceVariant)
-                    .accessibilityHidden(true)
+                chevron
             }
+        case .memberRole:
+            chevron
         }
+    }
+
+    // A drawing, kept outside the type roles as in a section header that folds.
+    private var chevron: some View {
+        Image(systemName: "chevron.forward")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.onSurfaceVariant)
+            .accessibilityHidden(true)
     }
 
     private func aside(_ text: String) -> some View {

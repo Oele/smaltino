@@ -65,7 +65,7 @@ struct RoomPeoplePage: View {
                     Section {
                         ForEach(inIt, id: \.userId) { member in
                             row(Person(userId: member.userId, displayName: member.displayName, avatarUrl: member.avatarUrl),
-                                aside: marks(member), id: "member")
+                                trailing: memberTrailing(member), id: "member")
                         }
                     } header: {
                         SectionHeader(group, count: inIt.count)
@@ -76,7 +76,7 @@ struct RoomPeoplePage: View {
                     Section {
                         ForEach(banned, id: \.userId) { person in
                             row(Person(userId: person.userId, displayName: person.displayName, avatarUrl: person.avatarUrl),
-                                aside: person.reason, id: "banned")
+                                trailing: .chevron(aside: person.reason), id: "banned")
                         }
                     } header: {
                         SectionHeader(t("Banned ({size})", ["size": banned.count]))
@@ -107,10 +107,13 @@ struct RoomPeoplePage: View {
         }
     }
 
-    /// Someone in a row, with what there is to say of them at its end; a touch shows them,
-    /// on a page behind this one.
-    private func row(_ person: Person, aside: String?, id: String) -> some View {
-        PersonRow(session: session, person: person, trailing: .chevron(aside: aside)) {
+    private func memberTrailing(_ member: Member) -> Trailing {
+        .memberRole(marks(member))
+    }
+
+    /// A touch on the row shows the person on a page behind this one.
+    private func row(_ person: Person, trailing: Trailing, id: String) -> some View {
+        PersonRow(session: session, person: person, trailing: trailing) {
             if let show { show(.person(person.userId)) } else { looking = Looked(id: person.userId) }
         }
         .accessibilityIdentifier("\(id) \(person.displayName ?? localpart(person.userId))")

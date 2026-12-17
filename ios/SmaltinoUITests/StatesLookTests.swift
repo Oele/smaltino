@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Banners (Banner.swift, design step 7), as Android's StatesTest has them: drawn without a
@@ -13,6 +14,411 @@ import XCTest
 final class StatesLookTests: RoomTest {
     /// Every screen pictured is looked over for accessibility as well (Audit.swift).
     override var audited: Bool { true }
+
+    /// The very same two addresses at each size. Keep the pictures as well as the
+    /// accessibility labels. Check the last visible glyph in each picture.
+    func testMembersAddressesAtTheBoundaryOfAccessibilitySizes() async throws {
+        let lab = try Lab()
+        let me = "ivo\(Lab.run)"
+        let host = "pim\(Lab.run)"
+        let fresh = UUID().uuidString.lowercased()
+        let ivo = try await lab.register(me, fresh)
+        let pim = try await lab.register(host, UUID().uuidString.lowercased(), signedIn: true)
+        let title = "Glazes \(Lab.run)"
+        let room = try await pim.createRoom(named: title, invite: [ivo.userId])
+        try await pim.send("Welcome", to: room)
+        signIn(lab, me, fresh)
+        accept(title, saying: "Welcome")
+
+        let initial = app.launchArguments.filter { $0 != "--forget-everything" }
+        let sizes = [
+            ("usual", ""), ("xxxl", UIContentSizeCategory.extraExtraExtraLarge.rawValue),
+            ("ax1", UIContentSizeCategory.accessibilityMedium.rawValue),
+            ("ax5", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue), ("again", ""),
+        ]
+        var heights: [CGFloat] = []
+        for (size, category) in sizes {
+            if size != "usual" {
+                app.terminate()
+                app.launchArguments = initial + (category.isEmpty ? [] : ["-UIPreferredContentSizeCategoryName", category])
+                app.launch()
+                let entry = app.buttons["room \(title)"]
+                XCTAssertTrue(entry.waitForExistence(timeout: 60), "the joined room")
+                reach(entry, "the way to the conversation")
+                touch(entry, until: message("Welcome"), "the same conversation")
+            }
+            touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+            reach(element("people-row"), "the way to the people")
+            touch(element("people-row"), until: element("people-search"), "the room's people")
+            let creator = element("member \(host)")
+            let member = element("member \(me)")
+            try await eventually("both members after the full list arrived") {
+                creator.exists && member.exists && !self.element("loading-inline").exists
+                    && !self.element("loading-rows").exists
+            }
+            settle()
+            let height = element("people-search").frame.height
+            heights.append(height)
+            note("people \(size) search height \(height)")
+            let screen = app.windows.firstMatch.frame
+            for (row, address, role) in [(creator, pim.userId, "Creator"), (member, ivo.userId, "You")] {
+                reach(row, "the member and the complete address")
+                settle()
+                // A tall row can already be touched with its last line below the window.
+                // Draw the list up only as far as needed, stopping the finger before lifting it.
+                for attempt in 1...2 {
+                    let before = row.frame
+                    guard before.maxY > screen.maxY, row.isHittable,
+                          row.label.contains(address), row.label.contains(role) else { break }
+                    let distance = min(screen.height / 5, before.maxY - screen.maxY + 36)
+                    note("draw \(size) \(role) \(attempt) from \(before) by \(distance) in \(screen)")
+                    let finger = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78))
+                    finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -distance)),
+                                 withVelocity: .slow, thenHoldForDuration: 0.3)
+                    settle()
+                    still(row)
+                }
+                let frame = row.frame
+                note("people \(size) \(role) frame \(frame)")
+                XCTAssertTrue(shot("step7b-id-\(size)-\(role.lowercased())-light"))
+                XCTAssertTrue(row.label.contains(address) && row.label.contains(role), "the address and role read together")
+                XCTAssertTrue(row.isHittable && frame.minY >= screen.minY && frame.maxY <= screen.maxY)
+                standsStill(row, at: frame, "the \(size) \(role) row stayed put for the picture")
+                let header = showing(role == "Creator" ? "Admins (1)" : "Members (1)")
+                XCTAssertTrue(header.exists, "the group above the \(size) \(role) row")
+                XCTAssertLessThanOrEqual(header.frame.maxY, frame.minY + 0.1, "the header clear of the \(size) \(role) row")
+                if category.isEmpty { XCTAssertEqual(frame.height, 72, accuracy: 1) }
+            }
+            if size != "again" {
+                back()
+                XCTAssertTrue(element("people-row").waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(app.buttons["room \(title)"].waitForExistence(timeout: 30))
+            }
+        }
+        XCTAssertTrue(heights[0] < heights[1] && heights[1] < heights[2] && heights[2] < heights[3],
+                      "the same body text grew at each step")
+        XCTAssertEqual(heights[4], heights[0], accuracy: 1)
+    }
+
+    /// One person with both marks. Compare the last letters of the address and
+    /// the role in the pictures as well as its accessibility label.
+    func testMyLongAddressInARoomICreated() async throws {
+        let lab = try Lab()
+        let login = "wwwwww\(Lab.run)"
+        let password = UUID().uuidString.lowercased()
+        let me = try await lab.register(login, password, signedIn: true)
+        XCTAssertTrue(me.userId.hasPrefix("@\(login):"))
+        let user = try XCTUnwrap(me.userId.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(user)/displayname", ["displayname": "Jo"], token: me.token)
+        let title = "Ink \(Lab.run)"
+        let room = try await me.createRoom(named: title, invite: [])
+        try await me.send("Ochre", to: room)
+        signIn(lab, login, password)
+        let entry = app.buttons["room \(title)"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 60))
+        let initial = app.launchArguments.filter { $0 != "--forget-everything" }
+        let window = app.windows.firstMatch.frame
+        var heights: [CGFloat] = []
+        for (size, category) in [("xxxl", UIContentSizeCategory.extraExtraExtraLarge),
+                                 ("ax1", UIContentSizeCategory.accessibilityMedium)] {
+            app.terminate()
+            app.launchArguments = initial + ["-UIPreferredContentSizeCategoryName", category.rawValue]
+            app.launch()
+            XCTAssertTrue(entry.waitForExistence(timeout: 60))
+            reach(entry, "the same room")
+            touch(entry, until: message("Ochre"), "the conversation")
+            touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+            reach(element("people-row"), "the way to the people")
+            let search = element("people-search")
+            touch(element("people-row"), until: search, "the room's people")
+            let row = app.buttons["member Jo"]
+            let marks = "You · Creator"
+            let person = element("person-id")
+            for phase in ["before", "back"] {
+                try await eventually("the creator in the full list") {
+                    search.exists && row.exists && !self.element("loading-inline").exists
+                        && !self.element("loading-rows").exists && !person.exists
+                }
+                settle()
+                let frame = row.frame
+                let screen = app.windows.firstMatch.frame
+                let header = showing("Admins (1)")
+                note("creator \(size) \(phase) screen \(screen) row \(frame) search height \(search.frame.height)")
+                XCTAssertTrue(shot("step7b-creator-\(size)-\(phase)-light"))
+                standsStill(row, at: frame, "the creator stayed put for the picture")
+                XCTAssertEqual(screen.width, window.width, accuracy: 0.1)
+                XCTAssertTrue(row.label.contains("Jo") && row.label.contains(me.userId) && row.label.contains(marks))
+                XCTAssertTrue(row.isHittable && screen.contains(frame))
+                XCTAssertTrue(header.exists)
+                XCTAssertLessThanOrEqual(header.frame.maxY, frame.minY + 0.1)
+                guard phase == "before" else { continue }
+                heights.append(search.frame.height)
+
+                // One touch towards the marks, beside the words or under them.
+                let point = size == "xxxl" ? CGVector(dx: 0.79, dy: 0.5) : CGVector(dx: 0.34, dy: 0.81)
+                row.coordinate(withNormalizedOffset: point).tap()
+                XCTAssertTrue(person.waitForExistence(timeout: 30))
+                XCTAssertEqual(person.label, me.userId)
+                XCTAssertEqual(element("person-name").label, "Jo")
+                let role = element("person-marks")
+                XCTAssertTrue(role.waitForExistence(timeout: 30))
+                XCTAssertEqual(role.label, marks)
+                back()
+            }
+            if size == "xxxl" {
+                back()
+                XCTAssertTrue(element("people-row").waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(entry.waitForExistence(timeout: 30))
+            }
+        }
+        XCTAssertGreaterThan(heights[1], heights[0], "the same body text grew from XXXL to AX1")
+    }
+
+    /// The app's words stay English. Check that the page really turned around,
+    /// with a Hebrew name, a long address and both marks in the same row.
+    func testMyLongAddressInARightToLeftPeopleList() async throws {
+        let lab = try Lab()
+        let login = "wwwwww\(Lab.run)"
+        let password = UUID().uuidString.lowercased()
+        let me = try await lab.register(login, password, signedIn: true)
+        XCTAssertTrue(me.userId.hasPrefix("@\(login):"))
+        let user = try XCTUnwrap(me.userId.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        let name = "בו"
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(user)/displayname", ["displayname": name], token: me.token)
+        let title = "Ink \(Lab.run)"
+        let room = try await me.createRoom(named: title, invite: [])
+        try await me.send("Ochre", to: room)
+        signIn(lab, login, password)
+        let entry = app.buttons["room \(title)"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 60))
+        let initial = app.launchArguments.filter { $0 != "--forget-everything" }
+        let window = app.windows.firstMatch.frame
+        var heights: [CGFloat] = []
+        for (size, category) in [("xxxl", UIContentSizeCategory.extraExtraExtraLarge),
+                                 ("ax5", UIContentSizeCategory.accessibilityExtraExtraExtraLarge)] {
+            app.terminate()
+            app.launchArguments = initial + [
+                "-AppleTextDirection", "YES", "-NSForceRightToLeftWritingDirection", "YES",
+                "-UIPreferredContentSizeCategoryName", category.rawValue,
+            ]
+            app.launch()
+            XCTAssertTrue(entry.waitForExistence(timeout: 60))
+            reach(entry, "the same room")
+            touch(entry, until: message("Ochre"), "the conversation")
+            touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+            reach(element("people-row"), "the way to the people")
+            let search = element("people-search")
+            touch(element("people-row"), until: search, "the room's people")
+            let row = app.buttons["member \(name)"]
+            let marks = "You · Creator"
+            let person = element("person-id")
+            for phase in ["before", "back"] {
+                try await eventually("the creator with the Hebrew name in the full list") {
+                    search.exists && row.exists && !self.element("loading-inline").exists
+                        && !self.element("loading-rows").exists && !person.exists
+                }
+                settle()
+                let wayBack = app.navigationBars.buttons.element(boundBy: 0)
+                let frame = row.frame
+                let screen = app.windows.firstMatch.frame
+                let header = showing("Admins (1)")
+                note("mirrored \(size) \(phase) screen \(screen) row \(frame) back \(wayBack.frame) search \(search.frame)")
+                XCTAssertTrue(shot("step7b-rtl-\(size)-\(phase)-light"))
+                standsStill(row, at: frame, "the mirrored creator frame held steady")
+                XCTAssertEqual(screen.width, window.width, accuracy: 0.1)
+                XCTAssertTrue(row.label.contains(name) && row.label.contains(me.userId) && row.label.contains(marks))
+                XCTAssertTrue(wayBack.isHittable && wayBack.frame.minX > screen.midX
+                              && search.isHittable && search.frame.midX < screen.midX,
+                              "the back button on the right and the search text to the left")
+                XCTAssertTrue(row.isHittable && screen.contains(frame))
+                XCTAssertTrue(header.exists)
+                XCTAssertLessThanOrEqual(header.frame.maxY, frame.minY + 0.1)
+                guard phase == "before" else { continue }
+                heights.append(search.frame.height)
+
+                // Towards the marks, on the left at XXXL and below the words at AX5.
+                let point = size == "xxxl" ? CGVector(dx: 0.21, dy: 0.5) : CGVector(dx: 0.66, dy: 0.81)
+                row.coordinate(withNormalizedOffset: point).tap()
+                XCTAssertTrue(person.waitForExistence(timeout: 30))
+                XCTAssertEqual(person.label, me.userId)
+                XCTAssertEqual(element("person-name").label, name)
+                let role = element("person-marks")
+                XCTAssertTrue(role.waitForExistence(timeout: 30))
+                XCTAssertEqual(role.label, marks)
+                back()
+            }
+            if size == "xxxl" {
+                back()
+                XCTAssertTrue(element("people-row").waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(entry.waitForExistence(timeout: 30))
+            }
+        }
+        XCTAssertGreaterThan(heights[1], heights[0], "the same body text grew from XXXL to AX5")
+    }
+
+    /// A joined person with no marks, alongside a creator with two. Check the visible
+    /// address endings in the pictures too. A label can outlive a clipped last line.
+    func testAnUnmarkedMembersLongAddressBeforeAndAfterFiltering() async throws {
+        let lab = try Lab()
+        let login = "potwww\(Lab.run)"
+        let password = UUID().uuidString.lowercased()
+        let owner = try await lab.register(login, password, signedIn: true)
+        let filter = "plain"
+        let otherLogin = "\(filter)wwwwwwww\(Lab.run)"
+        let other = try await lab.register(otherLogin, UUID().uuidString.lowercased(), signedIn: true)
+        XCTAssertTrue(owner.userId.hasPrefix("@\(login):") && other.userId.hasPrefix("@\(otherLogin):"))
+        for (one, name) in [(owner, "Jo"), (other, "Liv")] {
+            let user = try XCTUnwrap(one.userId.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+            _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(user)/displayname", ["displayname": name], token: one.token)
+        }
+
+        let title = "Slip \(Lab.run)"
+        let room = try await owner.createRoom(named: title, invite: [other.userId])
+        try await other.join(room)
+        try await eventually("both joined and no invitation left") {
+            let joined = try await owner.joined(in: room)
+            let invited = try await owner.invited(in: room)
+            let standing = try await owner.membership(of: other.userId, in: room)
+            return joined.count == 2 && Set(joined) == Set([owner.userId, other.userId])
+                && invited.isEmpty && standing.0 == "join"
+        }
+        // A missing state response is not evidence that the member has zero power.
+        let state = try await owner.state("m.room.power_levels", in: room)
+        let levels = try XCTUnwrap(state)
+        let users = levels["users"] as? [String: Any]
+        XCTAssertTrue(levels["users"] == nil || users != nil)
+        let power: Any = users?[other.userId] ?? levels["users_default"] ?? 0
+        XCTAssertTrue(power as? Int == 0, "ordinary member power")
+        try await owner.send("Clay slip", to: room)
+        signIn(lab, login, password)
+        let entry = app.buttons["room \(title)"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 60))
+        let initial = app.launchArguments.filter { $0 != "--forget-everything" }
+        let window = app.windows.firstMatch.frame
+        var heights: [CGFloat] = []
+        var shortAtXXXL: [String] = []
+        for (size, category) in [("xxxl", UIContentSizeCategory.extraExtraExtraLarge),
+                                 ("ax1", UIContentSizeCategory.accessibilityMedium)] {
+            app.terminate()
+            app.launchArguments = initial + ["-UIPreferredContentSizeCategoryName", category.rawValue]
+            app.launch()
+            XCTAssertTrue(entry.waitForExistence(timeout: 60))
+            reach(entry, "the same room")
+            touch(entry, until: message("Clay slip"), "the conversation")
+            touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+            reach(element("people-row"), "the way to the people")
+            let search = element("people-search")
+            touch(element("people-row"), until: search, "the room's people")
+            let clear = element("people-search-clear")
+            let creator = app.buttons["member Jo"]
+            let ordinary = app.buttons["member Liv"]
+            let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'member '"))
+            let admins = showing("Admins (1)")
+            let members = showing("Members (1)")
+            let person = element("person-id")
+            var firstMember: CGRect?
+            var firstCreator: CGRect?
+            for phase in ["initial", "filtered", "returned", "cleared"] {
+                let filtered = phase == "filtered" || phase == "returned"
+                try await eventually("only the expected members after the full list arrived") {
+                    search.exists && ordinary.exists && members.exists && !person.exists
+                        && !self.element("loading-inline").exists && !self.element("loading-rows").exists
+                        && rows.count == (filtered ? 1 : 2) && clear.exists == filtered
+                        && creator.exists != filtered && admins.exists != filtered
+                }
+                settle()
+                let screen = app.windows.firstMatch.frame
+                let field = search.frame
+                let heading = members.frame
+                let frame = ordinary.frame
+                let group: CGRect? = filtered ? nil : admins.frame
+                let top: CGRect? = filtered ? nil : creator.frame
+                let adminHeading = group.map { "\($0)" } ?? "absent"
+                let ownerRow = top.map { "\($0)" } ?? "absent"
+                note("plain \(size) \(phase) screen \(screen) search \(field) admins \(adminHeading) creator \(ownerRow) members \(heading) ordinary \(frame)")
+                XCTAssertTrue(shot("step7b-plain-\(size)-\(phase)-light"))
+                standsStill(search, at: field, "search through capture")
+                standsStill(members, at: heading, "members heading through capture")
+                standsStill(ordinary, at: frame, "ordinary member through capture")
+                XCTAssertEqual(screen.width, window.width, accuracy: 0.1)
+                XCTAssertEqual(frame.width, screen.width, accuracy: 0.1)
+                XCTAssertTrue(app.navigationBars.buttons.element(boundBy: 0).frame.midX < screen.midX)
+                XCTAssertTrue(search.isHittable && screen.contains(field) && !field.isEmpty)
+                XCTAssertTrue(!heading.isEmpty && screen.contains(heading) && field.maxY <= heading.minY + 0.1)
+                XCTAssertTrue(!frame.isEmpty && screen.contains(frame) && ordinary.isHittable)
+                XCTAssertLessThanOrEqual(heading.maxY, frame.minY + 0.1)
+                // At XXXL this address needs a second line on the 402-point phone. It may fit on a wider one.
+                // With a second line the words extend past ListRow's usual two-line minimum.
+                if size == "xxxl" && window.width <= 402 {
+                    let minimum: CGFloat = 72  // RowDensity.twoLine
+                    let bottomInset: CGFloat = 8  // Space.s
+                    if frame.height - bottomInset <= minimum { shortAtXXXL.append(phase) }
+                }
+                let label = ordinary.label
+                XCTAssertTrue(label.contains("Liv") && label.contains(other.userId))
+                let marks = ["You", "Creator", "Admin", "Moderator", "Invited", "Verified"]
+                XCTAssertFalse(marks.contains { label.contains($0) }, "no marks on the ordinary member")
+                if let group, let top {
+                    standsStill(admins, at: group, "admins heading through capture")
+                    standsStill(creator, at: top, "creator through capture")
+                    XCTAssertTrue(!group.isEmpty && screen.contains(group) && field.maxY <= group.minY + 0.1)
+                    XCTAssertTrue(creator.isHittable && screen.contains(top) && group.maxY <= top.minY + 0.1)
+                    XCTAssertLessThanOrEqual(top.maxY, heading.minY + 0.1)
+                    let marked = creator.label
+                    XCTAssertTrue(marked.contains("Jo") && marked.contains(owner.userId) && marked.contains("You · Creator"))
+                    if let firstCreator { standsStill(creator, at: firstCreator, "creator restored after clearing") }
+                    firstCreator = top
+                } else {
+                    XCTAssertTrue(search.value as? String == filter)
+                }
+                if let firstMember {
+                    XCTAssertEqual(frame.height, firstMember.height, accuracy: 0.1)
+                    if !filtered { standsStill(ordinary, at: firstMember, "ordinary member restored after clearing") }
+                } else {
+                    firstMember = frame
+                    heights.append(field.height)
+                }
+                if phase == "initial" {
+                    write(filter, in: "people-search")
+                } else if phase == "filtered" {
+                    ordinary.tap()
+                    XCTAssertTrue(person.waitForExistence(timeout: 30))
+                    settle()
+                    XCTAssertTrue(person.label == other.userId && element("person-name").label == "Liv")
+                    XCTAssertFalse(element("person-marks").exists || element("person-standing").exists)
+                    back()
+                } else if phase == "returned" {
+                    clear.tap()
+                }
+                // Clearing puts the keyboard back. Compare the rows without it in the way.
+                if phase == "initial" || phase == "returned" {
+                    settle()
+                    if search.value(forKey: "hasKeyboardFocus") as? Bool == true { search.typeText("\n") }
+                    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+                }
+            }
+            if size == "xxxl" {
+                back()
+                XCTAssertTrue(element("people-row").waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(entry.waitForExistence(timeout: 30))
+            }
+        }
+        XCTAssertGreaterThan(heights[1], heights[0], "the same search field grew from XXXL to AX1")
+        // Keep the entire sequence of pictures even if the first row was too short.
+        XCTAssertTrue(shortAtXXXL.isEmpty, "no room for a second address line at XXXL in \(shortAtXXXL)")
+    }
 
     /// Whether the banners' looks are asserted as well as noted (false only to take pictures
     /// of the look before them, on the code before it).
