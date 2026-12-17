@@ -1255,6 +1255,7 @@ final class MessageActionTests: RoomTest {
     private func pasted(_ wanted: (String) -> Bool = { $0.hasPrefix("http") }) -> String {
         let composer = element("composer")
         composer.tap()
+        composerHolds("", "an empty box before pasting")
         let paste = app.menuItems["Paste"]
         for _ in 0..<3 where !paste.exists {
             composer.press(forDuration: 1.2)
@@ -1268,8 +1269,12 @@ final class MessageActionTests: RoomTest {
             if wanted(held) { break }
             Thread.sleep(forTimeInterval: 0.5)
         }
-        // Out of the box again: nothing of it is to be sent.
-        if !held.isEmpty { composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: held.count)) }
+        // A character left here becomes a draft on leaving the room. Allow a
+        // couple of spare backspaces as in ComposerTests, then check the box.
+        if !held.isEmpty {
+            composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: held.utf16.count + 2))
+        }
+        composerHolds("", "no pasted text left as a draft")
         return held
     }
 
