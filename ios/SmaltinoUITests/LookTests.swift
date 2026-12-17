@@ -77,17 +77,55 @@ final class LookTests: RoomTest {
         XCTFail("\(what): along the line beside it \(seen.map { "\($0.red),\($0.green),\($0.blue)" })")
     }
 
+    /// Keep the screenshot even if the primary label fails its contrast check.
+    private func blackShot(_ name: String, primary: (id: String, label: String)?) {
+        guard auditing, let primary else {
+            shot(name)
+            return
+        }
+        let matches = app.buttons.matching(identifier: primary.id)
+        let button = matches.element
+        guard matches.firstMatch.waitForExistence(timeout: 15), matches.count == 1,
+              button.identifier == primary.id, button.label == primary.label, button.isEnabled else {
+            shot(name)
+            XCTFail("Expected one active \(primary.label) button")
+            return
+        }
+        let frame = button.frame
+        var captured: XCUIScreenshot?
+        _ = shot(name) { picture in
+            captured = picture
+            return true
+        }
+        guard let captured else {
+            XCTFail("Missing picture of \(primary.id)")
+            return
+        }
+        let scene = AuditScene(app, captured)
+        guard !frame.isEmpty, scene.inSight(frame), button.isHittable, button.isEnabled,
+              button.label == primary.label, button.frame == frame else {
+            XCTFail("Expected \(primary.label) wholly in view at \(frame)")
+            return
+        }
+        // Inside the rounded end, before the first letter.
+        let fill = colour(at: CGPoint(x: frame.minX + 6, y: frame.midY), in: captured.image)
+        let gold = Colour(red: 0xF3, green: 0xBD, blue: 0x6E)
+        XCTAssertTrue(Colour(red: fill.red, green: fill.green, blue: fill.blue).near(gold), "\(primary.id) primary fill \(fill)")
+        checkPrimaryLabel(primary.id, frame: frame, in: scene)
+    }
+
     /// Sees that the line beside `element` is pure black all along (`to` points in): a ground
     /// with no row on it, or the rows of a flat list, which have none of their own. Within
     /// `noise` of black where a sheet's own edge crosses the line (none of iOS's dark grey,
     /// which begins at 24). A picture of it is kept as `picture`.
-    private func ground(beside element: XCUIElement, to: CGFloat = 32, noise: Int = 0, _ what: String, _ picture: String) async throws {
+    private func ground(beside element: XCUIElement, to: CGFloat = 32, noise: Int = 0,
+                        _ what: String, _ picture: String, primary: (id: String, label: String)? = nil) async throws {
         var seen: [(red: Int, green: Int, blue: Int)] = []
         let until = Date().addingTimeInterval(20)
         repeat {
             seen = colours(beside: element, to: to)
             if seen.allSatisfy({ max($0.red, $0.green, $0.blue) <= noise }) {
-                shot(picture)
+                blackShot(picture, primary: primary)
                 return
             }
             notNowToSavingThePassword(seconds: 0)
@@ -159,7 +197,7 @@ final class LookTests: RoomTest {
             let ground = self.colour(at: CGPoint(x: 3, y: self.app.windows.firstMatch.frame.midY))
             return ground == (0, 0, 0)
         }
-        shot("black-security")
+        blackShot("black-security", primary: ("create-recovery-key", "Create recovery key"))
     }
 
     /// Black reaches what was left as iOS draws it: a message's actions and every emoji for a
@@ -234,7 +272,8 @@ final class LookTests: RoomTest {
         tap(element("devices"), until: app.buttons["link-device-open"], "the devices, with the way to link one")
         app.buttons["link-device-open"].tap()
         XCTAssertTrue(app.buttons["link-show"].waitForExistence(timeout: 15), "the way to show a code")
-        try await ground(beside: app.buttons["link-show"], "linking a device on pure black", "black-link-device")
+        try await ground(beside: app.buttons["link-show"], "linking a device on pure black", "black-link-device",
+                         primary: ("link-scan", "Scan its code"))
         app.buttons["qr-cancel"].tap()
         XCTAssertTrue(app.buttons["link-device-open"].waitForExistence(timeout: 15), "the devices again")
     }

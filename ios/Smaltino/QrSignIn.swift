@@ -697,7 +697,7 @@ struct LinkDeviceScreen: View {
                 Text(t("Sign in on another device by a QR code, verified at once. Your server must allow signing in with a QR code."))
                     .multilineTextAlignment(.center)
                 Button(t("Scan its code")) { flow.scan { begin($0) } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filledPrimary)
                     .accessibilityIdentifier("link-scan")
                 Button(t("Show a code")) { begin(nil) }
                     .buttonStyle(.bordered)

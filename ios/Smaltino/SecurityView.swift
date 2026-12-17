@@ -61,7 +61,7 @@ struct SecurityView: View {
                 Button(busy ? t("Creating…") : t("Create recovery key")) {
                     attempt { newKey = try await session.client.newRecoveryKey() }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.filledPrimary)
                 .disabled(busy)
                 .accessibilityIdentifier("create-recovery-key")
             } else {
