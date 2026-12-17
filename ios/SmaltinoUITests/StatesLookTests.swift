@@ -281,6 +281,154 @@ final class StatesLookTests: RoomTest {
         XCTAssertGreaterThan(heights[1], heights[0], "the same body text grew from XXXL to AX5")
     }
 
+    /// Two marks on someone else. Inspect the end of both the address and
+    /// “Administrador · Invitación enviada” beside it at XXXL and below it at AX1.
+    func testAnInvitedAdminInSpanish() async throws {
+        let lab = try Lab()
+        let login = "paz\(Lab.run)"
+        let password = UUID().uuidString.lowercased()
+        let owner = try await lab.register(login, password, signedIn: true)
+        let filter = "nube"
+        let guest = "\(filter)wwww\(Lab.run)"
+        let invited = try await lab.register(guest, UUID().uuidString.lowercased(), signedIn: true)
+        XCTAssertTrue(invited.userId.hasPrefix("@\(guest):"))
+        let user = try XCTUnwrap(invited.userId.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(user)/displayname", ["displayname": "Sol"], token: invited.token)
+        let title = "Azul \(Lab.run)"
+        let room = try await owner.createRoom(named: title, invite: [invited.userId])
+        try await owner.promote(invited.userId, in: room)
+        func stillInvited() async throws {
+            try await eventually("one creator and one invited admin") {
+                let joined = try await owner.joined(in: room)
+                let pending = try await owner.invited(in: room)
+                let power = try await owner.power(of: invited.userId, in: room)
+                return joined == [owner.userId] && pending == [invited.userId] && power == 100
+            }
+        }
+        try await stillInvited()
+        // The name on the invitation, or the local part if the server omitted it.
+        let invitation = try await owner.state("m.room.member", key: invited.userId, in: room)
+        XCTAssertEqual(invitation?["membership"] as? String, "invite")
+        let name = invitation?["displayname"] as? String ?? guest
+        XCTAssertTrue(name == "Sol" || name == guest)
+        try await owner.send("Cobalto", to: room)
+        signIn(lab, login, password)
+        let entry = app.buttons["room \(title)"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 60))
+
+        // Sign in at the defaults. Each new test starts with --forget-everything.
+        openSettings()
+        let spanish = element("language-es")
+        reach(spanish, "the languages")
+        XCTAssertTrue(element("language-device").isSelected)
+        spanish.tap()
+        XCTAssertTrue(app.navigationBars["Ajustes"].waitForExistence(timeout: 10))
+        XCTAssertTrue(spanish.isSelected)
+        let menu = element("font-interface")
+        reach(menu, "the interface typeface")
+        let face = element("font-interface-chosen")
+        XCTAssertEqual(face.label, "Roboto")
+        let mono = app.buttons["Roboto Mono"]
+        tap(menu, until: mono, "the typefaces")
+        mono.tap()
+        try await eventually("Roboto Mono for the interface") { face.label == "Roboto Mono" }
+        closeAccount()
+        XCTAssertTrue(app.navigationBars["Salas"].waitForExistence(timeout: 30))
+
+        let initial = app.launchArguments.filter { $0 != "--forget-everything" }
+        let window = app.windows.firstMatch.frame
+        let marks = "Administrador · Invitación enviada"
+        var heights: [CGFloat] = []
+        for (size, category) in [("xxxl", UIContentSizeCategory.extraExtraExtraLarge),
+                                 ("ax1", UIContentSizeCategory.accessibilityMedium)] {
+            app.terminate()
+            app.launchArguments = initial + ["-UIPreferredContentSizeCategoryName", category.rawValue]
+            app.launch()
+            XCTAssertTrue(entry.waitForExistence(timeout: 60))
+            reach(entry, "the same room")
+            touch(entry, until: message("Cobalto"), "the conversation")
+            touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+            reach(element("people-row"), "the way to the people")
+            let search = element("people-search")
+            touch(element("people-row"), until: search, "the room's people")
+            let clear = element("people-search-clear")
+            let creator = app.buttons["member \(login)"]
+            let row = app.buttons["member \(name)"]
+            let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'member '"))
+            let header = showing("Invitación enviada (1)")
+            let person = element("person-id")
+            var first: CGRect?
+            var filteredAt: CGRect?
+            for phase in ["initial", "filtered", "returned"] {
+                let filtered = phase != "initial"
+                try await eventually("the invitation, with the creator only before filtering") {
+                    search.exists && header.exists && row.exists && !person.exists
+                        && !self.element("loading-inline").exists && !self.element("loading-rows").exists
+                        && rows.count == (filtered ? 1 : 2) && clear.exists == filtered && creator.exists != filtered
+                }
+                settle()
+                XCTAssertFalse(app.keyboards.firstMatch.exists)
+                let screen = app.windows.firstMatch.frame
+                let field = search.frame
+                let heading = header.frame
+                let frame = row.frame
+                let label = row.label
+                note("invite es mono \(size) \(phase) screen \(screen) search \(field) header \(heading) row \(frame)")
+                XCTAssertTrue(shot("step7b-invite-es-\(size)-\(phase)-light"))
+                standsStill(search, at: field, "search through capture")
+                standsStill(header, at: heading, "invitation heading through capture")
+                standsStill(row, at: frame, "invited admin through capture")
+                XCTAssertEqual(screen.width, window.width, accuracy: 0.1)
+                XCTAssertEqual(frame.width, screen.width, accuracy: 0.1)
+                XCTAssertTrue(search.isHittable && screen.contains(field) && !field.isEmpty)
+                XCTAssertTrue(!heading.isEmpty && screen.contains(heading) && field.maxY <= heading.minY + 0.1)
+                XCTAssertTrue(!frame.isEmpty && screen.contains(frame) && row.isHittable)
+                XCTAssertLessThanOrEqual(heading.maxY, frame.minY + 0.1)
+                XCTAssertTrue(label.contains(invited.userId) && label.contains(marks))
+                XCTAssertTrue(label.replacingOccurrences(of: invited.userId, with: "").contains(name))
+                XCTAssertFalse(label.contains(owner.userId) || label.contains("Tú ·"))
+                if let first {
+                    XCTAssertEqual(frame.height, first.height, accuracy: 0.1)
+                } else {
+                    first = frame
+                    heights.append(field.height)
+                }
+                if phase == "initial" {
+                    XCTAssertTrue(creator.label.contains(owner.userId) && !creator.label.contains(marks))
+                    XCTAssertLessThanOrEqual(creator.frame.maxY, heading.minY + 0.1)
+                    write(filter, in: "people-search")
+                    settle()
+                    if search.value(forKey: "hasKeyboardFocus") as? Bool == true { search.typeText("\n") }
+                    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+                } else if phase == "filtered" {
+                    filteredAt = frame
+                    let point = size == "xxxl" ? CGVector(dx: 0.79, dy: 0.5) : CGVector(dx: 0.34, dy: 0.81)
+                    row.coordinate(withNormalizedOffset: point).tap()
+                    XCTAssertTrue(person.waitForExistence(timeout: 30))
+                    XCTAssertEqual(person.label, invited.userId)
+                    XCTAssertEqual(element("person-name").label, name)
+                    let role = element("person-marks")
+                    XCTAssertTrue(role.waitForExistence(timeout: 30))
+                    XCTAssertEqual(role.label, marks)
+                    back()
+                } else {
+                    standsStill(row, at: try XCTUnwrap(filteredAt), "same invitation after the visit")
+                }
+            }
+            // Leave the returned invitation on screen at AX1 for the final sizing audit.
+            if size == "xxxl" {
+                back()
+                XCTAssertTrue(element("people-row").waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30))
+                back()
+                XCTAssertTrue(entry.waitForExistence(timeout: 30))
+            }
+        }
+        XCTAssertGreaterThan(heights[1], heights[0], "the same body text grew from XXXL to AX1")
+        try await stillInvited()
+    }
+
     /// The app's words stay English. Check that the page really turned around,
     /// with a Hebrew name, a long address and both marks in the same row.
     func testMyLongAddressInARightToLeftPeopleList() async throws {
