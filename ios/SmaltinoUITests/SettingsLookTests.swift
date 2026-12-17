@@ -663,27 +663,44 @@ final class SettingsLookTests: RoomTest {
         // (Those that stand beside the first: a grid's cells stand in the middle of their row.)
         let first = frames.filter { $0.minY < frames[0].maxY - 1 }.count
         note("\(size): the attach panel's buttons \(frames), \(first) on the first line")
+        let panel = element("attach-panel")
         if large {
             check(first < 4, "fewer than four to a line: \(first)")
             check(frames.allSatisfy { $0.minX >= screen.minX - 1 && $0.maxX <= screen.maxX + 1 && $0.width <= screen.width / 2 }, "each within the window, at most half of it: \(frames)")
             // The last of them, drawn up into sight: a word wider than half the line
             // ("Formatting") is made smaller on one line, rather than broken.
             let formatting = element("attach-formatting")
-            for _ in 0..<3 where formatting.frame.maxY > screen.maxY - 8 {
-                window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9))
-                    .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)),
-                           withVelocity: .slow, thenHoldForDuration: 0.3)
+            for _ in 0..<3 {
+                guard panel.exists, formatting.waitForExistence(timeout: 5) else { break }
+                if formatting.isHittable && formatting.frame.maxY <= screen.maxY - 8 { break }
+                if panel.frame.minY > screen.height / 4 {
+                    // Draw the sheet up by its handle. A button moving with it can otherwise
+                    // take the drag for a tap (AttachPanelTests, reachTheLast).
+                    let top = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 8))
+                    top.press(forDuration: 0.1, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)),
+                              withVelocity: .slow, thenHoldForDuration: 0.2)
+                } else {
+                    // Drawn up, the buttons below the photos can scroll on their own.
+                    let foot = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1)).withOffset(CGVector(dx: 0, dy: -60))
+                    foot.press(forDuration: 0.05, thenDragTo: foot.withOffset(CGVector(dx: 0, dy: -200)),
+                               withVelocity: .slow, thenHoldForDuration: 0.3)
+                }
+                settle()
+                if panel.exists { still(panel) }
             }
-            settle()
             shot("ends-\(size)-attach-foot")
-            let last = formatting.frame
-            note("\(size): Formatting \(last), Gallery \(frames[0])")
-            check(last.height < frames[0].height + 20, "Formatting on one line, as Gallery: \(last), \(frames[0])")
+            if panel.exists, formatting.waitForExistence(timeout: 5) {
+                let last = formatting.frame
+                note("\(size): Formatting \(last), Gallery \(frames[0])")
+                check(formatting.isHittable && last.minY >= screen.minY - 1 && last.maxY <= screen.maxY + 1, "Formatting in sight: \(last), \(screen)")
+                check(last.height < frames[0].height + 20, "Formatting on one line, as Gallery: \(last), \(frames[0])")
+            } else {
+                XCTFail("\(size): Formatting gone after drawing up the attach panel")
+            }
         } else {
             check(first == 4, "four to a line at the usual size: \(first)")
         }
         // (Put away as a hand does, from its top edge: drawn up, it is let down first.)
-        let panel = element("attach-panel")
         for _ in 0..<3 where panel.exists {
             panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 8))
                 .press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)),
