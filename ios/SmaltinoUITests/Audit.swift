@@ -126,7 +126,13 @@ extension AppTest {
             return
         }
         let scene = AuditScene(app, XCUIScreen.main.screenshot())
-        guard let ratio = scene.buttonLabelContrast(in: button.frame) else {
+        checkPrimaryLabel(id, frame: button.frame, in: scene, file: file, line: line)
+    }
+
+    /// Where visibility was checked, measure the same picture and frame.
+    func checkPrimaryLabel(_ id: String, frame: CGRect, in scene: AuditScene,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        guard let ratio = scene.buttonLabelContrast(in: frame) else {
             XCTFail("Could not measure the label of \(id)", file: file, line: line)
             return
         }

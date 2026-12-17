@@ -237,7 +237,7 @@ final class FieldsLookTests: RoomTest {
             password.typeText("fen-secret-1")
             settle()
             shot("step8a-sign-in-typed-\(look)")
-            checkPrimaryLabel("sign-in")
+            checkFormAction("sign-in", label: "Sign in", in: look)
             if let box = outlined(server, look, "\(look): the server") { label(above: box, look, "\(look): the server's label") }
             outlined(app.textFields["username"], look, "\(look): the username")
             if let box = outlined(password, look, edge: .primary, "\(look): the password, with the keyboard") {
@@ -616,12 +616,13 @@ final class FieldsLookTests: RoomTest {
         }
         let frame = button.frame
         let scene = AuditScene(app, XCUIScreen.main.screenshot())
-        guard !frame.isEmpty, scene.inSight(frame), button.isHittable, button.frame == frame else {
+        guard !frame.isEmpty, scene.inSight(frame), button.isHittable, button.isEnabled,
+              button.label == label, button.frame == frame else {
             XCTFail("\(look) expected \(label) wholly in view at \(frame)")
             return
         }
         note("\(look): \(id) in view at \(frame)")
-        checkPrimaryLabel(id)
+        checkPrimaryLabel(id, frame: frame, in: scene)
     }
 
     /// The theme's roles that a field is drawn in (Theme.swift): black keeps the dark ones.
