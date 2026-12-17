@@ -337,6 +337,10 @@ final class StatesLookTests: RoomTest {
         let mono = app.buttons["Roboto Mono"]
         tap(menu, until: mono, "the typefaces")
         mono.tap()
+        // Changing the typeface can move this row below the visible part of Settings.
+        if !menu.waitForExistence(timeout: 2) {
+            reach(menu, "the interface typeface after the change")
+        }
         try await eventually("Roboto Mono for the interface") { chosen("Roboto Mono").exists }
         closeAccount()
         XCTAssertTrue(app.navigationBars["Salas"].waitForExistence(timeout: 30))
