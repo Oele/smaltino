@@ -354,9 +354,7 @@ final class MessageActionTests: RoomTest {
         try await delayedUnpin(reopen: true)
     }
 
-    private func delayedUnpin(reopen: Bool) async throws {
-        let lab = try Lab()
-        let proxy = try XCTUnwrap(labProxy(), "the lab proxy for the delayed refusal")
+    private func twoPins(in lab: Lab, through proxy: String) async throws -> (Someone, String, String, String) {
         let me = "eve\(Lab.run)"
         try await lab.register(me, "eve-secret-1")
         let fay = try await lab.register("fay\(Lab.run)", "fay-secret-1", signedIn: true)
@@ -369,6 +367,13 @@ final class MessageActionTests: RoomTest {
         try await fay.setState("m.room.pinned_events", ["pinned": [older, newer]], in: room)
         signIn(Lab(through: proxy), me, "eve-secret-1")
         accept(shelf, saying: "the green pots")
+        return (fay, room, older, newer)
+    }
+
+    private func delayedUnpin(reopen: Bool) async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy for the delayed refusal")
+        let (fay, room, older, newer) = try await twoPins(in: lab, through: proxy)
 
         let bar = app.buttons["pinned-open"]
         let close = app.buttons["pinned-close"]
@@ -475,6 +480,92 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(explained, reopen ? "show the reason on the reopened list" : "show the reason over the conversation")
         XCTAssertTrue(disabled, "both Unpin buttons must be disabled until the change finishes")
         if !reopen { XCTAssertTrue(settled, "keep the reason visible over the conversation after the fade-in") }
+    }
+
+    /// The change has reached the room, but the app is still asking what remains pinned.
+    func testUnpinStaysDisabledUntilTheListHasRefreshedAfterTheWrite() async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy for the pin refresh")
+        let (fay, room, older, newer) = try await twoPins(in: lab, through: proxy)
+        let bar = app.buttons["pinned-open"]
+        let close = app.buttons["pinned-close"]
+        let rows = app.buttons.matching(identifier: "pinned-message")
+        let buttons = app.buttons.matching(identifier: "pinned-unpin")
+        touch(bar, until: buttons.firstMatch, "both pins")
+        try await eventually("green before blue and both ready") {
+            rows.count == 2 && rows.element(boundBy: 0).label.contains("the green pots")
+                && rows.element(boundBy: 1).label.contains("the blue pots") && buttons.count == 2
+                && buttons.firstMatch.isHittable && buttons.firstMatch.isEnabled && buttons.element(boundBy: 1).isEnabled
+        }
+        let before = try await fay.state("m.room.pinned_events", in: room)
+        XCTAssertTrue(before?["pinned"] as? [String] == [older, newer])
+
+        // Pass the initial GET and the PUT. Hold only replies with blue alone, including
+        // any other reads from this room while the new state comes back with sync.
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~!:+"))
+        let encoded = try XCTUnwrap(room.addingPercentEncoding(withAllowedCharacters: allowed))
+        let path = "/rooms/" + NSRegularExpression.escapedPattern(for: encoded) + #"/state/m\.room\.pinned_events/?(?:\?.*)?$"#
+        let blue = #""pinned"\s*:\s*\[\s*"# + NSRegularExpression.escapedPattern(for: "\"\(older)\"") + #"\s*\]"#
+        let rule = try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "hold", "method": "GET", "path": path, "response": blue, "seconds": 30,
+        ]) as? [String: Any]
+        let id = try XCTUnwrap(rule?["id"] as? Int)
+        let rulePath = "/_proxy/rules/\(id)"
+        addTeardownBlock { _ = try await askProxy(proxy, "DELETE", rulePath) }
+
+        func write() async throws -> Int? {
+            let log = try await askProxy(proxy, "POST", "/_proxy/log", [
+                "method": "PUT", "path": path, "bodies": true,
+            ]) as? [[String: Any]]
+            guard let log, log.count == 1, let put = log.first, put["state"] as? String == "done",
+                  put["upstream"] as? Int == 200, put["status"] as? Int == 200,
+                  let body = put["body"] as? String,
+                  let json = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+                  json["pinned"] as? [String] == [older] else { return nil }
+            return put["id"] as? Int
+        }
+        func refresh(after change: Int, held: Bool) async throws -> Int? {
+            let log = try await askProxy(proxy, "POST", "/_proxy/log", [
+                "method": "GET", "path": path, "since": change, "response": blue,
+            ]) as? [[String: Any]]
+            guard let read = log?.first, read["rule"] as? Int == id, read["fault"] as? String == "hold",
+                  read["upstream"] as? Int == 200, read["state"] as? String == (held ? "held" : "done"),
+                  (held ? read["status"] is NSNull : read["status"] as? Int == 200) else { return nil }
+            return read["id"] as? Int
+        }
+        buttons.firstMatch.tap()
+        try await eventually("one successful PUT followed by a held refresh", seconds: 10) {
+            guard let change = try await write() else { return false }
+            return try await refresh(after: change, held: true) != nil
+        }
+        let written = try await write()
+        let change = try XCTUnwrap(written)
+        let pending = try await refresh(after: change, held: true)
+        let request = try XCTUnwrap(pending)
+        let after = try await fay.state("m.room.pinned_events", in: room)
+        func waitingForPins() -> Bool {
+            let visible = buttons.allElementsBoundByIndex
+            return close.exists && close.isEnabled && close.isHittable && !visible.isEmpty
+                && visible.count == rows.count && visible.allSatisfy { $0.exists && !$0.isEnabled }
+        }
+        let disabled = waitingForPins()
+        let captured = shot("pin-refresh-pending")
+        let stillDisabled = waitingForPins()
+        let waiting = try await refresh(after: change, held: true)
+        _ = try await askProxy(proxy, "DELETE", rulePath)
+        XCTAssertTrue(after?["pinned"] as? [String] == [older])
+        XCTAssertTrue(disabled && stillDisabled && captured, "Close remains available but Unpin must wait for the refresh")
+        XCTAssertEqual(waiting, request, "the same GET was held throughout the observation")
+        try await eventually("the held answer delivered and only blue left, ready to change") {
+            guard try await refresh(after: change, held: false) == request else { return false }
+            return rows.count == 1 && rows.firstMatch.label.contains("the blue pots") && buttons.count == 1
+                && buttons.firstMatch.isEnabled && buttons.firstMatch.isHittable
+        }
+        XCTAssertTrue(shot("pin-refresh-ready"))
+        close.tap()
+        try await eventually("one pin in the conversation") { bar.exists && bar.label == "1 pinned message" }
+        let done = try await write()
+        XCTAssertEqual(done, change, "no other pin change")
     }
 
     /// A fast second touch on Unpin, another row and Pin on a different message
