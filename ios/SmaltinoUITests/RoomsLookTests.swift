@@ -378,11 +378,13 @@ final class RoomsLookTests: RoomListTest {
             wait(kilns, says: "the kiln is yours", "\(look): what was said last", seconds: 60)
             settle()
             shot("step9c-rooms-\(look)")
+            checkRoomAnswer("accept Glaze swap", label: "Accept: Glaze swap")
 
             // The space chosen: its rooms, and the one to join.
             tap(app.buttons["space Pottery club"], until: app.buttons["join Throwing"], "\(look): the space's room to join")
             settle()
             shot("step9c-rooms-space-\(look)")
+            checkRoomAnswer("join Throwing", label: "Join: Throwing")
             app.buttons["space-all"].tap()
             XCTAssertTrue(kilns.waitForExistence(timeout: 30), "\(look): the whole list again")
 
@@ -392,6 +394,7 @@ final class RoomsLookTests: RoomListTest {
             tap(away, until: app.buttons["forget Old studio"], "\(look): the rooms left")
             settle()
             shot("step9c-rooms-left-\(look)")
+            checkRoomAnswer("join-again Old studio", label: "Join again: Old studio")
             app.buttons["close"].tap()
             XCTAssertTrue(app.buttons["forget Old studio"].waitForNonExistence(timeout: 30), "\(look): the rooms left, closed")
             for _ in 0..<4 where !(kilns.exists && kilns.isHittable) { app.swipeDown() }
@@ -445,6 +448,7 @@ final class RoomsLookTests: RoomListTest {
                 XCTAssertTrue(element("public Clay swap").waitForExistence(timeout: 30), "\(look): a room the server lists")
                 settle()
                 shot("step9c-directory-\(look)")
+                checkDirectoryJoins(in: look)
                 element("cancel").tap()
                 XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "\(look): the list again")
             }
@@ -479,6 +483,48 @@ final class RoomsLookTests: RoomListTest {
             element("link-cancel").tap()
             XCTAssertTrue(element("link-leads").waitForNonExistence(timeout: 15), "\(look): the link's sheet, gone")
             back()
+        }
+    }
+
+    /// The three named answers have room-specific identifiers and spoken labels.
+    private func checkRoomAnswer(_ id: String, label: String) {
+        guard auditing else { return }
+        let matches = app.buttons.matching(identifier: id)
+        guard matches.count == 1, matches.element.identifier == id, matches.element.label == label else {
+            XCTFail("Expected one \(label) button")
+            return
+        }
+        checkPrimaryLabel(id)
+    }
+
+    /// The directory has several buttons called Join. Measure each inside its own row.
+    private func checkDirectoryJoins(in look: String) {
+        guard auditing else { return }
+        var previous: CGRect?
+        for room in ["Throwing", "Clay swap"] {
+            let id = "public \(room)"
+            let rows = app.descendants(matching: .any).matching(identifier: id).allElementsBoundByIndex
+                .filter { $0.elementType != .button && $0.identifier == id && $0.buttons.count == 1 }
+            guard rows.count == 1, let row = rows.first else {
+                XCTFail("\(look) expected one directory row with a button for \(room)")
+                return
+            }
+            let join = row.buttons.element
+            let frame = join.frame
+            guard join.label == "Join", join.isEnabled, join.isHittable, !frame.isEmpty,
+                  row.frame.contains(frame), app.windows.firstMatch.frame.contains(frame),
+                  previous?.intersects(frame) != true else {
+                XCTFail("\(look) expected a distinct active Join inside \(room)")
+                return
+            }
+            let scene = AuditScene(app, XCUIScreen.main.screenshot())
+            guard join.frame == frame, let ratio = scene.buttonLabelContrast(in: frame) else {
+                XCTFail("\(look) could not measure Join for \(room)")
+                return
+            }
+            note("\(look) directory Join \(room) label contrast \(String(format: "%.2f", ratio)):1")
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(look) directory Join \(room)")
+            previous = frame
         }
     }
 
