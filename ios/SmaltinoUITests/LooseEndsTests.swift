@@ -453,6 +453,92 @@ final class LooseEndsTests: FurnitureTest {
         XCTAssertTrue(bar.waitForNonExistence(timeout: 30), "the bar gone")
     }
 
+    /// Cy asks in two rooms for different reasons. Leave and return as the rooms
+    /// open, then change the requests in one while looking at the other.
+    func testRequestsStayWithTheirRoomWhenSwitchingBackAndForth() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let sam = try await lab.register("sam\(run)", "sam-secret-1", signedIn: true)
+        let bo = try await lab.register("bo\(run)", "bo-secret-1", signedIn: true)
+        let cy = try await lab.register("cy\(run)", "cy-secret-1", signedIn: true)
+        let kiln = "Kiln \(run)"
+        let wheel = "Wheel \(run)"
+        let kilnId = try await sam.createAskingRoom(named: kiln, alias: "kiln-\(run)")
+        let wheelId = try await sam.createAskingRoom(named: wheel, alias: "wheel-\(run)")
+        try await sam.send("kiln times", to: kilnId)
+        try await sam.send("wheel times", to: wheelId)
+        try await bo.knock(on: kilnId, saying: "for my cups")
+
+        signIn(lab, "sam\(run)", "sam-secret-1")
+        let bar = element("join-requests")
+        let view = app.buttons["join-requests-view"]
+        let sheet = app.navigationBars["Asking to join"]
+        let answers = app.buttons.matching(identifier: "let-in")
+        func open(_ room: String, saying words: String) {
+            touch(app.buttons["room \(room)"], until: message(words), "the conversation in \(room)")
+            XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30))
+        }
+        open(kiln, saying: "kiln times")
+        XCTAssertTrue(showing("1 person asks to join").waitForExistence(timeout: 60))
+        // On the next two visits, go back without waiting for either banner.
+        back()
+        open(wheel, saying: "wheel times")
+        back()
+        open(kiln, saying: "kiln times")
+        back()
+        open(wheel, saying: "wheel times")
+
+        // A second request in Kiln while Wheel has none. Wait for a later message
+        // in Wheel to arrive before checking the empty state.
+        try await cy.knock(on: kilnId, saying: "to fire a bowl")
+        try await sam.send("the wheel is free", to: wheelId)
+        XCTAssertTrue(message("the wheel is free").waitForExistence(timeout: 60))
+        XCTAssertFalse(bar.exists || view.exists, "neither Kiln request belongs in Wheel")
+        shot("join-switch-empty")
+
+        func onlyCy(_ reason: String, without other: String) async throws {
+            try await eventually("only Cy, with the reason for this room") {
+                sheet.exists && answers.count == 1 && answers.firstMatch.label == "Let cy\(run) in"
+                    && answers.firstMatch.isHittable && self.showing("“\(reason)”").exists
+                    && !self.showing("“\(other)”").exists && !self.showing("“for my cups”").exists
+            }
+        }
+        try await cy.knock(on: wheelId, saying: "to throw a plate")
+        XCTAssertTrue(showing("1 person asks to join").waitForExistence(timeout: 60))
+        touch(view, until: sheet, "who asks in Wheel")
+        try await onlyCy("to throw a plate", without: "to fire a bowl")
+        shot("join-switch-wheel")
+        answers.firstMatch.tap()
+        try await eventually("Cy invited in Wheel") { try await sam.membership(of: cy.userId, in: wheelId).0 == "invite" }
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 30))
+        let stillAsking = try await sam.membership(of: cy.userId, in: kilnId)
+        XCTAssertTrue(stillAsking == ("knock", "to fire a bowl"))
+
+        back()
+        open(kiln, saying: "kiln times")
+        XCTAssertTrue(showing("2 people ask to join").waitForExistence(timeout: 60))
+        touch(view, until: sheet, "who asks in Kiln")
+        try await eventually("both reasons in Kiln") {
+            answers.count == 2 && self.showing("“for my cups”").exists && self.showing("“to fire a bowl”").exists
+        }
+        XCTAssertFalse(showing("“to throw a plate”").exists)
+        shot("join-switch-kiln")
+        // Another device lets Bo in while this list stays open.
+        try await sam.invite(bo.userId, to: kilnId)
+        try await onlyCy("to fire a bowl", without: "to throw a plate")
+        shot("join-switch-kiln-updated")
+        answers.firstMatch.tap()
+        try await eventually("both invited in Kiln") {
+            let invited = try await sam.invited(in: kilnId)
+            return Set(invited) == [bo.userId, cy.userId]
+        }
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 30))
+        let wheelInvites = try await sam.invited(in: wheelId)
+        XCTAssertEqual(wheelInvites, [cy.userId])
+    }
+
     /// A room that was upgraded is one room in the list: the new one, which continues the
     /// old.
     func testAnUpgradedRoomIsListedOnce() async throws {
