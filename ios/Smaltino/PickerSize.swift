@@ -61,11 +61,14 @@ struct PickerStops: Equatable {
         // The room for the messages and the picker together, under the bar and over the box.
         let room = max(whole - box, 0)
         // Keep room for the receipt even while absent, so its arrival cannot resize the picker.
+        // On a short screen give up that extra space before shrinking the lowest stop.
         let belowMessage = MessageMeasure.receipt + Space.xxs + messagePadding
-        let high = max(room - belowMessage - highStrip, 0)
+        let ceiling = max(room - highStrip, 0)
+        let lowTarget = window * lowShare
+        let high = max(ceiling - belowMessage, min(lowTarget, ceiling))
         // As it opens: the box and a quarter of the conversation stay in sight.
         let most = min(max(room - whole * keepShare, 0), high)
-        let low = min(window * lowShare, most)
+        let low = min(lowTarget, most)
         return PickerStops(low: low, open: min(max(max(keyboard, window * openShare), low), most), high: high)
     }
 
