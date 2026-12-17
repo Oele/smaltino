@@ -410,14 +410,16 @@ struct ListRow: View {
             : AnyLayout(HStackLayout(alignment: tall ? .top : .center, spacing: Space.l))
     }
 
-    /// The same role beside the address at usual sizes and under it from AX1.
+    /// Keep all the marks together. A translated role and invitation can take more
+    /// than two lines even before the marks move below the address at AX1.
     private func wordsWithMemberRole(_ role: String) -> some View {
         wordsThenMeta {
             words
             Text(role)
                 .font(.labelSmall.monospacedDigit())
                 .foregroundStyle(Theme.onSurfaceVariant)
-                .lines(2)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(large ? .leading : .trailing)
         }
     }
