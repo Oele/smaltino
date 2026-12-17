@@ -708,7 +708,9 @@ final class SettingsLookTests: RoomTest {
     private func rowEnd(_ row: XCUIElement, large: Bool, _ size: String) {
         let frame = row.frame
         let words = frame.minX + 16 + 40 + 16
-        guard let badge = box(of: primary, in: frame) else {
+        // The avatar's initial can share the badge colour. Start in the gap after the avatar.
+        let content = CGRect(x: words - 8, y: frame.minY, width: frame.maxX - words + 8, height: frame.height)
+        guard let badge = box(of: primary, in: content) else {
             check(false, "\(size): the room's badge, in its row \(frame)")
             return
         }
