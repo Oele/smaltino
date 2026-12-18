@@ -218,6 +218,14 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
  
                      self.queue_up_content(
                          s.other_user_id(),
+@@ -608,6 +659,7 @@
+             store,
+             verifications: VerificationCache::new(),
+             requests: Default::default(),
++            ended_requests: Default::default(),
+         };
+ 
+         (machine, bob_store)
 diff -ruN a/src/verification/mod.rs b/src/verification/mod.rs
 --- a/src/verification/mod.rs
 +++ b/src/verification/mod.rs

@@ -659,6 +659,7 @@ mod tests {
             store,
             verifications: VerificationCache::new(),
             requests: Default::default(),
+            ended_requests: Default::default(),
         };
 
         (machine, bob_store)

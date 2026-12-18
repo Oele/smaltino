@@ -402,6 +402,9 @@ without the change). Upstream on 2026-12-04: not yet (`verification/machine.rs` 
 GHSA-45gv-27rj-p9hg is not it: it ignores a second beginning in a request that is still
 kept, once the comparison has gone past its start, and leaves `machine.rs` as it was.
 
+The crate's own unit tests build again with this change since 2026-12-18: the
+`VerificationMachine` that the tests in `machine.rs` make by hand has the new field too.
+
 ## matrix-sdk 0.21.0 + sliding sync as MSC4186 was accepted
 
 This change supports servers implementing sliding sync as
