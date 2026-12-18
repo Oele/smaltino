@@ -158,9 +158,9 @@ private fun StepShown(step: QrStep, login: QrLogin, newDevice: Boolean) {
                 QrCode(step.code)
                 Text(
                     if (newDevice) {
-                        t("On a device where you are signed in, open smaltino (or Element): Account, Devices, “Link a new device”, and scan this code.")
+                        t("On a device where you are signed in, open Smaltino (or Element): Account, Devices, “Link a new device”, and scan this code.")
                     } else {
-                        t("On the new device, choose “Sign in with a QR code” in smaltino (or Element), and scan this code.")
+                        t("On the new device, choose “Sign in with a QR code” in Smaltino (or Element), and scan this code.")
                     },
                     textAlign = TextAlign.Center,
                 )
@@ -320,7 +320,7 @@ fun QrSignInDialog(server: String?, onDismiss: () -> Unit) {
             running != null && now != null -> StepShown(now, running, newDevice = true)
             running != null -> LoadingView(words = t("Getting a code…"))
             else -> {
-                Text(t("Scan the code shown by a device where you are signed in (smaltino or Element: Account, Devices, “Link a new device”)."), textAlign = TextAlign.Center)
+                Text(t("Scan the code shown by a device where you are signed in (Smaltino or Element: Account, Devices, “Link a new device”)."), textAlign = TextAlign.Center)
                 Button(onClick = scan, modifier = Modifier.testTag("qr-scan")) { Text(t("Scan a code")) }
                 if (!server.isNullOrBlank()) {
                     OutlinedButton(onClick = { begin(null) }, modifier = Modifier.testTag("qr-show")) { Text(t("Show a code instead")) }

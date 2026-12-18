@@ -31,7 +31,7 @@ private struct StatesLab: View {
                 Banner(tone: .warning, text: t("Confirm it is you to read your message history on this device."),
                        symbol: "lock.shield", placement: .card, id: "lab-card-warning",
                        actions: [BannerAction(title: t("Verify"), id: "lab-verify", main: true) {}])
-                Banner(tone: .info, text: t("Hear of new messages while smaltino is in the background?"), symbol: "bell",
+                Banner(tone: .info, text: t("Hear of new messages while Smaltino is in the background?"), symbol: "bell",
                        placement: .card, id: "lab-card-info",
                        dismiss: BannerAction(title: t("Not now"), id: "lab-not-now") {},
                        actions: [BannerAction(title: t("Turn on"), id: "lab-turn-on", main: true) {}])

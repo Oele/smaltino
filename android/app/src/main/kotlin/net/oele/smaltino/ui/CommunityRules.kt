@@ -99,7 +99,7 @@ private fun CommunityRules(client: Client, onAgreed: () -> Unit, onSignOut: susp
             Text(t("Community rules"), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             Text(t("Be kind"), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
             for (point in listOf(
-                t("smaltino has no tolerance for objectionable content or abusive users."),
+                t("Smaltino has no tolerance for objectionable content or abusive users."),
                 t("You can report messages, people and rooms, and ignore people: you then no longer see what they write."),
                 t("Reports go to the moderators of your server, who decide what to do."),
             )) {

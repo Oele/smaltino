@@ -546,10 +546,10 @@
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Smaltino-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = smaltino;
+				INFOPLIST_KEY_CFBundleDisplayName = Smaltino;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "To take a picture or a video, to scan a QR code, or to be seen in a call, when you ask for it.";
-				INFOPLIST_KEY_NSFaceIDUsageDescription = "To open smaltino's lock with Face ID, where you chose that.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "To open Smaltino's lock with Face ID, where you chose that.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "To send or share your location when you ask for it.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To record a voice message, or to be heard in a call, when you ask for it.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "To show your recent photos and videos when you attach something to a message. Only what you choose is sent.";
@@ -589,10 +589,10 @@
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Smaltino-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = smaltino;
+				INFOPLIST_KEY_CFBundleDisplayName = Smaltino;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSCameraUsageDescription = "To take a picture or a video, to scan a QR code, or to be seen in a call, when you ask for it.";
-				INFOPLIST_KEY_NSFaceIDUsageDescription = "To open smaltino's lock with Face ID, where you chose that.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "To open Smaltino's lock with Face ID, where you chose that.";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "To send or share your location when you ask for it.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To record a voice message, or to be heard in a call, when you ask for it.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "To show your recent photos and videos when you attach something to a message. Only what you choose is sent.";
@@ -677,7 +677,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SmaltinoNotifications-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = smaltino;
+				INFOPLIST_KEY_CFBundleDisplayName = Smaltino;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -709,7 +709,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SmaltinoNotifications-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = smaltino;
+				INFOPLIST_KEY_CFBundleDisplayName = Smaltino;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -741,7 +741,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SmaltinoShare-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = smaltino;
+				INFOPLIST_KEY_CFBundleDisplayName = Smaltino;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -764,7 +764,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SmaltinoShare-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = smaltino;
+				INFOPLIST_KEY_CFBundleDisplayName = Smaltino;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -787,7 +787,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SmaltinoBroadcast-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = smaltino;
+				INFOPLIST_KEY_CFBundleDisplayName = Smaltino;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -810,7 +810,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SmaltinoBroadcast-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = smaltino;
+				INFOPLIST_KEY_CFBundleDisplayName = Smaltino;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

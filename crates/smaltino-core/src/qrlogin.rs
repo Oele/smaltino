@@ -442,7 +442,7 @@ fn registration(home: &str, on_a_device: bool) -> Result<ClientRegistrationData>
         vec![OAuthGrantType::DeviceCode],
         Localized::new(home, []),
     );
-    about.client_name = Some(Localized::new("smaltino".to_owned(), []));
+    about.client_name = Some(Localized::new("Smaltino".to_owned(), []));
     let about = Raw::new(&about).map_err(|e| Error::SignIn(e.to_string()))?;
     Ok(ClientRegistrationData::new(about))
 }

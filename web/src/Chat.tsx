@@ -521,14 +521,14 @@ export function Chat({
     setWaiting(rooms.reduce((sum, r) => sum + (r.membership === "invited" ? 1 : r.unread_notifications), 0));
   }, [rooms]);
   useEffect(() => {
-    document.title = waiting > 0 ? `(${waiting > 99 ? "99+" : waiting}) smaltino` : "smaltino";
+    document.title = waiting > 0 ? `(${waiting > 99 ? "99+" : waiting}) Smaltino` : "Smaltino";
     void showBadge(waiting);
   }, [waiting]);
   // Plain again once the rooms are gone (signed out): not between one count and the next, which
   // had the tab's icons written twice for each.
   useEffect(
     () => () => {
-      document.title = "smaltino";
+      document.title = "Smaltino";
       void showBadge(0);
     },
     [],
@@ -622,7 +622,7 @@ export function Chat({
       />
       {/* The page's name, for whoever has it read to them: in view whichever pane is. */}
       <header className="sr-only">
-        <h1>smaltino</h1>
+        <h1>Smaltino</h1>
       </header>
       <aside className="sidebar" ref={sidebar}>
         {/* The edge between the list and the conversation: dragged, or moved with the arrow
@@ -1066,7 +1066,7 @@ function NotifyBanner() {
       {state === "off" && !decided && (
         <Banner
           tone="info"
-          text={t("Hear of new messages while smaltino is in the background?")}
+          text={t("Hear of new messages while Smaltino is in the background?")}
           className="notify-offer"
           dismiss={{
             onClick: () => {

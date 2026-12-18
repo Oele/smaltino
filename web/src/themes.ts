@@ -27,7 +27,7 @@ export interface Accent {
 export const THEMES: OfferedTheme[] = [
   {
     "id": "smaltino",
-    "name": "smaltino",
+    "name": "Smaltino",
     "light": true,
     "sample": {
       "light": {

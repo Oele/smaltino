@@ -75,13 +75,13 @@ object UnifiedPushing {
     /** Reads what was kept; at every start, asks the chosen distributor again, as UnifiedPush asks of apps. */
     fun start(context: Context) {
         registered.value = settings(context).contains(ENDPOINT)
-        if (chosen(context) != null) UnifiedPush.register(context, INSTANCE, "smaltino", null)
+        if (chosen(context) != null) UnifiedPush.register(context, INSTANCE, "Smaltino", null)
     }
 
     /** Has the phone woken through `distributor` from now on, instead of through Google. */
     fun use(context: Context, distributor: String) {
         UnifiedPush.saveDistributor(context, distributor)
-        UnifiedPush.register(context, INSTANCE, "smaltino", null)
+        UnifiedPush.register(context, INSTANCE, "Smaltino", null)
     }
 
     /** Lets go of the distributor; Google's push wakes the phone again, where it has it. */

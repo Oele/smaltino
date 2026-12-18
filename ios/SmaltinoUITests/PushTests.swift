@@ -67,6 +67,9 @@ final class PushTests: AppTest {
         // before the user says so.
         let turnOn = app.buttons["notice Turn on"]
         XCTAssertTrue(turnOn.waitForExistence(timeout: 60), "the notice that offers notifications")
+        let asked = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Hear of new messages while Smaltino is in the background?")).firstMatch
+        XCTAssertTrue(asked.exists, "the notice's words, with the app's name as it is written")
         shot("notifications-offered")
         let before = try await woken(sal)
         XCTAssertEqual(before, [], "no pusher before the user asks")
@@ -76,6 +79,7 @@ final class PushTests: AppTest {
         let pusher = try await sal.pushers()[0]
         let data = pusher["data"] as? [String: Any]
         XCTAssertEqual(pusher["app_id"] as? String, "net.oele.smaltino.ios.dev", "a build for the simulator is of Apple's sandbox")
+        XCTAssertEqual(pusher["app_display_name"] as? String, "Smaltino", "what other apps list the pusher as")
         XCTAssertEqual(data?["url"] as? String, gateway)
         XCTAssertEqual(data?["format"] as? String, "event_id_only", "nothing of what is said goes to the gateway")
 

@@ -322,7 +322,7 @@ final class AuditScene {
         let words = label.contains { $0.isLetter || $0.isNumber }
         // The tests' labs of fields and chips are laid over the page to sign in (FieldsLab.swift),
         // whose name stays where the lab draws over it: no screen of the app.
-        if label == "smaltino", app.launchArguments.contains(where: { $0 == "--fields-lab" || $0 == "--choices-lab" }) {
+        if label == "Smaltino", app.launchArguments.contains(where: { $0 == "--fields-lab" || $0 == "--choices-lab" }) {
             return "the page under the tests' lab of fields (FieldsLab.swift)"
         }
         // What it is drawn as, rather than what is wrong with it.

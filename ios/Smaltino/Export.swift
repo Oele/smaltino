@@ -47,7 +47,7 @@ private func line(_ event: ExportedEvent, _ name: String) -> String? {
 
 /// A conversation as text: a line on top, then each event with when and who.
 func exportText(roomName: String, events: [ExportedEvent], now: Date = .now) -> String {
-    var text = t("{room}, exported by smaltino on {time}", ["room": roomName, "time": stamp(now)]) + "\n\n"
+    var text = t("{room}, exported by Smaltino on {time}", ["room": roomName, "time": stamp(now)]) + "\n\n"
     for event in events {
         guard let words = line(event, event.senderName ?? localpart(event.sender)) else { continue }
         // An answer in a thread is set apart; what was changed says so.

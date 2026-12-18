@@ -190,7 +190,7 @@ struct SettingsView: View {
         Section {
             if Push.built {
                 Setting(t("Notifications"),
-                        push.on ? t("New messages and invitations are announced while smaltino is not on screen.") : t("Off: nothing is announced."),
+                        push.on ? t("New messages and invitations are announced while Smaltino is not on screen.") : t("Off: nothing is announced."),
                         on: push.on, id: "notify") { $0 ? push.turnOn() : push.turnOff() }
             }
             // (Where notifications are off the homeserver is not asked to wake this device.)

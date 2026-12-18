@@ -307,7 +307,7 @@ private struct ComparisonView: View {
             } else if verified {
                 Text(t("Accept the request on the device you are verifying. It shows there within moments."))
             } else {
-                Text(t("Open smaltino, Element or another Matrix app on a device where you are signed in and verified, and accept the request that appears there."))
+                Text(t("Open Smaltino, Element or another Matrix app on a device where you are signed in and verified, and accept the request that appears there."))
                     .accessibilityIdentifier("verification-waiting")
                 Quiet(t("Nothing appearing there?"))
                 Button(t("Ask again")) { attempt { try await client.requestVerification() } }

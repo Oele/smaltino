@@ -371,7 +371,7 @@ object Updater : Updates {
                 progress.compareAndSet(preparing, Progress.Failed(wanted.code, t("Android could not install the update."), kept = true))
                 return@launch
             } catch (e: SecurityException) {
-                progress.compareAndSet(preparing, Progress.Failed(wanted.code, t("Android does not let smaltino install it."), kept = true))
+                progress.compareAndSet(preparing, Progress.Failed(wanted.code, t("Android does not let Smaltino install it."), kept = true))
                 return@launch
             } ?: return@launch
             waitForAnswer(asking)

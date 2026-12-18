@@ -54,7 +54,7 @@ private struct CommunityRules: View {
                     .foregroundStyle(Theme.primary)
                     .accessibilityAddTraits(.isHeader)
                 ForEach([
-                    t("smaltino has no tolerance for objectionable content or abusive users."),
+                    t("Smaltino has no tolerance for objectionable content or abusive users."),
                     t("You can report messages, people and rooms, and ignore people: you then no longer see what they write."),
                     t("Reports go to the moderators of your server, who decide what to do."),
                 ], id: \.self) { point in

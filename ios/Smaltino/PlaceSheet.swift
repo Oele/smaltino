@@ -158,7 +158,7 @@ struct PlaceSheet: View {
         unknown = nil
         guard await Whereabouts.shared.allowed() else {
             finding = false
-            unknown = t("Where you are is not known: smaltino was not allowed to ask. Move the map to the place, or allow it in iOS's settings.")
+            unknown = t("Where you are is not known: Smaltino was not allowed to ask. Move the map to the place, or allow it in iOS's settings.")
             return
         }
         let found = await Whereabouts.shared.find()

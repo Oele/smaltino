@@ -120,7 +120,7 @@ export function Login({
   return (
     <main className="center">
       <form className="login" onSubmit={submit}>
-        <h1>smaltino</h1>
+        <h1>Smaltino</h1>
         <TextInput
           label={t("Server")}
           name="homeserver"

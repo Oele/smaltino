@@ -232,7 +232,7 @@ async fn begin_oauth_with(
         }],
         Localized::new(home, []),
     );
-    about.client_name = Some(Localized::new("smaltino".to_owned(), []));
+    about.client_name = Some(Localized::new("Smaltino".to_owned(), []));
     let about = Raw::new(&about).map_err(|e| Error::SignIn(e.to_string()))?;
     let device = again
         .as_ref()

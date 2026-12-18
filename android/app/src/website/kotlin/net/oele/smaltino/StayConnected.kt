@@ -52,7 +52,7 @@ class StayConnected : Service() {
         val notification = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFC98A12.toInt())
-            .setContentTitle(t("smaltino stays connected"))
+            .setContentTitle(t("Smaltino stays connected"))
             .setContentText(t("To tell you of new messages."))
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)

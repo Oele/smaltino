@@ -86,7 +86,7 @@ class InCall : Service() {
             return NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setColor(0xFFC98A12.toInt())
-                .setContentTitle(t("smaltino is in a call"))
+                .setContentTitle(t("Smaltino is in a call"))
                 .setContentText(t("Touch to go back to it."))
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_LOW)

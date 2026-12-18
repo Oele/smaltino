@@ -848,7 +848,7 @@ class NotifyTest : AppTest() {
     fun stayingConnectedLastsWhileWantedAndSignedIn() {
         val staying = Built.staying
         fun running() = staying?.running?.value == true
-        fun saysSo() = shown().any { it.first == "smaltino stays connected" }
+        fun saysSo() = shown().any { it.first == "Smaltino stays connected" }
         register("quin$run", "quin-secret-1")
         signIn("quin$run", "quin-secret-1")
         waitFor("an empty room list", hasText("No conversations yet."))
@@ -860,9 +860,9 @@ class NotifyTest : AppTest() {
         waitFor("what push does here", hasTestTag("push"))
         if (staying != null) {
             waitFor("the choice", hasTestTag("stay-on"))
-            waitFor("no push in this build", hasText("This version of smaltino has no push: staying connected is what brings notifications."))
+            waitFor("no push in this build", hasText("This version of Smaltino has no push: staying connected is what brings notifications."))
         } else {
-            waitFor("no push in this build", hasText("This version of smaltino has no push: nothing is announced while it is not on screen."))
+            waitFor("no push in this build", hasText("This version of Smaltino has no push: nothing is announced while it is not on screen."))
             assertTrue("no choice to stay connected", app.onAllNodes(hasTestTag("stay-on") or hasTestTag("stay-off")).fetchSemanticsNodes().isEmpty())
         }
         assertTrue("no test without push", app.onAllNodes(hasTestTag("push-test")).fetchSemanticsNodes().isEmpty())

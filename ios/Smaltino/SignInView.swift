@@ -38,7 +38,7 @@ struct SignInView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
                 // (The wordmark: headline medium, as Android's sign-in has it.)
-                Text("smaltino")
+                Text("Smaltino")
                     .font(.headlineMedium)
                     .foregroundStyle(Theme.primary)
                     .padding(.bottom, Space.s)

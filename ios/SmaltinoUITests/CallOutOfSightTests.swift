@@ -67,14 +67,14 @@ final class CallOutOfSightTests: RoomTest {
         let told = element("call-told")
         element("call-back").tap()
         try await eventually("the conversation, with the call's bar", seconds: 30) { !screen.exists && self.element("composer").exists }
-        let inCall = notification("smaltino is in a call")
+        let inCall = notification("Smaltino is in a call")
         try await outOfSight()
         XCTAssertFalse(inCall.waitForExistence(timeout: 3), "no banner of the call's notification")
         try await notificationsPulledDown(until: inCall, "the call's notification, out of sight")
         XCTAssertTrue(notification("Touch to go back to it.").exists, "what a touch does, on the notification")
         shot("in-call-notification")
 
-        open("smaltino is in a call", until: screen)
+        open("Smaltino is in a call", until: screen)
         try await eventually("the call's own screen, from its notification", seconds: 30) { screen.exists && told.exists }
         XCTAssertEqual(told.label, "In the call with bob\(run).", "still in the call with bob")
         XCTAssertEqual(atBob.state?.members.count, 2, "ann still in the call, at bob")
@@ -115,10 +115,10 @@ final class CallOutOfSightTests: RoomTest {
         try await eventually("her screen shown", seconds: 30) { share.label == "Stop showing your screen" }
         try await atBob.eventually("her screen, at bob", seconds: 30, in: self) { hersAtBob() }
 
-        let inCall = notification("smaltino is in a call")
+        let inCall = notification("Smaltino is in a call")
         try await outOfSight()
         XCTAssertTrue(inCall.waitForExistence(timeout: 15), "the call's notification, as a banner")
-        choose("Stop showing your screen", on: "smaltino is in a call", besides: ["Leave the call"], "in-call-notification-screen")
+        choose("Stop showing your screen", on: "Smaltino is in a call", besides: ["Leave the call"], "in-call-notification-screen")
         try await quietly("her screen gone, at bob", seconds: 30) { !hersAtBob() }
         try await quietly("the extension asked to end the broadcast", seconds: 30) { played.stopsAsked == 1 }
         BroadcastPlayed.tell(BroadcastPlayed.stopped)
@@ -126,7 +126,7 @@ final class CallOutOfSightTests: RoomTest {
         XCTAssertEqual(atBob.state?.members.count, 2, "ann still in the call, at bob")
 
         XCTAssertTrue(inCall.waitForExistence(timeout: 15), "the call's notification, said anew")
-        choose("Leave the call", on: "smaltino is in a call", without: ["Stop showing your screen"], "in-call-notification-leave")
+        choose("Leave the call", on: "Smaltino is in a call", without: ["Stop showing your screen"], "in-call-notification-leave")
         try await quietly("ann out of the call, at bob", seconds: 30) { atBob.state?.members.count == 1 }
         XCTAssertNotEqual(app.state, .runningForeground, "the app, still out of sight")
 
@@ -396,7 +396,7 @@ final class CallOutOfSightTests: RoomTest {
         // (Each is there twice: the notification and what is in it.)
         var ours: [String] = []
         for label in Phone.notifications(springboard)
-            .matching(NSPredicate(format: "label BEGINSWITH[c] %@", "smaltino, "))
+            .matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Smaltino, "))
             .allElementsBoundByIndex.map(\.label) where !ours.contains("\"\(label)\"") {
             ours.append("\"\(label)\"")
         }

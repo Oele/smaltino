@@ -344,7 +344,7 @@ struct RoomsView: View {
         }
         // Asked once, and not of iOS before the user says so here.
         if Push.shared.asks {
-            notice(.info, t("Hear of new messages while smaltino is in the background?"), symbol: "bell", action: t("Turn on"),
+            notice(.info, t("Hear of new messages while Smaltino is in the background?"), symbol: "bell", action: t("Turn on"),
                    dismiss: { Push.shared.turnOff() }) { Push.shared.turnOn() }
         }
     }

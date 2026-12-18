@@ -114,7 +114,7 @@ private fun said(event: ExportedEvent, name: String): String? = when (val body =
 
 /** A conversation as text: a line on top, then each event with when and who. As on the web. */
 fun exportText(roomName: String, events: List<ExportedEvent>, now: Long = System.currentTimeMillis()): String = buildString {
-    append(t("{room}, exported by smaltino on {time}", "room" to roomName, "time" to stamp(now))).append("\n\n")
+    append(t("{room}, exported by Smaltino on {time}", "room" to roomName, "time" to stamp(now))).append("\n\n")
     for (event in events) {
         val name = event.senderName ?: localpart(event.sender)
         val words = said(event, name) ?: continue

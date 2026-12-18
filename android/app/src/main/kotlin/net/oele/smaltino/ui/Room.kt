@@ -3850,7 +3850,7 @@ private fun Composer(
     val cameraAllowed = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val video = forVideo
         forVideo = null
-        if (granted && video != null) camera(video) else if (!granted) problem = t("The camera is not allowed for smaltino.")
+        if (granted && video != null) camera(video) else if (!granted) problem = t("The camera is not allowed for Smaltino.")
     }
     fun take(video: Boolean) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {

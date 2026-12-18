@@ -40,7 +40,7 @@ impl App {
         let pusher = PusherInit {
             ids: PusherIds::new(pushkey.to_owned(), app_id.to_owned()),
             kind: PusherKind::Http(data),
-            app_display_name: "smaltino".to_owned(),
+            app_display_name: "Smaltino".to_owned(),
             device_display_name: device_name.to_owned(),
             profile_tag: None,
             lang: language.to_owned(),
@@ -78,7 +78,7 @@ impl App {
         let pusher = PusherInit {
             ids: PusherIds::new(p256dh.to_owned(), app_id.to_owned()),
             kind: PusherKind::Http(data),
-            app_display_name: "smaltino".to_owned(),
+            app_display_name: "Smaltino".to_owned(),
             device_display_name: device_name.to_owned(),
             profile_tag: None,
             lang: language.to_owned(),

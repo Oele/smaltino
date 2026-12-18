@@ -52,13 +52,13 @@ fun NewVersion(modifier: Modifier = Modifier) {
         Banner(
             if (failed != null) Tone.Error else Tone.Info,
             when {
-                inSight != null -> t("Fetching the new version of smaltino…")
+                inSight != null -> t("Fetching the new version of Smaltino…")
                 // Handed to Android, which asks and then installs: nothing to press until it
                 // has answered, so that one press is one installation.
                 asking -> t("Installing…")
                 failed != null -> failed.why
-                installNow -> t("smaltino {name} has been downloaded.", "name" to version)
-                else -> t("smaltino {name} is available.", "name" to version)
+                installNow -> t("Smaltino {name} has been downloaded.", "name" to version)
+                else -> t("Smaltino {name} is available.", "name" to version)
             },
             Modifier.testTag(
                 when {

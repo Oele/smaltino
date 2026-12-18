@@ -53,9 +53,9 @@ final class ShareTests: AppTest {
 
     /// Chooses smaltino in iOS's sheet for sharing, shown by `host`.
     private func chooseSmaltino(in host: XCUIApplication, _ picture: String) {
-        let smaltino = host.cells["smaltino"]
+        let smaltino = host.cells["Smaltino"]
         if !smaltino.waitForExistence(timeout: 20) { keepTree("\(picture)-tree", of: host) }
-        XCTAssertTrue(smaltino.exists, "smaltino, in the sheet for sharing")
+        XCTAssertTrue(smaltino.exists, "Smaltino, in the sheet for sharing")
         shot(picture)
         smaltino.tap()
     }

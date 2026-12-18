@@ -366,7 +366,7 @@ final class AttachPanelTests: RoomTest {
             photoSettings.tap()
         } else {
             // Some simulator versions open Settings at its top-level page.
-            Phone.settingsPage(["Privacy & Security", "Photos", "smaltino"])
+            Phone.settingsPage(["Privacy & Security", "Photos", "Smaltino"])
         }
         let full = settings.staticTexts.matching(identifier: "Full Access").firstMatch
         guard full.waitForExistence(timeout: 15) else {

@@ -660,7 +660,7 @@ export class Client {
   static async login(homeserver: string, username: string, password: string): Promise<Client> {
     await loadCore();
     await deleteStaleStores();
-    const device = await ask<SignedIn>({ op: "login", args: [homeserver, username, password, "smaltino web"] });
+    const device = await ask<SignedIn>({ op: "login", args: [homeserver, username, password, "Smaltino web"] });
     keepSignedIn(device);
     return new Client(device);
   }

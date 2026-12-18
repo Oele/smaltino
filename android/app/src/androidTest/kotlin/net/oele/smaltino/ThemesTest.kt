@@ -94,8 +94,9 @@ class ThemesTest : AppTest() {
         app.onNodeWithContentDescription("Account").performClick()
         accountTab("settings")
         waitFor("the themes", hasTestTag("theme-solarized"))
-        // As it comes: smaltino's own, with the gold.
+        // As it comes: Smaltino's own, with the gold, by the app's name as it is written.
         shows("smaltino", "smaltino", "gold", dark = false)
+        waitFor("Smaltino's own theme, by its name", hasTestTag("theme-smaltino") and hasText("Smaltino"))
 
         // Solarized, in light as light is chosen: the account keeps it.
         chooseTheme("solarized")

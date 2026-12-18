@@ -2,7 +2,7 @@ import UIKit
 import UserNotifications
 
 /// The call's notification while the app is out of sight, as Android's (InCall.kt): it says
-/// that the app is in a call ("smaltino is in a call", "Touch to go back to it."); a touch
+/// that the app is in a call ("Smaltino is in a call", "Touch to go back to it."); a touch
 /// leads back to the call's own screen; "Leave the call" ends the call without the app
 /// coming to the front, and so does "Stop showing your screen" (only while the screen is
 /// shown) for the screen.
@@ -99,7 +99,7 @@ enum InCallNotification {
         }
         guard let state = Calls.shared.state else { return }
         let content = UNMutableNotificationContent()
-        content.title = t("smaltino is in a call")
+        content.title = t("Smaltino is in a call")
         content.body = t("Touch to go back to it.")
         content.categoryIdentifier = screen ? categoryShowingScreen : category
         // (Kept apart from the rooms' notifications, and from rings.)

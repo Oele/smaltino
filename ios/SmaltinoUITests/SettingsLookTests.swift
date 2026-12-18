@@ -263,7 +263,7 @@ final class SettingsLookTests: RoomTest {
         markedRow(firstRow, "the first device", box: measured["choosing all"], words: measured["choosing all"]?.words)
         check(firstRow.label.contains("Verified"), "the first device, its trust said: \(firstRow.label)")
         // This one, without a box: its words where the card's begin.
-        let mine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'device ' AND label CONTAINS 'smaltino on'")).firstMatch
+        let mine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'device ' AND label CONTAINS 'Smaltino on'")).firstMatch
         rowHeight(mine, least: 72, "this device")
         check(wordsBegin(mine).map { abs($0 - inCard) < 2 } == true, "this device: its words from \(wordsBegin(mine) ?? -1)")
         let last = element("device \(more[1].client.deviceId())")
@@ -855,7 +855,7 @@ final class SettingsLookTests: RoomTest {
             app.launchArguments = ["--forget-everything", "--mute", "-brightness", look]
             app.launch()
             XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 30), "\(look): the sign-in form")
-            let mark = app.staticTexts["smaltino"].firstMatch
+            let mark = app.staticTexts["Smaltino"].firstMatch
             settle()
             shot("step9d-sign-in-\(look)")
             // (Headline medium, 28 points of weight 400: some 106 wide in Roboto, where the

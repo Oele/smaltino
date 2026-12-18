@@ -397,6 +397,13 @@ function isGrey(colour: string): boolean {
 // The button to sign in: grey, and not to be pressed, until there is something to sign in
 // with (a server, a name and a password), as on Android and iOS; then the gold of a filled
 // button. It looked ready on an empty form (12 December 2026).
+test("the app is called Smaltino on the sign-in page and in the browser's tab, as on Android and iOS", async ({ browser }) => {
+  const page = await openPage(browser);
+  await openSignInForm(page);
+  await expect(page.getByRole("heading", { level: 1, name: "Smaltino", exact: true })).toBeVisible();
+  await expect(page).toHaveTitle("Smaltino");
+});
+
 test("the sign-in button can be pressed once there is something to sign in with", async ({ browser }) => {
   const page = await openPage(browser);
   await openSignInForm(page);
@@ -1344,7 +1351,7 @@ test("a new device is verified by comparing emoji with a trusted one", async ({ 
     await expect(respond).toBeVisible({ timeout: 5000 });
   }).toPass();
   await respond.click();
-  await expect(a.getByText("asks to be verified: ")).toContainText("smaltino web");
+  await expect(a.getByText("asks to be verified: ")).toContainText("Smaltino web");
 
   // Both show the same seven emoji. If the request was asked again in the meantime, the
   // one on screen is a new one: accept whichever is there until the comparison starts.
@@ -3551,14 +3558,14 @@ test("only one tab uses the session at a time", async ({ browser }) => {
   // A second tab of the same browser: it does not sign in, it explains.
   const second = await openPage(browser, first);
   await second.goto("/");
-  await expect(second.getByText("smaltino is open in another tab or window")).toBeVisible();
+  await expect(second.getByText("Smaltino is open in another tab or window")).toBeVisible();
   await expect(second.getByRole("navigation", { name: "Rooms" })).toHaveCount(0);
   await expect(first.getByRole("navigation", { name: "Rooms" })).toBeVisible();
 
   // Taking over: the session moves, with everything in it, and the first tab steps back.
   await second.getByRole("button", { name: "Use it here" }).click();
   await expect(second.getByRole("navigation", { name: "Rooms" })).toBeVisible();
-  await expect(first.getByText("smaltino is open in another tab or window")).toBeVisible();
+  await expect(first.getByText("Smaltino is open in another tab or window")).toBeVisible();
   await row(second, bob.name).click();
   await expect(messages(second).getByText("from the first tab")).toBeVisible();
   await say(second, "from the second tab");
@@ -3566,10 +3573,10 @@ test("only one tab uses the session at a time", async ({ browser }) => {
 
   // And back again. A reload of the tab that stepped back does not grab the session.
   await first.reload();
-  await expect(first.getByText("smaltino is open in another tab or window")).toBeVisible();
+  await expect(first.getByText("Smaltino is open in another tab or window")).toBeVisible();
   await first.getByRole("button", { name: "Use it here" }).click();
   await expect(first.getByRole("navigation", { name: "Rooms" })).toBeVisible();
-  await expect(second.getByText("smaltino is open in another tab or window")).toBeVisible();
+  await expect(second.getByText("Smaltino is open in another tab or window")).toBeVisible();
   await row(first, bob.name).click();
   await expect(messages(first).getByText("from the second tab")).toBeVisible();
 });
@@ -3786,7 +3793,7 @@ test("with notifications on, the homeserver wakes the browser with no tab open (
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
-    await expect(b.getByText("also when smaltino is closed")).toBeVisible();
+    await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     // The homeserver keeps the subscription, to pass on with each knock at the gateway.
     const token = await apiToken(ben);
     const key = TEST_P256DH;
@@ -4055,7 +4062,7 @@ test("with no tab open, the service worker reads a pushed message, also an encry
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
-    await expect(b.getByText("also when smaltino is closed")).toBeVisible();
+    await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     const benToken = await apiToken(ben);
     await expect.poll(() => pushersOf(benToken)).toEqual([expect.objectContaining({ app_id: "net.oele.smaltino.web" })]);
 
@@ -4210,7 +4217,7 @@ test("with no tab open, the service worker's notifications show as much as is ch
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
-    await expect(b.getByText("also when smaltino is closed")).toBeVisible();
+    await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     await b.getByRole("button", { name: "Close" }).click();
     const benToken = await apiToken(ben);
     await expect.poll(() => pushersOf(benToken)).toEqual([expect.objectContaining({ app_id: "net.oele.smaltino.web" })]);
@@ -4308,7 +4315,7 @@ test("with no tab open, a session whose token ran out is renewed by the service 
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
-    await expect(b.getByText("also when smaltino is closed")).toBeVisible();
+    await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     const signedIn = await keptSession(b);
     expect(signedIn.renewals ?? 0).toBe(0);
 
@@ -4387,7 +4394,7 @@ test("the settings say whether push works, and a test notification comes back th
     // On: the homeserver is asked whether it lists this browser's pusher, and it does.
     await page.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(push).toContainText(
-      "Push works: the homeserver wakes this browser through its push service when something arrives, also while smaltino is closed.",
+      "Push works: the homeserver wakes this browser through its push service when something arrives, also while Smaltino is closed.",
     );
     const token = await apiToken(cy);
     const listed = await pushersOf(token);
@@ -4434,7 +4441,7 @@ test("the settings say whether push works, and a test notification comes back th
     gateway.forward.refuse = true;
     await testButton.click();
     await expect(result).toHaveText(
-      "The push gateway refused this browser's subscription: its push service no longer knows it. smaltino has made a new one; try again in a moment.",
+      "The push gateway refused this browser's subscription: its push service no longer knows it. Smaltino has made a new one; try again in a moment.",
     );
     gateway.forward.refuse = false;
     await expect(push).toContainText("Push works: the homeserver wakes this browser");
@@ -4566,7 +4573,7 @@ test("typing, how far the other has read, and notifications", async ({ browser }
   // What Ann writes now is announced on his desktop and counted in the tab. Nobody has
   // read it yet.
   await say(a, "two");
-  await expect(b).toHaveTitle("(1) smaltino");
+  await expect(b).toHaveTitle("(1) Smaltino");
   // Unread, so its name is in bold.
   await expect(conversation.locator(".list-row-headline")).toHaveCSS("font-weight", "600");
   // The tab's icon carries the count too, drawn over the plain icon.
@@ -4600,7 +4607,7 @@ test("typing, how far the other has read, and notifications", async ({ browser }
 
   // He comes back: it is read, and Ann sees that.
   await attention(b, true);
-  await expect(b).toHaveTitle("smaltino");
+  await expect(b).toHaveTitle("Smaltino");
   await expect(conversation.locator(".list-row-headline")).toHaveCSS("font-weight", "400");
   await expect.poll(iconHref).toBe("/favicon.ico");
   await expect(messages(a).getByRole("listitem").filter({ hasText: "two" }).getByRole("button", { name: `Read by ${ben.name}` })).toBeVisible();
@@ -4964,7 +4971,7 @@ test("themes: each in its own ground and accent, and the same on another device 
   const themes = page.getByRole("radiogroup", { name: "Theme" });
   await expect(themes.getByRole("radio")).toHaveCount(THEMES.length);
   // smaltino's own as it comes: the gold on grey, the conversation white.
-  await expect(themes.getByRole("radio", { name: "smaltino" })).toBeChecked();
+  await expect(themes.getByRole("radio", { name: "Smaltino" })).toBeChecked();
   const gold = THEMES[0]!.sample;
   expect(await looks(page)).toEqual({ ground: rgb(gold.light!.ground), conversation: "rgb(255, 255, 255)", accent: rgb(gold.light!.accent) });
   const appearance = page.getByRole("radiogroup", { name: "Appearance" });
@@ -4995,7 +5002,7 @@ test("themes: each in its own ground and accent, and the same on another device 
   await expect.poll(() => accountData(token, tilde.userId, "net.oele.smaltino.theme")).toEqual({ theme: last.id, accent: "gold" });
 
   // smaltino's again, with teal: only the accent changes, and the conversation is white again.
-  await themes.getByRole("radio", { name: "smaltino" }).click();
+  await themes.getByRole("radio", { name: "Smaltino" }).click();
   await expect(page.locator("html")).not.toHaveAttribute("data-palette");
   const accents = page.getByRole("radiogroup", { name: "Accent colour" });
   await expect(accents.getByRole("radio")).toHaveCount(ACCENTS.length);
@@ -6831,7 +6838,7 @@ test("a conversation is exported as text and as JSON", async ({ browser }) => {
   const [text] = await Promise.all([u.waitForEvent("download"), exporting.getByRole("button", { name: "Export", exact: true }).click()]);
   expect(text.suggestedFilename()).toMatch(new RegExp(`^Glaze ${run} \\d{4}-\\d\\d-\\d\\d\\.txt$`));
   const lines = readFileSync(await text.path(), "utf8").split("\n");
-  expect(lines[0]).toMatch(new RegExp(`^Glaze ${run}, exported by smaltino on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$`));
+  expect(lines[0]).toMatch(new RegExp(`^Glaze ${run}, exported by Smaltino on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$`));
   expect(lines.some((line) => /^\[\d{4}-\d\d-\d\d \d\d:\d\d\] — .* created the room$/.test(line))).toBe(true);
   const said = lines.filter((line) => line.includes("coat"));
   expect(said).toEqual([
@@ -9119,8 +9126,8 @@ test("a link from outside opens its room, message or person, also through the si
     return;
   }
   await expect(links).toContainText("Links from other sites and apps that begin with matrix:");
-  await links.getByRole("button", { name: "Open matrix: links in smaltino" }).click();
-  await expect(links.getByRole("status")).toHaveText("If the browser asks whether smaltino may open matrix: links, allow it.");
+  await links.getByRole("button", { name: "Open matrix: links in Smaltino" }).click();
+  await expect(links.getByRole("status")).toHaveText("If the browser asks whether Smaltino may open matrix: links, allow it.");
   await v.screenshot({ path: test.info().outputPath("matrix-links-setting.png") });
 });
 
@@ -10795,11 +10802,11 @@ test("devices: grouped by whether they are verified, a new sign-in vouched for, 
   expect(await colour(other.locator(".list-row-mark"))).not.toBe(await colour(here.locator(".list-row-mark")));
 
   // The first device offers to compare emoji with it; the second is told and accepts.
-  await other.getByRole("button", { name: "Verify: smaltino web" }).click();
+  await other.getByRole("button", { name: "Verify: Smaltino web" }).click();
   await expect(first.getByRole("dialog").getByRole("status")).toContainText("Accept the request on the device you are verifying");
   await expect(second.getByText("Another device offers to verify this one.")).toBeVisible();
   await second.getByRole("button", { name: "Respond" }).click();
-  await expect(second.getByText("offers to verify this one: ")).toContainText("smaltino web");
+  await expect(second.getByText("offers to verify this one: ")).toContainText("Smaltino web");
   await second.getByRole("button", { name: "Accept", exact: true }).click();
   const emoji = (page: Page) => page.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem");
   await expect(emoji(first)).toHaveCount(7);
@@ -10825,7 +10832,7 @@ test("devices: grouped by whether they are verified, a new sign-in vouched for, 
   await signIn(third, kira);
   await expect(others.getByRole("listitem")).toHaveCount(1);
   await panel.getByRole("checkbox", { name: "Select all" }).check();
-  await vouched.getByRole("checkbox", { name: "Select: smaltino web" }).check();
+  await vouched.getByRole("checkbox", { name: "Select: Smaltino web" }).check();
   await expect(panel.getByText("2 devices selected")).toBeVisible();
   if (process.env.SHOTS) await first.screenshot({ path: "../.lab/shots/devices-desktop.png" });
   // Asked in a dialog, with the password (as on Android): a wrong one is refused there, which
@@ -14280,17 +14287,17 @@ test("settings are rows: a switch the whole row turns, what does something red w
   await expect(here.locator(".list-row-supporting")).toContainText(thisDevice);
   near((await box(here.locator(".list-row-headline"))).x, devicesEdge, "this device's words");
   await expect(here.locator(".list-row-mark.good")).toHaveText("Verified");
-  const second = others.locator(".list-row").filter({ hasText: "smaltino web" });
+  const second = others.locator(".list-row").filter({ hasText: "Smaltino web" });
   await choice(second.locator(".list-row-hit"), devicesEdge, 0);
   expect((await box(second)).height, "a device: its three lines").toBeGreaterThan(84 - 1);
   const mark = second.locator(".list-row-mark");
   await expect(mark).toHaveText("Not verified");
   expect(await colour(mark)).toBe(error);
   near((await box(mark.locator(".icon"))).width, 16, "the mark's drawing");
-  const verify = second.getByRole("button", { name: "Verify: smaltino web" });
+  const verify = second.getByRole("button", { name: "Verify: Smaltino web" });
   near(right(await box(verify)), right(await box(second)) - 12, "Verify, at the row's end");
   await second.locator(".list-row-headline").click();
-  await expect(others.getByRole("checkbox", { name: "Select: smaltino web" })).toBeChecked();
+  await expect(others.getByRole("checkbox", { name: "Select: Smaltino web" })).toBeChecked();
   await expect(devices.getByText("1 device selected")).toBeVisible();
   await second.locator(".list-row-headline").click();
   await expect(devices.getByRole("group", { name: "Sign out" })).toHaveCount(0);
@@ -14735,6 +14742,7 @@ test("banners are one band in three tones", async ({ browser }) => {
   const offer = u.locator(".banner.notify-offer");
   const advice = u.locator(".banner.security-advice");
   await expect(offer).toBeVisible();
+  await expect(offer).toContainText("Hear of new messages while Smaltino is in the background?");
   await expect(advice).toBeVisible({ timeout: 30_000 });
   await band(offer, "the offer");
   await band(advice, "the advice");
@@ -18637,7 +18645,7 @@ test("calls missed in a room are counted in the service worker's notification, f
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
-    await expect(b.getByText("also when smaltino is closed")).toBeVisible();
+    await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     await b.goto("/");
     const annToken = await apiToken(ann);
     const benToken = await apiToken(ben);
@@ -18701,7 +18709,7 @@ test("a ring that is given up leaves only its missed call, not a message about i
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
-    await expect(b.getByText("also when smaltino is closed")).toBeVisible();
+    await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     await b.goto("/");
     const annToken = await apiToken(ann);
     const benToken = await apiToken(ben);
@@ -18761,7 +18769,7 @@ test("with no tab open, a ring whose caller gives up is a missed call at once, a
     await b.getByTitle("Account", { exact: true }).click();
     await b.getByRole("tab", { name: "Settings" }).click();
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
-    await expect(b.getByText("also when smaltino is closed")).toBeVisible();
+    await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     // Ann's room, which Ben is in, where either of them may say that they are in its call.
     const annToken = await apiToken(ann);
     const benToken = await apiToken(ben);
@@ -19229,15 +19237,15 @@ test("the tab's icon is written once on each of its icons when its count changes
   });
   const writes = () => b.evaluate(() => (window as unknown as { iconWrites: string[] }).iconWrites.map((href) => (href.startsWith("data:image/png") ? "drawn" : href)));
   await sayRaw(annToken, kiln, "one");
-  await expect(b).toHaveTitle("(1) smaltino");
+  await expect(b).toHaveTitle("(1) Smaltino");
   await expect.poll(writes).toEqual(["drawn", "drawn"]);
   await sayRaw(annToken, kiln, "two");
-  await expect(b).toHaveTitle("(2) smaltino");
+  await expect(b).toHaveTitle("(2) Smaltino");
   await expect.poll(writes).toEqual(["drawn", "drawn", "drawn", "drawn"]);
   // Read: the plain icons again, each once.
   await row(b, `Kiln ${run}`).click();
   await attention(b, true);
-  await expect(b).toHaveTitle("smaltino");
+  await expect(b).toHaveTitle("Smaltino");
   await expect.poll(writes).toEqual(["drawn", "drawn", "drawn", "drawn", "/favicon.ico", "/favicon.svg"]);
   expect(await b.locator('link[rel~="icon"]').count()).toBe(2);
 });

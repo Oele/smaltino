@@ -388,7 +388,7 @@ fun LocationSheet(client: Client, roomId: String, timeline: Timeline, replyTo: S
     }
     fun refused() {
         whenFound = null
-        unknown = t("Where you are is not known: smaltino was not allowed to ask. Move the map to the place, or allow it in Android's settings.")
+        unknown = t("Where you are is not known: Smaltino was not allowed to ask. Move the map to the place, or allow it in Android's settings.")
     }
     val asking = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         permitted = Whereabouts.allowed(context)

@@ -42,7 +42,7 @@ class OfferedAccent(val id: String, val name: String, val sampleLight: Sample, v
 
 object Themes {
     val offered = listOf(
-        OfferedTheme("smaltino", "smaltino", true, Sample(Color(0xFFF9F9F9), Color(0xFF7E570F)), Sample(Color(0xFF131313), Color(0xFFF3BD6E))),
+        OfferedTheme("smaltino", "Smaltino", true, Sample(Color(0xFFF9F9F9), Color(0xFF7E570F)), Sample(Color(0xFF131313), Color(0xFFF3BD6E))),
         OfferedTheme("solarized", "Solarized", true, Sample(Color(0xFFFDF6E3), Color(0xFF005F96)), Sample(Color(0xFF002B36), Color(0xFF58B0FA))),
         OfferedTheme("gruvbox", "Gruvbox", true, Sample(Color(0xFFFBF1C7), Color(0xFF9F3300)), Sample(Color(0xFF282828), Color(0xFFFF9246))),
         OfferedTheme("catppuccin", "Catppuccin", true, Sample(Color(0xFFEFF1F5), Color(0xFF761DDD)), Sample(Color(0xFF1E1E2E), Color(0xFFCEA9FA))),

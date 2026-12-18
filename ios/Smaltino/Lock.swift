@@ -345,7 +345,7 @@ final class AppLock {
         // (Not asked at all where the device's faces changed since the face was chosen.)
         let known = Self.faces(context)
         guard sameFaces(known) else { return facesChanged() }
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: t("Unlock smaltino")) { right, _ in
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: t("Unlock Smaltino")) { right, _ in
             // (What the device knew as it said yes: the same as before it was asked.)
             let after = AppLock.faces(context)
             onMain {
@@ -516,7 +516,7 @@ private struct LockCovering: View {
                 LockScreen()
             } else {
                 // (The wordmark, as on the sign-in page: headline medium, as Android's.)
-                Text("smaltino")
+                Text("Smaltino")
                     .font(.headlineMedium)
                     .foregroundStyle(Theme.primary)
             }
@@ -539,7 +539,7 @@ struct LockScreen: View {
         let lock = AppLock.shared
         let biometry = lock.biometry ? AppLock.biometryName : nil
         VStack(spacing: Space.l) {
-            Text(t("smaltino is locked"))
+            Text(t("Smaltino is locked"))
                 .font(.headlineSmall)
                 .accessibilityAddTraits(.isHeader)
             // (A wrong code is the field's error, under it.)
@@ -569,7 +569,7 @@ struct LockScreen: View {
                 .accessibilityIdentifier("lock-sign-out")
             Button(t("Cancel"), role: .cancel) {}
         } message: {
-            Text(t("Without the code smaltino cannot be opened. Signing out takes the lock away with the accounts; your messages come back when you sign in again with your recovery key."))
+            Text(t("Without the code Smaltino cannot be opened. Signing out takes the lock away with the accounts; your messages come back when you sign in again with your recovery key."))
         }
     }
 
@@ -617,7 +617,7 @@ struct AppLockSetting: View {
         let lock = AppLock.shared
         Section {
             Setting(t("App lock"),
-                    lock.on ? t("On: smaltino asks for its code when it is opened, and when it comes back after more than a minute away.")
+                    lock.on ? t("On: Smaltino asks for its code when it is opened, and when it comes back after more than a minute away.")
                         : t("Off: whoever has this device unlocked can read your conversations."),
                     on: lock.on, id: "app-lock") { on in
                 if on { setting = true } else { removing = true }
@@ -660,7 +660,7 @@ private struct NewLockCode: View {
                     if differed {
                         ErrorText(t("The two were not the same: choose it again."), kind: .field, id: "lock-differ")
                     }
-                    Text(t("{n} digits that only you know: smaltino asks for them to be opened.", ["n": AppLock.digits]))
+                    Text(t("{n} digits that only you know: Smaltino asks for them to be opened.", ["n": AppLock.digits]))
                         .formNote()
                 }
             }

@@ -169,7 +169,7 @@ async function handle(request: Request): Promise<unknown> {
           : await beginOauthAgain(request.again, request.comesBackTo, request.home);
       } else {
         signingIn = request.sso
-          ? await beginSso(request.homeserver, request.comesBackTo, "smaltino web")
+          ? await beginSso(request.homeserver, request.comesBackTo, "Smaltino web")
           : await beginOauth(request.homeserver, request.comesBackTo, request.home);
       }
       return signingIn.url();

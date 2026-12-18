@@ -216,7 +216,7 @@ async function start(client: Client): Promise<PushSubscription | undefined> {
   }
   const p256dh = encoded(subscription.getKey("p256dh"));
   if (!(await client.hasPusher(WEB_APP_ID, p256dh))) {
-    await client.setWebPusher(address, WEB_APP_ID, subscription.endpoint, p256dh, encoded(subscription.getKey("auth")), "smaltino web", language);
+    await client.setWebPusher(address, WEB_APP_ID, subscription.endpoint, p256dh, encoded(subscription.getKey("auth")), "Smaltino web", language);
   }
   // Whose session the service worker reads a message with, while no page is open; and how
   // much its notifications show (chosen in the settings before Web Push started, or since

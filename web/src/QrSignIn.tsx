@@ -114,8 +114,8 @@ function StepShown({ step, controls, newDevice }: { step: QrStep; controls: QrCo
           <QrCode code={step.code} label={t("QR code to sign in with")} />
           <p>
             {newDevice
-              ? t("On a device where you are signed in, open smaltino (or Element): Account, Devices, “Link a new device”, and scan this code.")
-              : t("On the new device, choose “Sign in with a QR code” in smaltino (or Element), and scan this code.")}
+              ? t("On a device where you are signed in, open Smaltino (or Element): Account, Devices, “Link a new device”, and scan this code.")
+              : t("On the new device, choose “Sign in with a QR code” in Smaltino (or Element), and scan this code.")}
           </p>
         </div>
       );

@@ -1468,17 +1468,17 @@ function MatrixLinksSetting() {
         className="outset"
         wrap
         headline={<span id={title}>{t("Matrix links")}</span>}
-        supporting={t("Links to rooms, messages and people open in smaltino. Links from other sites and apps that begin with matrix: open here too once this browser lets smaltino open them.")}
+        supporting={t("Links to rooms, messages and people open in Smaltino. Links from other sites and apps that begin with matrix: open here too once this browser lets Smaltino open them.")}
       />
       <ListRow
         className="outset"
         leading={{ icon: "link" }}
-        headline={t("Open matrix: links in smaltino")}
+        headline={t("Open matrix: links in Smaltino")}
         onClick={() => setAsked(openMatrixLinksHere() ? "asked" : "refused")}
       />
       {asked === "asked" && (
         <p className="muted push-test-result" role="status">
-          {t("If the browser asks whether smaltino may open matrix: links, allow it.")}
+          {t("If the browser asks whether Smaltino may open matrix: links, allow it.")}
         </p>
       )}
       {asked === "refused" && <ErrorText text={t("That did not work.")} />}
@@ -1548,7 +1548,7 @@ function NotificationSwitch() {
       means={
         state === "on"
           ? woken
-            ? t("This browser notifies you of new messages and invitations while you are doing something else, also when smaltino is closed.")
+            ? t("This browser notifies you of new messages and invitations while you are doing something else, also when Smaltino is closed.")
             : t("This browser notifies you of new messages and invitations while you are doing something else.")
           : state === "blocked"
             ? t("This browser blocks notifications from this site. You can allow them in the browser's settings for this site.")
@@ -1660,23 +1660,23 @@ function PushStatus({ client }: { client: Client }) {
 
 /** Whether push works here, or why not, said in the settings. */
 function pushFound(state: NotifyState, check: PushCheck | undefined): string {
-  if (!webPushBuilt()) return t("This version of smaltino has no push: notifications come only while a tab of smaltino is open.");
-  if (!browserPushes()) return t("This browser has no push: notifications come only while a tab of smaltino is open.");
+  if (!webPushBuilt()) return t("This version of Smaltino has no push: notifications come only while a tab of Smaltino is open.");
+  if (!browserPushes()) return t("This browser has no push: notifications come only while a tab of Smaltino is open.");
   if (state === "blocked") return t("No push while this browser blocks notifications from this site.");
   if (state !== "on") return t("Notifications are off, so the homeserver does not wake this browser.");
   switch (check?.found) {
     case undefined:
       return t("Looking whether push works…");
     case "works":
-      return t("Push works: the homeserver wakes this browser through its push service when something arrives, also while smaltino is closed.");
+      return t("Push works: the homeserver wakes this browser through its push service when something arrives, also while Smaltino is closed.");
     case "not-known":
-      return t("The homeserver does not know this browser, so it cannot wake it. smaltino tells it again at its next start.");
+      return t("The homeserver does not know this browser, so it cannot wake it. Smaltino tells it again at its next start.");
     case "unknown":
       return t("The homeserver could not be asked whether it knows this browser.");
     case "no-gateway":
       return t("The push gateway could not be reached: {why}", { why: check.why });
     case "no-subscription":
-      return t("No push in this browser: its push service gave smaltino no subscription ({why}). Notifications come only while a tab of smaltino is open.", {
+      return t("No push in this browser: its push service gave Smaltino no subscription ({why}). Notifications come only while a tab of Smaltino is open.", {
         why: check.why,
       });
   }
@@ -1688,7 +1688,7 @@ function came(test: PushTest): string {
     case "arrived":
       return t("It arrived after {seconds} s: push works in this browser.", { seconds: (test.ms / 1000).toFixed(1) });
     case "refused":
-      return t("The push gateway refused this browser's subscription: its push service no longer knows it. smaltino has made a new one; try again in a moment.");
+      return t("The push gateway refused this browser's subscription: its push service no longer knows it. Smaltino has made a new one; try again in a moment.");
     case "unreachable":
       return t("The push gateway could not be reached: {why}", { why: test.why });
     case "never":
@@ -2058,7 +2058,7 @@ function Comparison({
       ) : (
         <>
           <LoadingInline
-            words={t("Open smaltino, Element or another Matrix app on a device where you are signed in and verified, and accept the request that appears there.")}
+            words={t("Open Smaltino, Element or another Matrix app on a device where you are signed in and verified, and accept the request that appears there.")}
           />
           <p className="muted small">
             {t("Nothing appearing there?")}{" "}

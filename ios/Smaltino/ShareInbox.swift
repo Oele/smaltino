@@ -188,7 +188,7 @@ final class ShareInbox {
         // its address: what another app could name too, without being able to read it.
         if let name = after("--share-group-file"), let folder = AppGroup.folder {
             let file = folder.appending(path: name)
-            if (try? Data("kept by smaltino itself".utf8).write(to: file)) != nil { items.append(file) }
+            if (try? Data("kept by Smaltino itself".utf8).write(to: file)) != nil { items.append(file) }
         }
         guard !items.isEmpty else { return }
         offeredForTests = true

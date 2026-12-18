@@ -321,7 +321,7 @@ private struct QrScanner: View {
         }
         .task {
             guard await AVCaptureDevice.requestAccess(for: .video) else {
-                problem = t("The camera is not allowed for smaltino.")
+                problem = t("The camera is not allowed for Smaltino.")
                 return
             }
             do {
@@ -456,8 +456,8 @@ private struct QrStepView: View {
             case let .showCode(code):
                 QrCodeView(code: code)
                 Text(newDevice
-                    ? t("On a device where you are signed in, open smaltino (or Element): Account, Devices, “Link a new device”, and scan this code.")
-                    : t("On the new device, choose “Sign in with a QR code” in smaltino (or Element), and scan this code."))
+                    ? t("On a device where you are signed in, open Smaltino (or Element): Account, Devices, “Link a new device”, and scan this code.")
+                    : t("On the new device, choose “Sign in with a QR code” in Smaltino (or Element), and scan this code."))
                     .multilineTextAlignment(.center)
             case .typeCheckCode:
                 Field(t("The two digits the other device shows"), text: $digits, id: "check-code",
@@ -642,7 +642,7 @@ struct QrSignInScreen: View {
             } else if flow.login != nil {
                 LoadingView(words: t("Getting a code…"), fill: false)
             } else {
-                Text(t("Scan the code shown by a device where you are signed in (smaltino or Element: Account, Devices, “Link a new device”)."))
+                Text(t("Scan the code shown by a device where you are signed in (Smaltino or Element: Account, Devices, “Link a new device”)."))
                     .multilineTextAlignment(.center)
                 Button(t("Scan a code")) { flow.scan { begin($0) } }
                     .buttonStyle(.borderedProminent)

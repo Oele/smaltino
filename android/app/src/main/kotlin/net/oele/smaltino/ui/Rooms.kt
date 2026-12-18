@@ -298,7 +298,7 @@ fun RoomsScreen(
             Band(undecided && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 Banner(
                     Tone.Info,
-                    t("Hear of new messages while smaltino is in the background?"),
+                    t("Hear of new messages while Smaltino is in the background?"),
                     Modifier.testTag("notify-offer"),
                     actions =listOf(BannerAction(t("Turn on"), { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }, main = true)),
                     onDismiss = { notifier.want(false) },
@@ -1113,7 +1113,7 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
                     backOnMain { problem = e.message }
                 } catch (e: InternalException) {
                     // The core gave up on the question itself: said, not waited for.
-                    backOnMain { problem = t("smaltino could not look that up: {message}", "message" to e.message) }
+                    backOnMain { problem = t("Smaltino could not look that up: {message}", "message" to e.message) }
                 }
             }
             delay(1_500)

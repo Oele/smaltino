@@ -253,7 +253,7 @@ final class Account {
     #endif
 
     /// What the server is told this device is called, in its list of the user's devices.
-    static var deviceName: String { "smaltino on \(UIDevice.current.model)" }
+    static var deviceName: String { "Smaltino on \(UIDevice.current.model)" }
 
     /// Brings back the account that was on screen last, at the start of the app; the others
     /// are brought back when they are needed. What a build from before there could be

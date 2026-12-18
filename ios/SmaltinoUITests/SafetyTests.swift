@@ -46,7 +46,7 @@ final class SafetyTests: AppTest {
         signInToRules(lab, me, "ann-secret-1")
         for words in [
             "Community rules", "Be kind",
-            "smaltino has no tolerance for objectionable content or abusive users.",
+            "Smaltino has no tolerance for objectionable content or abusive users.",
             "You can report messages, people and rooms, and ignore people: you then no longer see what they write.",
             "Reports go to the moderators of your server, who decide what to do.",
         ] {

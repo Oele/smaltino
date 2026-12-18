@@ -56,7 +56,7 @@ enum Phone {
     /// 2026-12-03); in a simulator, which shows no one else's, at everything, as before.
     static func notifications(_ springboard: XCUIApplication) -> XCUIElementQuery {
         let everything = springboard.descendants(matching: .any)
-        return here ? everything.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "smaltino, ")) : everything
+        return here ? everything.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Smaltino, ")) : everything
     }
 
     /// Whether a picture of the screen now would show smaltino alone: the app in front, and

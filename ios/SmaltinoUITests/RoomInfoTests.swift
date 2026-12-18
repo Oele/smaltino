@@ -310,7 +310,7 @@ final class RoomInfoTests: RoomTest {
         let exported = element("exported")
         XCTAssertTrue(exported.waitForExistence(timeout: 60), "what was exported")
         let text = exported.label
-        XCTAssertTrue(text.hasPrefix("\(room), exported by smaltino on 20"), "the line on top: \(text)")
+        XCTAssertTrue(text.hasPrefix("\(room), exported by Smaltino on 20"), "the line on top: \(text)")
         let lines = text.split(separator: "\n").map(String.init)
         func index(_ words: String) -> Int? { lines.firstIndex { $0.hasPrefix("[20") && $0.hasSuffix("] " + words) } }
         let (made, first, picture, last, joined) = (
@@ -339,7 +339,7 @@ final class RoomInfoTests: RoomTest {
         let monthAgo = Calendar.current.date(byAdding: .month, value: -1, to: today)!
         choose(yesterday, in: "export-last-day", shown: today)
         exportWatched()
-        let header = NSPredicate(format: "label BEGINSWITH %@", "\(room), exported by smaltino on 20")
+        let header = NSPredicate(format: "label BEGINSWITH %@", "\(room), exported by Smaltino on 20")
         let asText = expectation(for: header, evaluatedWith: exported)
         XCTAssertEqual(XCTWaiter().wait(for: [asText], timeout: 60), .completed, "the period as text: \(exported.label.prefix(300))")
         let before = exported.label

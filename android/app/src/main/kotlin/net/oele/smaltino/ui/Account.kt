@@ -1237,7 +1237,7 @@ private fun Notifications() {
     Setting(
         t("Notifications"),
         if (on) {
-            t("New messages and invitations are announced while smaltino is not on screen.")
+            t("New messages and invitations are announced while Smaltino is not on screen.")
         } else {
             if (Push.built && woken || Built.staying == null) {
                 t("Off: nothing is announced.")
@@ -1273,7 +1273,7 @@ private fun Notifications() {
         }
     }
     if (blocked) {
-        Note(t("Android does not let smaltino show notifications. They can be allowed in Android's settings for smaltino."))
+        Note(t("Android does not let Smaltino show notifications. They can be allowed in Android's settings for Smaltino."))
         ListRow(
             t("Open Android's settings"),
             Modifier.outset().testTag("notify-android"),
@@ -1359,25 +1359,25 @@ private fun PushStatus(client: Client) {
             supporting = when (check) {
                 null -> t("Looking whether push works…")
                 Push.Check.NOT_BUILT -> if (staying) {
-                    t("This version of smaltino has no push: staying connected is what brings notifications.")
+                    t("This version of Smaltino has no push: staying connected is what brings notifications.")
                 } else {
-                    t("This version of smaltino has no push: nothing is announced while it is not on screen.")
+                    t("This version of Smaltino has no push: nothing is announced while it is not on screen.")
                 }
                 Push.Check.NO_TOKEN -> if (staying) {
-                    t("No push on this device: Google's push service gave smaltino no token, as is to be expected without Google Play services. Staying connected brings notifications instead.")
+                    t("No push on this device: Google's push service gave Smaltino no token, as is to be expected without Google Play services. Staying connected brings notifications instead.")
                 } else {
-                    t("No push on this device: Google's push service gave smaltino no token. Until it does, nothing is announced while smaltino is not on screen.")
+                    t("No push on this device: Google's push service gave Smaltino no token. Until it does, nothing is announced while Smaltino is not on screen.")
                 }
                 Push.Check.NOT_KNOWN -> if (staying) {
-                    t("The homeserver does not know this device, so it cannot wake it. smaltino tells it again at its next start; until then, staying connected brings notifications.")
+                    t("The homeserver does not know this device, so it cannot wake it. Smaltino tells it again at its next start; until then, staying connected brings notifications.")
                 } else {
-                    t("The homeserver does not know this device, so it cannot wake it. smaltino tells it again at its next start.")
+                    t("The homeserver does not know this device, so it cannot wake it. Smaltino tells it again at its next start.")
                 }
                 Push.Check.UNKNOWN -> t("The homeserver could not be asked whether it knows this device.")
                 Push.Check.WORKS -> if (staying) {
-                    t("Push works: the homeserver wakes smaltino through Google's push service when something arrives. Staying connected is not needed.")
+                    t("Push works: the homeserver wakes Smaltino through Google's push service when something arrives. Staying connected is not needed.")
                 } else {
-                    t("Push works: the homeserver wakes smaltino through Google's push service when something arrives.")
+                    t("Push works: the homeserver wakes Smaltino through Google's push service when something arrives.")
                 }
             },
             wrap = true,
@@ -1406,7 +1406,7 @@ private fun PushStatus(client: Client) {
                         val seconds = String.format(java.util.Locale.ROOT, "%.1f", result.millis / 1000.0)
                         t("It arrived after {seconds} s: push works on this device.", "seconds" to seconds)
                     }
-                    Push.Test.Refused -> t("The push gateway refused this device's token: Google's push service no longer knows it. smaltino has asked for a new one; try again in a moment.")
+                    Push.Test.Refused -> t("The push gateway refused this device's token: Google's push service no longer knows it. Smaltino has asked for a new one; try again in a moment.")
                     is Push.Test.Unreachable -> t("The push gateway could not be reached: {why}", "why" to result.why)
                     Push.Test.NeverCame -> t("The push gateway took it, and nothing arrived within half a minute: Google's push service did not deliver it to this device.")
                     Push.Test.NoToken -> t("There is no token to send it to.")
@@ -1469,11 +1469,11 @@ private fun DistributorStatus(client: Client, distributor: String) {
             t("Push"),
             Modifier.outset(),
             supporting = when {
-                !ready -> t("Waiting for {name} to give smaltino an address to be woken at…", "name" to name)
-                known == true && Built.staying == null -> t("Push works: the homeserver wakes smaltino through {name} when something arrives.", "name" to name)
-                known == true -> t("Push works: the homeserver wakes smaltino through {name} when something arrives. Staying connected is not needed.", "name" to name)
-                known == false && Built.staying == null -> t("The homeserver does not know this device, so it cannot wake it. smaltino tells it again at its next start.")
-                known == false -> t("The homeserver does not know this device, so it cannot wake it. smaltino tells it again at its next start; until then, staying connected brings notifications.")
+                !ready -> t("Waiting for {name} to give Smaltino an address to be woken at…", "name" to name)
+                known == true && Built.staying == null -> t("Push works: the homeserver wakes Smaltino through {name} when something arrives.", "name" to name)
+                known == true -> t("Push works: the homeserver wakes Smaltino through {name} when something arrives. Staying connected is not needed.", "name" to name)
+                known == false && Built.staying == null -> t("The homeserver does not know this device, so it cannot wake it. Smaltino tells it again at its next start.")
+                known == false -> t("The homeserver does not know this device, so it cannot wake it. Smaltino tells it again at its next start; until then, staying connected brings notifications.")
                 else -> t("The homeserver could not be asked whether it knows this device.")
             },
             wrap = true,
@@ -1503,10 +1503,10 @@ private fun StayingConnected() {
     Setting(
         t("Stay connected"),
         when {
-            wanted && pushed -> t("On, and not needed on this device: push wakes smaltino when something arrives. Switched off, the notification that says smaltino is running goes too.")
-            wanted -> t("smaltino goes on running after you leave it, and Android shows a notification that says so.")
+            wanted && pushed -> t("On, and not needed on this device: push wakes Smaltino when something arrives. Switched off, the notification that says Smaltino is running goes too.")
+            wanted -> t("Smaltino goes on running after you leave it, and Android shows a notification that says so.")
             pushed -> t("Off. Not needed on this device: it is woken through push when something arrives.")
-            else -> t("Off: Android stops smaltino soon after you leave it. Until you open it again, nothing new is announced.")
+            else -> t("Off: Android stops Smaltino soon after you leave it. Until you open it again, nothing new is announced.")
         },
         wanted,
         "stay",
@@ -1812,9 +1812,9 @@ private fun MatrixLinks() {
         t("Matrix links"),
         Modifier.outset().testTag(if (allowed) "matrix-links-allowed" else "matrix-links"),
         supporting = if (allowed) {
-            t("Links to rooms, messages and people open in smaltino, those from matrix.to too.")
+            t("Links to rooms, messages and people open in Smaltino, those from matrix.to too.")
         } else {
-            t("Links to rooms, messages and people open in smaltino. Those from matrix.to open in the browser until you allow them: in Android's settings for smaltino, under “Open by default”, turn on “Open supported links” and add matrix.to.")
+            t("Links to rooms, messages and people open in Smaltino. Those from matrix.to open in the browser until you allow them: in Android's settings for Smaltino, under “Open by default”, turn on “Open supported links” and add matrix.to.")
         },
         wrap = true,
     )
@@ -2349,7 +2349,7 @@ private fun Comparison(client: Client, verification: Verification, verified: Boo
                 verified -> Text(t("Accept the request on the device you are verifying. It shows there within moments."))
                 else -> {
                     Text(
-                        t("Open smaltino, Element or another Matrix app on a device where you are signed in and verified, and accept the request that appears there."),
+                        t("Open Smaltino, Element or another Matrix app on a device where you are signed in and verified, and accept the request that appears there."),
                     )
                     Quiet(t("Nothing appearing there?"))
                     TextButton(onClick = { attempt { client.requestVerification() } }) { Text(t("Ask again")) }

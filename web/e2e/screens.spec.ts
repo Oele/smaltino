@@ -869,7 +869,7 @@ async function screens(browser: Browser, large: boolean) {
   await a.getByRole("tab", { name: "Devices" }).click({ timeout: 15_000 });
   const vouched = a.getByRole("list", { name: "Verified devices" });
   await vouched.getByRole("listitem").first().waitFor({ timeout: 15_000 });
-  await vouched.getByRole("checkbox", { name: "Select: smaltino web" }).check();
+  await vouched.getByRole("checkbox", { name: "Select: Smaltino web" }).check();
   await a.screenshot({ path: `${SHOTS}/devices.png`, fullPage: true });
   await a.getByRole("button", { name: "Close" }).click();
   await a2.close();

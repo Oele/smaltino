@@ -1,4 +1,4 @@
-Fonts that come with smaltino, and the terms they come under.
+Fonts that come with Smaltino, and the terms they come under.
 
 Fixedsys Excelsior 3.02 (github.com/kika/fixedsys): released by its makers to the public domain (CC0 where that is not possible).
 

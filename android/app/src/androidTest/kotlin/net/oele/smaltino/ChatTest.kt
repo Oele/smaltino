@@ -1519,7 +1519,7 @@ class ChatTest : AppTest() {
             val (name, text) = saved.getAndSet(null)!!
             assertTrue(name, Regex("^Glaze \\d{4}-\\d\\d-\\d\\d\\.txt$").matches(name))
             val lines = text.lines()
-            assertTrue(lines[0], Regex("^Glaze, exported by smaltino on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$").matches(lines[0]))
+            assertTrue(lines[0], Regex("^Glaze, exported by Smaltino on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$").matches(lines[0]))
             assertTrue(text, lines.any { Regex("^\\[[^\\]]+\\] — .* created the room$").matches(it) })
             val said = lines.filter { "coat" in it }
             assertTrue(said.toString(), said.size == 2)
@@ -1590,7 +1590,7 @@ class ChatTest : AppTest() {
             waitUntil("the period saved") { saved.get() != null }
             val (_, before) = saved.getAndSet(null)!!
             val beforeLines = before.lines()
-            assertTrue(beforeLines[0], Regex("^Glaze, exported by smaltino on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$").matches(beforeLines[0]))
+            assertTrue(beforeLines[0], Regex("^Glaze, exported by Smaltino on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$").matches(beforeLines[0]))
             assertTrue(before, beforeLines.none { "coat" in it || "created the room" in it })
 
             // The first day after the last: said so, and no export until it is right.

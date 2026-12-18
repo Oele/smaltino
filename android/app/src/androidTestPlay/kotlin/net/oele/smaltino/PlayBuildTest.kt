@@ -78,7 +78,7 @@ class PlayBuildTest : PanelTest() {
         app.onNodeWithContentDescription("Account").performClick()
         accountTab("settings")
         waitFor("what push does here", hasTestTag("push"))
-        waitFor("no push in this build", hasText("This version of smaltino has no push: nothing is announced while it is not on screen."))
+        waitFor("no push in this build", hasText("This version of Smaltino has no push: nothing is announced while it is not on screen."))
         nothingThere("stay-on", "stay-off")
         shot("settings-play")
     }

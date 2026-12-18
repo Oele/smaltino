@@ -543,7 +543,7 @@ class CallsTest : AppTest() {
         val systemUi = "com.android.systemui"
         device.wait(Until.findObject(By.pkg(systemUi).res(ASKING)), TIMEOUT_MS)
             ?: throw AssertionError("Android did not ask whether the screen may be captured:\n${hierarchy(device)}")
-        // (Android 15 says "Start recording or casting with smaltino?", with "A single app" chosen.)
+        // (Android 15 says "Start recording or casting with Smaltino?", with "A single app" chosen.)
         device.findObject(By.pkg(systemUi).res(CHOICE))?.let { choice ->
             if (choice.findObject(By.text(WHOLE_SCREEN)) == null) {
                 choice.click()

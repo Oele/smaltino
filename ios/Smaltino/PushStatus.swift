@@ -135,9 +135,9 @@ struct PushStatus: View {
     private var found: String {
         switch check {
         case nil: t("Looking whether push works…")
-        case .notBuilt: t("This version of smaltino has no push: nothing is announced while it is not on screen.")
-        case .noToken: t("No push on this device yet: Apple's push service gave smaltino no token.")
-        case .notKnown: t("The homeserver does not know this device, so it cannot wake it. smaltino tells it again at its next start.")
+        case .notBuilt: t("This version of Smaltino has no push: nothing is announced while it is not on screen.")
+        case .noToken: t("No push on this device yet: Apple's push service gave Smaltino no token.")
+        case .notKnown: t("The homeserver does not know this device, so it cannot wake it. Smaltino tells it again at its next start.")
         case .unknown: t("The homeserver could not be asked whether it knows this device.")
         case .works: t("Push works: the homeserver wakes this device through Apple's push service when something arrives.")
         }

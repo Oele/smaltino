@@ -60,7 +60,7 @@ private fun askFingerprint(context: Context) {
     )
     prompt.authenticate(
         BiometricPrompt.PromptInfo.Builder()
-            .setTitle(t("Unlock smaltino"))
+            .setTitle(t("Unlock Smaltino"))
             .setNegativeButtonText(t("Use the code"))
             .setAllowedAuthenticators(BIOMETRIC_STRONG)
             .build(),
@@ -94,7 +94,7 @@ fun LockScreen() {
         verticalArrangement = Arrangement.spacedBy(Space.l, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(t("smaltino is locked"), style = MaterialTheme.typography.headlineSmall)
+        Text(t("Smaltino is locked"), style = MaterialTheme.typography.headlineSmall)
         // The last digit tries the code at once; a wrong one is the field's error.
         TextInput(
             code,
@@ -118,7 +118,7 @@ fun LockScreen() {
             onDismissRequest = { forgetting = false },
             title = { Text(t("Sign out of every account here?")) },
             text = {
-                Text(t("Without the code smaltino cannot be opened. Signing out takes the lock away with the accounts; your messages come back when you sign in again with your recovery key."))
+                Text(t("Without the code Smaltino cannot be opened. Signing out takes the lock away with the accounts; your messages come back when you sign in again with your recovery key."))
             },
             confirmButton = {
                 DangerTextButton(
@@ -147,7 +147,7 @@ fun AppLockSetting() {
     Setting(
         t("App lock"),
         if (AppLock.on) {
-            t("On: smaltino asks for its code when it is opened, and when it comes back after more than a minute away.")
+            t("On: Smaltino asks for its code when it is opened, and when it comes back after more than a minute away.")
         } else {
             t("Off: whoever has this device unlocked can read your conversations.")
         },
@@ -223,7 +223,7 @@ private fun NewLockCode(onDone: () -> Unit) {
         title = { Text(if (first == null) t("Choose a code") else t("Type the code again")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                Text(t("{n} digits that only you know: smaltino asks for them to be opened.", "n" to AppLock.DIGITS))
+                Text(t("{n} digits that only you know: Smaltino asks for them to be opened.", "n" to AppLock.DIGITS))
                 androidx.compose.runtime.key(first) {
                     LockCodeField(
                         code,

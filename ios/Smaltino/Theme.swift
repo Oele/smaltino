@@ -263,7 +263,7 @@ final class ThemeRoles: Sendable {
     }
 
     static let offered: [Offered] = [
-        Offered(id: "smaltino", name: "smaltino", light: true, sampleLight: Sample(ground: 0xF9F9F9, accent: 0x7E570F), sampleDark: Sample(ground: 0x131313, accent: 0xF3BD6E)),
+        Offered(id: "smaltino", name: "Smaltino", light: true, sampleLight: Sample(ground: 0xF9F9F9, accent: 0x7E570F), sampleDark: Sample(ground: 0x131313, accent: 0xF3BD6E)),
         Offered(id: "solarized", name: "Solarized", light: true, sampleLight: Sample(ground: 0xFDF6E3, accent: 0x005F96), sampleDark: Sample(ground: 0x002B36, accent: 0x58B0FA)),
         Offered(id: "gruvbox", name: "Gruvbox", light: true, sampleLight: Sample(ground: 0xFBF1C7, accent: 0x9F3300), sampleDark: Sample(ground: 0x282828, accent: 0xFF9246)),
         Offered(id: "catppuccin", name: "Catppuccin", light: true, sampleLight: Sample(ground: 0xEFF1F5, accent: 0x761DDD), sampleDark: Sample(ground: 0x1E1E2E, accent: 0xCEA9FA)),

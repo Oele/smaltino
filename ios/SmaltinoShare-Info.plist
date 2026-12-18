@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- What the build cannot say by a setting of its own: that SmaltinoShare is what iOS
-     offers in another app's "Share" as smaltino, for what (words, a link, one picture, one
+     offers in another app's "Share" as Smaltino, for what (words, a link, one picture, one
      video or one file), and which class it starts there. Everything else in the extension's
      Info.plist is generated (project.pbxproj). Kept here, outside the extension's folder, as
      SmaltinoNotifications-Info.plist is. -->

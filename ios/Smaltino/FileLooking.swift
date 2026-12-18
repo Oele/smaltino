@@ -70,7 +70,7 @@ private struct FileNotOpened: View {
                     }
                     .accessibilityIdentifier("file-save-or-share")
                 } footer: {
-                    Text(t("smaltino does not open a file of this kind itself: it could run what its sender put in it. Save it or share it to open it elsewhere."))
+                    Text(t("Smaltino does not open a file of this kind itself: it could run what its sender put in it. Save it or share it to open it elsewhere."))
                         .formNote()
                         .accessibilityIdentifier("file-not-opened")
                 }

@@ -195,7 +195,7 @@ final class AccountTests: AppTest {
             let label = element("device \(other.client.deviceId())").label
             XCTAssertTrue(label.contains("Not verified") && label.contains("test peer"), "a further one is not: \(label)")
         }
-        let mine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'device ' AND label CONTAINS 'smaltino on'")).firstMatch
+        let mine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'device ' AND label CONTAINS 'Smaltino on'")).firstMatch
         XCTAssertTrue(mine.label.contains("Not verified"), "this device is not vouched for yet: \(mine.label)")
 
         element("select all").tap()
@@ -218,7 +218,7 @@ final class AccountTests: AppTest {
         }
         XCTAssertTrue(app.buttons["sign out chosen"].waitForNonExistence(timeout: 10), "nothing chosen any more")
         XCTAssertTrue(firstRow.exists, "the first is still there")
-        XCTAssertTrue(showing("smaltino on").exists, "and so is this one")
+        XCTAssertTrue(showing("Smaltino on").exists, "and so is this one")
     }
 
     /// A new sign-in is verified from the list of devices: the request goes out from its

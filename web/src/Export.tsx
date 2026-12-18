@@ -72,7 +72,7 @@ function said(event: ExportedEvent, name: string): string | undefined {
 
 /** A conversation as text: a line on top, then each event with when and who. */
 export function exportText(roomName: string, events: ExportedEvent[], now = Date.now()): string {
-  const lines = [t("{room}, exported by smaltino on {time}", { room: roomName, time: stamp(now) }), ""];
+  const lines = [t("{room}, exported by Smaltino on {time}", { room: roomName, time: stamp(now) }), ""];
   for (const event of events) {
     const name = event.sender_name ?? localpart(event.sender);
     const words = said(event, name);

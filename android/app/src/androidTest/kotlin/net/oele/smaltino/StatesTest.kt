@@ -284,7 +284,7 @@ class StatesTest {
                     )
                     Banner(
                         Tone.Info,
-                        "Hear of new messages while smaltino is in the background?",
+                        "Hear of new messages while Smaltino is in the background?",
                         actions = listOf(BannerAction("Turn on", {}, main = true)),
                         onDismiss = {},
                     )
@@ -304,7 +304,7 @@ class StatesTest {
                     )
                     Banner(
                         Tone.Info,
-                        "smaltino 1791 (9fb2495) is available.",
+                        "Smaltino 1791 (9fb2495) is available.",
                         icon = Drawing.Download,
                         actions = listOf(BannerAction("Install", {}, main = true)),
                         onDismiss = {},

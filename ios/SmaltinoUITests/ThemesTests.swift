@@ -74,8 +74,11 @@ final class ThemesTests: RoomTest {
         appearance("Light")
         openSettings()
 
-        // smaltino's own as it comes: iOS's grouped ground, the gold.
+        // Smaltino's own as it comes: iOS's grouped ground, the gold; by the app's name as it
+        // is written.
         try await shows("smaltino", row: "smaltino", ground: 0xF2F2F7, accent: 0x7E570F)
+        let own = element("theme-smaltino").label
+        XCTAssertTrue(own.contains("Smaltino"), "Smaltino's own theme, by its name: \(own)")
 
         // Solarized, in light as light is chosen; the account keeps it.
         chooseTheme("solarized")

@@ -11706,6 +11706,8 @@ async fn a_pusher_has_the_homeserver_knock_at_the_gateway() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0]["pushkey"], pushkey);
     assert_eq!(kept[0]["app_id"], "net.oele.smaltino");
+    // (What other apps list the pusher as: the app's name, written as it is shown.)
+    assert_eq!(kept[0]["app_display_name"], "Smaltino", "{kept:?}");
     assert_eq!(kept[0]["kind"], "http");
     assert_eq!(kept[0]["data"]["account"], tag, "{kept:?}");
     // What the settings ask, to say whether push works: this key yes, another not.
@@ -11872,6 +11874,7 @@ async fn a_browser_s_pusher_carries_its_subscription_and_the_names() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0]["pushkey"], *key);
     assert_eq!(kept[0]["app_id"], "net.oele.smaltino.web");
+    assert_eq!(kept[0]["app_display_name"], "Smaltino", "{kept:?}");
     assert_eq!(kept[0]["data"]["url"], gateway.as_str());
     assert_eq!(kept[0]["data"]["endpoint"], endpoint);
     assert_eq!(kept[0]["data"]["auth"], auth);

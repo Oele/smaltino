@@ -1297,7 +1297,7 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
                     backOnMain { if (heard.now == null) heard.failed(e.message.orEmpty(), again = true) }
                 } catch (e: InternalException) {
                     // The core gave up on the question itself: said, not waited for.
-                    backOnMain { if (heard.now == null) heard.failed(t("smaltino could not look that up: {message}", "message" to e.message), again = true) }
+                    backOnMain { if (heard.now == null) heard.failed(t("Smaltino could not look that up: {message}", "message" to e.message), again = true) }
                 }
             }
             delay(1_500)

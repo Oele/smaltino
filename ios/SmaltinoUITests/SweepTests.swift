@@ -217,8 +217,8 @@ final class SweepTests: RoomTest {
         app.terminate()
         app.launchArguments = ["--mute", "--share-words", "From another app", "--share-group-file", "kept-\(run).db"]
         app.launch()
-        let smaltino = app.cells["smaltino"]
-        XCTAssertTrue(smaltino.waitForExistence(timeout: 30), "smaltino, in the sheet for sharing")
+        let smaltino = app.cells["Smaltino"]
+        XCTAssertTrue(smaltino.waitForExistence(timeout: 30), "Smaltino, in the sheet for sharing")
         smaltino.tap()
         XCTAssertTrue(app.navigationBars["Share to"].waitForExistence(timeout: 45), "the conversations to share to")
         tap(element("share-to \(room)"), until: element("send-to"), "the conversation chosen")

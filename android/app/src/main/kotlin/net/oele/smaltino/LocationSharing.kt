@@ -176,7 +176,7 @@ class LocationService : Service(), LocationListener {
         val notification = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFC98A12.toInt())
-            .setContentTitle(t("smaltino shares your location"))
+            .setContentTitle(t("Smaltino shares your location"))
             .setContentText(
                 until?.let { t("Until {time}", "time" to DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it))) }
                     ?: t("Live location"),

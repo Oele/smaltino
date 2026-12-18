@@ -542,7 +542,7 @@ writeFileSync(new URL("../../web/src/theme.css", import.meta.url), `${css}\n`);
 // sample of its ground and accent in light and dark.
 const sample = (scheme) => (scheme ? { ground: lower(scheme.roles.surface), accent: lower(scheme.roles.primary) } : null);
 const offered = [
-  { id: "smaltino", name: "smaltino", light: true, sample: { light: sample(gold.light), dark: sample(gold.dark) } },
+  { id: "smaltino", name: "Smaltino", light: true, sample: { light: sample(gold.light), dark: sample(gold.dark) } },
   ...KNOWN.map((theme) => {
     const made = themes.find((t) => t.palette === theme.id);
     return { id: theme.id, name: theme.name, light: Boolean(made.light), sample: { light: sample(made.light), dark: sample(made.dark) } };

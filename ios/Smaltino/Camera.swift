@@ -42,8 +42,8 @@ enum Camera {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: return nil
         case .notDetermined:
-            return await AVCaptureDevice.requestAccess(for: .video) ? nil : t("The camera is not allowed for smaltino.")
-        default: return t("The camera is not allowed for smaltino.")
+            return await AVCaptureDevice.requestAccess(for: .video) ? nil : t("The camera is not allowed for Smaltino.")
+        default: return t("The camera is not allowed for Smaltino.")
         }
     }
 

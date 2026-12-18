@@ -93,9 +93,9 @@ export function App() {
       return (
         <main className="center">
           <div className="login">
-            <h1>smaltino</h1>
+            <h1>Smaltino</h1>
             <p>
-              {t("smaltino is open in another tab or window of this browser. It works in one place at a time, because both would be writing to the same local data.")}
+              {t("Smaltino is open in another tab or window of this browser. It works in one place at a time, because both would be writing to the same local data.")}
             </p>
             <button className="filled"
               onClick={() => {

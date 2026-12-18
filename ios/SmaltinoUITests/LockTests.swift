@@ -96,7 +96,7 @@ final class LockTests: AppTest {
         enter("1234", in: "lock-new-code-again")
         app.buttons["lock-next"].tap()
         turned(lock, on: true, "the lock on")
-        XCTAssertTrue(showing("On: smaltino asks for its code when it is opened").waitForExistence(timeout: 10), "what the lock does")
+        XCTAssertTrue(showing("On: Smaltino asks for its code when it is opened").waitForExistence(timeout: 10), "what the lock does")
         shot("app-lock-setting")
         closeAccount()
         XCTAssertFalse(locked.exists, "open, right after the code was chosen")
@@ -109,7 +109,7 @@ final class LockTests: AppTest {
         // Away long enough: locked, and nothing of the app shows.
         leave(for: away + 4)
         XCTAssertTrue(locked.waitForExistence(timeout: 30), "the lock's screen")
-        XCTAssertTrue(showing("smaltino is locked").exists)
+        XCTAssertTrue(showing("Smaltino is locked").exists)
         XCTAssertFalse(app.buttons["account"].exists, "the app hidden")
         XCTAssertFalse(app.buttons["search-open"].exists, "the app hidden")
         shot("app-locked")
@@ -195,7 +195,7 @@ final class LockTests: AppTest {
         // Forgotten: out by signing out, asked first.
         app.buttons["lock-forgotten"].tap()
         XCTAssertTrue(showing("Sign out of every account here?").waitForExistence(timeout: 10), "asked first")
-        XCTAssertTrue(showing("Without the code smaltino cannot be opened.").exists, "what it means")
+        XCTAssertTrue(showing("Without the code Smaltino cannot be opened.").exists, "what it means")
         shot("app-lock-forgotten")
         // (iOS has two buttons of that name in its question, one in the other.)
         app.alerts.buttons["lock-sign-out"].firstMatch.tap()
