@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,8 +120,12 @@ sealed interface Leading {
     /** A box to tick: a touch anywhere on the row ticks it, and the row is the checkbox to a screen reader. */
     class Check(val checked: Boolean, val onChange: (Boolean) -> Unit) : Leading
 
-    /** One of a few to choose: a touch anywhere on the row chooses it. */
-    class Radio(val selected: Boolean, val onSelect: () -> Unit) : Leading
+    /**
+     * One of a few to choose: a touch anywhere on the row chooses it. Without [onSelect] it is
+     * shown as it stands and cannot be touched (a row of a sheet that the edge of the screen
+     * cuts off: [SheetChoice]).
+     */
+    class Radio(val selected: Boolean, val onSelect: (() -> Unit)?) : Leading
 
     /**
      * A reaction (an emoji, or the picture of one of a room's own), as large as a picture is at
@@ -236,7 +241,13 @@ fun ListRow(
     val around = if (inset) Space.xs else 0.dp
     val acting = when {
         leading is Leading.Check -> Modifier.toggleable(leading.checked, enabled = enabled, role = Role.Checkbox, onValueChange = leading.onChange)
-        leading is Leading.Radio -> Modifier.selectable(leading.selected, enabled = enabled, role = Role.RadioButton, onClick = leading.onSelect)
+        leading is Leading.Radio && leading.onSelect != null ->
+            Modifier.selectable(leading.selected, enabled = enabled, role = Role.RadioButton, onClick = leading.onSelect)
+        // Not touched now, but still read as the choice it is, and whether it holds.
+        leading is Leading.Radio -> Modifier.semantics(mergeDescendants = true) {
+            this.selected = leading.selected
+            role = Role.RadioButton
+        }
         trailing is Trailing.Switch -> Modifier.toggleable(trailing.on, enabled = enabled, role = Role.Switch, onValueChange = trailing.onChange)
         trailing is Trailing.Check -> Modifier.toggleable(trailing.checked, enabled = enabled, role = Role.Checkbox, onValueChange = trailing.onChange)
         onClick != null || onLongClick != null -> Modifier.combinedClickable(

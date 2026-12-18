@@ -381,6 +381,15 @@ abstract class AppTest {
         }
     }
 
+    /**
+     * Sets the device's font scale (2 is Android 14's largest): for the app as it starts again
+     * ([startAgain]). A test that sets it puts it back to 1 after itself.
+     */
+    protected fun fontScale(scale: Float) {
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("settings put system font_scale $scale"))
+            .use { it.readBytes() }
+    }
+
     /** The screen as it is this moment, whether it is still or not. */
     protected fun shotNow(name: String) {
         if (!shots) return

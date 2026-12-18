@@ -1,6 +1,5 @@
 package net.oele.smaltino
 
-import android.os.ParcelFileDescriptor
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -42,11 +41,6 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RoomBarTest : AppTest() {
     private val dp get() = instrumentation.targetContext.resources.displayMetrics.density
-
-    private fun fontScale(scale: Float) {
-        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("settings put system font_scale $scale"))
-            .use { it.readBytes() }
-    }
 
     @After
     fun usualFontScale() = fontScale(1f)

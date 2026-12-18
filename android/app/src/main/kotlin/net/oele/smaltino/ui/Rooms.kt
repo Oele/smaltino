@@ -1207,7 +1207,7 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
             // sync has brought the account's rules).
             SectionHeader(t("Notifications"))
             for ((how, says) in hearingChoices()) {
-                ListRow(says, leading = Leading.Radio(now?.notifying == how) { act { client.setNotifying(room.id, how) } })
+                SheetChoice(says, now?.notifying == how) { act { client.setNotifying(room.id, how) } }
             }
             // (Not while parental control holds.)
             if (!LocalParentalLock.current) {

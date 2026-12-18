@@ -405,17 +405,41 @@ internal fun Action(drawing: Drawing, label: String, danger: Boolean = false, mo
     ListRow(label, modifier, leading = Leading.Icon(drawing), danger = danger, onClick = onClick)
 }
 
+/** One thing to do in a sheet: an [Action], kept from the edge of the screen ([cutOff]). */
 @Composable
 internal fun SheetAction(drawing: Drawing, label: String, danger: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    // A partially expanded sheet can expose just a sliver of the next action
-    // (even Delete) at the bottom edge. Leave that space for dragging the sheet.
+    val (row, cut) = cutOff(modifier)
+    Action(drawing, label, danger, row, if (cut) null else onClick)
+}
+
+/**
+ * One of a few to choose in a sheet (how much to hear of a room): a row with its mark, kept
+ * from the edge of the screen as [SheetAction] is ([cutOff]). Cut off, it still says whether
+ * it holds.
+ */
+@Composable
+internal fun SheetChoice(label: String, chosen: Boolean, modifier: Modifier = Modifier, onChoose: () -> Unit) {
+    val (row, cut) = cutOff(modifier)
+    ListRow(label, row, leading = Leading.Radio(chosen, if (cut) null else onChoose))
+}
+
+/**
+ * Whether a row of a sheet is cut off with less than a touch target of it showing, and the
+ * row's [modifier] for that. A sheet that opens halfway can leave just a sliver of the row
+ * under its last whole one at the bottom edge of the screen (18dp of "Mute" in the room's
+ * sheet, 11dp of "Delete" in a message's): such a row is hidden and cannot be touched until
+ * the sheet is drawn up over it, so that the space is there to drag the sheet by. At large
+ * text a row is taller, and stays as it is while 48dp of it show.
+ */
+@Composable
+private fun cutOff(modifier: Modifier): Pair<Modifier, Boolean> {
     val minHeight = with(LocalDensity.current) { 48.dp.toPx() }
-    var clipped by remember { mutableStateOf(false) }
+    var cut by remember { mutableStateOf(false) }
     val row = modifier.onGloballyPositioned {
         val visible = it.boundsInWindow().height
-        clipped = visible > 0 && visible < minHeight
+        cut = visible > 0 && visible < minHeight
     }
-    Action(drawing, label, danger, if (clipped) row.alpha(0f) else row, if (clipped) null else onClick)
+    return (if (cut) row.alpha(0f) else row) to cut
 }
 
 /**

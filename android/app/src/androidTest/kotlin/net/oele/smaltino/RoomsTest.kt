@@ -12,6 +12,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasContentDescription
@@ -426,6 +427,65 @@ class RoomsTest : AppTest() {
         assertEquals("choices marked", 1, app.onAllNodes(chosen).fetchSemanticsNodes().size)
         back()
         waitUntil("the sheet gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /**
+     * A room's sheet opens halfway, where the bottom edge of the screen cuts through one of its
+     * rows: what shows of that row is not there to be touched by mistake, at the usual size of
+     * text and at twice it. Every row of the sheet that can be touched shows at least 48dp of
+     * itself; drawn up, the sheet has the lower rows to touch, and "Mute" mutes. The back key
+     * lets a drawn-up sheet down to halfway first, as Material's does, and the row cut off
+     * there is out of reach again. (On a 1080 by 2400 screen at 420dpi, 18dp of "Mute" stood
+     * at the bottom edge, and could be touched.)
+     */
+    @Test
+    fun aRoomsSheetOpenedHalfwayLeavesNoSliverOfARowToTouch() {
+        register("una$run", "una-secret-1")
+        val elsewhere = peer("una$run", "una-secret-1")
+        runBlocking { elsewhere.createRoom("Slip trail", emptyList(), false, null) }
+        signIn("una$run", "una-secret-1")
+        waitFor("the room in the list", hasText("Slip trail"))
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+        val inSheet = hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle))
+        fun touchable(where: String) {
+            for (row in app.onAllNodes(hasClickAction() and inSheet).fetchSemanticsNodes()) {
+                val shown = row.boundsInWindow.height
+                val what = row.config.getOrNull(SemanticsProperties.Text)?.joinToString() ?: row.config.toString()
+                assertTrue("$where: $shown px of “$what” to touch", shown <= 0f || shown >= 48 * dp - 1)
+            }
+        }
+        try {
+            for ((scale, size) in listOf(1f to "usual", 2f to "large")) {
+                if (scale != 1f) {
+                    fontScale(scale)
+                    startAgain()
+                    waitFor("the room in the list, at twice the size", hasText("Slip trail"))
+                }
+                app.onNode(hasText("Slip trail")).performTouchInput { longClick() }
+                waitFor("what can be done about the room", hasText("Notifications"))
+                waitFor("every message heard, as the room was made", isSelected() and hasText("All messages"))
+                app.waitForIdle()
+                touchable("halfway, at the $size size")
+                shot("room-sheet-halfway-$size")
+                expandSheet()
+                touchable("drawn up, at the $size size")
+                val mute = app.onNodeWithText("Mute").performScrollTo()
+                assertTrue("“Mute” whole, at the $size size", mute.fetchSemanticsNode().boundsInWindow.height >= 48 * dp - 1)
+                if (scale == 1f) {
+                    back()
+                    waitFor("the sheet halfway again", SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
+                    touchable("halfway again, at the $size size")
+                    back()
+                    waitUntil("the sheet gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
+                } else {
+                    mute.performClick()
+                    waitUntil("the sheet gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
+                    waitFor("the muted mark on the room", hasText("Slip trail") and hasContentDescription("Muted"))
+                }
+            }
+        } finally {
+            fontScale(1f)
+        }
     }
 
     /**
