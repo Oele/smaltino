@@ -108,22 +108,18 @@ class AppTest: XCTestCase {
     }
 
     /// Chooses `day` in the date field the tests know as `field` (DateField.swift, the export's
-    /// and the search's days), in iOS's calendar as a person does: opened from the date in its
-    /// row (its button, which VoiceOver hears as the field's name with the day as its value), a
-    /// month on or back for each between `shown` (the day it holds) and `day`, the day touched,
-    /// and the calendar closed again with a touch beside it; the field then says the day. iOS
+    /// and the search's days), in iOS's calendar as a person does: opened from its row (a
+    /// button, which VoiceOver hears as the field's name with the day as its value), a month on
+    /// or back for each between `shown` (the day it holds) and `day`, the day touched, and the
+    /// calendar closed again with a touch beside it; the field then says the day. iOS
     /// names each day of its calendar with its weekday, month and number ("Wednesday, November
     /// 25"): found here by the month and the number alone, the number as a word of its own (not
     /// the 25 of 2025), in whichever order they stand.
     func chooseDay(_ day: Date, in field: String, shown: Date) {
         let calendar = Calendar.current
-        let row = element(field)
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "the date field \(field)")
-        // (The date stands at the row's end, a button, touched where it is drawn; its name at
-        // the start opens nothing.)
-        let date = row.buttons.firstMatch
-        XCTAssertTrue(date.exists, "the date in \(field): \(row.debugDescription)")
-        element("\(field)-date").tap()
+        let date = element(field)
+        XCTAssertTrue(date.waitForExistence(timeout: 10), "the date field \(field)")
+        date.tap()
         let days = app.datePickers.collectionViews.firstMatch
         XCTAssertTrue(days.waitForExistence(timeout: 10), "iOS's calendar: \(app.debugDescription)")
         let month = { (date: Date) in calendar.component(.year, from: date) * 12 + calendar.component(.month, from: date) }

@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// A day chosen in a form (the export's first and last day, the search's two days): its name at
-/// the row's start and, at its end, the day as the app's language writes it ("Dec 18, 2026") on
-/// a capsule, a button that opens iOS's calendar in a popover beside it. The calendar stays open
-/// as a day is chosen in it, as iOS's own does, and closes with a touch beside it.
+/// A day chosen in a form (the export's first and last day, the search's two days): a row that
+/// is one button, its name at the start and, at its end, the day as the app's language writes it
+/// ("Dec 18, 2026") on a capsule; a touch anywhere on it opens iOS's calendar in a popover beside
+/// the capsule. The calendar stays open as a day is chosen in it, as iOS's own does, and closes
+/// with a touch beside it.
 ///
 /// In place of iOS's compact date picker, which opens the same calendar but writes the day in
 /// its field in the calendar's accent while the calendar is open. One accent could not serve
@@ -15,10 +16,10 @@ import SwiftUI
 /// keeps its days readable (`calendarAccent(holding:)`, Palette.swift).
 ///
 /// To VoiceOver one button: its name, the day as its value, and that it opens a calendar, whose
-/// days are iOS's own. At the accessibility sizes of text the day stands under its name, and the
-/// calendar comes as a sheet with Done, where it has the room to grow. The tests know the row as
-/// `id`, the day's button in it as its only button (which a list makes as large as the row, to
-/// XCTest), where the day stands as `<id>-date`, and Done as `<id>-done`.
+/// days are iOS's own. (The name is in the button: a name beside it, hidden from VoiceOver,
+/// was still there in a form's row, heard a second time.) At the accessibility sizes of text the
+/// day stands under its name, and the calendar comes as a sheet with Done, where it has the
+/// room to grow. The tests know the row as `id` and Done as `<id>-done`.
 struct DateField: View {
     let label: String
     @Binding var date: Date
@@ -26,7 +27,12 @@ struct DateField: View {
     var range: ClosedRange<Date>?
     let id: String
     @State private var open = false
+    /// Where the capsule stands in the row (`space`): the popover points at it.
+    @State private var capsule = CGRect.zero
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The row's own space, in which the capsule is found.
+    private static let space = "date-field"
 
     /// How wide the calendar stands in its popover, as iOS's compact picker has it: a popover
     /// asks its content how wide it would be by itself, and iOS's calendar says next to
@@ -51,14 +57,13 @@ struct DateField: View {
         let layout = large
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s))
             : AnyLayout(HStackLayout(spacing: Space.m))
-        layout {
-            // (The button says it.)
-            Text(label)
-                .font(.bodyLarge)
-                .foregroundStyle(Theme.onSurface)
-                .accessibilityHidden(true)
-            if !large { Spacer(minLength: 0) }
-            Button { open = true } label: {
+        Button { open = true } label: {
+            layout {
+                Text(label)
+                    .font(.bodyLarge)
+                    .foregroundStyle(Theme.onSurface)
+                    .multilineTextAlignment(.leading)
+                if !large { Spacer(minLength: 0) }
                 Text(shown)
                     .font(.bodyLarge)
                     .foregroundStyle(Theme.onSurface)
@@ -66,21 +71,19 @@ struct DateField: View {
                     .padding(.horizontal, Space.m)
                     .padding(.vertical, Space.s)
                     .background(Capsule().fill(Self.ground(open: open)))
-                    .touchArea()
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { capsule = $0 }
             }
-            .buttonStyle(.pressed)
-            .accessibilityLabel(label)
-            .accessibilityValue(shown)
-            .accessibilityHint(t("Opens a calendar"))
-            .popover(isPresented: $open) { calendar(large: large) }
-            // (For the tests, where the day stands: to XCTest a list gives a row's button the
-            // whole row.)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("\(id)-date")
+            .contentShape(Rectangle())
+            .coordinateSpace(.named(Self.space))
         }
+        .buttonStyle(.pressed)
         .motion(Motion.standard(Motion.short), value: open)
-        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+        .accessibilityValue(shown)
+        .accessibilityHint(t("Opens a calendar"))
         .accessibilityIdentifier(id)
+        // (Beside the capsule, where the day is.)
+        .popover(isPresented: $open, attachmentAnchor: .rect(.rect(capsule))) { calendar(large: large) }
     }
 
     /// iOS's calendar of the day, with the accent that keeps the day chosen readable: in a

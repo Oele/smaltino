@@ -595,8 +595,8 @@ final class SearchTests: AppTest {
     /// Whether each of `days` can be chosen in the calendar the date field `field` opens (in
     /// the month it shows), and the calendar closed again with a touch beside it.
     private func choosable(in field: String, _ days: [(Date, Bool)]) {
-        let date = element("\(field)-date")
-        XCTAssertTrue(date.waitForExistence(timeout: 10), "the date of \(field)")
+        let date = element(field)
+        XCTAssertTrue(date.waitForExistence(timeout: 10), "the date field \(field)")
         date.tap()
         let grid = app.datePickers.collectionViews.firstMatch
         XCTAssertTrue(grid.waitForExistence(timeout: 10), "the calendar of \(field)")

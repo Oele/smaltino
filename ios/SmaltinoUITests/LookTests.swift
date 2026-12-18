@@ -536,20 +536,21 @@ final class LookTests: RoomTest {
         }
 
         // The date of a form's date field, as the field shows it, closed or with its calendar
-        // open: the contrast of its words on the field's ground, 4.5:1 or more; says where it
-        // stands. (Where the date is drawn, `<field>-date`, DateField.swift; or, for iOS's
-        // compact picker, its button. While a popover is open, what is under it may be hidden
-        // from XCTest, as the compact picker's date was: then where it stood closed, `closed`,
-        // which a popover beside it does not move.)
+        // open: the contrast of its words on the field's ground, 4.5:1 or more; says where the
+        // field stands. The day's capsule stands at the end of the row (a button, DateField.swift),
+        // as high as its words: a band across the row's later half, a fifth of its height above
+        // and below its middle, is mostly the capsule, its ground, and its words, whatever of the
+        // row's ground it takes in beside them. (While a popover is open, what is under it may be
+        // hidden from XCTest: then where the field stood closed, `closed`, which a popover beside
+        // it does not move.)
         @discardableResult
         func field(_ picker: String, _ what: String, closed: CGRect? = nil) -> CGRect? {
-            let drawn = element("\(picker)-date")
-            let date = drawn.exists ? drawn : element(picker).buttons.firstMatch
-            guard let frame = date.exists ? date.frame : closed else {
+            let row = element(picker)
+            guard let frame = row.exists ? row.frame : closed else {
                 findings.append("\(what): no date to measure in the field \(picker)")
                 return nil
             }
-            let middle = frame.insetBy(dx: frame.width * 0.1, dy: frame.height * 0.25)
+            let middle = CGRect(x: frame.midX, y: frame.midY - frame.height * 0.2, width: frame.width / 2 - 24, height: frame.height * 0.4)
             var capture: XCUIScreenshot?
             _ = shot(what) { picture in
                 capture = picture
@@ -559,7 +560,7 @@ final class LookTests: RoomTest {
                 findings.append("\(what): nothing measured of the field \(picker) at \(frame)")
                 return frame
             }
-            let line = "\(what) field \(picker) at \(frame)\(date.exists ? "" : " (as closed)"): \(hex(words.ink)) on \(hex(words.ground)), \(words.ratio)"
+            let line = "\(what) field \(picker) at \(frame)\(row.exists ? "" : " (as closed)"): \(hex(words.ink)) on \(hex(words.ground)), \(words.ratio)"
             note(line)
             if words.ratio < 4.5 { findings.append("\(line): the date under 4.5:1") }
             return frame
@@ -568,15 +569,15 @@ final class LookTests: RoomTest {
         // its row's end (as the export's test chooses a day), measured as the conversation's
         // is, with today chosen, another day where `another` and today again, and closed with a
         // touch beside it; the field's date measured closed and open. At the large size the
-        // calendar comes as a sheet over the form, closed with its Done (DateField.swift): the
-        // field's date is measured closed only, the sheet standing over it while it is open.
+        // calendar comes as a sheet over the form, closed with its Done (DateField.swift).
         func formDate(_ picker: String, holds: Date, another: Bool, _ look: String) throws {
             let row = element(picker)
             XCTAssertTrue(row.waitForExistence(timeout: 10), "the date field \(picker)")
-            let date = element("\(picker)-date")
-            reach(date, "the date of \(picker)")
-            let closed = field(picker, "\(named)-\(picker)-closed-\(look)")
-            date.tap()
+            reach(row, "the date field \(picker)")
+            // (At the large size the day stands under the field's name: its words are measured
+            // at the usual size, in the same colours.)
+            let closed = larger ? nil : field(picker, "\(named)-\(picker)-closed-\(look)")
+            row.tap()
             XCTAssertTrue(days.waitForExistence(timeout: 10), "iOS's calendar of \(picker)")
             shown = holds
             let popover = !larger
