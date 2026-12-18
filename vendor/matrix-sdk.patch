@@ -373,7 +373,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
 @@ -144,6 +163,7 @@
      },
  };
-
+ 
 +mod archived_rooms;
  mod builder;
  pub(crate) mod caches;
@@ -481,7 +481,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Get the default presence state used by generated sync requests.
      pub(crate) fn sync_presence(&self) -> PresenceState {
          self.inner.sync_presence.read().unwrap().clone()
-@@ -2425,6 +2499,19 @@
+@@ -2459,6 +2533,19 @@
              self.auth_ctx().set_access_token_expired(access_token);
          }
  
@@ -501,7 +501,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          result
      }
  
-@@ -4351,6 +4438,24 @@
+@@ -4385,6 +4472,24 @@
          // Disable send queues so no new sends hit the stores.
          self.send_queue().set_enabled(false).await;
  

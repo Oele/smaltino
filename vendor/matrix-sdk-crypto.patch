@@ -118,7 +118,7 @@ diff -ruN a/src/store/mod.rs b/src/store/mod.rs
  
  //! Types and traits to implement the storage layer for the [`OlmMachine`]
  //!
-@@ -1167,7 +1171,14 @@
+@@ -1172,7 +1176,14 @@
          changes.private_identity = Some(identity.clone());
          changes.identities.new.push(UserIdentityData::Own(public_identity));
  
@@ -278,7 +278,7 @@ diff -ruN a/src/verification/mod.rs b/src/verification/mod.rs
  
  mod cache;
  mod event_enums;
-@@ -608,7 +612,19 @@
+@@ -648,7 +652,19 @@
      async fn request_missing_secrets(&self) -> Result<Vec<GossipRequest>, CryptoStoreError> {
          let mut secrets = self.private_identity.get_missing_secrets().await;
  

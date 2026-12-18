@@ -8,13 +8,13 @@ diff -ruN a/src/client.rs b/src/client.rs
 +//
 +// Changed for smaltino to persist a restored membership under the state-store lock.
 +// See vendor/README.md and vendor/matrix-sdk-base.patch.
-
+ 
  #[cfg(feature = "e2e-encryption")]
  use std::sync::Arc;
 @@ -641,6 +644,16 @@
          self.state_store.lock()
      }
-
+ 
 +    /// Save a set of state changes while holding the guard from [`Self::state_store_lock`].
 +    pub async fn save_state_changes_with_guard(
 +        &self,
