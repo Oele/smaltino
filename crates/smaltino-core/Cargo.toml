@@ -19,7 +19,7 @@ futures-util = "0.3"
 matrix-sdk = { workspace = true, features = ["e2e-encryption", "experimental-element-recent-emojis", "unstable-msc4354"] }
 matrix-sdk-ui = { workspace = true, features = ["unstable-msc4354"] }
 # For what matrix-sdk does not pass on of it: how an identity stands (`identities.rs`).
-matrix-sdk-crypto = { version = "0.20.1", default-features = false }
+matrix-sdk-crypto = { version = "0.21.0", default-features = false }
 mime = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -38,8 +38,8 @@ unicode-normalization = "0.1"
 emojis = "0.9"
 url = "2"
 # MatrixRTC signalling and its Matrix SDK adapter must use the same revision.
-vermiculatum = { git = "https://github.com/Oele/vermiculatum.git", rev = "b1e2a880569b9e85c2a1c0ccdfe689d2752c7efe" }
-vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "b1e2a880569b9e85c2a1c0ccdfe689d2752c7efe" }
+vermiculatum = { git = "https://github.com/Oele/vermiculatum.git", rev = "218b987f25e27f72bd9e68d67cd7fe688be76210" }
+vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "218b987f25e27f72bd9e68d67cd7fe688be76210" }
 ts-rs = { version = "12", optional = true }
 uniffi = { version = "0.32", optional = true }
 
@@ -54,9 +54,9 @@ uniffi = ["dep:uniffi"]
 js-sys = "0.3"
 matrix-sdk = { workspace = true, features = ["indexeddb", "js"] }
 # Two of a device's stores opened on their own, for the same.
-matrix-sdk-indexeddb = { version = "0.20.1", default-features = false, features = ["e2e-encryption", "state-store"] }
+matrix-sdk-indexeddb = { version = "0.21.0", default-features = false, features = ["e2e-encryption", "state-store"] }
 matrix-sdk-ui = { workspace = true, features = ["js"] }
-vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "b1e2a880569b9e85c2a1c0ccdfe689d2752c7efe", features = ["js"] }
+vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "218b987f25e27f72bd9e68d67cd7fe688be76210", features = ["js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 

@@ -760,7 +760,8 @@ async fn fetch_pictures(
         };
         let media = &media;
         async move {
-            match timeout(media.get_media_content(&request, true), left()).await {
+            let fetch = media.get_media_content(&request, true).into_future();
+            match timeout(fetch, left()).await {
                 Ok(Ok(bytes)) => Some(bytes),
                 Ok(Err(e)) => {
                     tracing::debug!(uri, "no picture: {e}");

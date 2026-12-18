@@ -137,7 +137,7 @@ diff -ruN a/src/account.rs b/src/account.rs
 diff -ruN a/src/client/archived_rooms.rs b/src/client/archived_rooms.rs
 --- a/src/client/archived_rooms.rs
 +++ b/src/client/archived_rooms.rs
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,169 @@
 +// Copyright 2026 The smaltino authors
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -267,9 +267,10 @@ diff -ruN a/src/client/archived_rooms.rs b/src/client/archived_rooms.rs
 +                    (info, RoomInfoNotableUpdateReasons::MEMBERSHIP)
 +                })
 +                .map_err(StoreError::from)?;
-+                let _ = room
-+                    .room_member_updates_sender
-+                    .send(RoomMembersUpdate::Partial([user.to_owned()].into()));
++                let _ = room.room_member_updates_sender.send(RoomMembersUpdate::Partial {
++                    user_ids: [user.to_owned()].into(),
++                    power_levels_changed: false,
++                });
 +            }
 +        }
 +        Ok(())
@@ -370,7 +371,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  
  #[cfg(feature = "unstable-msc4536")]
  use std::sync::OnceLock as StdOnceLock;
-@@ -144,6 +163,7 @@
+@@ -150,6 +169,7 @@
      },
  };
  
@@ -378,7 +379,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  mod builder;
  pub(crate) mod caches;
  pub(crate) mod futures;
-@@ -194,6 +214,17 @@
+@@ -200,6 +220,17 @@
      TokensRefreshed,
  }
  
@@ -396,7 +397,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  /// Information about the server vendor obtained from the federation API.
  #[derive(Debug, Clone, PartialEq, Eq)]
  #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-@@ -263,6 +294,21 @@
+@@ -269,6 +300,21 @@
      #[cfg(feature = "e2e-encryption")]
      pub(crate) backup_modify_lock: Mutex<()>,
  
@@ -418,7 +419,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Lock ensuring that we're going to attempt to upload backups for a single
      /// requester.
      #[cfg(feature = "e2e-encryption")]
-@@ -338,6 +384,13 @@
+@@ -344,6 +390,13 @@
      /// The sliding sync version.
      sliding_sync_version: StdRwLock<SlidingSyncVersion>,
  
@@ -432,7 +433,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Default presence state to send with generated sync requests.
      ///
      /// This is process-local. Consumers that create clients in multiple
-@@ -456,6 +509,8 @@
+@@ -462,6 +515,8 @@
          broadcast::Sender<Option<DuplicateOneTimeKeyErrorMessage>>,
  
      pub(crate) media_fetcher: RwLock<Arc<dyn MediaFetcher>>,
@@ -441,7 +442,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  
      /// When `Some`, `m.call` auto-sync is enabled and the held
      /// [`AutomaticCallStatus`] owns the event handler registration. Dropping
-@@ -513,6 +568,8 @@
+@@ -519,6 +574,8 @@
              homeserver: StdRwLock::new(homeserver),
              auth_ctx,
              sliding_sync_version: StdRwLock::new(sliding_sync_version),
@@ -450,7 +451,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              sync_presence,
              http_client,
              base_client,
-@@ -548,6 +605,8 @@
+@@ -554,6 +611,8 @@
              #[cfg(feature = "e2e-encryption")]
              duplicate_key_upload_error_sender: broadcast::channel(1).0,
              media_fetcher: RwLock::new(media_fetcher),
@@ -459,7 +460,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              #[cfg(feature = "unstable-msc4426")]
              automatic_call_status: StdMutex::new(None),
          };
-@@ -827,6 +886,21 @@
+@@ -833,6 +892,21 @@
          *lock = version;
      }
  
@@ -481,7 +482,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Get the default presence state used by generated sync requests.
      pub(crate) fn sync_presence(&self) -> PresenceState {
          self.inner.sync_presence.read().unwrap().clone()
-@@ -2459,6 +2533,19 @@
+@@ -2475,6 +2549,19 @@
              self.auth_ctx().set_access_token_expired(access_token);
          }
  
@@ -501,7 +502,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          result
      }
  
-@@ -4385,6 +4472,24 @@
+@@ -4549,6 +4636,24 @@
          // Disable send queues so no new sends hit the stores.
          self.send_queue().set_enabled(false).await;
  
@@ -526,66 +527,6 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          // Close all stores (waits for in-flight ops, closes connections).
          self.base_client().close_stores().await?;
  
-diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
---- a/src/encryption/mod.rs
-+++ b/src/encryption/mod.rs
-@@ -363,7 +363,11 @@
-     /// Continue the cross-signing reset by either waiting for the
-     /// authentication to be done on the side of the OAuth 2.0 server or by
-     /// providing additional [`AuthData`] the homeserver requires.
--    pub async fn auth(&self, auth: AuthData) -> Result<()> {
-+    ///
-+    /// Returns `true` if this call completed the reset. Returns `false` if the
-+    /// reset was cancelled or if a concurrent call completed it instead, in
-+    /// which case no new identity was uploaded by this call.
-+    pub async fn auth(&self, auth: AuthData) -> Result<bool> {
-         // Poll to see whether the reset has been authorized twice per second.
-         const RETRY_EVERY: Duration = Duration::from_millis(500);
- 
-@@ -373,7 +377,7 @@
-         // If someone else has already completed the cross-signing reset before
-         // we've even started, then we have nothing to do.
-         if *self.is_cancelled.lock().await || self.inner.lock().await.is_none() {
--            return Ok(());
-+            return Ok(false);
-         }
- 
-         let mut upload_signing_keys_req: upload_signing_keys::v3::Request = {
-@@ -381,7 +385,7 @@
-             // Make sure that we don't continue with the reset if someone else
-             // has already completed it.
-             let Some(handle) = inner.as_ref() else {
--                return Ok(());
-+                return Ok(false);
-             };
-             handle.upload_signing_keys_req().into()
-         };
-@@ -435,14 +439,14 @@
-         // uploaded, since would leave the client and the server in an
-         // inconsistent state.
-         if !signing_keys_uploaded {
--            return Ok(());
-+            return Ok(false);
-         }
- 
-         // Make sure that we don't continue with the reset if someone else has
-         // already completed it.
-         let mut guard = self.inner.lock().await;
-         let Some(handle) = mem::take(&mut *guard) else {
--            return Ok(());
-+            return Ok(false);
-         };
- 
-         let upload_signatures_req = handle.commit().await?;
-@@ -465,7 +469,7 @@
-         // We've already replaced `guard` with `None` above, so we don't need to
-         // tidy that up now.
- 
--        Ok(())
-+        Ok(true)
-     }
- 
-     /// Cancel the ongoing identity reset process
 diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
 --- a/src/encryption/recovery/mod.rs
 +++ b/src/encryption/recovery/mod.rs
@@ -615,89 +556,7 @@ diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
      },
      serde::Raw,
  };
-@@ -390,11 +400,16 @@
-     /// Completely reset the current user's crypto identity. This method will go
-     /// through the following steps:
-     ///
--    /// 1. Disable backing up room keys and delete the active backup
--    /// 2. Disable recovery and delete secret storage
--    /// 3. Go through the cross-signing key reset flow
-+    /// 1. Go through the cross-signing key reset flow, which may require
-+    ///    authentication
-+    /// 2. Disable backing up room keys and delete the active backup
-+    /// 3. Disable recovery and delete secret storage
-     /// 4. Finally, re-enable key backups (only if they were already enabled)
-     ///
-+    /// Steps 2-4 only happen once the cross-signing reset has been authorized,
-+    /// so cancelling or failing the authentication leaves backups and recovery
-+    /// untouched.
-+    ///
-     /// Disclaimer: failures in this flow will potentially leave the user in an
-     /// inconsistent state but they're expected to just run the reset flow again
-     /// as presumably the reason they started it to begin with was that they no
-@@ -433,31 +448,49 @@
-     /// # anyhow::Ok(()) };
-     /// ```
-     pub async fn reset_identity(&self) -> Result<Option<IdentityResetHandle>> {
--        self.client.encryption().backups().disable_and_delete().await?; // 1.
--
--        // 2. (We can't delete account data events)
--        self.client.account().set_account_data(SecretStorageDisabledContent {}).await?;
--        self.client.encryption().recovery().update_recovery_state().await?;
--
-+        // 1. Reset cross-signing first, it may require authentication. If the
-+        // user cancels or fails the authentication we don't want to have
-+        // deleted their backup and recovery already.
-         let cross_signing_reset_handle = self.client.encryption().reset_cross_signing().await?;
- 
-         if let Some(handle) = cross_signing_reset_handle {
--            // Authentication required, backups will be re-enabled after the
--            // reset
-+            // Authentication required, the rest of the reset happens in
-+            // [`IdentityResetHandle::reset`] once it succeeds.
-             Ok(Some(IdentityResetHandle {
-                 client: self.client.clone(),
-                 cross_signing_reset_handle: handle,
-             }))
-         } else {
--            // No authentication required, re-enable backups
--            if self.client.encryption().recovery().should_auto_enable_backups().await? {
--                self.client.encryption().recovery().enable_backup().await?; // 4.
--            }
-+            self.reset_backup_and_recovery().await?;
- 
-             Ok(None)
-         }
-     }
- 
-+    /// Carry out the remaining steps of [`Recovery::reset_identity`] after a
-+    /// successful cross-signing reset:
-+    ///
-+    /// 1. Disable backing up room keys and delete the active backup
-+    /// 2. Disable recovery and delete secret storage
-+    /// 3. Re-enable key backups, but only if they were enabled before
-+    ///
-+    /// This must only be called once the cross-signing reset has been
-+    /// committed. Deleting the backup and recovery any earlier would leave the
-+    /// user without either if they cancel or fail the reset's authentication.
-+    async fn reset_backup_and_recovery(&self) -> Result<()> {
-+        self.client.encryption().backups().disable_and_delete().await?; // 1.
-+
-+        // 2. (We can't delete account data events)
-+        self.client.account().set_account_data(SecretStorageDisabledContent {}).await?;
-+        self.update_recovery_state().await?;
-+
-+        if self.should_auto_enable_backups().await? {
-+            self.enable_backup().await?; // 3.
-+        }
-+
-+        Ok(())
-+    }
-+
-     /// Recover all the secrets from the homeserver.
-     ///
-     /// This method is a convenience method around the
-@@ -573,8 +606,9 @@
+@@ -596,8 +606,9 @@
          Ok(devices.devices().count() == 1)
      }
  
@@ -709,7 +568,7 @@ diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
          // Cross-signing state is fine if we have all the private cross-signing
          // keys, as indicated in the status.
          let cross_signing_complete = self
-@@ -592,7 +626,7 @@
+@@ -615,7 +626,7 @@
          if self.client.encryption().backups().are_enabled().await {
              Ok(true)
          } else {
@@ -718,7 +577,7 @@ diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
          }
      }
  
-@@ -603,7 +637,7 @@
+@@ -626,7 +637,7 @@
          Ok(self.client.inner.e2ee.encryption_settings.auto_enable_backups
              && !self.client.encryption().backups().are_enabled().await
              && !self.client.encryption().backups().fetch_exists_on_server().await?
@@ -727,7 +586,7 @@ diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
      }
  
      pub(crate) async fn setup(&self) -> Result<()> {
-@@ -613,7 +647,8 @@
+@@ -636,7 +647,8 @@
          self.client.add_event_handler(Self::secret_send_event_handler);
          self.client.inner.e2ee.initialize_recovery_state_update_task(&self.client);
  
@@ -737,7 +596,7 @@ diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
  
          if self.should_auto_enable_backups().await? {
              info!("Trying to automatically enable backups");
-@@ -649,18 +684,28 @@
+@@ -672,18 +684,28 @@
      }
  
      /// Run a network request to figure whether backups have been disabled at
@@ -776,7 +635,7 @@ diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
                  .map(|event| event.deserialize().map(|event| event.disabled).unwrap_or(false))
                  .unwrap_or(false))
          }
-@@ -676,9 +721,25 @@
+@@ -699,9 +721,25 @@
          Ok(())
      }
  
@@ -805,7 +664,7 @@ diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
                  RecoveryState::Enabled
              } else {
                  RecoveryState::Incomplete
-@@ -688,8 +749,21 @@
+@@ -711,8 +749,21 @@
          })
      }
  
@@ -828,7 +687,7 @@ diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
          let old_state = self.client.inner.e2ee.recovery_state.set(new_state);
  
          if new_state != old_state {
-@@ -700,7 +774,7 @@
+@@ -723,7 +774,7 @@
      }
  
      async fn update_recovery_state_no_fail(&self) {
@@ -837,39 +696,6 @@ diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
              error!("Couldn't update the recovery state: {e:?}");
          }
      }
-@@ -768,9 +842,9 @@
-     }
- }
- 
--/// A helper struct that handles continues resetting a user's crypto identity
--/// after authentication was required and re-enabling backups (if necessary) at
--/// the end of it
-+/// A helper struct that continues resetting a user's crypto identity after
-+/// authentication was required, deleting backups and recovery and re-enabling
-+/// backups (if necessary) at the end of it
- #[derive(Debug)]
- pub struct IdentityResetHandle {
-     client: Client,
-@@ -785,12 +859,14 @@
-     }
- 
-     /// This method will retry to upload the device keys after the previous try
--    /// failed due to required authentication
-+    /// failed due to required authentication, then delete backups and recovery
-+    /// and re-enable backups if they were enabled before
-     pub async fn reset(&self, auth: AuthData) -> Result<()> {
--        self.cross_signing_reset_handle.auth(auth).await?;
--
--        if self.client.encryption().recovery().should_auto_enable_backups().await? {
--            self.client.encryption().recovery().enable_backup().await?;
-+        // Only delete the backup and recovery if this call committed the
-+        // reset. If it was cancelled, or a concurrent call won the race, no
-+        // new identity was uploaded by us and there is nothing to clean up.
-+        if self.cross_signing_reset_handle.auth(auth).await? {
-+            self.client.encryption().recovery().reset_backup_and_recovery().await?;
-         }
- 
-         Ok(())
 diff -ruN a/src/encryption/tasks.rs b/src/encryption/tasks.rs
 --- a/src/encryption/tasks.rs
 +++ b/src/encryption/tasks.rs
@@ -1939,7 +1765,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
      }
  }
  
-@@ -1749,7 +1925,7 @@
+@@ -1821,7 +1997,7 @@
                      },
                      Update::PushItems {
                          at: Position::new(ChunkIdentifier::new(0), 0),
@@ -1948,7 +1774,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
                      },
                      Update::NewItemsChunk {
                          previous: Some(ChunkIdentifier::new(0)),
-@@ -1758,7 +1934,7 @@
+@@ -1830,7 +2006,7 @@
                      },
                      Update::PushItems {
                          at: Position::new(ChunkIdentifier::new(1), 0),
@@ -1957,7 +1783,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
                      },
                  ],
              )
-@@ -1830,13 +2006,17 @@
+@@ -1902,13 +2078,17 @@
          // deduplication kicks in), so that the linked chunk is shrunk to the
          // last chunk, and that the linked chunk only contains the last two
          // events.
@@ -1976,7 +1802,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
                  },
                  MaybeReceiptEventContent::none(),
                  Default::default(),
-@@ -1850,11 +2030,11 @@
+@@ -1922,11 +2102,11 @@
              let state = room_event_cache.inner.state.read().await.unwrap();
              let room_linked_chunk = state.room_linked_chunk();
  
@@ -1990,7 +1816,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
              assert_eq!(room_linked_chunk.event_order(pos), Some(2));
  
              let (pos, ev) = events.next().unwrap();
-@@ -1864,20 +2044,20 @@
+@@ -1936,20 +2116,20 @@
              // No other loaded events.
              assert!(events.next().is_none());
  
@@ -2911,7 +2737,7 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
                  trace!(?reached_start, "reloaded chunk from disk ({} items)", events.len());
  
                  // Run the post-processing: no event, no receipt event, but a
-@@ -353,6 +369,92 @@
+@@ -353,6 +369,93 @@
          )
          .await?;
  
@@ -2964,6 +2790,7 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
 +                return Ok(Some(BackPaginationOutcome {
 +                    reached_start: false,
 +                    events: Vec::new(),
++                    from_network: true,
 +                }));
 +            }
 +        }
@@ -3004,7 +2831,7 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
          // If not all the events have been back-paginated, we need to remove the
          // previous ones, otherwise we can end up with misordered events.
          //
-@@ -385,11 +487,22 @@
+@@ -385,11 +488,22 @@
          let topo_ordered_events = events.iter().rev().cloned().collect::<Vec<_>>();
  
          let new_gap = new_token.map(|prev_token| Gap { token: prev_token });
@@ -3074,23 +2901,6 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
          let prev_batch_token = &timeline.prev_batch;
  
          let DeduplicationOutcome {
-diff -ruN a/src/event_cache/mod.rs b/src/event_cache/mod.rs
---- a/src/event_cache/mod.rs
-+++ b/src/event_cache/mod.rs
-@@ -690,9 +690,11 @@
-         // See this information to understand them.
- 
-         let mut caches_for_all_rooms = self.by_room.write().await;
--        self.state.clear_and_reload(&caches_for_all_rooms, Some(room_id)).await?;
- 
--        // Finally, we forget all the caches if any exists in memory.
-+        // Clear the room's stored events and remove its underlying state
-+        self.state.clear_and_remove(&caches_for_all_rooms, room_id).await?;
-+
-+        // Finally, we forget the corresponding caches.
-         caches_for_all_rooms.remove(room_id);
- 
-         Ok(())
 diff -ruN a/src/event_cache/states/mod.rs b/src/event_cache/states/mod.rs
 --- a/src/event_cache/states/mod.rs
 +++ b/src/event_cache/states/mod.rs
@@ -3105,52 +2915,7 @@ diff -ruN a/src/event_cache/states/mod.rs b/src/event_cache/states/mod.rs
  
  //! This module handles the state of the [`EventCache`].
  
-@@ -284,6 +288,44 @@
-         Ok(())
-     }
- 
-+    /// Clear all stored events and remove the cached state for a single room.
-+    ///
-+    /// The `caches_for_all_rooms_exclusive_lock_guard` argument ensures an
-+    /// exclusive lock over all the caches has been acquired. This is required
-+    /// to ensure safety for this method.
-+    #[instrument(skip_all)]
-+    pub(super) async fn clear_and_remove(
-+        &self,
-+        _caches_for_all_rooms_exclusive_lock_guard: &RwLockWriteGuard<'_, CachesByRoom>,
-+        room_id: &RoomId,
-+    ) -> Result<()> {
-+        let tracing_timer = timer!("`clear_and_remove` lock");
-+
-+        let state_guard = self.inner.locked_state.write().await;
-+
-+        let mut guard = match state_guard.store.lock().await? {
-+            EventCacheStoreLockState::Clean(store_guard)
-+            | EventCacheStoreLockState::Dirty(store_guard) => ReloadableStateLockWriteGuard {
-+                state: state_guard,
-+                store: store_guard,
-+                tracing_timer,
-+            },
-+        };
-+
-+        // Clear all the events.
-+        guard.store.clear_all_events(Some(room_id)).await?;
-+
-+        // Remove the state.
-+        guard.state.by_room.remove(room_id);
-+
-+        if EventCacheStoreLockGuard::is_dirty(&guard.store) {
-+            // All good because everything has been removed.
-+            EventCacheStoreLockGuard::clear_dirty(&guard.store);
-+        }
-+
-+        Ok(())
-+    }
-+
-     /// Insert a new cache state at location `cache_state_selector` if none
-     /// exists.
-     ///
-@@ -307,6 +349,21 @@
+@@ -345,6 +349,21 @@
              .then(|| CacheStateLock::new(cache_state_selector, self.clone()))
              .ok_or_else(|| EventCacheError::CacheStateAlreadyExists)
      }
@@ -3194,7 +2959,7 @@ diff -ruN a/src/latest_events/latest_event/builder.rs b/src/latest_events/latest
  };
  use tracing::{debug, error};
  
-@@ -716,6 +721,12 @@
+@@ -703,6 +708,12 @@
      own_user_id: &UserId,
      power_levels: Option<&RoomPowerLevels>,
  ) -> ControlFlow<(), FilterContinue> {
@@ -3207,7 +2972,7 @@ diff -ruN a/src/latest_events/latest_event/builder.rs b/src/latest_events/latest
      // Cast the event into an `AnySyncTimelineEvent`. If deserializing fails, we
      // ignore the event.
      let event = match event.raw().deserialize() {
-@@ -749,6 +760,37 @@
+@@ -736,6 +747,37 @@
      }
  }
  
@@ -3258,7 +3023,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  
  #![recursion_limit = "256"]
  #![doc = include_str!("../README.md")]
-@@ -77,8 +80,8 @@
+@@ -78,8 +81,8 @@
  #[cfg(feature = "experimental-search")]
  pub mod search_index;
  pub use client::{
@@ -3342,62 +3107,80 @@ diff -ruN a/src/media.rs b/src/media.rs
  /// A file handle that takes ownership of a media file on disk. When the handle
  /// is dropped, the file will be removed from the disk.
  #[derive(Debug)]
-@@ -448,6 +504,21 @@
-         request: &MediaRequestParameters,
+@@ -423,7 +479,16 @@
+         request: &'a MediaRequestParameters,
          use_cache: bool,
-     ) -> Result<Vec<u8>> {
-+        self.read_media_content(request, use_cache, false).await
+     ) -> GetMediaContentRequest<'a> {
+-        GetMediaContentRequest { media: self, request, use_cache, progress: None }
++        GetMediaContentRequest { media: self, request, use_cache, refresh: false, progress: None }
 +    }
 +
 +    /// Fetch fresh bytes for a retry and replace the cached copy after a successful download.
 +    /// Files still in the outgoing queue are available exclusively in the local store.
-+    pub async fn refresh_media_content(&self, request: &MediaRequestParameters) -> Result<Vec<u8>> {
-+        self.read_media_content(request, true, true).await
-+    }
-+
-+    async fn read_media_content(
-+        &self,
-+        request: &MediaRequestParameters,
-+        use_cache: bool,
-+        refresh: bool,
-+    ) -> Result<Vec<u8>> {
-         // This is a local media. Force to read the media's content from the
-         // store: it cannot exist somewhere else!
-         if Self::is_local_uri(&request.source) {
-@@ -470,9 +541,14 @@
++    pub fn refresh_media_content<'a, 'b: 'a>(
++        &'b self,
++        request: &'a MediaRequestParameters,
++    ) -> GetMediaContentRequest<'a> {
++        GetMediaContentRequest { media: self, request, use_cache: true, refresh: true, progress: None }
+     }
+ 
+     /// Get a media file's content from the cache only, without fetching it
+@@ -771,6 +836,8 @@
+     media: &'a Media,
+     request: &'a MediaRequestParameters,
+     use_cache: bool,
++    /// Whether to skip the cached copy and replace it with what is fetched.
++    refresh: bool,
+     progress: Option<SharedObservable<TransmissionProgress>>,
+ }
+ 
+@@ -803,7 +870,7 @@
+ 
+     fn into_future(self) -> Self::IntoFuture {
+         Box::pin(async move {
+-            let Self { media, request, use_cache, progress } = self;
++            let Self { media, request, use_cache, refresh, progress } = self;
+ 
+             // This is a local media. Force to read the media's content from the
+             // store: it cannot exist somewhere else!
+@@ -815,9 +882,16 @@
+                 });
              }
-         }
  
-+        #[cfg(target_family = "wasm")]
-+        let download =
-+            use_cache.then(|| self.client.inner.media_downloads.begin(request.unique_key(), refresh));
-+
-         // Read from the cache: if it doesn't exist, the execution continues by
-         // reading the media from the network.
-         if use_cache
-+            && !refresh
-             && let Some(content) =
-                 self.client.media_store().lock().await?.get_media_content(request).await?
-         {
-@@ -489,10 +565,14 @@
-             .await?;
- 
-         if use_cache {
--            self.client
--                .media_store()
--                .lock()
--                .await?
-+            let store = self.client.media_store().lock().await?;
-+            // Check after taking the store lock, just before opening the IndexedDB write
-+            // transaction. The old caller can still finish using its own response.
 +            #[cfg(target_family = "wasm")]
-+            if download.as_ref().is_some_and(|request| !request.is_current()) {
-+                return Ok(content);
-+            }
-+            store
-                 .add_media_content(request, content.clone(), IgnoreMediaRetentionPolicy::No)
++            let download = use_cache
++                .then(|| media.client.inner.media_downloads.begin(request.unique_key(), refresh));
++
+             // Read from the cache: if it doesn't exist, the execution continues
+             // by reading the media from the network.
+-            if use_cache && let Some(content) = media.get_cached_media_content(request).await? {
++            if use_cache
++                && !refresh
++                && let Some(content) = media.get_cached_media_content(request).await?
++            {
+                 return Ok(content);
+             }
+ 
+@@ -831,11 +905,14 @@
                  .await?;
-         }
+ 
+             if use_cache {
+-                media
+-                    .client
+-                    .media_store()
+-                    .lock()
+-                    .await?
++                let store = media.client.media_store().lock().await?;
++                // Check after taking the store lock, just before opening the IndexedDB write
++                // transaction. The old caller can still finish using its own response.
++                #[cfg(target_family = "wasm")]
++                if download.as_ref().is_some_and(|request| !request.is_current()) {
++                    return Ok(content);
++                }
++                store
+                     .add_media_content(request, content.clone(), IgnoreMediaRetentionPolicy::No)
+                     .await?;
+             }
 diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
 --- a/src/send_queue/mod.rs
 +++ b/src/send_queue/mod.rs
@@ -3413,7 +3196,7 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
  
  //! A send queue facility to serializing queuing and sending of messages.
  //!
-@@ -881,7 +886,7 @@
+@@ -888,7 +893,7 @@
                                  &update_sender,
                                  room_id,
                                  RoomSendQueueUpdate::SentEvent {
@@ -3422,7 +3205,7 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
                                      event_id: event_id.clone(),
                                  },
                              );
-@@ -918,6 +923,7 @@
+@@ -925,6 +930,7 @@
                              {
                                  let event = build_timeline_event(
                                      &event_id,
@@ -3430,7 +3213,7 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
                                      MilliSecondsSinceUnixEpoch::now().get(),
                                      room.client().user_id().expect("Client must be logged-in"),
                                      &event_type,
-@@ -3515,8 +3521,13 @@
+@@ -3542,8 +3548,13 @@
      by_txn.into_values().flat_map(|entries| entries.into_iter().cloned()).collect()
  }
  
@@ -3444,7 +3227,7 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
      now: UInt,
      sender: &UserId,
      event_type: &str,
-@@ -3527,7 +3538,8 @@
+@@ -3554,7 +3565,8 @@
          "origin_server_ts": now,
          "sender": sender,
          "type": event_type,
@@ -3454,13 +3237,13 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
      })
  }
  
-@@ -3899,6 +3911,7 @@
+@@ -3931,6 +3943,7 @@
  
          let event = build_timeline_event(
              event_id!("$123"),
 +            TransactionId::new().as_ref(),
              now,
-             user_id!("@bob:matrix.org"),
+             User::Bob.into(),
              "m.room.message",
 diff -ruN a/src/sliding_sync/client.rs b/src/sliding_sync/client.rs
 --- a/src/sliding_sync/client.rs
@@ -3472,7 +3255,7 @@ diff -ruN a/src/sliding_sync/client.rs b/src/sliding_sync/client.rs
  use std::{
      collections::{BTreeMap, BTreeSet},
      time::Duration,
-@@ -405,8 +408,14 @@
+@@ -431,8 +434,14 @@
          Ok(())
      }
  
@@ -3488,7 +3271,7 @@ diff -ruN a/src/sliding_sync/client.rs b/src/sliding_sync/client.rs
  
          response.to_device.extend(self.to_device_events);
  
-@@ -968,7 +977,10 @@
+@@ -994,7 +1003,10 @@
                  .await
                  .expect("Failed to process sync");
          }
@@ -3500,7 +3283,7 @@ diff -ruN a/src/sliding_sync/client.rs b/src/sliding_sync/client.rs
  
          // Then room info notable updates are received.
          assert_matches!(
-@@ -1013,7 +1025,10 @@
+@@ -1039,7 +1051,10 @@
                  .await
                  .expect("Failed to process sync");
          }

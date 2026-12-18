@@ -9,9 +9,9 @@ diff -ruN a/src/client.rs b/src/client.rs
 +// Changed for smaltino to persist a restored membership under the state-store lock.
 +// See vendor/README.md and vendor/matrix-sdk-base.patch.
  
- #[cfg(feature = "e2e-encryption")]
- use std::sync::Arc;
-@@ -641,6 +644,16 @@
+ #[cfg(feature = "unstable-msc4536")]
+ use std::collections::BTreeMap;
+@@ -643,6 +646,16 @@
          self.state_store.lock()
      }
  
@@ -244,7 +244,7 @@ diff -ruN a/src/sync.rs b/src/sync.rs
  
  //! The SDK's representation of the result of a `/sync` request.
  
-@@ -412,6 +414,13 @@
+@@ -341,6 +343,13 @@
  
      /// The event that triggered the notification.
      pub event: RawAnySyncOrStrippedTimelineEvent,

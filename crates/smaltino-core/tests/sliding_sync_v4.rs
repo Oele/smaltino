@@ -142,7 +142,7 @@ async fn room_list_sync(client: &Client) -> SlidingSync {
         .unwrap()
         .add_list(
             SlidingSyncList::builder("all")
-                .sync_mode(SlidingSyncMode::new_selective().add_range(0..=19))
+                .sync_mode(SlidingSyncMode::new_selective().range(0..=19))
                 .timeline_limit(10)
                 .required_state(vec![
                     (StateEventType::RoomName, String::new()),
@@ -470,7 +470,7 @@ async fn the_sticky_events_extension_goes_and_comes_in_either_form() {
             .unwrap()
             .add_list(
                 SlidingSyncList::builder("all")
-                    .sync_mode(SlidingSyncMode::new_selective().add_range(0..=19))
+                    .sync_mode(SlidingSyncMode::new_selective().range(0..=19))
                     .timeline_limit(1)
                     .required_state(vec![(StateEventType::RoomMember, "$ME".to_owned())]),
             )

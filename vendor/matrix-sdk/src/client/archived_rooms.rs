@@ -127,9 +127,10 @@ impl Client {
                     (info, RoomInfoNotableUpdateReasons::MEMBERSHIP)
                 })
                 .map_err(StoreError::from)?;
-                let _ = room
-                    .room_member_updates_sender
-                    .send(RoomMembersUpdate::Partial([user.to_owned()].into()));
+                let _ = room.room_member_updates_sender.send(RoomMembersUpdate::Partial {
+                    user_ids: [user.to_owned()].into(),
+                    power_levels_changed: false,
+                });
             }
         }
         Ok(())

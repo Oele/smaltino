@@ -11,14 +11,14 @@ where they must be.
 
 | Folder | Version | Licence | Changed by us |
 | - | - | - | - |
-| `matrix-sdk/` | 0.20.1 | Apache-2.0 | yes, below |
-| `matrix-sdk-base/` | 0.20.1 | Apache-2.0 | yes, below |
-| `matrix-sdk-common/` | 0.20.1 | Apache-2.0 | yes, below |
-| `matrix-sdk-crypto/` | 0.20.1 | Apache-2.0 | yes, below |
-| `matrix-sdk-indexeddb/` | 0.20.1 | Apache-2.0 | yes, below |
-| `matrix-sdk-sqlite/` | 0.20.1 | Apache-2.0 | no |
-| `matrix-sdk-store-encryption/` | 0.20.1 | Apache-2.0 | no |
-| `matrix-sdk-ui/` | 0.20.1 | Apache-2.0 | yes, below |
+| `matrix-sdk/` | 0.21.0 | Apache-2.0 | yes, below |
+| `matrix-sdk-base/` | 0.21.0 | Apache-2.0 | yes, below |
+| `matrix-sdk-common/` | 0.21.0 | Apache-2.0 | yes, below |
+| `matrix-sdk-crypto/` | 0.21.0 | Apache-2.0 | yes, below |
+| `matrix-sdk-indexeddb/` | 0.21.0 | Apache-2.0 | no |
+| `matrix-sdk-sqlite/` | 0.21.0 | Apache-2.0 | no |
+| `matrix-sdk-store-encryption/` | 0.21.0 | Apache-2.0 | no |
+| `matrix-sdk-ui/` | 0.21.0 | Apache-2.0 | yes, below |
 | `ruma-client-api/` | 0.26.0 | MIT | no |
 
 What a copy holds: the published crate as cargo unpacks it into its registry, without its
@@ -50,7 +50,9 @@ cannot decode. A retry fetches fresh bytes and updates the same cache entry on
 success. An older in-flight response for the same cache key cannot overwrite
 the retry, even if it arrives after the new image is displayed. The browser
 tracks this order only while downloads are active. Media awaiting upload
-keeps its local copy. This change can go when
+keeps its local copy. Since 0.21.0, where `get_media_content` gives a
+`GetMediaContentRequest` to await (#7593), the refresh is a flag of that request,
+and `refresh_media_content` gives one with the flag set. This change can go when
 the upstream media API supports refreshing a single cached file.
 
 ## MatrixRTC membership on Lattice
@@ -162,7 +164,60 @@ Smaltino verifies by emoji only, so the QR fix does not reach it; the fix for a 
 with more than one key works inside the SDK's handling of identities, with nothing of
 Smaltino's in between.
 
-## matrix-sdk-ui 0.20.1 + waiting for the room list page size
+### The move to 0.21.0 (2026-12-18)
+
+0.21.0 (published 2026-12-17, the same day as 0.20.1) holds 0.20.1's six security fixes: the
+diff from the published 0.20.0 to 0.20.1 finds every one of its hunks applied already in
+0.21.0. Beside them it brings what upstream's `main` gathered since 0.20.0. Of the companion
+crates, ruma stays at 0.18.0 and ruma-client-api at 0.26.0; vodozemac goes from 0.11.2 to
+0.12.0 (matrix-sdk-crypto asks for it), and rusqlite from 0.41.1 to 0.43.0 (libsqlite3-sys
+0.40.0, with SQLite 3.54.1 as before). vermiculatum moved first: the core pins its revision
+218b987, which asks for `^0.21.0`.
+
+`scripts/vendor-sdk.sh 0.21.0` applied the patches of matrix-sdk-base and matrix-sdk-common as
+they were, and found the hunks of four upstream pull requests that we had taken over applied
+already: #7570 (matrix-sdk-ui), #7551 and #7511 (matrix-sdk), and #7580 (matrix-sdk-indexeddb,
+with its part in matrix-sdk-crypto's tests). Each is in 0.21.0 as we had it, and its entry
+went ("Gone with the move to 0.21.0", below); matrix-sdk-indexeddb is as published now. As
+their entries foresaw, two of their files would have come in twice: `patch` put our copy of
+`src/timeline/tests/tasks.rs` in front of the release's (in the later form upstream gave the
+test), and the hunk that adds `StateLock::clear_and_remove` to `event_cache/states/mod.rs`
+went in a second time beside the release's; both were taken out.
+
+Three changes of ours were mended where 0.21.0 changed what they build on:
+
+- `src/media.rs` (a picture's retry, at the top): `Media::get_media_content` is no longer an
+  `async fn` but gives a `GetMediaContentRequest`, whose `IntoFuture` does the work (#7593,
+  download progress); the three hunks in its body failed. The refresh is now a flag of that
+  request, and `refresh_media_content` gives a request with it set; callers still `.await`
+  it.
+- `src/client/archived_rooms.rs` (rooms left while the app was closed, at the top):
+  `RoomMembersUpdate::Partial` is a struct variant (#7611); it is sent with
+  `power_levels_changed: false`.
+- `src/event_cache/caches/thread/pagination.rs` (a thread's history): `BackPaginationOutcome`
+  says whether it came from the network (#7620); the outcome of our page of known events
+  does.
+
+No other hunk failed. Three went in with fuzz, each read and in its place: the note at the top
+of matrix-sdk-base's `client.rs`, a test's in matrix-sdk's `send_queue/mod.rs` (its sender is
+`User::Bob` now), and the room list's in matrix-sdk-ui's `room_list_service/mod.rs`, where a
+list's one range is set with `range` (#7522; `add_range` is gone). Every other "when it can go"
+below still stands: each of those patches applied with none of its hunks found applied
+already, and 0.21.0's changelogs name none of the issues and pull requests they wait for
+(looked at on 2026-12-18; also jiff 1.1.1 still has no monotonic clock in a browser). The
+patch files were made anew (`scripts/vendor-sdk.sh diff`).
+
+Smaltino's own code needed two changes: `woken.rs` makes the media request a future for its
+timeout (`into_future`), and `tests/sliding_sync_v4.rs` gives its lists their range with
+`range`. The apps' bindings are unchanged.
+
+QR sign-in: 0.21.0 drops `with_msc4388_support()` (which Smaltino never called) and picks the
+variant of a generated code itself (#7420): MSC4388 where the homeserver offers it, MSC4108
+otherwise. It does so only with the feature `unstable-msc4388`, which neither the core nor
+vermiculatum switches on; without it, as on 0.20, a generated code is MSC4108's, and a code of
+MSC4388 is not read (`QrCodeData::from_bytes` refuses it, the core says it is no sign-in code).
+
+## matrix-sdk-ui 0.21.0 + waiting for the room list page size
 
 The dynamic room list polls its page limit on every list update. In 0.20.0 an unchanged
 `eyeball::Subscriber<usize>` appends the same task's waker on every pending poll and keeps
@@ -180,7 +235,7 @@ with this patch and 513 times with the original code. Remove this patch when a
 released SDK handles repeated polls with one waiter. Upstream still used the original
 observable on 2026-12-04. [Upstream room list at 190527d7f](https://github.com/matrix-org/matrix-rust-sdk/blob/190527d7f31d5b5b75b23f3fc03ef9210a4c50ae/crates/matrix-sdk-ui/src/room_list_service/room_list.rs)
 
-## matrix-sdk-ui 0.20.1 + a sync that keeps failing waits before it starts again
+## matrix-sdk-ui 0.21.0 + a sync that keeps failing waits before it starts again
 
 Ours, added on 2026-11-23, in `src/sync_service.rs` (which says so at its top); about a hundred
 lines in `matrix-sdk-ui.patch`. Not upstream: 0.20.0 restarts the same way (it only waits
@@ -218,7 +273,7 @@ service exponential backoff", open since 2026-04-27), with no pull request yet.
 same shape from Element X, the same `pos` sent several times a second for days, with another
 cause suspected; a wait would slow such a loop, not end it.
 
-## matrix-sdk-crypto 0.20.1 + a mark on the key of a backup that was switched off
+## matrix-sdk-crypto 0.21.0 + a mark on the key of a backup that was switched off
 
 `matrix-sdk-crypto/` has this change of our own, which is not upstream. There is no upstream
 fix yet (none in 0.20.0); the fault is reported as matrix-org/matrix-rust-sdk#7493, so that issue is the one to follow. `matrix-sdk-crypto.patch` beside it is that
@@ -244,7 +299,7 @@ other files of the change have moved on there, and the patch still applies to th
 `request_missing_secrets` right below the backup key, the lines this change edits; and
 `store/mod.rs` (the dehydration key in secret export and import).
 
-## matrix-sdk-crypto 0.20.1 + a done that arrives before the MAC it follows
+## matrix-sdk-crypto 0.21.0 + a done that arrives before the MAC it follows
 
 Ours, added on 2026-12-01, in `src/verification/sas/inner_sas.rs` and
 `src/verification/sas/sas_state.rs` (each says so at its top); about a hundred lines in
@@ -273,7 +328,7 @@ Our own SDK sending its done only after its MAC (the
 entry below) is not enough: other apps on the same SDK, Element X among them, send the way
 described.
 
-## matrix-sdk-crypto and matrix-sdk 0.20.1 + our done goes out behind our MAC
+## matrix-sdk-crypto and matrix-sdk 0.21.0 + our done goes out behind our MAC
 
 Ours, added on 2026-12-01, in matrix-sdk-crypto's `src/verification/sas/mod.rs` and
 `src/verification/machine.rs`, and matrix-sdk's `src/encryption/verification/sas.rs` (each
@@ -305,7 +360,7 @@ test passes without the change). Upstream on 2026-12-04: not yet (the crypto cra
 `encryption/verification/sas.rs`, in `main` of 2026-12-03 as in 0.20.0); no issue or pull request
 about it found.
 
-## matrix-sdk-crypto 0.20.1 + a start in a request that has ended is ignored
+## matrix-sdk-crypto 0.21.0 + a start in a request that has ended is ignored
 
 Ours, added on 2026-12-01, in `src/verification/machine.rs` (which says so at its top);
 about 60 lines in `matrix-sdk-crypto.patch`. Not upstream: 0.20.0 and its `main` handle such
@@ -337,7 +392,7 @@ without the change). Upstream on 2026-12-04: not yet (`verification/machine.rs` 
 GHSA-45gv-27rj-p9hg is not it: it ignores a second beginning in a request that is still
 kept, once the comparison has gone past its start, and leaves `machine.rs` as it was.
 
-## matrix-sdk 0.20.1 + sliding sync as MSC4186 was accepted
+## matrix-sdk 0.21.0 + sliding sync as MSC4186 was accepted
 
 This change supports servers implementing sliding sync as
 [MSC4186](https://github.com/matrix-org/matrix-spec-proposals/pull/4186) was accepted:
@@ -466,9 +521,10 @@ version is `Stable` ([#7571](https://github.com/matrix-org/matrix-rust-sdk/pull/
 2026-11-30); the sync itself (`SlidingSync::send_sync_request`) still sends ruma's `msc4186`
 request, the unstable form, whatever the version. Both touch `sliding_sync/mod.rs` and
 `sliding_sync/client.rs`; our patch still applies to `main` (a dry run), but the next move needs
-care here.
+care here. In 0.21.0 both are released, and the sync itself still sends ruma's `msc4186` request
+whatever the version; our patch applied to it as it was (2026-12-18).
 
-## matrix-sdk and matrix-sdk-ui 0.20.1 + a focused timeline that shows answers in threads when asked
+## matrix-sdk and matrix-sdk-ui 0.21.0 + a focused timeline that shows answers in threads when asked
 
 Ours, added on 2026-11-26, in `src/event_cache/caches/event_focused/mod.rs` of `matrix-sdk/`
 and `src/timeline/mod.rs` of `matrix-sdk-ui/` (each says so at its top): the event cache's
@@ -494,7 +550,7 @@ asked (0.20.0 does not, nor does `main` of 2026-12-03: its `EventFocusThreadMode
 still carries nothing, and the timeline drops `hide_threaded_events` when it maps its mode to
 it; no issue or pull request about it found on 2026-12-04).
 
-## matrix-sdk-common 0.20.1 + release cancelled task handles
+## matrix-sdk-common 0.21.0 + release cancelled task handles
 
 In the browser lab, opening the same five rooms in turn 600 times increased the number of
 entries in `TaskMonitor` from 12 to 2,896. A minute at rest left the same entries. Closing a
@@ -511,7 +567,7 @@ to abort on drop. Remove this patch when that test passes
 against a released SDK. On 2026-12-04, upstream `main` still had the original 0.20.0 file.
 [Upstream task monitor at 190527d7f](https://github.com/matrix-org/matrix-rust-sdk/blob/190527d7f31d5b5b75b23f3fc03ef9210a4c50ae/crates/matrix-sdk-common/src/task_monitor.rs)
 
-## matrix-sdk-common and matrix-sdk 0.20.1 + a pause gives the key store's lock back
+## matrix-sdk-common and matrix-sdk 0.21.0 + a pause gives the key store's lock back
 
 Ours, added on 2026-11-26, in `src/cross_process_lock.rs` of `matrix-sdk-common/` and
 `src/client/mod.rs` of `matrix-sdk/` (each says so at its top): `CrossProcessLock::let_go`
@@ -535,7 +591,7 @@ When it can go: when a release of the SDK gives a lock's lease back by the time
 the stores without giving the lease back first, and `cross_process_lock.rs` is as in 0.20.0; no
 issue or pull request about it found on 2026-12-04).
 
-## matrix-sdk 0.20.1 + a room that did not open at an event can be opened there again
+## matrix-sdk 0.21.0 + a room that did not open at an event can be opened there again
 
 Ours, added on 2026-11-27, in `src/event_cache/caches/mod.rs` and `src/event_cache/states/mod.rs`
 of `matrix-sdk/` (each says so at its top): when an event-focused cache cannot be started (its
@@ -561,7 +617,7 @@ proposed the same fix upstream, with a test, as
 to be created again after a failed start", opened 2026-10-01); it was closed unmerged for
 inactivity on 2026-11-14. No issue about it.
 
-## matrix-sdk 0.20.1 + a request refused because the account is locked or suspended is told
+## matrix-sdk 0.21.0 + a request refused because the account is locked or suspended is told
 
 Ours, added on 2026-11-28, in `src/client/mod.rs` and `src/lib.rs` of `matrix-sdk/` (each says
 so at its top): `Client::send_inner`, through which every request of the client goes, tells of
@@ -587,163 +643,7 @@ Upstream on 2026-12-04: not yet; `main` of 2026-12-03 knows the two codes only a
 error kinds (`bindings/matrix-sdk-ffi/src/error.rs`), and nothing in the client tells of them; no
 issue or pull request about it found.
 
-## matrix-sdk-ui 0.20.1 + matrix-org/matrix-rust-sdk#7570: a timeline that fell behind its cache listens again from where it reloaded
-
-Upstream pull request 7570 (issue #7533), merged on 2026-11-30, five days after 0.20.0, and in
-no release yet, taken over as it is; `matrix-sdk-ui.patch` holds it beside the changes above. In
-`src/timeline/tasks.rs`: a timeline's task reads the changes of its event cache from a
-channel that keeps 32 of them, and a task that falls further behind is told it lagged. It
-then built the timeline anew from the cache's events, but went on reading the lagged
-channel, whose waiting changes were already in those events. Now it subscribes again, which
-gives the events and a fresh channel at the same moment, and reads that one. This for all
-four kinds of timeline that have such a task: a room's, the pinned events', one opened at an
-event, and a thread's (where a failure to load the thread anew now ends the task, as
-upstream has it, instead of going on with the old channel).
-
-Its regression test is taken too: `src/timeline/tests/tasks.rs`, and `mod tasks;` in
-`src/timeline/tests/mod.rs`. On 0.20.0 all of it is word for word upstream's but the
-changelog fragment, which is left out (the copies have none). (On 0.19.1 three comments were
-wrapped differently, and the test had to subscribe the event cache before the room was
-synced.) Run from a copy of the crate with the other copies here patched in, as the
-workspace builds it, the test fails without the change (on 0.19.1 72 events where the room
-has 40, the 32 waiting changes applied a second time; on 0.20.0 41) and passes with it.
-
-Why it is needed: the cache tells a timeline what changed by position ("insert at 0",
-"remove 41", "set 41"). Applied a second time on top of the events they are already in,
-those changes show events twice or hit the wrong item. An event shown twice makes
-Smaltino's core build that timeline again (`open_timeline_checked`), which then shows only
-its latest items; a "remove 41" or "set 41" landing on the wrong item leaves no event twice,
-and the core cannot see it. The harm is the one #7468 (in 0.20.0) mends, reached another way. A
-timeline lags when more than 32 changes come before its task gets to them, which takes a
-busy or slow device and a burst of changes; no test of ours can bring that about without
-changing the SDK to hold the task back.
-
-When it can go: when a release of matrix-sdk-ui contains the pull request (0.20.0 does not, and
-on 2026-12-04 none has come since: crates.io's newest is 0.20.0). `main` has it as 56ec817f1, and
-has since changed its test twice (7e5cc32c1, 2af9da416). At the move the release will hold
-`src/timeline/tests/tasks.rs` in that later form: a dry run against `main` of 2026-12-03 finds the
-`tasks.rs` and `tests/mod.rs` hunks applied already, but would put our copy of the test file in
-front of the release's (see "Learnt on the move" above), so take that file out of the patch.
-
-## matrix-sdk 0.20.1 + matrix-org/matrix-rust-sdk#7551: a reset of the identity gives up the backup only once the server allowed it
-
-Upstream pull request 7551, merged on 2026-11-26, the day after 0.20.0, and in no release yet,
-taken over as it is but for its changelog fragments and its test
-(`tests/integration/encryption/recovery.rs`), which the copies leave out; `matrix-sdk.patch`
-holds it beside the changes above. In `src/encryption/recovery/mod.rs`:
-`Recovery::reset_identity` deleted the backup of message keys and switched recovery off (secret
-storage) first, and only then began to reset cross-signing, which is where the server asks for
-the password or an approval. Now it resets cross-signing first, and deletes the backup,
-switches recovery off and makes a new backup (`reset_backup_and_recovery`) only once that is
-done: at once where the server asks for nothing, else in `IdentityResetHandle::reset` after the
-password or approval. In `src/encryption/mod.rs`: `CrossSigningResetHandle::auth` says whether
-that call finished the reset (a breaking change upstream; nothing of ours calls it), so that a
-reset given up, or finished by another call, deletes nothing.
-
-Why it is needed: a user who began starting over with a new identity and gave it up where the
-server asked for the password (or whose approval did not come within two minutes) kept the old
-identity but lost the backup and recovery: a recovery key found afterwards opened nothing (the
-watch job's finding `sdk-identity-reset-deletes-backup-before-auth`, 2026-11-30).
-`an_identity_reset_given_up_at_the_password_keeps_the_backup` in
-`crates/smaltino-core/tests/lab.rs` fails without it.
-
-Worth knowing: the deleting now comes after the device counts as verified by the new identity
-(0.20, #7325), so for a moment a verified device still sees the old recovery;
-`App::new_recovery_key` waits for the whole reset (`identity_reset_finishing`). Where a request
-of that last part fails, the new identity stands but the old backup and recovery may too, and
-the handle does not try that part again (upstream's design: only the call that finished the
-cross-signing does it). The core does it then: when the account's master key has changed
-since the reset began, it signs the device, switches the old recovery off, deletes the old
-backup and makes a new one itself (`App::finish_identity_reset`, with the SDK's public calls),
-and sync goes on (the faults tests `an_identity_reset_*`).
-
-When it can go: when a release of matrix-sdk contains the pull request (0.20.0 does not; merged
-in `main` as c9623bbef, and on 2026-12-04 in no release yet). A dry run against `main` of
-2026-12-03 finds its hunks applied already.
-
-## matrix-sdk 0.20.1 + matrix-org/matrix-rust-sdk#7511: a forgotten room can be set up again
-
-Upstream pull request 7511 (it fixes #7442), merged on
-2026-11-30, five days after 0.20.0, and in no release yet, taken over as it is but for its
-changelog fragment and its integration test (`tests/integration/event_cache/mod.rs`), which the
-copies leave out; `matrix-sdk.patch` holds it beside the changes above. In
-`src/event_cache/mod.rs` and `src/event_cache/states/mod.rs`: `EventCacheInner::forget_room`
-cleared the room's events, in the store and in memory, and dropped the room's caches, but left
-the room's state behind (`State::by_room`), and every later try to make the room's caches
-failed with `CacheStateAlreadyExists` ("The state of a cache is not found") until the client
-was made anew. Now `StateLock::clear_and_remove` clears the room's stored events and removes
-its state, and the caches go as before. (The pull request's description speaks of keeping the
-caches, as `clear_all_rooms` does; what was merged removes the state with them.) Its new method
-sits in `states/mod.rs` beside our `forget_event_focused` (the entry on a room that did not
-open at an event), which it does not touch: that one takes away one event-focused state of a
-room, this one the room's whole state.
-
-Why it is needed: `Room::forget` forgets a room the user has left, and `Room::leave` an
-invitation it declines; a room forgotten like that and joined again later had no conversation
-(Element X crashed on it; matrix-org/matrix-rust-sdk#7442, fixed upstream by #7511 after 0.20.0). The core
-had kept away from both since November: `App::leave_room` declined with a plain `/leave`, and
-`App::forget_room` sent `/forget` itself and only marked the room on the device, so the device
-kept what it held of the room. Both use the SDK's calls now: a declined invitation is
-forgotten, and forgetting lets go of the room on the device too.
-`a_room_left_is_listed_and_forgotten` in `crates/smaltino-core/tests/lab.rs` fails without the
-port (`CacheStateAlreadyExists` when the room is opened after joining it again);
-`rooms_and_people` (decline, a second invitation, join, the conversation) is the case of #7442.
-Declining with `Room::leave` also waited for two fixes of asaroton's, both in production on
-2026-12-01. Its #124 (3db7cdad06f7): an invitation declined and forgotten before the sliding
-sync connection was told of the leave, the next invitation to that room never came over that
-connection (`rooms_and_people` failed at once). Its #125 (da5cf06c2d48): a sliding sync answer
-that crossed the decline and the forgetting could bring the invitation back after the SDK
-forgot it, and nothing took it away again (`reporting_and_declining_with_ignoring` failed 4
-times in 9 beside the other tests; with #125, 20 of 20, ten of them beside the rest). An
-asaroton older than that still does both; Synapse does neither.
-
-When it can go: when a release of matrix-sdk contains the pull request (0.20.0 does not; merged
-in `main` as 8ee1eab43, with its test as d3fb61781, and on 2026-12-04 in no release yet). A dry
-run against `main` of 2026-12-03 finds the `event_cache/mod.rs` hunk applied already, but puts
-the hunk that adds `StateLock::clear_and_remove` to `states/mod.rs` in a second time, 38 lines
-further on: at the move, take that hunk out of the patch and keep ours beside it
-(`forget_event_focused`).
-
-## matrix-sdk-indexeddb and matrix-sdk-crypto 0.20.1 + matrix-org/matrix-rust-sdk#7580: the browser's key store keeps its lock between processes
-
-Upstream pull request 7580 (it fixes #7395), merged on 2026-12-03, eight days after 0.20.0, and
-in no release yet, taken over as it is but for its changelog fragment, which the copies leave
-out; `matrix-sdk-indexeddb.patch` holds it, and `matrix-sdk-crypto.patch` its part in the tests
-beside the changes above. In `matrix-sdk-indexeddb/src/crypto_store/mod.rs`:
-`IndexeddbCryptoStore::try_take_leased_lock` put the lease in a write transaction and returned
-without committing it, and the IndexedDB library under the store (matrix_indexed_db_futures
-0.7) aborts a transaction that is dropped uncommitted. So no lease was ever written: every
-holder got the lock on the key store, always at its first generation, even while another held
-it, and a holder never learnt that another had had the lock in between (which is when the SDK
-reloads what it keeps of the keys in memory). Now the transaction is committed, as the event
-cache's and the media's stores of the same crate did already (they have no such fault). The
-comment that said the code had not been tested goes with it.
-
-Its test: `cryptostore_integration_tests_time!` (`test_lease_locks`: two holders take, keep,
-and wait for or steal the lease) now runs against the browser's key store too, in the
-`encrypted_tests` of `crypto_store/mod.rs`; for that the macro, in
-`matrix-sdk-crypto/src/store/integration_tests.rs`, sleeps with gloo-timers in a browser, where
-tokio has no timer. That part is tests only: nothing built into the apps changes in
-matrix-sdk-crypto. Run in a browser from a copy of the crate with the other copies here patched
-in, as the workspace builds it, the test fails without the change (`acquired4.is_none()`: the
-second holder gets the lease that the first one holds) and passes with it. Ours:
-"only one tab uses the session at a time" in `web/e2e/chat.spec.ts` looks for the core's lease
-(`cross_process_lock`) in the browser's key store; without the change there is none.
-
-Why it is needed: in a browser the page's core and the site's service worker (`woken.rs`, for
-Web Push) are two processes on one key store, the service worker under a name of its own. The
-browser's own lock (`web/public/sw.js`) keeps them from having the stores open at once, so no
-fault of ours was seen; but the SDK's lock, which is to keep the second one out and to tell the
-first one that the keys changed under it, kept nobody out. The watch job's finding
-`sdk-indexeddb-crypto-lease-commit` (2026-12-07).
-
-When it can go: when a release of matrix-sdk-indexeddb contains the pull request (0.20.0 does
-not; merged in `main` as 7b5b0593a, and on 2026-12-08 in no release yet: crates.io's newest is
-0.20.0). A dry run against `main` of 2026-12-07 finds every hunk applied already, those in
-`matrix-sdk-crypto.patch` too: delete `matrix-sdk-indexeddb.patch` and that file's part of
-`matrix-sdk-crypto.patch` then.
-
-## matrix-sdk-ui 0.20.1 + a thread's count that its cache does not know
+## matrix-sdk-ui 0.21.0 + a thread's count that its cache does not know
 
 Ours, added on 2026-12-01, in `src/timeline/controller/state_transaction.rs` (which says so at
 its top); about thirty lines in `matrix-sdk-ui.patch`. Not upstream: 0.20.0 and its `main` take
@@ -775,7 +675,7 @@ since 2026-10-05: a thread's count begun before any answer was seen, a busy thre
 brings, for a thread that has a latest answer already; answers paged in through the thread
 itself, as in our test, are not in it, so it may not be enough (not tried).
 
-## matrix-sdk-ui 0.20.1 + the system's time zone is kept in a browser too
+## matrix-sdk-ui 0.21.0 + the system's time zone is kept in a browser too
 
 Ours, added on 2026-12-03, in `src/timeline/date_dividers.rs` (which says so at its top); about
 twenty lines in `matrix-sdk-ui.patch`. Not upstream, not reported.
@@ -798,7 +698,7 @@ JavaScript), or the timeline no longer asks for it at every comparison. Upstream
 neither. `date_dividers.rs` in matrix-rust-sdk's `main` of 2026-12-03 is as in 0.20.0; jiff 1.1.0
 (2026-12-02) is its newest release, and no issue about this was found in jiff's tracker.
 
-## matrix-sdk-ui 0.20.1 + MSC4075's call invitation is an item
+## matrix-sdk-ui 0.21.0 + MSC4075's call invitation is an item
 
 Ours, added on 2026-12-08, in `src/timeline/event_handler.rs` (which says so at its top); some
 thirty lines in `matrix-sdk-ui.patch`. Not upstream, not reported.
@@ -816,7 +716,7 @@ events.
 When it can go: when ruma knows `m.rtc.invite` and the SDK makes an item of it. Upstream on
 2026-12-08: neither; ruma 0.36's `rtc` module has only `notification` and `decline`.
 
-## matrix-sdk-ui and matrix-sdk 0.20.1 + MSC4075's call invitation under its older name
+## matrix-sdk-ui and matrix-sdk 0.21.0 + MSC4075's call invitation under its older name
 
 Ours, added on 2026-12-08, in a new `src/rtc_invitation.rs` of matrix-sdk-ui, which
 `src/timeline/controller/state_transaction.rs`, `src/timeline/event_item/content/mod.rs` and
@@ -849,7 +749,7 @@ reads from that state.
 When it can go: when ruma reads the newer shape (or the older name goes out of use), and the
 SDK makes a latest event of it and asks for slots itself. Upstream on 2026-12-08: none of these.
 
-## matrix-sdk 0.20.1 + what the send queue put in stays behind what the sync brings
+## matrix-sdk 0.21.0 + what the send queue put in stays behind what the sync brings
 
 Ours, added on 2026-12-02, in `src/event_cache/caches/room/state.rs`,
 `src/event_cache/caches/room/mod.rs` and `src/event_cache/caches/room/pagination.rs` of
@@ -906,7 +806,7 @@ the event (`TimelineEvent::from_send_queue`), where we keep their IDs in the roo
 tried against our tests. It changes `room/mod.rs` and `room/state.rs`, where most of our
 event-cache changes are: a release with it means mending those by hand.
 
-## matrix-sdk 0.20.1 + a limited answer that goes on from what the cache holds is not a gap
+## matrix-sdk 0.21.0 + a limited answer that goes on from what the cache holds is not a gap
 
 Ours, added on 2026-12-02, in `src/event_cache/caches/room/state.rs`,
 `src/event_cache/caches/room/mod.rs` and `src/event_cache/caches/mod.rs` of `matrix-sdk/` (each
@@ -965,7 +865,7 @@ what the cache holds for a gap (the tests above pass without the change). Upstre
 not yet (`room/state.rs` in `main` of 2026-12-03 as in 0.20.0); no issue or pull request about it
 found.
 
-## matrix-sdk 0.20.1 + a key the backup lacks is not asked for again soon
+## matrix-sdk 0.21.0 + a key the backup lacks is not asked for again soon
 
 Ours, added on 2026-12-02, in `src/encryption/tasks.rs` of `matrix-sdk/` (which says so at its
 top); about 150 lines in `matrix-sdk.patch`. Not upstream: 0.20.0 and its `main` keep the
@@ -1013,7 +913,7 @@ key beyond a run, or asks no more often than this (the test above passes without
 Upstream on 2026-12-04: not yet (`encryption/tasks.rs` in `main` of 2026-12-03 as in 0.20.0); no
 issue or pull request about it found.
 
-## matrix-sdk 0.20.1 + a gap right before another one is taken away
+## matrix-sdk 0.21.0 + a gap right before another one is taken away
 
 Ours, added on 2026-12-03, in `src/event_cache/caches/room/state.rs`,
 `src/event_cache/caches/room/pagination.rs` and `src/event_cache/caches/event_linked_chunk.rs`
@@ -1065,7 +965,7 @@ same second pass reported from Element X Android; `room/state.rs`, `room/paginat
 the old behaviour, `event_cache::test_no_gap_stored_after_deduplicated_backpagination`: the
 write-up says what it would expect instead.
 
-## matrix-sdk 0.20.1 + a room that is open keeps what it holds through a limited answer
+## matrix-sdk 0.21.0 + a room that is open keeps what it holds through a limited answer
 
 Ours, added on 2026-12-03, in `src/event_cache/caches/room/state.rs`,
 `src/event_cache/caches/room/mod.rs`, `src/event_cache/caches/room/pagination.rs`,
@@ -1144,7 +1044,7 @@ behaviour (`event_cache::test_reset_while_backpaginating`,
 `timeline::pagination::test_timeline_reset_while_paginating`): the write-up says what each would
 expect instead.
 
-## matrix-sdk 0.20.1 + what the send queue puts in the cache says which transaction it was sent under
+## matrix-sdk 0.21.0 + what the send queue puts in the cache says which transaction it was sent under
 
 Ours, added on 2026-12-04, in `src/send_queue/mod.rs` of `matrix-sdk/` (which says so at its
 top); about 30 lines in `matrix-sdk.patch`. Not upstream: 0.20.0 builds that event without it
@@ -1184,7 +1084,7 @@ applies there with offsets (a dry run). None of the SDK's own tests fails becaus
 (their integration and unit tests, run from the 0.20.0 tag with our patches, fail the same with it
 as without it).
 
-## matrix-sdk 0.20.1 + a thread's history goes back to its root, in as many pages as it is long
+## matrix-sdk 0.21.0 + a thread's history goes back to its root, in as many pages as it is long
 
 Ours, added on 2026-12-18, in `src/event_cache/caches/mod.rs`,
 `src/event_cache/caches/event_linked_chunk.rs` and `src/event_cache/caches/thread/mod.rs`,
@@ -1256,6 +1156,30 @@ When it can go: when a release of matrix-sdk passes both tests without it, that 
 #7036 and #7625 fixed for both the store and the network. #7633 alone is not enough: the
 whole thread fits in the store's first chunk, and the request from the end ends it.
 
+## Gone with the move to 0.21.0
+
+On 2026-12-18 these changes went, as 0.21.0 has each of them as we had taken it over (and as
+each entry's "when it can go" said):
+
+- matrix-sdk-ui + #7570 (issue #7533): a timeline whose task fell more than 32 changes behind
+  its event cache subscribes again when it reloads, instead of reading the lagged channel on,
+  whose changes were already in the reloaded events (events shown twice, or a change landing
+  on the wrong item). For a room's, the pinned events', an event-focused and a thread's
+  timeline. Its regression test is in the release, in the later form upstream gave it.
+- matrix-sdk + #7551: `Recovery::reset_identity` resets cross-signing first, and deletes the
+  backup, switches recovery off and makes a new backup only once the server allowed that
+  (`CrossSigningResetHandle::auth` says whether its call finished the reset). Before, a reset
+  given up at the password left the old identity without its backup and recovery
+  (`an_identity_reset_given_up_at_the_password_keeps_the_backup` in `lab.rs`).
+- matrix-sdk + #7511 (issue #7442): forgetting a room removes its event cache's state
+  (`StateLock::clear_and_remove`) with its caches, so a room forgotten and joined again can be
+  set up anew (`a_room_left_is_listed_and_forgotten` in `lab.rs`). Our
+  `forget_event_focused`, beside it in `states/mod.rs`, stays (its own entry above).
+- matrix-sdk-indexeddb + #7580 (issue #7395): the browser's key store commits the transaction
+  that writes its lease, so the SDK's lock on it between the page and the service worker holds
+  ("only one tab uses the session at a time" in `web/e2e/chat.spec.ts`); with its test's part
+  in matrix-sdk-crypto (`cryptostore_integration_tests_time!` in a browser).
+
 ## Gone with the move to 0.20.0
 
 On 2026-12-01 these changes went, as 0.20.0 has what they did:
@@ -1275,7 +1199,7 @@ On 2026-12-01 these changes went, as 0.20.0 has what they did:
 - ruma-client-api 0.25.2 + `sync_events::v4`: ruma-client-api 0.26.0 has it (see the entry on
   sliding sync above).
 
-## matrix-sdk-base and matrix-sdk 0.20.1 notification timing
+## matrix-sdk-base and matrix-sdk 0.21.0 notification timing
 
 Sliding sync can send a room's recent history and new messages in the same response.
 The server marks the last `num_live` timeline events as live. The published SDK evaluates
@@ -1290,7 +1214,7 @@ Remove these changes when a released SDK exposes the same information or equival
 notification filtering. The session-boundary tests in `crates/smaltino-core/src/announcements.rs`
 and the `announcements` lab test cover the behavior.
 
-## matrix-sdk 0.20.1 + a thread that only an own read receipt brings is not limited
+## matrix-sdk 0.21.0 + a thread that only an own read receipt brings is not limited
 
 Taken from manuroe's commit e891fb80b ("Don't push a gap in a thread for a read receipt
 alone"), the first fix in [manuroe/matrix-rust-sdk#1](https://github.com/manuroe/matrix-rust-sdk/pull/1),
@@ -1322,7 +1246,7 @@ loaded, those overlap our count patch above, and its author lists open points.
 When it can go: when a release settles #7590 (`crates/smaltino-core/tests/thread_receipts.rs`
 measures it on the desktop).
 
-## matrix-sdk 0.20.1 + the recovery's state without asking again for what is not there
+## matrix-sdk 0.21.0 + the recovery's state without asking again for what is not there
 
 Ours, added on 2026-12-12, in `src/encryption/recovery/mod.rs`, `src/account.rs`,
 `src/client/mod.rs` and `src/sync.rs` of `matrix-sdk/` (each says so at its top); about

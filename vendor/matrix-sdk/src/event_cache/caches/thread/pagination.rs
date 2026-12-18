@@ -418,6 +418,7 @@ impl PaginatedCache for ThreadEventCacheWrapper {
                 return Ok(Some(BackPaginationOutcome {
                     reached_start: false,
                     events: Vec::new(),
+                    from_network: true,
                 }));
             }
         }
@@ -540,7 +541,7 @@ impl PaginatedCache for ThreadEventCacheWrapper {
             );
         }
 
-        Ok(Some(BackPaginationOutcome { reached_start, events }))
+        Ok(Some(BackPaginationOutcome { reached_start, events, from_network: true }))
     }
 }
 
