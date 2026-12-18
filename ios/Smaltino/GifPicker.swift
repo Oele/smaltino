@@ -142,7 +142,8 @@ struct GifBody: View {
             problem = nil
             Task {
                 do {
-                    let bytes = try await GifSearch.bytes(session.client, gif.url)
+                    // (Without what a program wrote into it, as every picture sent.)
+                    let bytes = MediaMetadata.withoutMetadata(try await GifSearch.bytes(session.client, gif.url))
                     // Named after what it shows, as far as that makes a file name.
                     let named = String(gif.title.filter { $0.isLetter || $0.isNumber || " _-".contains($0) }).trimmed
                     // Handed over as a file, to be sent like one: with words, or taken back.

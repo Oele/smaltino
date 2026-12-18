@@ -118,6 +118,11 @@
 			path = CallMedia;
 			sourceTree = "<group>";
 		};
+		5A17ED0000000000000000A1 /* MediaPrivacy */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MediaPrivacy;
+			sourceTree = "<group>";
+		};
 		5A17A10000000000000000A6 /* SmaltinoShare */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = SmaltinoShare;
@@ -184,6 +189,7 @@
 				5A17A1000000000000000035 /* Shared */,
 				5A17A1000000000000000036 /* NotifyBindings */,
 				5A17CA110000000000000006 /* CallMedia */,
+				5A17ED0000000000000000A1 /* MediaPrivacy */,
 				5A17A10000000000000000A6 /* SmaltinoShare */,
 				5A17A10000000000000000B6 /* SmaltinoBroadcast */,
 				5A17A1000000000000000003 /* Products */,
@@ -227,6 +233,7 @@
 				5A17A1000000000000000031 /* Bindings */,
 				5A17A1000000000000000032 /* Words */,
 				5A17CA110000000000000006 /* CallMedia */,
+				5A17ED0000000000000000A1 /* MediaPrivacy */,
 			);
 			name = Smaltino;
 			packageProductDependencies = (
@@ -253,6 +260,7 @@
 				5A17A1000000000000000033 /* SmaltinoUITests */,
 				5A17A1000000000000000031 /* Bindings */,
 				5A17CA110000000000000006 /* CallMedia */,
+				5A17ED0000000000000000A1 /* MediaPrivacy */,
 			);
 			name = SmaltinoUITests;
 			packageProductDependencies = (

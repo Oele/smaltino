@@ -485,6 +485,72 @@ final class ComposerTests: RoomTest {
         XCTAssertNil(properties[kCGImagePropertyGPSDictionary], "no place: \(properties)")
     }
 
+    /// What is sent says nothing of where, when and by whom it was made (MediaMetadata):
+    /// samples from tests/fixtures/metadata, pasted, as the server keeps them. A photo made
+    /// smaller is made anew; with pictures going as they are, each goes as it was but for its
+    /// metadata, and a turned photo upright. (MediaMetadataTests strips every sample, without
+    /// a server.)
+    func testWhatIsSentSaysNothingOfWhereWhenAndByWhomItWasMade() async throws {
+        try MediaSamples.here()
+        let expected = try MediaSamples.expected()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "kai\(run)"
+        let mine = try await lab.register(me, "kai-secret-1", signedIn: true)
+        let lena = try await lab.register("lena\(run)", "lena-secret-1", signedIn: true)
+        let room = "Samples \(run)"
+        let roomId = try await lena.createRoom(named: room, invite: [mine.userId])
+        try await mine.join(roomId)
+        try await lena.send("any samples?", to: roomId)
+
+        signIn(lab, me, "kai-secret-1")
+        var sent = 0
+        /// Pastes the sample `name` and sends it; gives it as it reached Lena, with its message's info.
+        func send(_ name: String, _ type: UTType) async throws -> (info: [String: Any], bytes: Data) {
+            UIPasteboard.general.setData(try MediaSamples.data(name), forPasteboardType: type.identifier)
+            paste()
+            XCTAssertTrue(element("picked").waitForExistence(timeout: 30), "\(name), ready above the box")
+            app.buttons["send"].tap()
+            sent += 1
+            var content: [String: Any] = [:]
+            try await eventually("\(name) at Lena", seconds: 60) {
+                // (Newest first.)
+                let files = try await lena.events(in: roomId).compactMap { $0["content"] as? [String: Any] }
+                    .filter { $0["url"] is String }
+                guard files.count == sent else { return false }
+                content = files[0]
+                return true
+            }
+            let bytes = try await lena.media(content["url"] as? String ?? "")
+            for gone in expected[name]?["forbidden"] as? [String] ?? [] {
+                XCTAssertFalse(MediaSamples.holds(bytes, gone), "\(name) as sent, without \"\(gone)\"")
+            }
+            return (content["info"] as? [String: Any] ?? [:], bytes)
+        }
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, in the list")
+        tap(row, until: message("any samples?"), "Lena's message")
+        // Made smaller: a new JPEG, which has nothing of the camera's notes.
+        _ = try await send("exif.jpg", .jpeg)
+        back()
+        openSettings()
+        flip("send-smaller")
+        XCTAssertFalse(isOn(toggle("send-smaller")), "pictures go as they are")
+        closeAccount()
+        tap(row, until: message("any samples?"), "Lena's message")
+        for (name, type) in [("exif.jpg", UTType.jpeg), ("comment.gif", .gif)] {
+            let (_, bytes) = try await send(name, type)
+            XCTAssertEqual(bytes, MediaMetadata.withoutMetadata(try MediaSamples.data(name)), "\(name) as sent: as it was, but for its metadata")
+        }
+        // A turned photo goes upright, as it is shown, without even its orientation note.
+        let (info, bytes) = try await send("turned.jpg", .jpeg)
+        XCTAssertEqual(MediaMetadata.orientationOf(bytes), 1)
+        XCTAssertFalse(MediaSamples.holds(bytes, "Exif\0\0"), "no EXIF left")
+        XCTAssertEqual(info["w"] as? Int, 48)
+        XCTAssertEqual(info["h"] as? Int, 64)
+        XCTAssertEqual(info["mimetype"] as? String, "image/jpeg")
+    }
+
     /// Typed into fast while things move around the box: the button that sends cross-fading
     /// in at the first letter and back to the microphone at the last one taken away, the box
     /// growing to where it scrolls, and messages coming in. SwiftUI draws such an animation on

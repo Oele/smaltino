@@ -82,7 +82,9 @@ final class Recording {
         defer { try? FileManager.default.removeItem(at: file) }
         let recorded = try Data(contentsOf: file)
         let message = try voiceMessage(recording: recorded)
-        return Attachment(filename: "Voice message.ogg", mime: "audio/ogg", bytes: message.ogg, width: nil, height: nil,
+        // (The core writes nothing but the sound and its own name; stripped as every sound sent.)
+        return Attachment(filename: "Voice message.ogg", mime: "audio/ogg", bytes: MediaMetadata.withoutMetadata(message.ogg),
+                          width: nil, height: nil,
                           duration: message.millis, caption: nil, thumbnail: nil, voice: evenedOut(loudness))
     }
 

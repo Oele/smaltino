@@ -27,8 +27,10 @@ struct Picked: Identifiable {
 /// wrote into it (where it was taken among them), as on Android with pictures going smaller;
 /// a PNG is only brought down where it is larger than that; a GIF, or anything that moves,
 /// goes as it is. With that switched off a picture goes as it is, but for a HEIC photo,
-/// which goes as JPEG at its full size. A picture has its size and, when it is large, a small version; a video its
-/// shape, its length and its first picture.
+/// which goes as JPEG at its full size, and a JPEG to be turned, which goes upright. Either
+/// way a picture, a sound or a video goes without its private metadata (MediaMetadata). A
+/// picture has its size and, when it is large, a small version; a video its shape, its length
+/// and its first picture.
 func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
     var name = name
     var bytes = data
@@ -64,6 +66,14 @@ func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
             bytes = made.data
             mime = "image/jpeg"
             name = (name as NSString).deletingPathExtension + ".jpg"
+            width = UInt32(made.width)
+            height = UInt32(made.height)
+        } else if mime == "image/jpeg", MediaMetadata.orientationOf(bytes) != 1,
+                  let made = resized(bytes, side: max(w, h), png: false, quality: 0.92) {
+            // So does a JPEG whose orientation note says it is to be turned: it goes upright,
+            // as on Android and the web (the note is all that would be left of its notes
+            // otherwise).
+            bytes = made.data
             width = UInt32(made.width)
             height = UInt32(made.height)
         } else {
@@ -109,6 +119,12 @@ func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
                 preview = UIImage(cgImage: still)
             }
         }
+    }
+    // Whatever goes as it is, or was made here, goes without what it says of where, when and by
+    // whom it was made (MediaMetadata): a picture's EXIF, XMP and comments, a sound's tags, a
+    // video's place and dates. Without anything of the picture or the sound being coded again.
+    if mime.hasPrefix("image/") || mime.hasPrefix("audio/") || mime.hasPrefix("video/") {
+        bytes = MediaMetadata.withoutMetadata(bytes)
     }
     let attachment = Attachment(filename: name, mime: mime, bytes: bytes, width: width, height: height,
                                 duration: duration, caption: nil, thumbnail: thumbnail, voice: nil)
@@ -168,7 +184,8 @@ private func encoded(_ image: CGImage, png: Bool, quality: Double) -> Data? {
     guard let destination = CGImageDestinationCreateWithData(out, (png ? UTType.png : UTType.jpeg).identifier as CFString, 1, nil)
     else { return nil }
     CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-    return CGImageDestinationFinalize(destination) ? out as Data : nil
+    // (Without what ImageIO writes of its own into it besides the picture and its colours.)
+    return CGImageDestinationFinalize(destination) ? MediaMetadata.withoutMetadata(out as Data) : nil
 }
 
 /// A video from the photo library, as a file of its own.
