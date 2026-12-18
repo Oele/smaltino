@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-18: `members_reload_task`, which has the senders' profiles
+// taken anew once the room's whole member list has been loaded. See vendor/README.md and
+// vendor/matrix-sdk-ui.patch in the smaltino repository.
 
 //! Long-lived tasks for the timeline.
 
@@ -25,7 +29,7 @@ use matrix_sdk::{
     },
     send_queue::RoomSendQueueUpdate,
 };
-use matrix_sdk_base::RoomInfo;
+use matrix_sdk_base::{RoomInfo, RoomMembersUpdate};
 use ruma::OwnedEventId;
 #[cfg(feature = "unstable-msc4426")]
 use ruma::{OwnedUserId, UserId};
@@ -399,6 +403,29 @@ pub(in crate::timeline) async fn room_send_queue_update_task(
                 trace!("channel closed, exiting the local echo handler");
                 break;
             }
+        }
+    }
+}
+
+/// (smaltino) Long-lived task that takes the profiles of the senders in the
+/// timeline anew whenever the room's whole member list has been loaded
+/// (`Room::sync_members`, where members are lazily loaded). That can make a
+/// display name ambiguous, or no longer ambiguous, without a sync telling the
+/// timeline (which then gets `RoomEventCacheUpdate::UpdateMembers`): items
+/// already there kept the profile they were made with, and someone who had
+/// taken the name of a member the sync had not named yet was shown by that name
+/// alone. A missed update may have been such a reload.
+pub(in crate::timeline) async fn members_reload_task(
+    mut member_updates: Receiver<RoomMembersUpdate>,
+    timeline_controller: TimelineController,
+) {
+    loop {
+        match member_updates.recv().await {
+            Ok(RoomMembersUpdate::FullReload) | Err(RecvError::Lagged(_)) => {
+                timeline_controller.force_update_all_sender_profiles().await;
+            }
+            Ok(RoomMembersUpdate::Partial { .. }) => {}
+            Err(RecvError::Closed) => break,
         }
     }
 }

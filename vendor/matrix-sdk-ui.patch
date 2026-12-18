@@ -537,6 +537,141 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
  // Testing helpers, mostly.
  #[doc(hidden)]
  impl SyncService {
+diff -ruN a/src/timeline/builder.rs b/src/timeline/builder.rs
+--- a/src/timeline/builder.rs
++++ b/src/timeline/builder.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-18: a timeline takes its senders' profiles anew once the
++// room's whole member list has been loaded (`members_reload_task`). See vendor/README.md and
++// vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ use std::sync::Arc;
+ 
+@@ -30,7 +34,8 @@
+         TimelineReadReceiptTracking,
+         controller::{ActiveCallInfo, InitFocusResult, spawn_crypto_tasks},
+         tasks::{
+-            room_event_cache_updates_task, room_send_queue_update_task, rtc_membership_update_task,
++            members_reload_task, room_event_cache_updates_task, room_send_queue_update_task,
++            rtc_membership_update_task,
+         },
+         traits::RoomDataProvider,
+     },
+@@ -165,6 +170,9 @@
+         let event_cache = client.event_cache().ok_or(Error::EventCacheIsDisabled)?;
+ 
+         let room_id = room.room_id();
++        // (smaltino) Listened to before the first items take their senders' profiles: a whole
++        // member list loaded after that is not missed.
++        let member_updates = room.room_member_updates_sender.subscribe();
+         let (room_event_cache, event_cache_drop) = event_cache.room(room_id).await?;
+         // We should use the initial events returned here, since fetching them
+         // separately later would race with the updates sent to
+@@ -285,6 +293,15 @@
+                 .abort_on_drop()
+         };
+ 
++        let members_reload_handle = room
++            .client()
++            .task_monitor()
++            .spawn_infinite_task(
++                "timeline::members_reload",
++                members_reload_task(member_updates, controller.clone()),
++            )
++            .abort_on_drop();
++
+         let crypto_drop_handles = spawn_crypto_tasks(controller.clone()).await;
+ 
+         let timeline = Timeline {
+@@ -296,6 +313,7 @@
+                 _global_profile_updates_handle: global_profile_updates_handle,
+                 _local_echo_listener_handle: local_echo_listener_handle,
+                 _rtc_membership_listener_handle: rtc_membership_listener_handle,
++                _members_reload_handle: members_reload_handle,
+                 _focus_drop_handle: focus_task,
+                 _event_cache_drop_handle: event_cache_drop,
+             }),
+diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
+--- a/src/timeline/controller/mod.rs
++++ b/src/timeline/controller/mod.rs
+@@ -11,9 +11,13 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-18: `force_update_all_sender_profiles`, for
++// `members_reload_task`. See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino
++// repository.
+ 
+ use std::{
+-    collections::BTreeSet,
++    collections::{BTreeMap, BTreeSet},
+     fmt,
+     ops::Deref,
+     sync::{Arc, OnceLock},
+@@ -1221,6 +1225,58 @@
+         trace!("Done updating missing sender profiles");
+     }
+ 
++    /// (smaltino) Update the profiles of every sender in the timeline, even if
++    /// they are ready, as [`Self::force_update_sender_profiles`] does for some.
++    ///
++    /// Each sender's profile is looked up once, and before the items are locked
++    /// for writing: the timeline's other updates (a page of older events, say)
++    /// do not wait for the lookups, which for a long timeline take a while. An
++    /// item added in the meantime has just taken its profile, and is left as it
++    /// is.
++    pub(super) async fn force_update_all_sender_profiles(&self) {
++        let senders: BTreeSet<OwnedUserId> = self
++            .state
++            .read()
++            .await
++            .items
++            .iter()
++            .filter_map(|item| item.as_event().map(|event| event.sender().to_owned()))
++            .collect();
++        if senders.is_empty() {
++            return;
++        }
++        let mut profiles = BTreeMap::new();
++        for sender in senders {
++            let profile = self.room_data_provider.profile_from_user_id(&sender).await;
++            profiles.insert(sender, profile);
++        }
++
++        let mut state = self.state.write().await;
++        let mut entries = state.items.entries();
++        while let Some(mut entry) = entries.next() {
++            let Some(event_item) = entry.as_event() else { continue };
++            let Some(profile) = profiles.get(event_item.sender()) else { continue };
++            let details = match profile {
++                Some(profile) => {
++                    if matches!(event_item.sender_profile(), TimelineDetails::Ready(old) if old == profile)
++                    {
++                        continue;
++                    }
++                    TimelineDetails::Ready(profile.clone())
++                }
++                None => {
++                    if event_item.sender_profile().is_unavailable() {
++                        continue;
++                    }
++                    TimelineDetails::Unavailable
++                }
++            };
++            let updated_item = event_item.with_sender_profile(details);
++            let new_item = entry.with_kind(updated_item);
++            ObservableItemsEntry::replace(&mut entry, new_item);
++        }
++    }
++
+     /// Update the profiles of the given senders, even if they are ready.
+     pub(super) async fn force_update_sender_profiles(&self, sender_ids: &BTreeSet<&UserId>) {
+         trace!("Forcing update of sender profiles: {sender_ids:?}");
 diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controller/state_transaction.rs
 --- a/src/timeline/controller/state_transaction.rs
 +++ b/src/timeline/controller/state_transaction.rs
@@ -747,18 +882,19 @@ diff -ruN a/src/timeline/event_item/content/mod.rs b/src/timeline/event_item/con
 diff -ruN a/src/timeline/mod.rs b/src/timeline/mod.rs
 --- a/src/timeline/mod.rs
 +++ b/src/timeline/mod.rs
-@@ -11,6 +11,10 @@
+@@ -11,6 +11,11 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-11-26: `TimelineEventFocusThreadMode::Automatic` passes its
-+// `hide_threaded_events` on to the event cache. See vendor/README.md and
-+// vendor/matrix-sdk-ui.patch in the smaltino repository.
++// `hide_threaded_events` on to the event cache; and on 2026-12-18: the timeline keeps the task
++// that takes its senders' profiles anew once the room's whole member list has been loaded.
++// See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
  
  //! A high-level view into a room's contents.
  //!
-@@ -203,7 +207,10 @@
+@@ -203,7 +208,10 @@
      fn from(val: TimelineEventFocusThreadMode) -> Self {
          match val {
              TimelineEventFocusThreadMode::ForceThread => EventFocusThreadMode::ForceThread,
@@ -770,3 +906,65 @@ diff -ruN a/src/timeline/mod.rs b/src/timeline/mod.rs
          }
      }
  }
+@@ -1157,6 +1165,8 @@
+     _global_profile_updates_handle: BackgroundTaskHandle,
+     _local_echo_listener_handle: BackgroundTaskHandle,
+     _rtc_membership_listener_handle: BackgroundTaskHandle,
++    /// (smaltino) `members_reload_task`.
++    _members_reload_handle: BackgroundTaskHandle,
+     _event_cache_drop_handle: Arc<EventCacheDropHandles>,
+     _focus_drop_handle: Option<BackgroundTaskHandle>,
+     _crypto_drop_handles: CryptoDropHandles,
+diff -ruN a/src/timeline/tasks.rs b/src/timeline/tasks.rs
+--- a/src/timeline/tasks.rs
++++ b/src/timeline/tasks.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-18: `members_reload_task`, which has the senders' profiles
++// taken anew once the room's whole member list has been loaded. See vendor/README.md and
++// vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ //! Long-lived tasks for the timeline.
+ 
+@@ -25,7 +29,7 @@
+     },
+     send_queue::RoomSendQueueUpdate,
+ };
+-use matrix_sdk_base::RoomInfo;
++use matrix_sdk_base::{RoomInfo, RoomMembersUpdate};
+ use ruma::OwnedEventId;
+ #[cfg(feature = "unstable-msc4426")]
+ use ruma::{OwnedUserId, UserId};
+@@ -402,6 +406,29 @@
+         }
+     }
+ }
++
++/// (smaltino) Long-lived task that takes the profiles of the senders in the
++/// timeline anew whenever the room's whole member list has been loaded
++/// (`Room::sync_members`, where members are lazily loaded). That can make a
++/// display name ambiguous, or no longer ambiguous, without a sync telling the
++/// timeline (which then gets `RoomEventCacheUpdate::UpdateMembers`): items
++/// already there kept the profile they were made with, and someone who had
++/// taken the name of a member the sync had not named yet was shown by that name
++/// alone. A missed update may have been such a reload.
++pub(in crate::timeline) async fn members_reload_task(
++    mut member_updates: Receiver<RoomMembersUpdate>,
++    timeline_controller: TimelineController,
++) {
++    loop {
++        match member_updates.recv().await {
++            Ok(RoomMembersUpdate::FullReload) | Err(RecvError::Lagged(_)) => {
++                timeline_controller.force_update_all_sender_profiles().await;
++            }
++            Ok(RoomMembersUpdate::Partial { .. }) => {}
++            Err(RecvError::Closed) => break,
++        }
++    }
++}
+ 
+ /// Long-lived task that watches RoomInfo for RTC membership changes and updates
+ /// the active RtcNotification timeline item.

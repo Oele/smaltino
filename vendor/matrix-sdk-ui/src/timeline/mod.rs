@@ -13,8 +13,9 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-11-26: `TimelineEventFocusThreadMode::Automatic` passes its
-// `hide_threaded_events` on to the event cache. See vendor/README.md and
-// vendor/matrix-sdk-ui.patch in the smaltino repository.
+// `hide_threaded_events` on to the event cache; and on 2026-12-18: the timeline keeps the task
+// that takes its senders' profiles anew once the room's whole member list has been loaded.
+// See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
 
 //! A high-level view into a room's contents.
 //!
@@ -1164,6 +1165,8 @@ struct TimelineDropHandle {
     _global_profile_updates_handle: BackgroundTaskHandle,
     _local_echo_listener_handle: BackgroundTaskHandle,
     _rtc_membership_listener_handle: BackgroundTaskHandle,
+    /// (smaltino) `members_reload_task`.
+    _members_reload_handle: BackgroundTaskHandle,
     _event_cache_drop_handle: Arc<EventCacheDropHandles>,
     _focus_drop_handle: Option<BackgroundTaskHandle>,
     _crypto_drop_handles: CryptoDropHandles,

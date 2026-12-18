@@ -2640,6 +2640,89 @@ test("names that run the other way stay in their place, and two of the same name
   await expect(second.locator(".sender-name")).toHaveText(`Twin ${run} (${uma.userId})`);
 });
 
+/**
+ * Holds back the server's answers to the requests of `page` whose address matches `pattern`
+ * (and whose body holds each of `holding`, where given) for `ms` milliseconds more: a server
+ * that is slow to answer them.
+ */
+async function answeredLate(page: Page, pattern: RegExp, ms: number, holding?: string[]): Promise<void> {
+  await page.context().route(pattern, async (route) => {
+    const body = route.request().postData() ?? "";
+    if (holding && !holding.every((part) => body.includes(part))) return route.continue();
+    try {
+      const response = await route.fetch();
+      await new Promise((done) => setTimeout(done, ms));
+      await route.fulfill({ response });
+    } catch {
+      // (Given up by the page meanwhile: a sync that it asked anew.)
+    }
+  });
+}
+
+// Who is in a room is known here only in part until the app has asked the server for all of
+// it, as it does when the room opens: the sync names only those whose events it carries.
+// What the conversation shows of a sender (their name, and their Matrix ID beside it where
+// someone else goes by the same name) follows that answer, also where the answer comes after
+// the conversation is on the screen, and before the sync carries the room in full: as from a
+// busy server (on Synapse the first twin went now and then without his Matrix ID in the test
+// above). Each answer is held back here to come in that order. The first twin's message comes
+// with older messages, not by the sync, and before the answer his name was not known at all:
+// his user name stood there for good, and the second twin's name alone.
+test("names, and who is who, follow the room's members where they come after its messages", async ({ browser }) => {
+  const run = runId();
+  const ria = await register(`ria${run}`);
+  const tom = await register(`tom${run}`);
+  const uma = await register(`uma${run}`);
+  const riaToken = await apiToken(ria);
+  const tomToken = await apiToken(tom);
+  const umaToken = await apiToken(uma);
+  await nameAs(tomToken, tom, `Twin ${run}`);
+  await nameAs(umaToken, uma, `Twin ${run}`);
+  const roomId = await createPlainRoom(riaToken, `Order ${run}`, [tom, uma]);
+  for (const token of [tomToken, umaToken]) await joinRoom(token, roomId);
+  await sendRaw(tomToken, roomId, { msgtype: "m.text", body: "hello from the first twin" });
+  await sendRaw(umaToken, roomId, { msgtype: "m.text", body: "hello from the second twin" });
+  const a = await openPage(browser);
+  await signIn(a, ria);
+  await expect(row(a, `Order ${run}`)).toBeVisible();
+  await answeredLate(a, /\/members(\?|$)/, 1500);
+  await answeredLate(a, /\/sync(\?|$)/, 4000, ["room_subscriptions", roomId]);
+  await row(a, `Order ${run}`).click();
+  const first = messages(a).locator("li.message").filter({ hasText: "hello from the first twin" });
+  const second = messages(a).locator("li.message").filter({ hasText: "hello from the second twin" });
+  await expect(first.locator(".sender-name")).toHaveText(`Twin ${run} (${tom.userId})`);
+  await expect(second.locator(".sender-name")).toHaveText(`Twin ${run} (${uma.userId})`);
+});
+
+// Someone who takes the name of a member who keeps quiet is told apart too, though the sync
+// never names the quiet one: it does not carry his joining, which lies further back than the
+// twenty latest events the app asks for. Until the server has said who is in the room (late
+// here), the newcomer's name is all there is to go by; then her Matrix ID stands beside it.
+test("one who takes the name of a member who keeps quiet is told apart", async ({ browser }) => {
+  const run = runId();
+  const ria = await register(`ria${run}`);
+  const tom = await register(`tom${run}`);
+  const uma = await register(`uma${run}`);
+  const riaToken = await apiToken(ria);
+  const tomToken = await apiToken(tom);
+  const umaToken = await apiToken(uma);
+  await nameAs(tomToken, tom, `Twin ${run}`);
+  await nameAs(umaToken, uma, `Twin ${run}`);
+  const roomId = await createPlainRoom(riaToken, `Quiet ${run}`, [tom, uma]);
+  await joinRoom(tomToken, roomId);
+  for (let n = 1; n <= 25; n++) await sendRaw(riaToken, roomId, { msgtype: "m.text", body: `note ${n}` });
+  await joinRoom(umaToken, roomId);
+  await sendRaw(umaToken, roomId, { msgtype: "m.text", body: "hello, it is me" });
+  const a = await openPage(browser);
+  await signIn(a, ria);
+  await expect(row(a, `Quiet ${run}`)).toBeVisible();
+  await answeredLate(a, /\/members(\?|$)/, 2000);
+  await row(a, `Quiet ${run}`).click();
+  const hers = messages(a).locator("li.message").filter({ hasText: "hello, it is me" });
+  await expect(hers).toBeVisible();
+  await expect(hers.locator(".sender-name")).toHaveText(`Twin ${run} (${uma.userId})`);
+});
+
 // A link's preview card says where the link really leads beside what the page calls itself
 // (which a page chooses as it likes), and it is the preview of the link the message shows:
 // a formatted message whose words name one page and whose link leads to another gets the

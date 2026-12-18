@@ -11,9 +11,13 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-18: `force_update_all_sender_profiles`, for
+// `members_reload_task`. See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino
+// repository.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     ops::Deref,
     sync::{Arc, OnceLock},
@@ -1219,6 +1223,58 @@ impl<P: RoomDataProvider> TimelineController<P> {
         }
 
         trace!("Done updating missing sender profiles");
+    }
+
+    /// (smaltino) Update the profiles of every sender in the timeline, even if
+    /// they are ready, as [`Self::force_update_sender_profiles`] does for some.
+    ///
+    /// Each sender's profile is looked up once, and before the items are locked
+    /// for writing: the timeline's other updates (a page of older events, say)
+    /// do not wait for the lookups, which for a long timeline take a while. An
+    /// item added in the meantime has just taken its profile, and is left as it
+    /// is.
+    pub(super) async fn force_update_all_sender_profiles(&self) {
+        let senders: BTreeSet<OwnedUserId> = self
+            .state
+            .read()
+            .await
+            .items
+            .iter()
+            .filter_map(|item| item.as_event().map(|event| event.sender().to_owned()))
+            .collect();
+        if senders.is_empty() {
+            return;
+        }
+        let mut profiles = BTreeMap::new();
+        for sender in senders {
+            let profile = self.room_data_provider.profile_from_user_id(&sender).await;
+            profiles.insert(sender, profile);
+        }
+
+        let mut state = self.state.write().await;
+        let mut entries = state.items.entries();
+        while let Some(mut entry) = entries.next() {
+            let Some(event_item) = entry.as_event() else { continue };
+            let Some(profile) = profiles.get(event_item.sender()) else { continue };
+            let details = match profile {
+                Some(profile) => {
+                    if matches!(event_item.sender_profile(), TimelineDetails::Ready(old) if old == profile)
+                    {
+                        continue;
+                    }
+                    TimelineDetails::Ready(profile.clone())
+                }
+                None => {
+                    if event_item.sender_profile().is_unavailable() {
+                        continue;
+                    }
+                    TimelineDetails::Unavailable
+                }
+            };
+            let updated_item = event_item.with_sender_profile(details);
+            let new_item = entry.with_kind(updated_item);
+            ObservableItemsEntry::replace(&mut entry, new_item);
+        }
     }
 
     /// Update the profiles of the given senders, even if they are ready.

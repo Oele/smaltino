@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-18: a timeline takes its senders' profiles anew once the
+// room's whole member list has been loaded (`members_reload_task`). See vendor/README.md and
+// vendor/matrix-sdk-ui.patch in the smaltino repository.
 
 use std::sync::Arc;
 
@@ -30,7 +34,8 @@ use crate::{
         TimelineReadReceiptTracking,
         controller::{ActiveCallInfo, InitFocusResult, spawn_crypto_tasks},
         tasks::{
-            room_event_cache_updates_task, room_send_queue_update_task, rtc_membership_update_task,
+            members_reload_task, room_event_cache_updates_task, room_send_queue_update_task,
+            rtc_membership_update_task,
         },
         traits::RoomDataProvider,
     },
@@ -165,6 +170,9 @@ impl TimelineBuilder {
         let event_cache = client.event_cache().ok_or(Error::EventCacheIsDisabled)?;
 
         let room_id = room.room_id();
+        // (smaltino) Listened to before the first items take their senders' profiles: a whole
+        // member list loaded after that is not missed.
+        let member_updates = room.room_member_updates_sender.subscribe();
         let (room_event_cache, event_cache_drop) = event_cache.room(room_id).await?;
         // We should use the initial events returned here, since fetching them
         // separately later would race with the updates sent to
@@ -285,6 +293,15 @@ impl TimelineBuilder {
                 .abort_on_drop()
         };
 
+        let members_reload_handle = room
+            .client()
+            .task_monitor()
+            .spawn_infinite_task(
+                "timeline::members_reload",
+                members_reload_task(member_updates, controller.clone()),
+            )
+            .abort_on_drop();
+
         let crypto_drop_handles = spawn_crypto_tasks(controller.clone()).await;
 
         let timeline = Timeline {
@@ -296,6 +313,7 @@ impl TimelineBuilder {
                 _global_profile_updates_handle: global_profile_updates_handle,
                 _local_echo_listener_handle: local_echo_listener_handle,
                 _rtc_membership_listener_handle: rtc_membership_listener_handle,
+                _members_reload_handle: members_reload_handle,
                 _focus_drop_handle: focus_task,
                 _event_cache_drop_handle: event_cache_drop,
             }),

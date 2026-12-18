@@ -1166,6 +1166,55 @@ When it can go: when a release of matrix-sdk passes both tests without it, that 
 #7036 and #7625 fixed for both the store and the network. #7633 alone is not enough: the
 whole thread fits in the store's first chunk, and the request from the end ends it.
 
+## matrix-sdk-ui 0.21.0 + a timeline takes its senders' profiles anew when the members are loaded
+
+Ours, added on 2026-12-18, in `src/timeline/builder.rs`, `tasks.rs`, `controller/mod.rs` and
+`mod.rs` (each says so at its top); about 200 lines in `matrix-sdk-ui.patch`. Not upstream:
+the timeline of 0.21.0, and of matrix-rust-sdk's `main` of 2026-12-17, takes a sender's profile
+anew only when a sync reports a change of who goes by which name
+(`RoomEventCacheUpdate::UpdateMembers`), or, for a profile it has none of, from
+`Timeline::fetch_members`. No issue about it was found (looked at on 2026-12-18); not reported.
+
+Why it is needed: members are loaded lazily, so a room's member list is fetched whole when the
+room opens (`Room::sync_members`, which the core calls). `BaseClient::receive_all_members` then
+writes every member and the room's map of display names to the store, and says so only on the
+room's `room_member_updates_sender` (`RoomMembersUpdate::FullReload`); no sync reports it, so no
+`UpdateMembers` reaches the timeline. Items made before that kept the profile they were made
+with. A sync that brings a member the list had already brought reports no change either. So,
+where the answer came after the conversation was on the screen:
+
+- someone who had taken the name of a member the sync had not named was shown by that name
+  alone, without the Matrix ID that tells them apart (`display_name_ambiguous` false), until the
+  room was opened again: the web test "names that run the other way ... two of the same name
+  are told apart" failed now and then on Synapse (2 and 4 of 6 runs on 2026-12-18) with the
+  second twin's name alone, where the server's answer came before the sync told of the first
+  twin;
+- a sender whose message came with older messages (whose members' events the SDK does not keep)
+  before the answer had no profile at all, and kept none: their user name stood there for good.
+
+Now the timeline listens to `room_member_updates_sender` from before its first items take their
+profiles (`members_reload_task`, beside the task for calls), and on a `FullReload`, or on an
+update it missed, takes the profile of every sender it holds anew
+(`TimelineController::force_update_all_sender_profiles`; an item whose profile is the same is
+left as it is). Each sender's profile is looked up once, before the items are locked for
+writing, and not item by item under the lock as `force_update_sender_profiles` does, so that
+the timeline's other updates (a page of older messages) do not wait for the lookups. (With
+the change, the web test "a message that comes while older ones load leaves what is read where
+it is" failed now and then on Synapse, 6 of 161 runs against 0 of 80 without it: the web app
+left older messages undrawn above a view that did not move; `web/src/RoomView.tsx` now draws
+or loads them as a scroll would.) Tested by the web
+tests "names, and who is who, follow the room's members where they come after its messages" and
+"one who takes the name of a member who keeps quiet is told apart" (`web/e2e/chat.spec.ts`),
+which hold the server's answers back to come in that order: without the change each failed in
+3 of 3 runs on both lab servers. And in the core, for Android and iOS, by
+`a_name_taken_from_a_quiet_member_is_told_apart_when_the_members_come_late`
+(`crates/smaltino-core/tests/faults.rs`), which holds the answer to who is in the room at the
+lab proxy: without the change it failed on both lab servers.
+
+When it can go: when a release of matrix-sdk-ui takes the senders' profiles anew after a whole
+member list was loaded, or `receive_all_members` reports the changes of who goes by which name
+as a sync does (the three tests pass without the change).
+
 ## Gone with the move to 0.21.0
 
 On 2026-12-18 these changes went, as 0.21.0 has each of them as we had taken it over (and as

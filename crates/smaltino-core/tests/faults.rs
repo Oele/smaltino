@@ -1745,6 +1745,139 @@ async fn removed_and_invited_back_in_one_answer_is_an_invitation() {
     .await;
 }
 
+/// A request of the plain API, as another client would make it; returns the answer.
+async fn api(
+    lab: &str,
+    token: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: serde_json::Value,
+) -> serde_json::Value {
+    let response = reqwest::Client::new()
+        .request(method, format!("{lab}/_matrix/client/v3/{path}"))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .expect("lab server reachable");
+    let status = response.status();
+    let answer = response.json().await.expect("a JSON response");
+    assert!(status.is_success(), "{path}: {answer}");
+    answer
+}
+
+/// Someone who takes the name of a member who keeps quiet is told apart by their Matrix ID
+/// beside the name (`sender_name_ambiguous`), though the sync never names the quiet member:
+/// his joining lies further back than the events it carries. Only the server's answer to who
+/// is in the room, which the core asks for as the room opens, says that two go by the name.
+/// Here that answer is held back until the newcomer's message is in the timeline, as from a
+/// busy server. Until 2026-12-18 the SDK's timeline kept the item as it was made then, by the
+/// name alone, for good (vendor/README.md: "a timeline takes its senders' profiles anew when
+/// the members are loaded"); seen now and then in the browser tests on Synapse.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_taken_from_a_quiet_member_is_told_apart_when_the_members_come_late() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let names = [
+        format!("hushria{run}"),
+        format!("hushtom{run}"),
+        format!("hushuma{run}"),
+    ];
+    let mut ids = Vec::new();
+    let mut tokens = Vec::new();
+    for name in &names {
+        ids.push(register(&lab, name, "hush-secret-1").await);
+        tokens.push(api_login(&lab, name, "hush-secret-1").await);
+    }
+    let (ria, tom, uma) = (&tokens[0], &tokens[1], &tokens[2]);
+    let twin = format!("Twin {run}");
+    for (id, token) in [(&ids[1], tom), (&ids[2], uma)] {
+        let path = format!("profile/{id}/displayname");
+        api(
+            &lab,
+            token,
+            reqwest::Method::PUT,
+            &path,
+            json!({ "displayname": twin }),
+        )
+        .await;
+    }
+    let made = json!({ "name": "Hush", "preset": "private_chat", "invite": [ids[1], ids[2]] });
+    let room = api(&lab, ria, reqwest::Method::POST, "createRoom", made).await["room_id"]
+        .as_str()
+        .expect("a room ID")
+        .to_owned();
+    let joining = format!("rooms/{room}/join");
+    let say = |token: &String, n: usize, text: &str| {
+        let path = format!("rooms/{room}/send/m.room.message/hush{n}");
+        let (lab, token, text) = (lab.clone(), token.clone(), text.to_owned());
+        async move {
+            api(
+                &lab,
+                &token,
+                reqwest::Method::PUT,
+                &path,
+                json!({ "msgtype": "m.text", "body": text }),
+            )
+            .await;
+        }
+    };
+    api(&lab, tom, reqwest::Method::POST, &joining, json!({})).await;
+    // More than the twenty latest events a room is opened with: his joining is not among them.
+    for n in 1..=25 {
+        say(ria, n, &format!("note {n}")).await;
+    }
+    api(&lab, uma, reqwest::Method::POST, &joining, json!({})).await;
+    say(uma, 26, "hello, it is me").await;
+
+    // Ria signs in through the proxy, which holds back the answer to who is in the room.
+    let members = json!({ "path": "/members" });
+    let held = proxy
+        .add(&with(&members, json!({ "action": "hold", "seconds": 60 })))
+        .await;
+    let (app, _sub, mut rooms) = syncing(&store, proxy.url(), &names[0], "hush-secret-1").await;
+    wait_for(&mut rooms, "the room", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = app.open_timeline(&room, on_items).await.unwrap();
+    let hers = |items: &Vec<TimelineItem>| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                sender_name: Some(name),
+                sender_name_ambiguous,
+                ..
+            } if text_of(item) == Some("hello, it is me") && *name == twin => {
+                Some(*sender_name_ambiguous)
+            }
+            _ => None,
+        })
+    };
+    let told_apart = wait_for(&mut items, "her message, under her name", hers).await;
+    assert!(
+        !told_apart,
+        "told apart before the server said who is in the room"
+    );
+    proxy
+        .wait_for(
+            "the answer to who is in the room, held",
+            &members,
+            |asked| asked.iter().any(|r| r.state == "held").then_some(()),
+        )
+        .await;
+    proxy.remove(held).await;
+    wait_for(
+        &mut items,
+        "her message told apart from the quiet member",
+        |items| hers(items).filter(|told_apart| *told_apart).map(|_| ()),
+    )
+    .await;
+}
+
 /// Using the recovery key signs the device with the account's identity, and a homeserver
 /// refuses a signature for a device whose keys it does not hold. The SDK neither waits for
 /// its own key upload nor looks at the refusal, so the device would stay unverified without
