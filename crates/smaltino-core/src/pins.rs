@@ -55,6 +55,10 @@ pub(crate) struct Said {
     /// This device was asked to change them since the SDK last held what the server says:
     /// the server is asked again each time, until the SDK holds the same.
     changed_here: bool,
+    /// How many changes of the room's pins this device has made, each in the room's turn
+    /// for its pins (`set_pinned`): what a read finds is kept only while this is what it
+    /// was when the read was asked.
+    changes: u64,
 }
 
 /// What a room keeps pinned.
@@ -78,13 +82,21 @@ impl App {
     /// change, where sync brought the room up to before it (pinned twice in a row, the
     /// first pin came alone): after a change made here, the server is asked each time,
     /// until the SDK holds what the server says.
+    ///
+    /// A read does not wait for the room's turn for its pins, as a change does: a slow
+    /// answer would hold up a pin. So a change made here can be answered while a read
+    /// asked before it is still on its way, and what that read finds can be from before
+    /// the change (an answer held up on the way came after the change, and was told and
+    /// kept for the next look, without the new pin). A read that a change made here
+    /// overtook tells what is known since instead, and keeps nothing.
     async fn pinned_ids(&self, room_id: &str) -> Result<Vec<OwnedEventId>> {
         let room = self.room(room_id)?;
         let held = room.pinned_event_ids();
-        let (said, changed_here) = match self.pinned_at_server.lock().unwrap().get(room.room_id()) {
-            Some(said) => (Some(said.ids.clone()), said.changed_here),
-            None => (None, false),
-        };
+        let (said, changed_here, changes) =
+            match self.pinned_at_server.lock().unwrap().get(room.room_id()) {
+                Some(said) => (Some(said.ids.clone()), said.changed_here, said.changes),
+                None => (None, false, 0),
+            };
         if !changed_here {
             if let Some(held) = held {
                 return Ok(held);
@@ -93,15 +105,23 @@ impl App {
                 return Ok(said);
             }
         }
-        match room.load_pinned_events().await {
+        let answer = room.load_pinned_events().await;
+        let mut known = self.pinned_at_server.lock().unwrap();
+        if let Some(since) = known.get(room.room_id())
+            && since.changes != changes
+        {
+            return Ok(since.ids.clone());
+        }
+        match answer {
             Ok(now) => {
                 let now = now.unwrap_or_default();
                 let caught_up = held.as_ref() == Some(&now);
-                self.pinned_at_server.lock().unwrap().insert(
+                known.insert(
                     room.room_id().to_owned(),
                     Said {
                         ids: now.clone(),
                         changed_here: changed_here && !caught_up,
+                        changes,
                     },
                 );
                 Ok(now)
@@ -164,12 +184,16 @@ impl App {
                 .await?;
         }
         // The change comes back with sync, in its own time; until it has, what this device
-        // holds would still tell the old story.
-        self.pinned_at_server.lock().unwrap().insert(
+        // holds would still tell the old story. (Counted even where the server had it
+        // already: what a read asked before this found can be from before that.)
+        let mut known = self.pinned_at_server.lock().unwrap();
+        let changes = known.get(room.room_id()).map_or(0, |said| said.changes);
+        known.insert(
             room.room_id().to_owned(),
             Said {
                 ids: now,
                 changed_here: true,
+                changes: changes.wrapping_add(1),
             },
         );
         Ok(())
