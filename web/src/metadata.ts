@@ -1,16 +1,18 @@
 // What a picture, a sound or a video says about where, when and by whom it was made, taken
 // out of it before it is sent: the camera's notes (EXIF, with the place among them), XMP and
-// IPTC, comments, tags of sounds and the place and dates of videos. Losslessly: the parts that
-// hold such notes are dropped, or blanked where the file must keep its length (MP4 and its
-// kin, Matroska), and nothing of the picture or the sound is coded again, so that quality,
-// frames, timing and transparency stay as they were.
+// IPTC, comments, tags of sounds, and the place and dates of videos, with their tracks of
+// timed metadata (where it was, moment by moment). Losslessly: the parts that hold such notes
+// are dropped, or blanked where the file must keep its length (MP4 and its kin, Matroska),
+// and nothing of the picture or the sound is coded again, so that quality, frames, timing and
+// transparency stay as they were.
 //
 // The same on Android (ui/MediaMetadata.kt) and iOS (MediaPrivacy/MediaMetadata.swift); the
 // sample files in tests/fixtures/metadata are stripped by the tests of all three.
 //
 // Written from the formats' own specifications: JPEG (ITU T.81, JFIF, Exif 2.32), PNG (third
-// edition), GIF89a, WebP's RIFF container, BMP, ISO/IEC 14496-12 (MP4, MOV, M4A, HEIF, AVIF)
-// with 23008-12 (HEIF items), RIFF WAVE, Ogg (RFC 3533) with Opus (RFC 7845) and Vorbis I,
+// edition), GIF89a, WebP's RIFF container, BMP, ISO/IEC 14496-12 (MP4, MOV, M4A, HEIF, AVIF;
+// timed metadata, movie fragments) with the QuickTime File Format (boxed timed metadata) and
+// 23008-12 (HEIF items), RIFF WAVE, Ogg (RFC 3533) with Opus (RFC 7845) and Vorbis I,
 // ID3v2/ID3v1/APEv2, FLAC (RFC 9639) and Matroska/EBML (RFC 8794, RFC 9559).
 
 /** Seen in every text field of the samples; not used here, for the tests. */
@@ -541,11 +543,13 @@ function blank(b: Uint8Array, box: { start: number; body: number; end: number })
  * MP4 and its kin without their notes: the user data (udta: place, title, artist, the
  * program; iTunes's tags), QuickTime's metadata (meta: place, the device, its software,
  * when), XMP, and the times the movie, its tracks and their media were made and changed;
- * in a HEIF or AVIF picture, its EXIF and XMP items. In place: their boxes become `free`
- * ones of the same length, so that every offset into the file holds.
+ * the samples of its tracks of timed metadata (the place, moment by moment); in a HEIF or
+ * AVIF picture, its EXIF and XMP items. In place: their boxes become `free` ones of the
+ * same length, and samples zeros, so that every offset into the file holds.
  */
 function bmff(b: Uint8Array): Uint8Array {
   bmffWalk(b, 0, b.length);
+  timedMetadata(b);
   return b;
 }
 
@@ -681,6 +685,233 @@ function cString(b: Uint8Array, at: number, end: number): string {
   let s = "";
   for (let i = at; i < end && b[i] !== 0; i++) s += String.fromCharCode(b[i]!);
   return s;
+}
+
+// ---- Timed metadata tracks of MP4 and MOV ----------------------------------------------------
+
+type Box = { kind: string; start: number; body: number; end: number };
+
+/** Where the media data boxes' contents are: from, to. */
+type Data = [number, number][];
+
+/** The media handlers of tracks of timed metadata: ISO's and QuickTime's, and camera motion's. */
+const METADATA_HANDLERS = new Set(["meta", "camm"]);
+
+/** Their sample descriptions, whatever the handler: boxed (as an iPhone writes), text, XML, URI, camera motion, GoPro's. */
+const METADATA_ENTRIES = new Set(["mebx", "mett", "metx", "urim", "camm", "gpmd"]);
+
+/**
+ * A movie's tracks of timed metadata blanked: what a device writes beside the pictures and the
+ * sound as it records, moment by moment (an iPhone: where it is, faces, how it is held; a
+ * GoPro or a drone: its GPS; a 360° camera: its motion and place). Each sample of such a track
+ * is made zeros where it lies, whether the movie's tables (stbl) or its fragments (moof) say
+ * where that is, and a boxed track's description loses the names of what it held. The track
+ * stays, with as many samples at the same times, so that nothing else moves. Pictures, sound,
+ * subtitles, chapters and time codes are left as they are.
+ */
+function timedMetadata(b: Uint8Array): void {
+  // A sample is blanked only within the media data: whatever a table says, no box is touched.
+  const data: Data = [];
+  let moov: Box | undefined;
+  for (const box of boxes(b, 0, b.length)) {
+    if (box.kind === "mdat") data.push([box.body, box.end]);
+    else if (box.kind === "moov") moov ??= box;
+  }
+  if (!moov) return;
+  const timed = new Set<number>();
+  // Each track's sample size in fragments where they say none (trex).
+  const sizes = new Map<number, number>();
+  for (const box of boxes(b, moov.body, moov.end)) {
+    if (box.kind === "trak") {
+      const id = timedTrack(b, box, data);
+      if (id !== undefined) timed.add(id);
+    } else if (box.kind === "mvex") {
+      for (const trex of boxes(b, box.body, box.end)) {
+        if (trex.kind === "trex") sizes.set(u32be(b, trex.body + 4), u32be(b, trex.body + 16));
+      }
+    }
+  }
+  if (timed.size === 0) return;
+  for (const box of boxes(b, 0, b.length)) {
+    if (box.kind === "moof") fragmentSamples(b, box, timed, sizes, data);
+  }
+}
+
+/**
+ * The ID of a track of timed metadata whose samples are in this file, with those its tables
+ * place blanked, and the keys of its boxed descriptions; nothing for any other track.
+ */
+function timedTrack(b: Uint8Array, trak: Box, data: Data): number | undefined {
+  let id: number | undefined;
+  let handler = "";
+  let local = true;
+  let stbl: Box | undefined;
+  for (const box of boxes(b, trak.body, trak.end)) {
+    // (After its version and flags, and when it was made and changed: 32 bits each, or 64.)
+    if (box.kind === "tkhd") id = u32be(b, box.body + (byte(b, box.body) === 1 ? 20 : 12));
+    if (box.kind !== "mdia") continue;
+    for (const media of boxes(b, box.body, box.end)) {
+      if (media.kind === "hdlr") handler = ascii(b, media.body + 8, 4);
+      if (media.kind !== "minf") continue;
+      for (const part of boxes(b, media.body, media.end)) {
+        if (part.kind === "stbl") stbl = part;
+        else if (part.kind === "dinf") local = selfContained(b, part);
+      }
+    }
+  }
+  if (id === undefined || !stbl) return undefined;
+  const tables = new Map<string, Box>();
+  for (const box of boxes(b, stbl.body, stbl.end)) if (!tables.has(box.kind)) tables.set(box.kind, box);
+  const stsd = tables.get("stsd");
+  const entries = stsd ? [...boxes(b, stsd.body + 8, stsd.end)] : [];
+  if (!METADATA_HANDLERS.has(handler) && !entries.some((entry) => METADATA_ENTRIES.has(entry.kind))) return undefined;
+  for (const entry of entries) if (entry.kind === "mebx") withoutKeys(b, entry);
+  // (Samples in another file, which a reference names, are not this file's to blank.)
+  if (!local) return undefined;
+  tableSamples(b, tables, data);
+  return id;
+}
+
+/** Whether every data reference of a track says its samples are in this file. */
+function selfContained(b: Uint8Array, dinf: Box): boolean {
+  for (const dref of boxes(b, dinf.body, dinf.end)) {
+    if (dref.kind !== "dref") continue;
+    for (const entry of boxes(b, dref.body + 8, dref.end)) if ((byte(b, entry.body + 3) & 1) === 0) return false;
+  }
+  return true;
+}
+
+/**
+ * A boxed metadata description (mebx) without the names of what its samples hold (the place,
+ * the device's own notes): its key table left empty, and what it held a `free` box of zeros.
+ */
+function withoutKeys(b: Uint8Array, entry: Box): void {
+  // After the sample entry's six reserved bytes and its data reference.
+  for (const box of boxes(b, entry.body + 8, entry.end)) {
+    if (box.kind !== "keys" || box.body !== box.start + 8 || box.end - box.body < 8) continue;
+    putU32be(b, box.start, 8);
+    putU32be(b, box.body, box.end - box.body);
+    b.set(latin1("free"), box.body + 4);
+    zero(b, box.body + 8, box.end);
+  }
+}
+
+/** Zeros from `from` to `to`, as far as that lies within the media data. */
+function blankData(b: Uint8Array, from: number, to: number, data: Data): void {
+  for (const [start, end] of data) zero(b, Math.max(from, start), Math.min(to, end));
+}
+
+/** How many samples a track has, where their sizes are and in how many bits each (stsz, or stz2); `every` where all are as large. */
+type Sizes = { count: number; every: number; first: number; bits: number };
+
+function sampleSizes(b: Uint8Array, box: Box | undefined): Sizes | undefined {
+  if (!box) return undefined;
+  const count = u32be(b, box.body + 8);
+  const first = box.body + 12;
+  const every = box.kind === "stsz" ? u32be(b, box.body + 4) : 0;
+  const bits = box.kind === "stsz" ? 32 : byte(b, box.body + 7);
+  if (bits !== 4 && bits !== 8 && bits !== 16 && bits !== 32) return undefined;
+  return { count: every ? count : Math.min(count, Math.floor(((box.end - first) * 8) / bits)), every, first, bits };
+}
+
+/** How large the sample `s` is (counting from 0). */
+function sizeOf(b: Uint8Array, sizes: Sizes, s: number): number {
+  if (sizes.bits === 4) return (byte(b, sizes.first + (s >> 1)) >> (s & 1 ? 0 : 4)) & 15;
+  if (sizes.bits === 8) return byte(b, sizes.first + s);
+  if (sizes.bits === 16) return u16be(b, sizes.first + s * 2);
+  return u32be(b, sizes.first + s * 4);
+}
+
+/** The samples a track's tables place blanked: chunk by chunk (stco or co64), so many in each (stsc), each so large. */
+function tableSamples(b: Uint8Array, tables: Map<string, Box>, data: Data): void {
+  const stsc = tables.get("stsc");
+  const stco = tables.get("stco") ?? tables.get("co64");
+  const sizes = sampleSizes(b, tables.get("stsz") ?? tables.get("stz2"));
+  if (!stsc || !stco || !sizes) return;
+  const wide = stco.kind === "co64";
+  const chunks = Math.min(u32be(b, stco.body + 4), Math.floor((stco.end - stco.body - 8) / (wide ? 8 : 4)));
+  const runs = Math.min(u32be(b, stsc.body + 4), Math.floor((stsc.end - stsc.body - 8) / 12));
+  let run = 0;
+  let sample = 0;
+  for (let chunk = 0; chunk < chunks && runs > 0 && sample < sizes.count; chunk++) {
+    // The run this chunk is in: the last that starts at it or before it (counting from 1).
+    while (run + 1 < runs && u32be(b, stsc.body + 8 + (run + 1) * 12) <= chunk + 1) run++;
+    const each = u32be(b, stsc.body + 8 + run * 12 + 4);
+    let at = wide ? uintbe(b, stco.body + 8 + chunk * 8, 8) : u32be(b, stco.body + 8 + chunk * 4);
+    if (sizes.every) {
+      const these = Math.min(each, sizes.count - sample);
+      blankData(b, at, at + Math.min(these, b.length) * Math.min(sizes.every, b.length), data);
+      sample += these;
+      continue;
+    }
+    for (let i = 0; i < each && sample < sizes.count; i++, sample++) {
+      const size = sizeOf(b, sizes, sample);
+      blankData(b, at, at + size, data);
+      at += size;
+    }
+  }
+}
+
+/**
+ * The samples of tracks of timed metadata in a movie fragment blanked: where each track
+ * fragment's runs (trun) put them, from where its header (tfhd) says its data start, with the
+ * sizes the runs, the header or the movie (trex) give.
+ */
+function fragmentSamples(b: Uint8Array, moof: Box, timed: Set<number>, sizes: Map<number, number>, data: Data): void {
+  // Without a start of its own, a track fragment's data start where the one before it ended,
+  // the first one's at the fragment.
+  let end = moof.start;
+  for (const traf of boxes(b, moof.body, moof.end)) {
+    if (traf.kind !== "traf") continue;
+    let base = end;
+    let at = base;
+    let id = -1;
+    let size = 0;
+    for (const box of boxes(b, traf.body, traf.end)) {
+      if (box.kind === "tfhd") {
+        const flags = uintbe(b, box.body + 1, 3);
+        id = u32be(b, box.body + 4);
+        let field = box.body + 8;
+        if (flags & 0x1) {
+          base = uintbe(b, field, 8);
+          field += 8;
+        } else if (flags & 0x20000) {
+          base = moof.start;
+        }
+        if (flags & 0x2) field += 4;
+        if (flags & 0x8) field += 4;
+        size = flags & 0x10 ? u32be(b, field) : (sizes.get(id) ?? 0);
+        at = base;
+      } else if (box.kind === "trun") {
+        const flags = uintbe(b, box.body + 1, 3);
+        const count = u32be(b, box.body + 4);
+        let field = box.body + 8;
+        if (flags & 0x1) {
+          at = base + (u32be(b, field) | 0);
+          field += 4;
+        }
+        if (flags & 0x4) field += 4;
+        const blank = timed.has(id);
+        if (!(flags & 0x200)) {
+          // All as large as the header or the movie says.
+          const length = Math.min(count, b.length) * Math.min(size, b.length);
+          if (blank) blankData(b, at, at + length, data);
+          at += length;
+          continue;
+        }
+        // Each sample's duration, size, flags and time offset, those the flags say are there.
+        const each = 4 * [0x100, 0x200, 0x400, 0x800].filter((flag) => flags & flag).length;
+        const before = flags & 0x100 ? 4 : 0;
+        const listed = Math.min(count, Math.floor((box.end - field) / each));
+        for (let i = 0; i < listed; i++) {
+          const length = u32be(b, field + i * each + before);
+          if (blank) blankData(b, at, at + length, data);
+          at += length;
+        }
+      }
+    }
+    end = at;
+  }
 }
 
 // ---- Ogg: Opus and Vorbis --------------------------------------------------------------------

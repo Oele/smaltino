@@ -2,10 +2,11 @@ import Foundation
 
 /// What a picture, a sound or a video says about where, when and by whom it was made, taken
 /// out of it before it is sent: the camera's notes (EXIF, with the place among them), XMP and
-/// IPTC, comments, tags of sounds and the place and dates of videos. Losslessly: the parts that
-/// hold such notes are dropped, or blanked where the file must keep its length (MP4 and its
-/// kin, Matroska), and nothing of the picture or the sound is coded again, so that quality,
-/// frames, timing and transparency stay as they were.
+/// IPTC, comments, tags of sounds, and the place and dates of videos, with their tracks of
+/// timed metadata (where it was, moment by moment). Losslessly: the parts that hold such notes
+/// are dropped, or blanked where the file must keep its length (MP4 and its kin, Matroska),
+/// and nothing of the picture or the sound is coded again, so that quality, frames, timing and
+/// transparency stay as they were.
 ///
 /// The same as the web app's (web/src/metadata.ts) and Android's (ui/MediaMetadata.kt), line
 /// for line where it can be; the sample files in tests/fixtures/metadata are stripped by the
@@ -495,10 +496,12 @@ enum MediaMetadata {
     /// MP4 and its kin without their notes: the user data (udta: place, title, artist, the
     /// program; iTunes's tags), QuickTime's metadata (meta: place, the device, its software,
     /// when), XMP, and the times the movie, its tracks and their media were made and changed;
-    /// in a HEIF or AVIF picture, its EXIF and XMP items. In place: their boxes become `free`
-    /// ones of the same length, so that every offset into the file holds.
+    /// the samples of its tracks of timed metadata (the place, moment by moment); in a HEIF or
+    /// AVIF picture, its EXIF and XMP items. In place: their boxes become `free` ones of the
+    /// same length, and samples zeros, so that every offset into the file holds.
     private static func bmff(_ b: inout [UInt8]) throws -> [UInt8] {
         try bmffWalk(&b, 0, b.count)
+        try timedMetadata(&b)
         return b
     }
 
@@ -635,6 +638,235 @@ enum MediaMetadata {
             i += 1
         }
         return s
+    }
+
+    // MARK: Timed metadata tracks of MP4 and MOV
+
+    /// The media handlers of tracks of timed metadata: ISO's and QuickTime's, and camera motion's.
+    private static let metadataHandlers: Set<String> = ["meta", "camm"]
+
+    /// Their sample descriptions, whatever the handler: boxed (as an iPhone writes), text, XML, URI, camera motion, GoPro's.
+    private static let metadataEntries: Set<String> = ["mebx", "mett", "metx", "urim", "camm", "gpmd"]
+
+    /// Where the media data boxes' contents are: from, to.
+    private typealias MediaData = [(from: Int, to: Int)]
+
+    /// A movie's tracks of timed metadata blanked: what a device writes beside the pictures and
+    /// the sound as it records, moment by moment (an iPhone: where it is, faces, how it is held;
+    /// a GoPro or a drone: its GPS; a 360° camera: its motion and place). Each sample of such a
+    /// track is made zeros where it lies, whether the movie's tables (stbl) or its fragments
+    /// (moof) say where that is, and a boxed track's description loses the names of what it
+    /// held. The track stays, with as many samples at the same times, so that nothing else
+    /// moves. Pictures, sound, subtitles, chapters and time codes are left as they are.
+    private static func timedMetadata(_ b: inout [UInt8]) throws {
+        // A sample is blanked only within the media data: whatever a table says, no box is touched.
+        var data: MediaData = []
+        var moov: Box?
+        for box in try boxes(b, 0, b.count) {
+            if box.kind == "mdat" { data.append((box.body, box.end)) }
+            else if box.kind == "moov" && moov == nil { moov = box }
+        }
+        guard let moov else { return }
+        var timed: Set<Int> = []
+        // Each track's sample size in fragments where they say none (trex).
+        var sizes: [Int: Int] = [:]
+        for box in try boxes(b, moov.body, moov.end) {
+            if box.kind == "trak" {
+                if let id = try timedTrack(&b, box, data) { timed.insert(id) }
+            } else if box.kind == "mvex" {
+                for trex in try boxes(b, box.body, box.end) where trex.kind == "trex" {
+                    let track = try u32be(b, trex.body + 4)
+                    sizes[track] = try u32be(b, trex.body + 16)
+                }
+            }
+        }
+        if timed.isEmpty { return }
+        for box in try boxes(b, 0, b.count) where box.kind == "moof" {
+            try fragmentSamples(&b, box, timed, sizes, data)
+        }
+    }
+
+    /// The ID of a track of timed metadata whose samples are in this file, with those its tables
+    /// place blanked, and the keys of its boxed descriptions; nothing for any other track.
+    private static func timedTrack(_ b: inout [UInt8], _ trak: Box, _ data: MediaData) throws -> Int? {
+        var id: Int?
+        var handler = ""
+        var local = true
+        var stbl: Box?
+        for box in try boxes(b, trak.body, trak.end) {
+            // (After its version and flags, and when it was made and changed: 32 bits each, or 64.)
+            if box.kind == "tkhd" { id = try u32be(b, box.body + (u8(b, box.body) == 1 ? 20 : 12)) }
+            guard box.kind == "mdia" else { continue }
+            for media in try boxes(b, box.body, box.end) {
+                if media.kind == "hdlr" { handler = ascii(b, media.body + 8, 4) }
+                guard media.kind == "minf" else { continue }
+                for part in try boxes(b, media.body, media.end) {
+                    if part.kind == "stbl" { stbl = part }
+                    else if part.kind == "dinf" { local = try selfContained(b, part) }
+                }
+            }
+        }
+        guard let id, let stbl else { return nil }
+        var tables: [String: Box] = [:]
+        for box in try boxes(b, stbl.body, stbl.end) where tables[box.kind] == nil { tables[box.kind] = box }
+        var entries: [Box] = []
+        if let stsd = tables["stsd"] { entries = try boxes(b, stsd.body + 8, stsd.end) }
+        if !metadataHandlers.contains(handler) && !entries.contains(where: { metadataEntries.contains($0.kind) }) { return nil }
+        for entry in entries where entry.kind == "mebx" { try withoutKeys(&b, entry) }
+        // (Samples in another file, which a reference names, are not this file's to blank.)
+        if !local { return nil }
+        try tableSamples(&b, tables, data)
+        return id
+    }
+
+    /// Whether every data reference of a track says its samples are in this file.
+    private static func selfContained(_ b: [UInt8], _ dinf: Box) throws -> Bool {
+        for dref in try boxes(b, dinf.body, dinf.end) where dref.kind == "dref" {
+            for entry in try boxes(b, dref.body + 8, dref.end) {
+                if try u8(b, entry.body + 3) & 1 == 0 { return false }
+            }
+        }
+        return true
+    }
+
+    /// A boxed metadata description (mebx) without the names of what its samples hold (the
+    /// place, the device's own notes): its key table left empty, and what it held a `free` box
+    /// of zeros.
+    private static func withoutKeys(_ b: inout [UInt8], _ entry: Box) throws {
+        // After the sample entry's six reserved bytes and its data reference.
+        for box in try boxes(b, entry.body + 8, entry.end) {
+            guard box.kind == "keys", box.body == box.start + 8, box.end - box.body >= 8 else { continue }
+            putU32be(&b, box.start, 8)
+            putU32be(&b, box.body, box.end - box.body)
+            b.replaceSubrange((box.body + 4)..<(box.body + 8), with: latin1("free"))
+            fill(&b, box.body + 8, box.end)
+        }
+    }
+
+    /// Zeros from `from` to `to`, as far as that lies within the media data.
+    private static func blankData(_ b: inout [UInt8], _ from: Int, _ to: Int, _ data: MediaData) {
+        for part in data { fill(&b, max(from, part.from), min(to, part.to)) }
+    }
+
+    /// How many samples a track has, where their sizes are and in how many bits each (stsz, or stz2); `every` where all are as large.
+    private struct Sizes {
+        let count: Int
+        let every: Int
+        let first: Int
+        let bits: Int
+    }
+
+    private static func sampleSizes(_ b: [UInt8], _ box: Box?) throws -> Sizes? {
+        guard let box else { return nil }
+        let count = try u32be(b, box.body + 8)
+        let first = box.body + 12
+        let every = try box.kind == "stsz" ? u32be(b, box.body + 4) : 0
+        let bits = try box.kind == "stsz" ? 32 : u8(b, box.body + 7)
+        guard [4, 8, 16, 32].contains(bits) else { return nil }
+        return Sizes(count: every != 0 ? count : min(count, (box.end - first) * 8 / bits), every: every, first: first, bits: bits)
+    }
+
+    /// How large the sample `s` is (counting from 0).
+    private static func sizeOf(_ b: [UInt8], _ sizes: Sizes, _ s: Int) throws -> Int {
+        switch sizes.bits {
+        case 4: return try (u8(b, sizes.first + (s >> 1)) >> (s & 1 == 1 ? 0 : 4)) & 15
+        case 8: return try u8(b, sizes.first + s)
+        case 16: return try u16be(b, sizes.first + s * 2)
+        default: return try u32be(b, sizes.first + s * 4)
+        }
+    }
+
+    /// The samples a track's tables place blanked: chunk by chunk (stco or co64), so many in each (stsc), each so large.
+    private static func tableSamples(_ b: inout [UInt8], _ tables: [String: Box], _ data: MediaData) throws {
+        guard let stsc = tables["stsc"], let stco = tables["stco"] ?? tables["co64"],
+              let sizes = try sampleSizes(b, tables["stsz"] ?? tables["stz2"]) else { return }
+        let wide = stco.kind == "co64"
+        let chunks = try min(u32be(b, stco.body + 4), (stco.end - stco.body - 8) / (wide ? 8 : 4))
+        let runs = try min(u32be(b, stsc.body + 4), (stsc.end - stsc.body - 8) / 12)
+        var run = 0
+        var sample = 0
+        var chunk = 0
+        while chunk < chunks && runs > 0 && sample < sizes.count {
+            // The run this chunk is in: the last that starts at it or before it (counting from 1).
+            while try run + 1 < runs && u32be(b, stsc.body + 8 + (run + 1) * 12) <= chunk + 1 { run += 1 }
+            let each = try u32be(b, stsc.body + 8 + run * 12 + 4)
+            var at = try wide ? uintbe(b, stco.body + 8 + chunk * 8, 8) : u32be(b, stco.body + 8 + chunk * 4)
+            chunk += 1
+            if sizes.every != 0 {
+                let these = min(each, sizes.count - sample)
+                blankData(&b, at, at &+ min(these, b.count) * min(sizes.every, b.count), data)
+                sample += these
+                continue
+            }
+            var i = 0
+            while i < each && sample < sizes.count {
+                let size = try sizeOf(b, sizes, sample)
+                blankData(&b, at, at &+ size, data)
+                at &+= size
+                i += 1
+                sample += 1
+            }
+        }
+    }
+
+    /// The samples of tracks of timed metadata in a movie fragment blanked: where each track
+    /// fragment's runs (trun) put them, from where its header (tfhd) says its data start, with
+    /// the sizes the runs, the header or the movie (trex) give.
+    private static func fragmentSamples(_ b: inout [UInt8], _ moof: Box, _ timed: Set<Int>, _ sizes: [Int: Int],
+                                        _ data: MediaData) throws {
+        // Without a start of its own, a track fragment's data start where the one before it
+        // ended, the first one's at the fragment.
+        var end = moof.start
+        for traf in try boxes(b, moof.body, moof.end) where traf.kind == "traf" {
+            var base = end
+            var at = base
+            var id = -1
+            var size = 0
+            for box in try boxes(b, traf.body, traf.end) {
+                if box.kind == "tfhd" {
+                    let flags = try uintbe(b, box.body + 1, 3)
+                    id = try u32be(b, box.body + 4)
+                    var field = box.body + 8
+                    if flags & 0x1 != 0 {
+                        base = try uintbe(b, field, 8)
+                        field += 8
+                    } else if flags & 0x20000 != 0 {
+                        base = moof.start
+                    }
+                    if flags & 0x2 != 0 { field += 4 }
+                    if flags & 0x8 != 0 { field += 4 }
+                    size = try flags & 0x10 != 0 ? u32be(b, field) : sizes[id] ?? 0
+                    at = base
+                } else if box.kind == "trun" {
+                    let flags = try uintbe(b, box.body + 1, 3)
+                    let count = try u32be(b, box.body + 4)
+                    var field = box.body + 8
+                    if flags & 0x1 != 0 {
+                        at = try base &+ Int(Int32(truncatingIfNeeded: u32be(b, field)))
+                        field += 4
+                    }
+                    if flags & 0x4 != 0 { field += 4 }
+                    let blank = timed.contains(id)
+                    if flags & 0x200 == 0 {
+                        // All as large as the header or the movie says.
+                        let length = min(count, b.count) * min(size, b.count)
+                        if blank { blankData(&b, at, at &+ length, data) }
+                        at &+= length
+                        continue
+                    }
+                    // Each sample's duration, size, flags and time offset, those the flags say are there.
+                    let each = 4 * [0x100, 0x200, 0x400, 0x800].filter { flags & $0 != 0 }.count
+                    let before = flags & 0x100 != 0 ? 4 : 0
+                    let listed = min(count, (box.end - field) / each)
+                    for i in 0..<max(0, listed) {
+                        let length = try u32be(b, field + i * each + before)
+                        if blank { blankData(&b, at, at &+ length, data) }
+                        at &+= length
+                    }
+                }
+            }
+            end = at
+        }
     }
 
     // MARK: Ogg: Opus and Vorbis

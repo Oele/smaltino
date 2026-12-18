@@ -6,10 +6,11 @@ import java.util.zip.CRC32
 /**
  * What a picture, a sound or a video says about where, when and by whom it was made, taken
  * out of it before it is sent: the camera's notes (EXIF, with the place among them), XMP and
- * IPTC, comments, tags of sounds and the place and dates of videos. Losslessly: the parts that
- * hold such notes are dropped, or blanked where the file must keep its length (MP4 and its
- * kin, Matroska), and nothing of the picture or the sound is coded again, so that quality,
- * frames, timing and transparency stay as they were.
+ * IPTC, comments, tags of sounds, and the place and dates of videos, with their tracks of
+ * timed metadata (where it was, moment by moment). Losslessly: the parts that hold such notes
+ * are dropped, or blanked where the file must keep its length (MP4 and its kin, Matroska),
+ * and nothing of the picture or the sound is coded again, so that quality, frames, timing and
+ * transparency stay as they were.
  *
  * The same as the web app's (web/src/metadata.ts) and iOS's (MediaPrivacy/MediaMetadata.swift),
  * line for line where it can be; the sample files in tests/fixtures/metadata are stripped by
@@ -479,11 +480,13 @@ object MediaMetadata {
      * MP4 and its kin without their notes: the user data (udta: place, title, artist, the
      * program; iTunes's tags), QuickTime's metadata (meta: place, the device, its software,
      * when), XMP, and the times the movie, its tracks and their media were made and changed;
-     * in a HEIF or AVIF picture, its EXIF and XMP items. In place: their boxes become `free`
-     * ones of the same length, so that every offset into the file holds.
+     * the samples of its tracks of timed metadata (the place, moment by moment); in a HEIF or
+     * AVIF picture, its EXIF and XMP items. In place: their boxes become `free` ones of the
+     * same length, and samples zeros, so that every offset into the file holds.
      */
     private fun bmff(b: ByteArray): ByteArray {
         bmffWalk(b, 0, b.size)
+        timedMetadata(b)
         return b
     }
 
@@ -597,6 +600,233 @@ object MediaMetadata {
         var i = at
         while (i < end && i < b.size && b[i].toInt() != 0) s.append((b[i++].toInt() and 0xff).toChar())
         return s.toString()
+    }
+
+    // ---- Timed metadata tracks of MP4 and MOV ----------------------------------------------
+
+    /** The media handlers of tracks of timed metadata: ISO's and QuickTime's, and camera motion's. */
+    private val METADATA_HANDLERS = setOf("meta", "camm")
+
+    /** Their sample descriptions, whatever the handler: boxed (as an iPhone writes), text, XML, URI, camera motion, GoPro's. */
+    private val METADATA_ENTRIES = setOf("mebx", "mett", "metx", "urim", "camm", "gpmd")
+
+    /**
+     * A movie's tracks of timed metadata blanked: what a device writes beside the pictures and
+     * the sound as it records, moment by moment (an iPhone: where it is, faces, how it is held;
+     * a GoPro or a drone: its GPS; a 360° camera: its motion and place). Each sample of such a
+     * track is made zeros where it lies, whether the movie's tables (stbl) or its fragments
+     * (moof) say where that is, and a boxed track's description loses the names of what it
+     * held. The track stays, with as many samples at the same times, so that nothing else
+     * moves. Pictures, sound, subtitles, chapters and time codes are left as they are.
+     */
+    private fun timedMetadata(b: ByteArray) {
+        // A sample is blanked only within the media data: whatever a table says, no box is touched.
+        val data = mutableListOf<LongArray>()
+        var moov: Box? = null
+        for (box in boxes(b, 0, b.size)) {
+            if (box.kind == "mdat") data += longArrayOf(box.body.toLong(), box.end.toLong())
+            else if (box.kind == "moov" && moov == null) moov = box
+        }
+        val movie = moov ?: return
+        val timed = mutableSetOf<Long>()
+        // Each track's sample size in fragments where they say none (trex).
+        val sizes = mutableMapOf<Long, Long>()
+        for (box in boxes(b, movie.body, movie.end)) {
+            if (box.kind == "trak") {
+                timedTrack(b, box, data)?.let { timed += it }
+            } else if (box.kind == "mvex") {
+                for (trex in boxes(b, box.body, box.end)) {
+                    if (trex.kind == "trex") sizes[u32be(b, trex.body + 4)] = u32be(b, trex.body + 16)
+                }
+            }
+        }
+        if (timed.isEmpty()) return
+        for (box in boxes(b, 0, b.size)) {
+            if (box.kind == "moof") fragmentSamples(b, box, timed, sizes, data)
+        }
+    }
+
+    /**
+     * The ID of a track of timed metadata whose samples are in this file, with those its tables
+     * place blanked, and the keys of its boxed descriptions; nothing for any other track.
+     */
+    private fun timedTrack(b: ByteArray, trak: Box, data: List<LongArray>): Long? {
+        var id: Long? = null
+        var handler = ""
+        var local = true
+        var stbl: Box? = null
+        for (box in boxes(b, trak.body, trak.end)) {
+            // (After its version and flags, and when it was made and changed: 32 bits each, or 64.)
+            if (box.kind == "tkhd") id = u32be(b, box.body + if (u8(b, box.body) == 1) 20 else 12)
+            if (box.kind != "mdia") continue
+            for (media in boxes(b, box.body, box.end)) {
+                if (media.kind == "hdlr") handler = ascii(b, media.body + 8, 4)
+                if (media.kind != "minf") continue
+                for (part in boxes(b, media.body, media.end)) {
+                    if (part.kind == "stbl") stbl = part
+                    else if (part.kind == "dinf") local = selfContained(b, part)
+                }
+            }
+        }
+        val track = id ?: return null
+        val sampleTable = stbl ?: return null
+        val tables = mutableMapOf<String, Box>()
+        for (box in boxes(b, sampleTable.body, sampleTable.end)) if (box.kind !in tables) tables[box.kind] = box
+        val stsd = tables["stsd"]
+        val entries = if (stsd != null) boxes(b, stsd.body + 8, stsd.end) else emptyList()
+        if (handler !in METADATA_HANDLERS && entries.none { it.kind in METADATA_ENTRIES }) return null
+        for (entry in entries) if (entry.kind == "mebx") withoutKeys(b, entry)
+        // (Samples in another file, which a reference names, are not this file's to blank.)
+        if (!local) return null
+        tableSamples(b, tables, data)
+        return track
+    }
+
+    /** Whether every data reference of a track says its samples are in this file. */
+    private fun selfContained(b: ByteArray, dinf: Box): Boolean {
+        for (dref in boxes(b, dinf.body, dinf.end)) {
+            if (dref.kind != "dref") continue
+            for (entry in boxes(b, dref.body + 8, dref.end)) if (u8(b, entry.body + 3) and 1 == 0) return false
+        }
+        return true
+    }
+
+    /**
+     * A boxed metadata description (mebx) without the names of what its samples hold (the
+     * place, the device's own notes): its key table left empty, and what it held a `free` box
+     * of zeros.
+     */
+    private fun withoutKeys(b: ByteArray, entry: Box) {
+        // After the sample entry's six reserved bytes and its data reference.
+        for (box in boxes(b, entry.body + 8, entry.end)) {
+            if (box.kind != "keys" || box.body != box.start + 8 || box.end - box.body < 8) continue
+            putU32be(b, box.start, 8)
+            putU32be(b, box.body, (box.end - box.body).toLong())
+            latin1("free").copyInto(b, box.body + 4)
+            fill(b, box.body + 8L, box.end.toLong())
+        }
+    }
+
+    /** Zeros from `from` to `to`, as far as that lies within the media data. */
+    private fun blankData(b: ByteArray, from: Long, to: Long, data: List<LongArray>) {
+        for ((start, end) in data) fill(b, maxOf(from, start), minOf(to, end))
+    }
+
+    /** How many samples a track has, where their sizes are and in how many bits each (stsz, or stz2); `every` where all are as large. */
+    private class Sizes(val count: Long, val every: Long, val first: Int, val bits: Int)
+
+    private fun sampleSizes(b: ByteArray, box: Box?): Sizes? {
+        if (box == null) return null
+        val count = u32be(b, box.body + 8)
+        val first = box.body + 12
+        val every = if (box.kind == "stsz") u32be(b, box.body + 4) else 0L
+        val bits = if (box.kind == "stsz") 32 else u8(b, box.body + 7)
+        if (bits != 4 && bits != 8 && bits != 16 && bits != 32) return null
+        return Sizes(if (every != 0L) count else minOf(count, (box.end - first).toLong() * 8 / bits), every, first, bits)
+    }
+
+    /** How large the sample `s` is (counting from 0). */
+    private fun sizeOf(b: ByteArray, sizes: Sizes, s: Long): Long = when (sizes.bits) {
+        4 -> ((u8(b, sizes.first + (s shr 1).toInt()) shr (if (s and 1L == 1L) 0 else 4)) and 15).toLong()
+        8 -> u8(b, sizes.first + s.toInt()).toLong()
+        16 -> u16be(b, sizes.first + s.toInt() * 2).toLong()
+        else -> u32be(b, sizes.first + s.toInt() * 4)
+    }
+
+    /** The samples a track's tables place blanked: chunk by chunk (stco or co64), so many in each (stsc), each so large. */
+    private fun tableSamples(b: ByteArray, tables: Map<String, Box>, data: List<LongArray>) {
+        val stsc = tables["stsc"] ?: return
+        val stco = tables["stco"] ?: tables["co64"] ?: return
+        val sizes = sampleSizes(b, tables["stsz"] ?: tables["stz2"]) ?: return
+        val wide = stco.kind == "co64"
+        val chunks = minOf(u32be(b, stco.body + 4), (stco.end - stco.body - 8).toLong() / if (wide) 8 else 4)
+        val runs = minOf(u32be(b, stsc.body + 4), (stsc.end - stsc.body - 8).toLong() / 12)
+        var run = 0L
+        var sample = 0L
+        var chunk = 0L
+        while (chunk < chunks && runs > 0 && sample < sizes.count) {
+            // The run this chunk is in: the last that starts at it or before it (counting from 1).
+            while (run + 1 < runs && u32be(b, stsc.body + 8 + (run.toInt() + 1) * 12) <= chunk + 1) run++
+            val each = u32be(b, stsc.body + 8 + run.toInt() * 12 + 4)
+            var at = if (wide) uintbe(b, stco.body + 8 + chunk.toInt() * 8, 8) else u32be(b, stco.body + 8 + chunk.toInt() * 4)
+            chunk++
+            if (sizes.every != 0L) {
+                val these = minOf(each, sizes.count - sample)
+                blankData(b, at, at + minOf(these, b.size.toLong()) * minOf(sizes.every, b.size.toLong()), data)
+                sample += these
+                continue
+            }
+            var i = 0L
+            while (i < each && sample < sizes.count) {
+                val size = sizeOf(b, sizes, sample)
+                blankData(b, at, at + size, data)
+                at += size
+                i++
+                sample++
+            }
+        }
+    }
+
+    /**
+     * The samples of tracks of timed metadata in a movie fragment blanked: where each track
+     * fragment's runs (trun) put them, from where its header (tfhd) says its data start, with
+     * the sizes the runs, the header or the movie (trex) give.
+     */
+    private fun fragmentSamples(b: ByteArray, moof: Box, timed: Set<Long>, sizes: Map<Long, Long>, data: List<LongArray>) {
+        // Without a start of its own, a track fragment's data start where the one before it
+        // ended, the first one's at the fragment.
+        var end = moof.start.toLong()
+        for (traf in boxes(b, moof.body, moof.end)) {
+            if (traf.kind != "traf") continue
+            var base = end
+            var at = base
+            var id = -1L
+            var size = 0L
+            for (box in boxes(b, traf.body, traf.end)) {
+                if (box.kind == "tfhd") {
+                    val flags = uintbe(b, box.body + 1, 3)
+                    id = u32be(b, box.body + 4)
+                    var field = box.body + 8
+                    if (flags and 0x1L != 0L) {
+                        base = uintbe(b, field, 8)
+                        field += 8
+                    } else if (flags and 0x20000L != 0L) {
+                        base = moof.start.toLong()
+                    }
+                    if (flags and 0x2L != 0L) field += 4
+                    if (flags and 0x8L != 0L) field += 4
+                    size = if (flags and 0x10L != 0L) u32be(b, field) else sizes[id] ?: 0L
+                    at = base
+                } else if (box.kind == "trun") {
+                    val flags = uintbe(b, box.body + 1, 3)
+                    val count = u32be(b, box.body + 4)
+                    var field = box.body + 8
+                    if (flags and 0x1L != 0L) {
+                        at = base + u32be(b, field).toInt()
+                        field += 4
+                    }
+                    if (flags and 0x4L != 0L) field += 4
+                    val blank = id in timed
+                    if (flags and 0x200L == 0L) {
+                        // All as large as the header or the movie says.
+                        val length = minOf(count, b.size.toLong()) * minOf(size, b.size.toLong())
+                        if (blank) blankData(b, at, at + length, data)
+                        at += length
+                        continue
+                    }
+                    // Each sample's duration, size, flags and time offset, those the flags say are there.
+                    val each = 4 * listOf(0x100L, 0x200L, 0x400L, 0x800L).count { flags and it != 0L }
+                    val before = if (flags and 0x100L != 0L) 4 else 0
+                    val listed = minOf(count, (box.end - field).toLong() / each)
+                    for (i in 0 until listed.toInt()) {
+                        val length = u32be(b, field + i * each + before)
+                        if (blank) blankData(b, at, at + length, data)
+                        at += length
+                    }
+                }
+            }
+            end = at
+        }
     }
 
     // ---- Ogg: Opus and Vorbis --------------------------------------------------------------

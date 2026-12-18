@@ -122,7 +122,8 @@ func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
     }
     // Whatever goes as it is, or was made here, goes without what it says of where, when and by
     // whom it was made (MediaMetadata): a picture's EXIF, XMP and comments, a sound's tags, a
-    // video's place and dates. Without anything of the picture or the sound being coded again.
+    // video's place and dates and its timed metadata (where it was, moment by moment). Without
+    // anything of the picture or the sound being coded again.
     if mime.hasPrefix("image/") || mime.hasPrefix("audio/") || mime.hasPrefix("video/") {
         bytes = MediaMetadata.withoutMetadata(bytes)
     }
