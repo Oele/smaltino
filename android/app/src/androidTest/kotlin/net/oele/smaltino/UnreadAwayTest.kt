@@ -7,15 +7,22 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.lifecycle.Lifecycle
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.Intents.intending
@@ -33,7 +40,7 @@ import org.junit.runner.RunWith
 
 /**
  * Unread counts and scroll position after returning to the app. As iOS's UnreadAwayTests and the web's "the way to what is new leads to where
- * an open conversation was left".
+ * an open conversation was left". And the button that leads up to what is new, with the day under it.
  */
 @RunWith(AndroidJUnit4::class)
 class UnreadAwayTest : AppTest() {
@@ -179,6 +186,134 @@ class UnreadAwayTest : AppTest() {
         Thread.sleep(3_000)
         assertTrue("no way up, opened again", app.onAllNodes(hasTestTag("jump-unread")).fetchSemanticsNodes().isEmpty())
         assertTrue("no line, opened again", app.onAllNodes(hasText("New")).fetchSemanticsNodes().isEmpty())
+    }
+
+    /**
+     * The way up to what is new is a whole button, at the usual size of text and at twice it
+     * (a font scale of 2, Android 14's largest): at least 40 high, as Material's buttons are,
+     * with its arrow and its words on it, over the messages. Going back through them, the day
+     * shows under it, 8 under it at the least, however tall its words make it: the day stood
+     * at a fixed 56 from the top, under a button of 40, and larger text makes the button
+     * taller than that. As the web's "the way up to what is new is a whole button, with the
+     * day clear under it". One room for each size, each with sixty messages she has not read;
+     * the device's font scale is put back after the test.
+     */
+    @Test
+    fun theWayUpToWhatIsNewIsAWholeButtonWithTheDayClearUnderIt() {
+        register("ivy$run", "ivy-secret-1")
+        val ole = register("ole$run", "ole-secret-1")
+        val ivyToken = token("ivy$run", "ivy-secret-1")
+        val oleToken = token("ole$run", "ole-secret-1")
+        signIn("ivy$run", "ivy-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val client = account.everyone().single()
+        fun says(room: String, text: String): String = JSONObject(
+            send(
+                "PUT",
+                "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/${UUID.randomUUID()}",
+                JSONObject().put("msgtype", "m.text").put("body", text),
+                oleToken,
+            ),
+        ).getString("event_id")
+        val usualRoom = "Dusk $run"
+        val largeRoom = "Dawn $run"
+
+        // In each room she reads the first message and goes back to the list; sixty come.
+        val rooms = listOf(usualRoom, largeRoom).map { name ->
+            runBlocking { client.createRoom(name, listOf(ole), false, null) }.also { room ->
+                send("POST", "/_matrix/client/v3/join/${path(room)}", JSONObject(), oleToken)
+            }
+        }
+        for ((name, room) in listOf(usualRoom, largeRoom).zip(rooms)) {
+            val read = says(room, "first light")
+            waitFor("$name in the list", hasText(name))
+            app.onNodeWithText(name).performClick()
+            waitFor("the first message in $name", hasText("first light"))
+            back()
+            waitFor("the list", hasText(name))
+            waitUntil("where she left $name, at the server") { leftAt(ivyToken, room) == read }
+        }
+        for (room in rooms) for (n in 1..60) says(room, "word $n of sixty")
+        waitUntil("what came, in the list, in both") {
+            app.onAllNodes(hasText("word 60 of sixty", substring = true)).fetchSemanticsNodes().size >= 2
+        }
+
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+        fun within(inner: Rect, outer: Rect) = inner.top >= outer.top - dp / 2 && inner.bottom <= outer.bottom + dp / 2 &&
+            inner.left >= outer.left - dp / 2 && inner.right <= outer.right + dp / 2
+        // Where something stands from the top of the messages, from its top to its foot.
+        fun high(box: Rect): String {
+            val top = app.onNodeWithTag("messages").fetchSemanticsNode().boundsInWindow.top
+            return "${(box.top - top) / dp}..${(box.bottom - top) / dp} dp from the top"
+        }
+
+        // As high as Material's button at the least, with its arrow and its words on it, over
+        // the messages (as it is drawn: the 48 a touch on it takes are not counted).
+        fun whole(what: String): Rect {
+            val pill = app.onNode(hasTestTag("jump-unread")).fetchSemanticsNode().boundsInWindow
+            val arrow = app.onNode(hasTestTag("jump-unread-drawing"), useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+            val words = app.onNode(hasText("Jump to first unread"), useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+            val messages = app.onNodeWithTag("messages").fetchSemanticsNode().boundsInWindow
+            val seen = "$what: the way up $pill (${pill.height / dp} dp high), its arrow $arrow, its words $words, the messages $messages"
+            assertTrue("$seen: as high as a button", pill.height >= 40 * dp - dp / 2)
+            assertTrue("$seen: its arrow on it", within(arrow, pill))
+            assertTrue("$seen: its words on it", within(words, pill))
+            assertTrue("$seen: over the messages", within(pill, messages))
+            return pill
+        }
+
+        // Going back, by a slow pull down of a quarter of the screen (as ChatTest's
+        // `goingBackShowsTheDay`): the day shows, its chip clear under the way up, which is
+        // still there; and goes again. (Where it is not, that is said at the end, with how it
+        // stands at the other size too.)
+        val day = hasTestTag("day-chip")
+        val over = mutableListOf<String>()
+        fun dayUnder(what: String) {
+            app.onNodeWithTag("messages").performTouchInput {
+                swipe(Offset(centerX, height * 0.4f), Offset(centerX, height * 0.65f), durationMillis = 600)
+            }
+            waitFor("the day, $what", day)
+            val chip = app.onNode(day, useUnmergedTree = true)
+            val dayWords = chip.fetchSemanticsNode().boundsInWindow
+            // (The chip's ground: the words stand in the middle of it.)
+            val ground = chip.onParent().fetchSemanticsNode().boundsInWindow
+            val pill = whole(what)
+            shotNow("way-up-day-${what.replace(' ', '-')}")
+            val seen = "$what: the day's chip at ${high(ground)}, the way up at ${high(pill)}, ${(ground.top - pill.bottom) / dp} dp between them"
+            android.util.Log.i("smaltino-test", seen)
+            assertTrue("$seen: the day's chip at least 32 high, its words on it", ground.height >= 32 * dp - dp / 2 && within(dayWords, ground))
+            if (ground.top < pill.bottom + 8 * dp - dp / 2) over += "$seen: the day not 8 under the way up"
+            waitUntil("the day gone again, $what") { app.onAllNodes(day).fetchSemanticsNodes().isEmpty() }
+        }
+
+        // At the usual size.
+        app.onNodeWithText(usualRoom).performClick()
+        waitFor("the latest in $usualRoom", hasText("word 60 of sixty"))
+        waitFor("the way to what is new", hasTestTag("jump-unread"))
+        val usual = whole("at the usual size")
+        dayUnder("going back at the usual size")
+
+        // At twice the size: the app started again at it, and the other room opened from the list.
+        back()
+        waitFor("the list", hasText(largeRoom))
+        try {
+            fontScale(2f)
+            startAgain()
+            val row = hasText(largeRoom) and hasClickAction()
+            waitFor("the list at twice the size", row)
+            app.onAllNodes(row).onFirst().performClick()
+            waitFor("the latest in $largeRoom, at twice the size", hasText("word 60 of sixty"))
+            waitFor("the way to what is new, at twice the size", hasTestTag("jump-unread"))
+            val large = whole("at twice the size")
+            assertTrue(
+                "taller with its words at twice the size: ${large.height / dp} dp, ${usual.height / dp} at the usual size",
+                large.height > usual.height + dp / 2,
+            )
+            dayUnder("going back at twice the size")
+        } finally {
+            fontScale(1f)
+        }
+        assertTrue(over.joinToString("; "), over.isEmpty())
     }
 
     /** A file among the app's own, which it can read by its address. */
