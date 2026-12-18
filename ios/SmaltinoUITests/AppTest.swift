@@ -187,13 +187,22 @@ class AppTest: XCTestCase {
 
     /// Asserts that `element` stands where it stood (`place`), to within a tenth of a point:
     /// a layout pass can land a frame on 676.3333333333331 where it stood on
-    /// 676.333333333333, which is no move anyone sees.
-    func standsStill(_ element: XCUIElement, at place: CGRect, _ what: String,
+    /// 676.333333333333, which is no move anyone sees. (`within` more where a test says why.)
+    func standsStill(_ element: XCUIElement, at place: CGRect, _ what: String, within: CGFloat = 0.1,
                      file: StaticString = #filePath, line: UInt = #line) {
         let now = element.frame
         let moved = [now.minX - place.minX, now.minY - place.minY,
                      now.width - place.width, now.height - place.height].map(abs).max() ?? 0
-        XCTAssertLessThan(moved, 0.1, "\(what): \(place) became \(now)", file: file, line: line)
+        XCTAssertLessThan(moved, within, "\(what): \(place) became \(now)", file: file, line: line)
+    }
+
+    /// How many points one of the screen's pixels is: a third on the iPhones the tests run on
+    /// (from a picture of the screen, as `AuditScene` has it: XCUIScreen does not say).
+    var onePixel: CGFloat {
+        let window = app.windows.firstMatch.frame
+        guard let image = XCUIScreen.main.screenshot().image.cgImage, image.height > 0, window.height > 0 else { return 1.0 / 3 }
+        // (The longer sides of each, whichever way the picture is turned.)
+        return max(window.width, window.height) / CGFloat(max(image.width, image.height))
     }
 
     /// Presses `element` long until `then` appears; as `tap(_:until:_:)`, again if iOS's

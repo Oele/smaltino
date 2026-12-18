@@ -38,6 +38,11 @@ struct ComposerPicker: View {
     @State private var dragged: CGFloat?
     /// Where it stands in the window, once laid out.
     @State private var placed: CGRect = .zero
+    /// Whether the messages stood at their end as its height began to change: they are kept
+    /// there while it changes, and for a moment after it was let go of or stepped
+    /// (`TellsThePickerTheEnd`, PickerSize.swift).
+    @State private var keepsEnd = false
+    @State private var keeping: Task<Void, Never>?
 
     /// One tab for each thing it holds, emoji first; GIFs only where this build may ask Giphy.
     private var tabs: [PickerTab] {
@@ -53,7 +58,11 @@ struct ComposerPicker: View {
         let height = min(max(dragged ?? stops[stop], 0), stops.high)
         VStack(spacing: 0) {
             Divider()
-            PickerHandle(stops: stops, height: height, stop: $stop, dragged: $dragged)
+            PickerHandle(stops: stops, height: height, stop: $stop, dragged: $dragged) { dragging in
+                keeping?.cancel()
+                keepsEnd = room?.atEnd ?? false
+                if !dragging { keepEndAWhile() }
+            }
             if !tabs.isEmpty {
                 HStack(spacing: 0) {
                     ForEach(tabs, id: \.self) { one in
@@ -95,12 +104,27 @@ struct ComposerPicker: View {
         }
         .frame(height: height)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { placed = $0 }
+        // Messages that stood at their end stay there as it grows or shrinks.
+        .onChange(of: height) { if keepsEnd { room?.toEnd() } }
+        // Let go of: kept there as it goes on to the height it comes to rest at, then no longer.
+        .onChange(of: dragged == nil) { _, resting in if resting { keepEndAWhile() } }
         // On the bar of the box where dark; pure black where black was chosen, out to the
         // foot of the screen.
         .surfaces()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(t("Emoji, GIFs and stickers"))
         .accessibilityIdentifier("picker")
+    }
+
+    /// Keeps the messages at their end for as long as the picker takes to come to rest at a
+    /// height (`Motion.standard()`'s), and a little more; then no longer, so that a later
+    /// change of its height (the way up to what is new gone) leaves where the reader is alone.
+    private func keepEndAWhile() {
+        keeping?.cancel()
+        keeping = Task {
+            try? await Task.sleep(for: .seconds(Motion.medium + 0.5))
+            if !Task.isCancelled { keepsEnd = false }
+        }
     }
 
     /// A drawing of what a tab holds; named for who cannot see it.

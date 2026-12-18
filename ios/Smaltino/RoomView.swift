@@ -696,6 +696,9 @@ struct RoomView: View {
         // After a cut, follow the latest until the reader moves the messages (CatchingUp.swift).
         // Observe the messages here, before the composer adds the picker's own scroll views.
         .modifier(LatestAfterACut(conversation: conversation, scroller: scroller, all: Self.all, going: looking, enabled: at == nil))
+        // Where the messages stand, for the picker under the box to keep them at their end as
+        // its height changes (PickerSize.swift).
+        .modifier(TellsThePickerTheEnd(room: pickerRoom) { scroller.scrollTo(Self.all, anchor: .bottom) })
         // On the conversation's own ground, under the bars too: black or white in smaltino's
         // own, as iOS's page was; a known scheme's ground in it (Palette.swift, `InChat`).
         .background(InChat.surface)

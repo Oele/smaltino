@@ -7,10 +7,11 @@ import UIKit
 // It opens as tall as the keyboard was the last time it was up, and at least `openShare` of
 // the window; where the window is short (a device on its side), no taller than leaves the box
 // and a quarter of the conversation in sight. Its handle drags it between `lowShare` of the
-// window and all of the conversation but a strip (`highStrip`), the box and the room's bar
-// staying; let go, it comes to rest at the nearest of three heights: low, as it opens, and
-// nearly all. Which of the three was chosen is kept on the device, and the picker opens at it
-// from then on.
+// window and all of the messages but a strip (`highStrip`) over the place they keep under
+// the latest, the box and what stands over the messages (the room's bar, a pin, the way up to
+// what is new) staying; let go, it comes to rest at the nearest of three heights: low, as it
+// opens, and nearly all. Which of the three was chosen is kept on the device, and the picker
+// opens at it from then on.
 
 /// The three heights the picker comes to rest at, lowest first.
 enum PickerStop: String, CaseIterable {
@@ -93,6 +94,11 @@ final class PickerRoom {
     /// What stands under the messages: the box, and the picker under it, down to the
     /// keyboard or the foot of the window's safe area.
     var below: CGRect = .zero
+    /// Whether the messages stand at their end (as iOS tells from iOS 18 on:
+    /// `TellsThePickerTheEnd`), and how to take them there: as the picker's height is changed,
+    /// messages that stood at their end are kept there (`ComposerPicker`).
+    @ObservationIgnored var atEnd = false
+    @ObservationIgnored var toEnd: () -> Void = {}
 
     /// The stops for the picker, with its own frame where it is laid out.
     func stops(picker: CGRect, messagePadding: CGFloat) -> PickerStops {
@@ -106,6 +112,36 @@ final class PickerRoom {
         let box = (picker.height > 0 ? picker.minY : below.maxY) - below.minY
         return .of(window: window, whole: below.maxY - top, box: max(box, 0), keyboard: KeptKeyboard.height,
                    messagePadding: messagePadding)
+    }
+}
+
+/// On the messages' scroll view: tells the picker under the box (`PickerRoom`) whether the
+/// messages stand at their end, and how to take them there. The box and the picker stand in
+/// the scroll view's inset at its foot, and `defaultScrollAnchor(.bottom)` did not always follow
+/// that inset as the picker was dragged up by its handle, step by step under the finger: in
+/// some runs the latest message was left under the box, in others not (ConversationTests,
+/// 18 December 2026), and as often with the box in a stack under the scroll view, made lower
+/// as the picker grew. So the picker keeps the messages at their end itself while its height
+/// changes, where they stood there as it began to (from iOS 18 on, which tells the scroll
+/// view's measures; before it, as before).
+struct TellsThePickerTheEnd: ViewModifier {
+    let room: PickerRoom
+    /// Takes the messages to their end, as sending a message does.
+    let toEnd: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    // (As `PlaceHeld` measures it: 0 at the end; a point for the pixels.)
+                    geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY <= 1
+                } action: { _, atEnd in
+                    room.atEnd = atEnd
+                }
+                .onAppear { room.toEnd = toEnd }
+        } else {
+            content
+        }
     }
 }
 
@@ -143,6 +179,9 @@ struct PickerHandle: View {
     let height: CGFloat
     @Binding var stop: PickerStop
     @Binding var dragged: CGFloat?
+    /// Called as its height begins to change: as a drag begins (true), or before a step to the
+    /// next height (false).
+    var resizing: (_ dragging: Bool) -> Void = { _ in }
     /// Whether the system is asked for less motion: let go, the picker is then at the height
     /// it comes to rest at at once.
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -161,6 +200,7 @@ struct PickerHandle: View {
                         if dragged == nil {
                             startHeight = height
                             from = height
+                            resizing(true)
                         } else {
                             from = startHeight
                         }
@@ -191,6 +231,7 @@ struct PickerHandle: View {
     private func step(_ by: Int) {
         let all = PickerStop.allCases
         guard let now = all.firstIndex(of: stop), all.indices.contains(now + by) else { return }
+        resizing(false)
         rest(all[now + by])
     }
 
