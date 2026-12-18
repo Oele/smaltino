@@ -1,0 +1,269 @@
+{
+ "comment.gif": {
+  "durationMs": 600,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "XMP DataXMP"
+  ],
+  "frames": 3,
+  "height": 48,
+  "kept": [
+   "NETSCAPE2.0"
+  ],
+  "mime": "image/gif",
+  "width": 64
+ },
+ "exif.jpg": {
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "Exif\u0000\u0000",
+   "http://ns.adobe.com/xap/1.0/",
+   "Photoshop 3.0"
+  ],
+  "frames": 1,
+  "height": 48,
+  "kept": [
+   "ICC_PROFILE"
+  ],
+  "mime": "image/jpeg",
+  "width": 64
+ },
+ "linked.bmp": {
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "KNIL"
+  ],
+  "frames": 1,
+  "height": 48,
+  "kept": [],
+  "mime": "image/bmp",
+  "width": 64
+ },
+ "located.mov": {
+  "durationMs": 500,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "+12.3456+065.4321",
+   "com.apple.quicktime",
+   "Lavf"
+  ],
+  "height": 48,
+  "kept": [
+   "moov",
+   "mdat",
+   "avcC"
+  ],
+  "mime": "video/quicktime",
+  "width": 64
+ },
+ "located.mp4": {
+  "durationMs": 500,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "+12.3456+065.4321",
+   "udta",
+   "Lavf"
+  ],
+  "height": 48,
+  "kept": [
+   "moov",
+   "mdat",
+   "avcC"
+  ],
+  "mime": "video/mp4",
+  "width": 64
+ },
+ "moving.png": {
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "tEXt",
+   "iTXt"
+  ],
+  "frames": 3,
+  "height": 48,
+  "kept": [
+   "acTL",
+   "fcTL",
+   "fdAT"
+  ],
+  "mime": "image/png",
+  "width": 64
+ },
+ "moving.webp": {
+  "durationMs": 600,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "EXIF",
+   "XMP "
+  ],
+  "frames": 3,
+  "height": 48,
+  "kept": [
+   "VP8X",
+   "ANIM",
+   "ANMF"
+  ],
+  "mime": "image/webp",
+  "width": 64
+ },
+ "photo.avif": {
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "http://ns.adobe.com/xap/1.0/"
+  ],
+  "frames": 1,
+  "height": 48,
+  "kept": [
+   "ftyp",
+   "iloc"
+  ],
+  "mime": "image/avif",
+  "width": 64
+ },
+ "photo.heic": {
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "http://ns.adobe.com/xap/1.0/"
+  ],
+  "frames": 1,
+  "height": 48,
+  "kept": [
+   "ftyp",
+   "iloc"
+  ],
+  "mime": "image/heic",
+  "width": 64
+ },
+ "still.webp": {
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "EXIF",
+   "XMP "
+  ],
+  "frames": 1,
+  "height": 48,
+  "kept": [
+   "VP8X",
+   "ALPH"
+  ],
+  "mime": "image/webp",
+  "width": 64
+ },
+ "tags.flac": {
+  "durationMs": 500,
+  "forbidden": [
+   "PRIVATE-MARKER"
+  ],
+  "kept": [
+   "fLaC"
+  ],
+  "mime": "audio/flac"
+ },
+ "tags.m4a": {
+  "durationMs": 500,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "udta",
+   "Lavf"
+  ],
+  "kept": [
+   "moov",
+   "mdat"
+  ],
+  "mime": "audio/mp4"
+ },
+ "tags.mp3": {
+  "durationMs": 500,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "ID3",
+   "TAG"
+  ],
+  "kept": [],
+  "mime": "audio/mpeg"
+ },
+ "tags.ogg": {
+  "durationMs": 500,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "xxxxxxxx"
+  ],
+  "kept": [
+   "OpusHead",
+   "OpusTags"
+  ],
+  "mime": "audio/ogg"
+ },
+ "tags.wav": {
+  "durationMs": 500,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "LIST",
+   "bext",
+   "id3 "
+  ],
+  "kept": [
+   "fmt ",
+   "data"
+  ],
+  "mime": "audio/wav"
+ },
+ "tags.webm": {
+  "durationMs": 500,
+  "forbidden": [
+   "PRIVATE-MARKER"
+  ],
+  "height": 48,
+  "kept": [
+   "webm"
+  ],
+  "mime": "video/webm",
+  "width": 64
+ },
+ "text.png": {
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "tEXt",
+   "zTXt",
+   "iTXt",
+   "eXIf",
+   "tIME"
+  ],
+  "frames": 1,
+  "height": 48,
+  "kept": [
+   "iCCP",
+   "pHYs"
+  ],
+  "mime": "image/png",
+  "width": 64
+ },
+ "turned.jpg": {
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "http://ns.adobe.com/xap/1.0/",
+   "Photoshop 3.0"
+  ],
+  "frames": 1,
+  "height": 64,
+  "kept": [
+   "ICC_PROFILE",
+   "Exif\u0000\u0000"
+  ],
+  "mime": "image/jpeg",
+  "orientation": 6,
+  "width": 48
+ },
+ "vorbis.ogg": {
+  "durationMs": 500,
+  "forbidden": [
+   "PRIVATE-MARKER"
+  ],
+  "kept": [
+   "\u0001vorbis",
+   "\u0003vorbis",
+   "\u0005vorbis"
+  ],
+  "mime": "audio/ogg"
+ }
+}
