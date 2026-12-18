@@ -34,6 +34,7 @@ import {
   advertises,
   register,
   roomInfo,
+  roomState,
   runId,
   sendRaw,
   sendState,
@@ -10124,6 +10125,167 @@ test("a message is pinned, found among the pinned ones, gone to and unpinned", a
   await roomInfo(i);
   await expect(info.getByRole("button", { name: "Files" })).toBeVisible();
   await expect(info.getByRole("button", { name: /^Pinned messages/ })).toHaveCount(0);
+});
+
+/**
+ * A room whose maker has pinned "the blue pots" and "the green pots" and written "the red
+ * pots" after them, open in the maker's browser; a pin or unpin's writes of the whole list
+ * (PUT) and its reads (GET) of it pass through `route`, which can hold them.
+ */
+async function twoPinsOpen(browser: Browser, name: string, route: (route: Route) => Promise<void>) {
+  const run = runId();
+  const fenna = await register(`fenna${run}`);
+  const token = await apiToken(fenna);
+  const roomName = `${name} ${run}`;
+  const roomId = await createPlainRoom(token, roomName);
+  const text = (body: string) => sendRaw(token, roomId, { msgtype: "m.text", body });
+  const blue = await text("the blue pots");
+  const green = await text("the green pots");
+  const red = await text("the red pots");
+  await sendState(token, roomId, "m.room.pinned_events", "", { pinned: [blue, green] });
+  const page = await openPage(browser);
+  await page.context().route((url) => url.pathname.includes(`/rooms/${encodeURIComponent(roomId)}/state/m.room.pinned_events`) || url.pathname.includes(`/rooms/${roomId}/state/m.room.pinned_events`), route);
+  await signIn(page, fenna);
+  await openRow(page, roomName);
+  const header = page.locator(".room > header");
+  await expect(header.getByRole("button", { name: "2 pinned messages" })).toBeVisible();
+  const pinnedNow = async () => ((await roomState(token, roomId, "m.room.pinned_events"))?.pinned as string[] | undefined) ?? [];
+  return { page, header, blue, green, red, pinnedNow };
+}
+
+// Each pin or unpin writes the room's whole list of pins, so a second one sent before the
+// first is answered could write it away: one at a time, as on Android and iOS. A fast second
+// click on Unpin, one on the other row's and Pin in another message's menu send nothing
+// while the first is on its way, nor until the list it made has been read again; then
+// every change holds.
+test("pins change one at a time: fast clicks while one is on its way send nothing more, and every change holds", async ({ browser }) => {
+  let releaseWrite!: () => void;
+  const writing = new Promise<void>((done) => { releaseWrite = done; });
+  let releaseReads!: () => void;
+  const reading = new Promise<void>((done) => { releaseReads = done; });
+  const written: string[] = [];
+  let holdReads = false;
+  let heldReads = 0;
+  const { page: f, header, blue, green, red, pinnedNow } = await twoPinsOpen(browser, "Glaze shelf", async (route) => {
+    const request = route.request();
+    if (request.method() === "PUT") {
+      written.push(request.postData() ?? "");
+      if (written.length === 1) await writing;
+    } else if (request.method() === "GET" && holdReads) {
+      heldReads++;
+      await reading;
+    }
+    await route.continue();
+  });
+  try {
+    await header.getByRole("button", { name: "2 pinned messages" }).click();
+    const pinned = f.getByRole("complementary", { name: "Pinned messages" });
+    const rows = pinned.getByRole("listitem");
+    const unpin = pinned.getByRole("button", { name: "Unpin" });
+    await expect(rows).toHaveCount(2);
+    // The one pinned last first.
+    await expect(rows.nth(0)).toContainText("the green pots");
+    await expect(rows.nth(1)).toContainText("the blue pots");
+    for (const one of await unpin.all()) await expect(one).toBeEnabled();
+
+    // Green's Unpin, twice in a row: one write, the others wait.
+    await unpin.nth(0).dblclick();
+    await expect.poll(() => written.length).toBe(1);
+    expect(JSON.parse(written[0] ?? "{}").pinned).toEqual([blue]);
+    for (const one of await unpin.all()) await expect(one).toBeDisabled();
+    await unpin.nth(1).dblclick({ force: true });
+    await expect(rows).toHaveCount(2);
+
+    // Pin in another message's menu waits too, and the menu stays open.
+    const message = messages(f).getByRole("listitem").filter({ hasText: "the red pots" });
+    await message.locator(".text").first().hover();
+    await message.getByRole("button", { name: "More", exact: true }).click();
+    const menu = f.getByRole("menu", { name: "Message actions" });
+    const pin = menu.getByRole("menuitem", { name: "Pin", exact: true });
+    await expect(pin).toBeDisabled();
+    await pin.dblclick({ force: true });
+    await expect(menu).toBeVisible();
+    await f.waitForTimeout(500);
+    expect(written).toHaveLength(1);
+    expect(await pinnedNow()).toEqual([blue, green]);
+
+    // The write answered, the list it made is read again: until that answer is in, nothing
+    // more is offered.
+    holdReads = true;
+    releaseWrite();
+    await expect.poll(() => heldReads).toBeGreaterThan(0);
+    await expect.poll(pinnedNow).toEqual([blue]);
+    await expect(pin).toBeDisabled();
+    for (const one of await unpin.all()) await expect(one).toBeDisabled();
+    holdReads = false;
+    releaseReads();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.nth(0)).toContainText("the blue pots");
+    await expect(unpin).toBeEnabled();
+
+    // Then Pin in the same menu, which followed the change: both changes hold.
+    await expect(pin).toBeEnabled();
+    await pin.click();
+    await expect.poll(pinnedNow).toEqual([blue, red]);
+    expect(written).toHaveLength(2);
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText("the red pots");
+    await expect(header.getByRole("button", { name: "2 pinned messages" })).toBeVisible();
+  } finally {
+    releaseWrite();
+    releaseReads();
+  }
+});
+
+// A refused pin or unpin is said where the user is, in the app's words, not the server's
+// (which can carry technical details and private identifiers), as on Android and iOS; what
+// was pinned stays, ready to try again.
+test("a refused pin or unpin is said in the app's words and can be tried again", async ({ browser }) => {
+  const reason = "The green pots must stay pinned.";
+  let refusals = 0;
+  const { page: f, header, blue, green, red, pinnedNow } = await twoPinsOpen(browser, "Kiln shelf", async (route) => {
+    if (route.request().method() === "PUT" && refusals > 0) {
+      refusals--;
+      return route.fulfill({ status: 403, json: { errcode: "M_FORBIDDEN", error: reason } });
+    }
+    await route.continue();
+  });
+  await header.getByRole("button", { name: "2 pinned messages" }).click();
+  const pinned = f.getByRole("complementary", { name: "Pinned messages" });
+  const rows = pinned.getByRole("listitem");
+  const unpin = pinned.getByRole("button", { name: "Unpin" });
+  await expect(rows).toHaveCount(2);
+
+  // From the list.
+  refusals = 1;
+  await unpin.nth(0).click();
+  await expect(toast(f)).toHaveText("You do not have permission to unpin messages here.");
+  await expect(toast(f)).toBeInViewport();
+  await expect(f.getByText(reason)).toHaveCount(0);
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("the green pots");
+  for (const one of await unpin.all()) await expect(one).toBeEnabled();
+  expect(await pinnedNow()).toEqual([blue, green]);
+
+  // From a message's menu.
+  refusals = 1;
+  const message = messages(f).getByRole("listitem").filter({ hasText: "the red pots" });
+  await message.locator(".text").first().hover();
+  await message.getByRole("button", { name: "More", exact: true }).click();
+  await f.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Pin", exact: true }).click();
+  await expect(toast(f)).toHaveText("You do not have permission to pin messages here.");
+  await expect(f.getByText(reason)).toHaveCount(0);
+  expect(await pinnedNow()).toEqual([blue, green]);
+
+  // Tried again, it is done.
+  await unpin.nth(0).click();
+  await expect.poll(pinnedNow).toEqual([blue]);
+  await expect(rows).toHaveCount(1);
+  await message.locator(".text").first().hover();
+  await message.getByRole("button", { name: "More", exact: true }).click();
+  await f.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Pin", exact: true }).click();
+  await expect.poll(pinnedNow).toEqual([blue, red]);
+  await expect(rows).toHaveCount(2);
 });
 
 // How a room is run is set from its details, by those its rules let; a role is given from

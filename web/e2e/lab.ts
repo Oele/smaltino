@@ -288,6 +288,12 @@ export async function sendState(
   return ((await call("PUT", path, content, token)) as { event_id: string }).event_id;
 }
 
+/** State of a room as the server has it now; undefined where there is none. */
+export async function roomState(token: string, roomId: string, type: string, key = ""): Promise<Record<string, unknown> | undefined> {
+  const path = `/rooms/${encodeURIComponent(roomId)}/state/${encodeURIComponent(type)}/${encodeURIComponent(key)}`;
+  return call<Record<string, unknown>>("GET", path, undefined, token).catch(() => undefined);
+}
+
 /**
  * Opens what the room list's "+" starts: one of the entries of its menu. (Not an API
  * call: a step every test that starts a conversation takes the same way.)

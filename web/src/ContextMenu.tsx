@@ -41,6 +41,8 @@ export interface MenuItem {
    * (`menuitemcheckbox`), and whether it is on; ticked where it is, as `chosen` is.
    */
   checked?: boolean;
+  /** Out of reach for now (a change of the pins while another is on its way): drawn faded, does nothing. */
+  disabled?: boolean;
   onSelect: () => void;
 }
 
@@ -145,7 +147,8 @@ export function useMenuMarks(
   { fromKeys, ready, holds, onClose }: { fromKeys: boolean; ready: boolean; holds?: unknown; onClose: () => void },
 ) {
   const [keys, setKeys] = useState(fromKeys);
-  const entries = () => [...(menu.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])];
+  // (Not those out of reach for now, which the focus cannot go to.)
+  const entries = () => [...(menu.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
   // Every opening begins the way it was asked for.
   useEffect(() => {
     if (ready) setKeys(fromKeys);
@@ -260,7 +263,9 @@ export function ContextMenu({ at, label, items, onClose }: { at: MenuPoint; labe
               density="compact"
               highlight="bleed"
               danger={item.danger}
+              disabled={item.disabled}
               onClick={() => {
+                if (item.disabled) return;
                 chosen.current = true;
                 onClose();
                 item.onSelect();

@@ -227,20 +227,60 @@ export function RoomView({
   const [pins, setPins] = useState<Pins>();
   const happened = room.latest?.timestamp;
   const pinnedOpen = side === "pinned";
+  // How many changes of the pins made here were answered: a list asked for before one of
+  // them is older than it, and is not shown (it would bring back what was just unpinned).
+  const pinChanges = useRef(0);
   const reloadPins = useCallback(() => {
-    client.pins(room.id).then(setPins, () => undefined);
+    const change = pinChanges.current;
+    return client.pins(room.id).then(
+      (now) => {
+        if (change === pinChanges.current) setPins(now);
+      },
+      () => undefined,
+    );
   }, [client, room.id]);
   useEffect(() => {
-    if (room.membership === "joined") reloadPins();
+    if (room.membership === "joined") void reloadPins();
   }, [reloadPins, room.membership, happened, pinnedOpen]);
+  // Whether a pin or unpin is on its way. Each one writes the room's whole list of pins, so
+  // no other is offered (Unpin in the list, Pin or Unpin in a message's menu) until the list
+  // it made has been read again, as on Android and iOS. (The core makes them one at a time
+  // in each room as well.)
+  const [changingPins, setChangingPins] = useState(false);
+  const pinWriting = useRef(false);
+  // A refusal is said where the user is when it comes (`say`, below): over the list where
+  // it covers the conversation.
+  const sayNow = useRef<(text: string) => void>(() => undefined);
+  const setPinned = useCallback(
+    (eventId: string, pinned: boolean) => {
+      if (pinWriting.current) return Promise.resolve();
+      pinWriting.current = true;
+      setChangingPins(true);
+      return client
+        .setPinned(room.id, eventId, pinned)
+        .then(
+          () => {
+            pinChanges.current += 1;
+            return reloadPins();
+          },
+          (e: unknown) => sayNow.current(pinFailure(e, pinned)),
+        )
+        .finally(() => {
+          pinWriting.current = false;
+          setChangingPins(false);
+        });
+    },
+    [client, room.id, reloadPins],
+  );
   const pinning = useMemo(
     () => ({
       pinned: new Set(pins?.messages.map((m) => m.event_id)),
       may: pins?.may_change ?? false,
-      set: (eventId: string, pinned: boolean) => client.setPinned(room.id, eventId, pinned).then(reloadPins),
+      changing: changingPins,
+      set: setPinned,
       reload: reloadPins,
     }),
-    [client, room.id, pins, reloadPins],
+    [pins, changingPins, setPinned, reloadPins],
   );
 
   // A link followed while this room is open names a message of it too.
@@ -282,6 +322,7 @@ export function RoomView({
     if (side && isNarrow()) overSide.say(text);
     else sayInConversation.current?.(text);
   };
+  sayNow.current = say;
   const [reading, setReading] = useReading(room.id);
   const joined = room.membership === "joined";
   const name = room.name || t("Unnamed room");
@@ -627,7 +668,8 @@ export function RoomView({
                     <span>{pinned.text ?? t("A message that cannot be fetched")}</span>
                   </button>
                   {pins.may_change && (
-                    <button type="button" className="link small" onClick={() => void pinning.set(pinned.event_id, false)}>
+                    // (One change at a time: `changingPins`.)
+                    <button type="button" className="link small" disabled={changingPins} onClick={() => void pinning.set(pinned.event_id, false)}>
                       {t("Unpin")}
                     </button>
                   )}
@@ -1566,14 +1608,42 @@ const Moderating = createContext(false);
 const Pinning = createContext<{
   pinned: Set<string>;
   may: boolean;
+  /** Whether a change is on its way: no other is offered until it is done. */
+  changing: boolean;
+  /** Pins or unpins; a refusal is said by the room, in the app's words (`pinFailure`). */
   set: (eventId: string, pinned: boolean) => Promise<void>;
   reload: () => void;
 }>({
   pinned: new Set(),
   may: false,
+  changing: false,
   set: () => Promise.resolve(),
   reload: () => undefined,
 });
+
+/**
+ * Why a pin or unpin was refused, in the app's words: the server's explanation can carry
+ * technical details and private identifiers (as on Android and iOS).
+ */
+function pinFailure(e: unknown, pinning: boolean): string {
+  const reason = e instanceof Error ? e.message : String(e);
+  switch (reason) {
+    case "your account is locked":
+      return t("Your account is locked");
+    case "your account is suspended: you can read, but not send":
+      return suspendedWords();
+    case "parental control does not allow that":
+      return t("Parental control on");
+    case "not signed in":
+      return t("This account is not signed in here.");
+    case "you are not in this room":
+      return t("Not in this room.");
+  }
+  if (reason.includes("M_FORBIDDEN") || reason.includes("[403]")) {
+    return pinning ? t("You do not have permission to pin messages here.") : t("You do not have permission to unpin messages here.");
+  }
+  return pinning ? t("Could not pin this message.") : t("Could not unpin this message.");
+}
 
 /**
  * Opens the thread under a message, by its event ID. Absent where there is no going into
@@ -2464,7 +2534,12 @@ function Messages({
   // (What is pinned is asked again at every message; the same answer is no change.)
   const rowPinning = useSteady(
     useContext(Pinning),
-    (was, now) => was.may === now.may && was.reload === now.reload && was.pinned.size === now.pinned.size && [...now.pinned].every((id) => was.pinned.has(id)),
+    (was, now) =>
+      was.may === now.may &&
+      was.changing === now.changing &&
+      was.reload === now.reload &&
+      was.pinned.size === now.pinned.size &&
+      [...now.pinned].every((id) => was.pinned.has(id)),
   );
   return (
     <div
@@ -3078,7 +3153,8 @@ const EventRow = memo(function EventRow({
     if (openThread && eventId) items.push({ label: t("Reply in thread"), icon: "thread", onSelect: () => openThread(eventId) });
     if (pinning.may && !suspended && eventId && item.body.type !== "redacted") {
       const pinned = pinning.pinned.has(eventId);
-      items.push({ label: pinned ? t("Unpin") : t("Pin"), icon: "pin", onSelect: () => act(pinning.set(eventId, !pinned)) });
+      // (One change at a time: offered again once the one on its way is done.)
+      items.push({ label: pinned ? t("Unpin") : t("Pin"), icon: "pin", disabled: pinning.changing, onSelect: () => act(pinning.set(eventId, !pinned)) });
     }
     if (!suspended && item.body.type !== "redacted" && elsewhere.length > 0) items.push({ label: t("Forward"), icon: "forward", onSelect: () => setAsking("forward") });
     // Several to forward together: this one first.
