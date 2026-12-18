@@ -2148,7 +2148,14 @@ function Messages({
     // step, which would then never come to its last. (And the first turn of a part of the
     // room just opened still shows the part before it, whose loads lead nowhere.)
     // (More of what is loaded is drawn first, where not all of it is.)
-    if (el.scrollHeight - (historyRow.current?.offsetHeight ?? 0) <= el.clientHeight + 40 && !seeking && !drawEarlier()) loadOlder();
+    // And near the top of what is drawn, as a scroll there does: an update can leave the view
+    // there without a scroll. In a room just opened, the latest 21 messages stood drawn with
+    // the view 235 pixels from their top, though four loads of older ones had been answered,
+    // and nothing more was drawn or loaded until the reader moved it (chat.spec's "a message
+    // that comes while older ones load", now and then against the lab Synapse once a timeline
+    // took its senders' profiles anew as the room's members came, 18 December 2026).
+    const short = el.scrollHeight - (historyRow.current?.offsetHeight ?? 0) <= el.clientHeight + 40;
+    if ((short || el.scrollTop < 300) && !seeking && !drawEarlier()) loadOlder();
   });
 
   // What is in the conversation also changes height without this being drawn again: a
