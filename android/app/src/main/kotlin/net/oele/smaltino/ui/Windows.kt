@@ -3,12 +3,17 @@ package net.oele.smaltino.ui
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import net.oele.smaltino.AppLock
 
 // What the app shows in windows of their own, over its window: dialogs, sheets from below,
@@ -62,6 +67,13 @@ fun Dialog(onDismissRequest: () -> Unit, properties: DialogProperties = DialogPr
  * Short sheets fit their contents. Taller ones open halfway, with Material's handle
  * to expand or collapse them. Keep the pane title on the moving content so its
  * accessibility bounds follow the sheet when dragged.
+ *
+ * Material's sheet chooses between halfway and all the way up as it begins to come up, by
+ * what it holds at that moment. Where rows come a moment later (a message's actions the
+ * first time they open in a room: "Select" and "Forward" wait for the rooms to send it to),
+ * it went all the way up, and the back key then only let it down to halfway. Such a sheet
+ * goes on to halfway as it opens ([halfwayAsItOpens]), so that one back sends it away, as
+ * it does every sheet here.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,6 +84,7 @@ fun ModalBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (appLocked()) return
+    LaunchedEffect(sheetState) { halfwayAsItOpens(sheetState) }
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
@@ -79,6 +92,25 @@ fun ModalBottomSheet(
         content = content,
     )
 }
+
+/**
+ * Sends [sheet] on to halfway where it came all the way up as it opened, and could stand
+ * halfway now or within a moment ([OPENING]): what it holds was less than half the screen
+ * when it began to come up, and grew after. Drawn up by hand later, it stays up.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+private suspend fun halfwayAsItOpens(sheet: SheetState) {
+    snapshotFlow { sheet.currentValue }.first { it != SheetValue.Hidden }
+    if (sheet.currentValue != SheetValue.Expanded) return
+    withTimeoutOrNull(OPENING) {
+        snapshotFlow { sheet.hasPartiallyExpandedState && sheet.currentValue == SheetValue.Expanded && sheet.targetValue == SheetValue.Expanded }
+            .first { it }
+    } ?: return
+    sheet.partialExpand()
+}
+
+/** How long after a sheet came up rows that come late still send it on to halfway, in milliseconds. */
+private const val OPENING = 1_000L
 
 /** Material's menu, folded away while the app is locked. */
 @Composable

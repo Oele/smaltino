@@ -51,6 +51,9 @@ import org.junit.runner.RunWith
 class LinkedMessageTest : AppTest() {
     private val linked = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Linked message")
 
+    /** A sheet halfway up, as one taller than half the screen opens: it can be drawn up from there. */
+    private val halfway = SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss) and SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)
+
     @Test
     fun aQuoteOfAnOldThreadReplyOpensThatReplyInItsThread() {
         val name = "lia$run"
@@ -179,9 +182,13 @@ class LinkedMessageTest : AppTest() {
         waitUntil("marked again") { marked() == listOf("a word to come back to") }
         assertTrue("in sight again", inSight("a word to come back to"))
         // What can be done with it comes up in a sheet, which back closes first: the room
-        // and the mark stay as they were. The same for the list of what is pinned.
+        // and the mark stay as they were. The same for the list of what is pinned. Taller
+        // than half the screen, the sheet opens halfway, also the first time in a room, when
+        // "Select" and "Forward" come a moment later (Windows.kt): drawn up all the way, back
+        // would only let it down to halfway.
         app.onNode(hasText("a word to come back to")).performTouchInput { longClick() }
         waitFor("what can be done with the message", hasText("Reply"))
+        waitFor("what can be done with it, halfway", halfway)
         back()
         waitUntil("the sheet gone") { app.onAllNodes(hasText("Reply")).fetchSemanticsNodes().isEmpty() }
         assertTrue("still in the room", inTheRoom())
