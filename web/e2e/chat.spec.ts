@@ -382,6 +382,16 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
   await expect(messages(a).getByText(`${bob.name} left`)).toBeVisible();
   await expect(a.getByText("Only you")).toBeVisible();
 
+  // Asked back at once, he has an invitation again, not the room as joined, though he joined
+  // it on this device moments before; accepted from its row, he is in again.
+  await say(a, `/invite ${bob.userId}`);
+  await expect(composer(a)).toHaveValue("");
+  await expandSection(b, "Invites");
+  await b.getByRole("button", { name: `Accept: ${roomName}`, exact: true }).click();
+  await expect(b.getByRole("button", { name: `Accept: ${roomName}`, exact: true })).toHaveCount(0);
+  await expect(row(b, roomName)).toBeVisible();
+  await expect(a.getByText("2 people")).toBeVisible();
+
   // Signing out returns to the form and removes the device's local databases.
   await signOut(b);
   await expect(b.getByLabel("Password")).toBeVisible();

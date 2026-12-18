@@ -1522,6 +1522,15 @@ class FilesTest : AppTest() {
         // A sheet: it goes with the back key.
         back()
         waitUntil("no rooms left to show") { app.onAllNodes(hasTestTag("rooms-left")).fetchSemanticsNodes().isEmpty() }
+
+        // Asked back at once: an invitation again, not the room as joined, though it was
+        // joined on this device a while before; accepted, the conversation is there again.
+        runBlocking { lea.invite(room, kai) }
+        waitFor("the invitation back", hasTestTag("invitation $room"))
+        app.onNodeWithText("Slips").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
         leas.close()
     }
 

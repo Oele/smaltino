@@ -128,6 +128,12 @@ final class RoomInfoTests: RoomTest {
         XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the room list again")
         XCTAssertTrue(app.buttons["room \(room)"].waitForNonExistence(timeout: 30), "the room, gone from the list")
         try await eventually("only Quin is in the room") { try await quin.joined(in: roomId) == [quin.userId] }
+
+        // Asked back at once: an invitation again, not the room as joined, though it was
+        // joined on this device a while before; accepted, the conversation is there again.
+        try await quin.invite(myId, to: roomId)
+        accept(room, saying: "welcome")
+        try await eventually("Pia in the room again, as the server has it") { try await quin.joined(in: roomId).count == 2 }
     }
 
     /// Who runs a room changes what it is called and what it is about, gives it a picture
