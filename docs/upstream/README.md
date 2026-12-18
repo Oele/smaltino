@@ -14,7 +14,8 @@ element-hq/synapse#20486 (fixed in 1.166.0).
 High first: `sdk-backup-lookups-of-missing-keys-repeat.md`, `sdk-verification-done-before-its-mac.md`;
 then the medium ones: `msc-search-filters.md`, `sdk-gap-right-before-another-pages-the-room-twice.md`
 (a comment on #7168), `sdk-in-room-verification-waits-for-long-poll.md` (a comment on #7424),
-`sdk-limited-answer-that-goes-on-is-taken-for-a-gap.md`, `sdk-send-queue-copy-has-no-transaction-id.md`;
+`sdk-limited-answer-that-goes-on-is-taken-for-a-gap.md`, `sdk-send-queue-copy-has-no-transaction-id.md`,
+`sdk-thread-history-gaps-and-start.md` (comments on #7036 and on #7625 or its pull request #7633);
 low: `sdk-add-recent-emoji-without-a-list.md`, `sdk-limited-answer-lets-go-of-the-open-room.md`,
 `sdk-oauth-logout-refuses-http.md`, and `sdk-own-thread-receipts-slow-sync.md` (reported as #7590 by
 the SDK's makers; our measurements, should Sander want to add them).

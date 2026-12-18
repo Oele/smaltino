@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-18: a thread knows whether it had every answer of the sync
+// that may have left a hole since its own last one, and is told so with its events. See
+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 //! Threads-related data structures.
 
@@ -18,7 +22,13 @@ pub mod pagination;
 mod state;
 mod updates;
 
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use eyeball::AsyncLock;
 use matrix_sdk_base::{
@@ -84,6 +94,11 @@ struct ThreadEventCacheInner {
 
     /// Update sender for this thread.
     update_sender: ThreadEventCacheUpdateSender,
+
+    /// (smaltino) How many answers of the sync that may have left a hole the
+    /// room had when this thread last had events in one: `u64::MAX` before it
+    /// had any since it was loaded. See [`ThreadEventCache::had_every_answer`].
+    holes_seen: AtomicU64,
 }
 
 impl fmt::Debug for ThreadEventCache {
@@ -146,6 +161,7 @@ impl ThreadEventCache {
                 pagination_batch_token_notifier: Notify::new(),
                 auto_shrink_sender,
                 update_sender,
+                holes_seen: AtomicU64::new(u64::MAX),
             }),
         };
 
@@ -249,20 +265,55 @@ impl ThreadEventCache {
         &self.inner.update_sender
     }
 
+    /// (smaltino) Whether this thread had every answer of the sync that may
+    /// have left a hole since it last had events in one, the room having had
+    /// `holes` of them (`Caches::count_hole`): then none left a hole in it that
+    /// it did not hear of, and an answer that is not limited goes on from what
+    /// it holds.
+    pub(super) fn had_every_answer(&self, holes: u64) -> bool {
+        self.inner.holes_seen.load(Ordering::SeqCst) == holes
+    }
+
+    /// (smaltino) Notes that this thread had events in an answer of the sync,
+    /// the room having had `holes` that may have left a hole.
+    pub(super) fn had_events(&self, holes: u64) {
+        self.inner.holes_seen.store(holes, Ordering::SeqCst);
+    }
+
     /// Handle an update from a joined room.
-    #[instrument(skip_all, fields(room_id = %self.inner.room_id, thread_root = %self.inner.thread_id))]
+    #[cfg(test)]
     pub(super) async fn handle_joined_room_update(
         &self,
         timeline: Timeline,
         read_receipts: MaybeReceiptEventContent,
     ) -> Result<()> {
-        self.handle_timeline(timeline, read_receipts).await
+        self.handle_joined_room_update_going_on(timeline, read_receipts, false).await
+    }
+
+    /// (smaltino) As `handle_joined_room_update`, for an answer that goes on
+    /// from what the thread holds when `goes_on` (see
+    /// [`Self::had_every_answer`]): it puts no gap before its events.
+    #[instrument(skip_all, fields(room_id = %self.inner.room_id, thread_root = %self.inner.thread_id))]
+    pub(super) async fn handle_joined_room_update_going_on(
+        &self,
+        timeline: Timeline,
+        read_receipts: MaybeReceiptEventContent,
+        goes_on: bool,
+    ) -> Result<()> {
+        self.handle_timeline(timeline, read_receipts, goes_on).await
     }
 
     /// Handle an update from a left room.
+    ///
+    /// (smaltino) With `goes_on` as for
+    /// [`Self::handle_joined_room_update_going_on`].
     #[instrument(skip_all, fields(room_id = %self.inner.room_id, thread_root = %self.inner.thread_id))]
-    pub(super) async fn handle_left_room_update(&self, timeline: Timeline) -> Result<()> {
-        self.handle_timeline(timeline, MaybeReceiptEventContent::none()).await
+    pub(super) async fn handle_left_room_update(
+        &self,
+        timeline: Timeline,
+        goes_on: bool,
+    ) -> Result<()> {
+        self.handle_timeline(timeline, MaybeReceiptEventContent::none(), goes_on).await
     }
 
     /// Handle a [`Timeline`], i.e. new events received by a sync for this
@@ -271,6 +322,7 @@ impl ThreadEventCache {
         &self,
         timeline: Timeline,
         read_receipts: MaybeReceiptEventContent,
+        goes_on: bool,
     ) -> Result<()> {
         if timeline.events.is_empty() && timeline.prev_batch.is_none() && read_receipts.is_none() {
             return Ok(());
@@ -281,7 +333,7 @@ impl ThreadEventCache {
         let mut state = self.inner.state.write().await?;
 
         let (stored_prev_batch_token, timeline_event_diffs) =
-            state.handle_sync(timeline, &read_receipts).await?;
+            state.handle_sync(timeline, &read_receipts, goes_on).await?;
 
         // Now that all events have been added, we can trigger the
         // `pagination_token_notifier`.

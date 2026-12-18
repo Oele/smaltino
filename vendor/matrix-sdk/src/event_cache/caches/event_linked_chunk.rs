@@ -14,8 +14,9 @@
 //
 // Changed for smaltino on 2026-12-03: a gap chunk can be removed on its own, for a gap that
 // stands right before another one; and what is held can be asked whether it has a hole, and
-// which events stand right before a gap. See vendor/README.md and vendor/matrix-sdk.patch in
-// the smaltino repository.
+// which events stand right before a gap. And on 2026-12-18: events can be put right before
+// one that is held, for a page of a thread asked for from its end. See vendor/README.md and
+// vendor/matrix-sdk.patch in the smaltino repository.
 
 use as_variant::as_variant;
 use eyeball_im::VectorDiff;
@@ -361,6 +362,30 @@ impl EventLinkedChunk {
             self.push_gap(new_gap);
         }
         self.chunks.push_items_back(events.iter().cloned());
+    }
+
+    /// (smaltino) Puts `events` (oldest first), with `new_gap` before them,
+    /// right before the event at `before`, or at the end when there is none.
+    pub fn insert_events_before(
+        &mut self,
+        before: Option<Position>,
+        new_gap: Option<Gap>,
+        events: &[Event],
+    ) {
+        let Some(position) = before else {
+            self.push_live_events(new_gap, events);
+            return;
+        };
+        if !events.is_empty() {
+            self.chunks
+                .insert_items_at(position, events.to_vec())
+                .expect("the position of an event that is held");
+        }
+        if let Some(new_gap) = new_gap {
+            self.chunks
+                .insert_gap_at(new_gap, position)
+                .expect("the position of an event that is held");
+        }
     }
 
     /// Add events from a backwards pagination for this linked chunk by updating

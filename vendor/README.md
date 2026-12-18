@@ -1123,6 +1123,78 @@ applies there with offsets (a dry run). None of the SDK's own tests fails becaus
 (their integration and unit tests, run from the 0.20.0 tag with our patches, fail the same with it
 as without it).
 
+## matrix-sdk 0.20.0 + a thread's history goes back to its root, in as many pages as it is long
+
+Ours, added on 2026-12-18, in `src/event_cache/caches/mod.rs`,
+`src/event_cache/caches/event_linked_chunk.rs` and `src/event_cache/caches/thread/mod.rs`,
+`thread/state.rs` and `thread/pagination.rs` of `matrix-sdk/` (each says so at its top); about
+500 lines in `matrix-sdk.patch`. Not upstream: 0.20.0 has both faults below. The first is
+matrix-org/matrix-rust-sdk#7036 (open, no pull request), the second #7625 (open), for which
+#7633 (open) mends only the part from the store (looked at on 2026-12-18). Facts for the owner
+to add there: `docs/upstream/sdk-thread-history-gaps-and-start.md`.
+
+Why it is needed: a thread is paged back while the reader goes up, until the SDK says its
+start is reached. Two things went wrong with the answers that came by sync while the room was
+open, as a thread's answers mostly do.
+
+- A gap before every answer. A thread put the room's previous-batch token before every sync
+  answer with events of it, as a gap (the room's own cache does not, for an answer that is not
+  limited). Both lab servers give every answer a token. Each gap was paged back to the root
+  again before the start counted as reached, a request for events the thread had: 24 pages of
+  30 for a thread of 25 answers read while the app ran, and after a restart, with a gap and a
+  chunk from the store for each answer, 132, 82 and 57 pages for threads of 70, 70 and 55
+  answers on asaroton, 138, 90 and 81 on Synapse. The apps go on loading while the reader is at
+  the top, so it shows as a thread that keeps loading.
+- The start without the root. A server that gives no token with an answer that is not limited
+  (the report's) leaves the answers with no gap before them. Of a thread in more than one chunk
+  in the store, the first counted as the start after a restart because nothing came before it.
+  Of one that the cache held whole, with nothing to page back, the SDK asked the server from
+  the thread's end; the page brought only answers the cache held, so the server's token was
+  dropped and the start counted as reached, with or without a restart. The thread was read
+  without its root and the answers before those that came by sync, on both lab servers once
+  the lab proxy took the token out.
+
+What it does:
+
+- `Caches` counts the sync answers of the room that may leave a hole (limited, and not going on
+  from what the room's cache holds, the entry above on limited answers), and each thread notes
+  the count when it last had events (`had_every_answer`, `had_events`). An answer that is not
+  limited, for a thread that holds events and had every such answer since its own last one,
+  goes on from what the thread holds: `handle_sync` puts no gap before it. A thread hears only
+  of the answers with events of its own, and a limited one without any can leave a hole in it;
+  that is why the room's rule alone would not do. A thread that is loaded anew (at a start of
+  the app) keeps the gap of its first answer.
+- In `thread/pagination.rs`, a first chunk from the store is the start only if it begins with
+  the root (as #7633 has it), and a page of events the cache holds ends back-pagination only
+  where the thread's chunks in the store hold the root, or the server gave no token. A page
+  asked for from the thread's end while the cache holds part of it (no gap, no root) went
+  before all the cache held. Now, of known events alone, it stays where it is, with the
+  server's token before it as a gap; else it goes where its newest answer stood, before what
+  came by sync meanwhile, what is held and older staying before it
+  (`EventLinkedChunk::insert_events_before`); with none of it held, at the end with its gap,
+  unless it reaches the root, then before all, as before.
+
+Tested by `crates/smaltino-core/tests/thread_history.rs`, through the core's own API:
+`a_thread_read_after_a_restart_goes_back_to_its_message` (three threads of 70, 70 and 55
+answers that come by sync while the room is open, one read while the app runs, a restart, each
+read back to its start, which must hold the root and every answer once and in order within a
+page for every 30 answers and three more) and
+`a_thread_whose_answers_came_without_a_token_goes_back_to_its_message` (the lab proxy takes the
+room's token out of the sync answers while 70 answers come). Without the change both failed on
+both lab servers (24 pages for the thread read while the app ran; the root missing after one
+page); with it the threads took 1, 1, 1 and 3 pages, and 1 without a token, in each of 5 runs
+on each lab server. The core's event cache tests and the thread tests in `lab.rs` pass with it.
+The SDK's own event cache tests (75 integration tests, 23 of them on threads, and 112 unit
+tests, run from the `matrix-sdk-0.20.0` tag with the patches here) fail the same with it as
+without it: two integration tests that the entries above name, and the unit test
+`sliding_sync::tests::pos_and_event_cache::test_pos_is_persisted_after_the_event_cache`. A
+first version put a page that brought only the root at the end;
+`test_thread_contains_its_root_event` caught it.
+
+When it can go: when a release of matrix-sdk passes both tests without it, that is with
+#7036 and #7625 fixed for both the store and the network. #7633 alone is not enough: the
+whole thread fits in the store's first chunk, and the request from the end ends it.
+
 ## Gone with the move to 0.20.0
 
 On 2026-12-01 these changes went, as 0.20.0 has what they did:

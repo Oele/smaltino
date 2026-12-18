@@ -1275,19 +1275,20 @@ diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches
 diff -ruN a/src/event_cache/caches/event_linked_chunk.rs b/src/event_cache/caches/event_linked_chunk.rs
 --- a/src/event_cache/caches/event_linked_chunk.rs
 +++ b/src/event_cache/caches/event_linked_chunk.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-03: a gap chunk can be removed on its own, for a gap that
 +// stands right before another one; and what is held can be asked whether it has a hole, and
-+// which events stand right before a gap. See vendor/README.md and vendor/matrix-sdk.patch in
-+// the smaltino repository.
++// which events stand right before a gap. And on 2026-12-18: events can be put right before
++// one that is held, for a page of a thread asked for from its end. See vendor/README.md and
++// vendor/matrix-sdk.patch in the smaltino repository.
  
  use as_variant::as_variant;
  use eyeball_im::VectorDiff;
-@@ -310,6 +315,45 @@
+@@ -310,6 +316,45 @@
          }
      }
  
@@ -1333,10 +1334,41 @@ diff -ruN a/src/event_cache/caches/event_linked_chunk.rs b/src/event_cache/cache
      /// Add the previous back-pagination token (if present), followed by the
      /// timeline events themselves.
      pub fn push_live_events(&mut self, new_gap: Option<Gap>, events: &[Event]) {
+@@ -319,6 +364,30 @@
+         self.chunks.push_items_back(events.iter().cloned());
+     }
+ 
++    /// (smaltino) Puts `events` (oldest first), with `new_gap` before them,
++    /// right before the event at `before`, or at the end when there is none.
++    pub fn insert_events_before(
++        &mut self,
++        before: Option<Position>,
++        new_gap: Option<Gap>,
++        events: &[Event],
++    ) {
++        let Some(position) = before else {
++            self.push_live_events(new_gap, events);
++            return;
++        };
++        if !events.is_empty() {
++            self.chunks
++                .insert_items_at(position, events.to_vec())
++                .expect("the position of an event that is held");
++        }
++        if let Some(new_gap) = new_gap {
++            self.chunks
++                .insert_gap_at(new_gap, position)
++                .expect("the position of an event that is held");
++        }
++    }
++
+     /// Add events from a backwards pagination for this linked chunk by updating
+     /// the in-memory linked chunk with the results.
+     ///
 diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 --- a/src/event_cache/caches/mod.rs
 +++ b/src/event_cache/caches/mod.rs
-@@ -11,6 +11,12 @@
+@@ -11,11 +11,22 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -1344,12 +1376,73 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 +// Changed for smaltino on 2026-11-27: an event-focused cache whose start failed takes its state
 +// away again, so that the room can be opened at that event once more. And on 2026-12-02: a
 +// limited timeline that went on from what the room's cache holds is not limited for its threads
-+// either, so that an open thread is not let go of. See vendor/README.md and
-+// vendor/matrix-sdk.patch in the smaltino repository.
++// either, so that an open thread is not let go of. And on 2026-12-18: a thread is told whether
++// it had every answer of the room since its own last one, so that it puts no gap before an
++// answer that goes on from it. See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
  
  use std::{
      collections::{BTreeMap, HashMap},
-@@ -290,7 +296,17 @@
+     ops::Not,
+-    sync::Arc,
++    sync::{
++        Arc,
++        atomic::{AtomicU64, Ordering},
++    },
+ };
+ 
+ use aggregator::EphemeralEvents;
+@@ -78,6 +89,11 @@
+ 
+     /// Internals data, used to lazily create caches.
+     internals: CachesInternals,
++
++    /// (smaltino) How many limited answers of the sync the room had: each may
++    /// leave a hole in a thread that had no event in it, and which so never
++    /// heard of it. See [`thread::ThreadEventCache::had_every_answer`].
++    holes: AtomicU64,
+ }
+ 
+ #[derive(Debug)]
+@@ -182,6 +198,7 @@
+                 linked_chunk_update_sender,
+                 room_version_rules,
+             },
++            holes: AtomicU64::new(0),
+         })
+     }
+ 
+@@ -192,6 +209,29 @@
+         &self.room
+     }
+ 
++    /// (smaltino) Counts an answer of the sync that may leave a hole before its
++    /// events (`limited`, and not going on from what the room's cache holds),
++    /// and returns how many the room has had.
++    ///
++    /// The room's own cache puts no gap before an answer that is not limited
++    /// once it holds events: the answer goes on from the one before. A thread
++    /// put the room's previous-batch token before every answer with events of
++    /// it, so that a thread said in over many answers was a run of gaps, each
++    /// paged back to the root again before the start counted as reached: as
++    /// many pages as answers, and after a restart twice as many (a gap and a
++    /// chunk from the store each). But a thread hears only of the answers with
++    /// events of its own, and one that is limited can leave a hole in it that
++    /// it never hears of. So a thread goes without the gap only when it had
++    /// every such answer since it last had events
++    /// ([`thread::ThreadEventCache::had_every_answer`]).
++    fn count_hole(&self, may_leave_a_hole: bool) -> u64 {
++        if may_leave_a_hole {
++            self.holes.fetch_add(1, Ordering::SeqCst) + 1
++        } else {
++            self.holes.load(Ordering::SeqCst)
++        }
++    }
++
+     /// Get or create a [`ThreadEventCache`].
+     ///
+     /// Note: it is impossible to know if `thread_id` represents a valid thread
+@@ -290,7 +330,17 @@
                          self.internals.linked_chunk_update_sender.clone(),
                      )
                      .await?;
@@ -1368,7 +1461,16 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
                      event_focused_caches.insert(key.clone(), cache);
  
-@@ -339,15 +355,16 @@
+@@ -305,7 +355,7 @@
+ 
+     /// Update all the event caches with a [`JoinedRoomUpdate`].
+     pub(super) async fn handle_joined_room_update(&self, updates: JoinedRoomUpdate) -> Result<()> {
+-        let Self { room, threads: _, pinned_events, event_focused, internals } = &self;
++        let Self { room, threads: _, pinned_events, event_focused, internals, holes: _ } = &self;
+ 
+         // This method will compute a `JoinedRoomUpdate` for each cache. The
+         // game is to avoid cloning useless data or to clone as few data as
+@@ -339,15 +389,16 @@
          } = EphemeralEvents::from_sync(room.own_user_id(), original_ephemeral);
  
          // Room.
@@ -1394,7 +1496,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
              // Broadcast the read receipts, regardless of their user ids. These
              // will be later handled by other components, like the timeline.
-@@ -355,7 +372,9 @@
+@@ -355,10 +406,14 @@
                  room.update_sender()
                      .send(RoomEventCacheUpdate::AddReadReceiptEvent { event }, None);
              }
@@ -1405,7 +1507,12 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
          // Threads.
          {
-@@ -380,7 +399,15 @@
++            let holes = self.count_hole(original_timeline.limited && !goes_on);
++
+             let timeline_and_read_receipts_for_threads = {
+                 // To aggregate the timelines for threads, we need to lookup in
+                 // the room cache and the thread caches. We acquire a read lock
+@@ -380,7 +435,15 @@
                  .await?
              };
  
@@ -1422,7 +1529,33 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
                  // Update the thread summary if and only if there are new
                  // events.
                  let has_new_timeline_events = timeline.events.is_empty().not();
-@@ -460,9 +487,8 @@
+@@ -392,7 +455,15 @@
+                 }
+ 
+                 let thread = self.thread(thread_id).await?;
+-                thread.handle_joined_room_update(timeline, read_receipts).await?;
++                // (smaltino) See `count_hole`.
++                let goes_on_for_thread =
++                    has_new_timeline_events && !timeline.limited && thread.had_every_answer(holes);
++                thread
++                    .handle_joined_room_update_going_on(timeline, read_receipts, goes_on_for_thread)
++                    .await?;
++                if has_new_timeline_events {
++                    thread.had_events(holes);
++                }
+ 
+                 if has_new_timeline_events {
+                     let new_thread_summary = thread.update_thread_summary().await?;
+@@ -441,7 +512,7 @@
+ 
+     /// Update all the event caches with a [`LeftRoomUpdate`].
+     pub(super) async fn handle_left_room_update(&self, updates: LeftRoomUpdate) -> Result<()> {
+-        let Self { room, threads: _, pinned_events, event_focused, internals } = &self;
++        let Self { room, threads: _, pinned_events, event_focused, internals, holes: _ } = &self;
+ 
+         // This method will compute a `JoinedRoomUpdate` for each cache. The
+         // game is to avoid cloning useless data or to clone as few data as
+@@ -460,12 +531,13 @@
          } = updates;
  
          // Room.
@@ -1433,7 +1566,12 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
          // Threads.
          {
-@@ -487,7 +513,12 @@
++            let holes = self.count_hole(original_timeline.limited && !goes_on);
++
+             let timeline_and_read_receipts_for_threads = {
+                 // To aggregate the timelines for threads, we need to lookup in
+                 // the room cache and the thread caches. We acquire a read lock
+@@ -487,9 +559,21 @@
                  .await?
              };
  
@@ -1445,8 +1583,18 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 +                timeline.limited &= !goes_on;
 +
                  let thread = self.thread(thread_id).await?;
-                 thread.handle_left_room_update(timeline).await?;
+-                thread.handle_left_room_update(timeline).await?;
++                // (smaltino) See `count_hole`.
++                let has_new_timeline_events = !timeline.events.is_empty();
++                let goes_on_for_thread =
++                    has_new_timeline_events && !timeline.limited && thread.had_every_answer(holes);
++                thread.handle_left_room_update(timeline, goes_on_for_thread).await?;
++                if has_new_timeline_events {
++                    thread.had_events(holes);
++                }
              }
+         }
+ 
 diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod.rs
 --- a/src/event_cache/caches/room/mod.rs
 +++ b/src/event_cache/caches/room/mod.rs
@@ -2593,6 +2741,339 @@ diff -ruN a/src/event_cache/caches/room/updates.rs b/src/event_cache/caches/room
      /// Get the generic update sender.
      pub(in super::super) fn generic_update_sender(&self) -> &Sender<RoomEventCacheGenericUpdate> {
          &self.generic_sender
+diff -ruN a/src/event_cache/caches/thread/mod.rs b/src/event_cache/caches/thread/mod.rs
+--- a/src/event_cache/caches/thread/mod.rs
++++ b/src/event_cache/caches/thread/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-18: a thread knows whether it had every answer of the sync
++// that may have left a hole since its own last one, and is told so with its events. See
++// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
+ 
+ //! Threads-related data structures.
+ 
+@@ -18,7 +22,13 @@
+ mod state;
+ mod updates;
+ 
+-use std::{fmt, sync::Arc};
++use std::{
++    fmt,
++    sync::{
++        Arc,
++        atomic::{AtomicU64, Ordering},
++    },
++};
+ 
+ use eyeball::AsyncLock;
+ use matrix_sdk_base::{
+@@ -84,6 +94,11 @@
+ 
+     /// Update sender for this thread.
+     update_sender: ThreadEventCacheUpdateSender,
++
++    /// (smaltino) How many answers of the sync that may have left a hole the
++    /// room had when this thread last had events in one: `u64::MAX` before it
++    /// had any since it was loaded. See [`ThreadEventCache::had_every_answer`].
++    holes_seen: AtomicU64,
+ }
+ 
+ impl fmt::Debug for ThreadEventCache {
+@@ -146,6 +161,7 @@
+                 pagination_batch_token_notifier: Notify::new(),
+                 auto_shrink_sender,
+                 update_sender,
++                holes_seen: AtomicU64::new(u64::MAX),
+             }),
+         };
+ 
+@@ -249,20 +265,55 @@
+         &self.inner.update_sender
+     }
+ 
++    /// (smaltino) Whether this thread had every answer of the sync that may
++    /// have left a hole since it last had events in one, the room having had
++    /// `holes` of them (`Caches::count_hole`): then none left a hole in it that
++    /// it did not hear of, and an answer that is not limited goes on from what
++    /// it holds.
++    pub(super) fn had_every_answer(&self, holes: u64) -> bool {
++        self.inner.holes_seen.load(Ordering::SeqCst) == holes
++    }
++
++    /// (smaltino) Notes that this thread had events in an answer of the sync,
++    /// the room having had `holes` that may have left a hole.
++    pub(super) fn had_events(&self, holes: u64) {
++        self.inner.holes_seen.store(holes, Ordering::SeqCst);
++    }
++
+     /// Handle an update from a joined room.
+-    #[instrument(skip_all, fields(room_id = %self.inner.room_id, thread_root = %self.inner.thread_id))]
++    #[cfg(test)]
+     pub(super) async fn handle_joined_room_update(
+         &self,
+         timeline: Timeline,
+         read_receipts: MaybeReceiptEventContent,
+     ) -> Result<()> {
+-        self.handle_timeline(timeline, read_receipts).await
++        self.handle_joined_room_update_going_on(timeline, read_receipts, false).await
++    }
++
++    /// (smaltino) As `handle_joined_room_update`, for an answer that goes on
++    /// from what the thread holds when `goes_on` (see
++    /// [`Self::had_every_answer`]): it puts no gap before its events.
++    #[instrument(skip_all, fields(room_id = %self.inner.room_id, thread_root = %self.inner.thread_id))]
++    pub(super) async fn handle_joined_room_update_going_on(
++        &self,
++        timeline: Timeline,
++        read_receipts: MaybeReceiptEventContent,
++        goes_on: bool,
++    ) -> Result<()> {
++        self.handle_timeline(timeline, read_receipts, goes_on).await
+     }
+ 
+     /// Handle an update from a left room.
++    ///
++    /// (smaltino) With `goes_on` as for
++    /// [`Self::handle_joined_room_update_going_on`].
+     #[instrument(skip_all, fields(room_id = %self.inner.room_id, thread_root = %self.inner.thread_id))]
+-    pub(super) async fn handle_left_room_update(&self, timeline: Timeline) -> Result<()> {
+-        self.handle_timeline(timeline, MaybeReceiptEventContent::none()).await
++    pub(super) async fn handle_left_room_update(
++        &self,
++        timeline: Timeline,
++        goes_on: bool,
++    ) -> Result<()> {
++        self.handle_timeline(timeline, MaybeReceiptEventContent::none(), goes_on).await
+     }
+ 
+     /// Handle a [`Timeline`], i.e. new events received by a sync for this
+@@ -271,6 +322,7 @@
+         &self,
+         timeline: Timeline,
+         read_receipts: MaybeReceiptEventContent,
++        goes_on: bool,
+     ) -> Result<()> {
+         if timeline.events.is_empty() && timeline.prev_batch.is_none() && read_receipts.is_none() {
+             return Ok(());
+@@ -281,7 +333,7 @@
+         let mut state = self.inner.state.write().await?;
+ 
+         let (stored_prev_batch_token, timeline_event_diffs) =
+-            state.handle_sync(timeline, &read_receipts).await?;
++            state.handle_sync(timeline, &read_receipts, goes_on).await?;
+ 
+         // Now that all events have been added, we can trigger the
+         // `pagination_token_notifier`.
+diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches/thread/pagination.rs
+--- a/src/event_cache/caches/thread/pagination.rs
++++ b/src/event_cache/caches/thread/pagination.rs
+@@ -11,15 +11,21 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-18: the start of a thread is reached only with its root.
++// A first chunk of events from the store is the start only if it begins with the root, a page
++// of events the cache holds does not end back-pagination while the cache lacks the root, and a
++// page asked for from the thread's end goes where it belongs among what the cache holds. See
++// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
+ 
+-use std::{fmt, iter::empty, sync::Arc};
++use std::{collections::HashSet, fmt, iter::empty, sync::Arc};
+ 
+ use eyeball::SharedObservable;
+ use matrix_sdk_base::{
+     event_cache::{Event, Gap},
+     linked_chunk::{ChunkContent, LinkedChunkId, Update},
+ };
+-use ruma::api::Direction;
++use ruma::{EventId, OwnedEventId, api::Direction};
+ use tracing::{error, trace};
+ 
+ use super::{
+@@ -207,6 +213,16 @@
+             }
+ 
+             ChunkContent::Items(events) => {
++                // (smaltino) Only where it begins with the thread's root: the
++                // answers that came by sync without a previous-batch token were
++                // stored with no gap before them, and the store's first chunk
++                // was taken for the start without the root and what came before
++                // them (matrix-org/matrix-rust-sdk#7625). Without it, the next
++                // back-pagination goes on from the end of the thread.
++                let reached_start = reached_start
++                    && events.first().and_then(|event| event.event_id())
++                        == Some(self.cache.thread_id.as_ref());
++
+                 trace!(?reached_start, "reloaded chunk from disk ({} items)", events.len());
+ 
+                 // Run the post-processing: no event, no receipt event, but a
+@@ -353,6 +369,92 @@
+         )
+         .await?;
+ 
++        // (smaltino) A page of events the cache holds says that there is
++        // nothing to learn before them only where the cache holds the thread's
++        // root, or the server gave no token: without the root, what it holds
++        // can be a stretch of the thread with no gap before it (answers that
++        // came by sync without a previous-batch token), and the server's token
++        // leads on to the root. Such a page was taken for the start, and the
++        // thread was read without its root and what came before that stretch
++        // (matrix-org/matrix-rust-sdk#7625).
++        let known_page = all_duplicates
++            && new_token.is_some()
++            && state
++                .store
++                .filter_duplicated_events(
++                    LinkedChunkId::Thread(&state.room_id, &state.thread_id),
++                    vec![self.cache.thread_id.clone()],
++                )
++                .await?
++                .is_empty();
++        let all_duplicates = all_duplicates && !known_page;
++
++        // (smaltino) Asked for from the end of the thread while the cache holds
++        // a part of it (it has no gap and lacks the root), the page is the
++        // thread's newest part. It went before all that the cache held, out of
++        // order. Of known events alone, it now stays where it is, with the
++        // server's token before it as a gap.
++        let from_the_end =
++            prev_gap_id.is_none() && state.thread_linked_chunk().events().next().is_some();
++        if from_the_end && known_page {
++            let oldest = events.last().and_then(|event| event.event_id()).and_then(|id| {
++                state.thread_linked_chunk().find_event(&id).map(|(position, _)| position)
++            });
++            if let Some(oldest) = oldest {
++                let new_gap = new_token.map(|prev_token| Gap { token: prev_token });
++                state.thread_linked_chunk_mut().insert_events_before(Some(oldest), new_gap, &[]);
++                state.state.propagate_changes(&state.store).await?;
++                let timeline_event_diffs =
++                    state.thread_linked_chunk_mut().updates_as_vector_diffs();
++                if !timeline_event_diffs.is_empty() {
++                    state.update_sender.send(
++                        ThreadEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
++                            diffs: timeline_event_diffs,
++                            origin: EventsOrigin::Pagination,
++                        }),
++                        Some(RoomEventCacheGenericUpdate { room_id: state.room_id.clone() }),
++                    );
++                }
++                return Ok(Some(BackPaginationOutcome {
++                    reached_start: false,
++                    events: Vec::new(),
++                }));
++            }
++        }
++
++        // (smaltino) Else, where the page's newest answer is held, the page goes
++        // where it stood, before what came by sync meanwhile, and what the cache
++        // holds that is older stays before it; with none of it held, at the end
++        // (there can be a hole between, which its token fills), unless it
++        // reaches the root: then before all that is held, as it went.
++        // `Some(None)`: at the end; `None`: as it went.
++        let place_before: Option<Option<OwnedEventId>> = if from_the_end && !all_duplicates {
++            let in_page: HashSet<&EventId> = events.iter().filter_map(|e| e.event_id()).collect();
++            let thread_id: &EventId = &self.cache.thread_id;
++            let newest_answer = events
++                .iter()
++                .filter_map(|event| event.event_id())
++                .find(|id| *id != thread_id)
++                .filter(|id| {
++                    state.thread_linked_chunk().events().any(|(_, e)| e.event_id() == Some(*id))
++                });
++            match newest_answer {
++                Some(newest) => Some(
++                    state
++                        .thread_linked_chunk()
++                        .events()
++                        .skip_while(|(_, event)| event.event_id() != Some(newest))
++                        .filter_map(|(_, event)| event.event_id())
++                        .find(|id| !in_page.contains(id))
++                        .map(ToOwned::to_owned),
++                ),
++                None if new_token.is_none() => None,
++                None => Some(None),
++            }
++        } else {
++            None
++        };
++
+         // If not all the events have been back-paginated, we need to remove the
+         // previous ones, otherwise we can end up with misordered events.
+         //
+@@ -385,11 +487,22 @@
+         let topo_ordered_events = events.iter().rev().cloned().collect::<Vec<_>>();
+ 
+         let new_gap = new_token.map(|prev_token| Gap { token: prev_token });
+-        let reached_start = state.thread_linked_chunk_mut().push_backwards_pagination_events(
+-            prev_gap_id,
+-            new_gap,
+-            &topo_ordered_events,
+-        );
++        let reached_start = if let Some(before) = place_before {
++            // (smaltino) See `place_before`.
++            let before = before.and_then(|id| {
++                state.thread_linked_chunk().find_event(&id).map(|(position, _)| position)
++            });
++            let linked_chunk = state.thread_linked_chunk_mut();
++            linked_chunk.insert_events_before(before, new_gap, &topo_ordered_events);
++            !linked_chunk.chunks().any(|chunk| chunk.is_gap())
++                && linked_chunk.first_chunk().is_definitive_head()
++        } else {
++            state.thread_linked_chunk_mut().push_backwards_pagination_events(
++                prev_gap_id,
++                new_gap,
++                &topo_ordered_events,
++            )
++        };
+ 
+         // Update the store.
+         state.state.propagate_changes(&state.store).await?;
+diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thread/state.rs
+--- a/src/event_cache/caches/thread/state.rs
++++ b/src/event_cache/caches/thread/state.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-18: an answer of the sync that goes on from what the thread
++// holds puts no gap before its events. See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
+ 
+ use std::iter::empty;
+ 
+@@ -394,12 +398,26 @@
+         Ok((self.thread_linked_chunk_mut().updates_as_vector_diffs(), thread_summary))
+     }
+ 
++    ///
++    /// (smaltino) `goes_on`: the answer is not limited, and the thread had
++    /// every answer that may have left a hole since its own last one
++    /// (`ThreadEventCache::had_every_answer`).
+     #[must_use = "Propagate `VectorDiff` updates via `TimelineVectorDiffs`"]
+     pub async fn handle_sync(
+         &mut self,
+-        timeline: Timeline,
++        mut timeline: Timeline,
+         read_receipts: &MaybeReceiptEventContent,
++        goes_on: bool,
+     ) -> Result<(bool, Vec<VectorDiff<Event>>)> {
++        // (smaltino) An answer that goes on from what the thread holds leaves
++        // no hole before its events, as the room's cache has it for an answer
++        // that is not limited: a gap there would be paged back to the root
++        // again, one page for every answer.
++        if goes_on && !timeline.limited && self.state.thread_linked_chunk.events().next().is_some()
++        {
++            timeline.prev_batch = None;
++        }
++
+         let prev_batch_token = &timeline.prev_batch;
+ 
+         let DeduplicationOutcome {
 diff -ruN a/src/event_cache/mod.rs b/src/event_cache/mod.rs
 --- a/src/event_cache/mod.rs
 +++ b/src/event_cache/mod.rs

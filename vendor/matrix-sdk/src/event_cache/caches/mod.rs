@@ -15,13 +15,18 @@
 // Changed for smaltino on 2026-11-27: an event-focused cache whose start failed takes its state
 // away again, so that the room can be opened at that event once more. And on 2026-12-02: a
 // limited timeline that went on from what the room's cache holds is not limited for its threads
-// either, so that an open thread is not let go of. See vendor/README.md and
-// vendor/matrix-sdk.patch in the smaltino repository.
+// either, so that an open thread is not let go of. And on 2026-12-18: a thread is told whether
+// it had every answer of the room since its own last one, so that it puts no gap before an
+// answer that goes on from it. See vendor/README.md and vendor/matrix-sdk.patch in the
+// smaltino repository.
 
 use std::{
     collections::{BTreeMap, HashMap},
     ops::Not,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use aggregator::EphemeralEvents;
@@ -84,6 +89,11 @@ pub(super) struct Caches {
 
     /// Internals data, used to lazily create caches.
     internals: CachesInternals,
+
+    /// (smaltino) How many limited answers of the sync the room had: each may
+    /// leave a hole in a thread that had no event in it, and which so never
+    /// heard of it. See [`thread::ThreadEventCache::had_every_answer`].
+    holes: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -188,6 +198,7 @@ impl Caches {
                 linked_chunk_update_sender,
                 room_version_rules,
             },
+            holes: AtomicU64::new(0),
         })
     }
 
@@ -196,6 +207,29 @@ impl Caches {
     /// [`RoomEventCache`]: room::RoomEventCache
     pub fn room(&self) -> &room::RoomEventCache {
         &self.room
+    }
+
+    /// (smaltino) Counts an answer of the sync that may leave a hole before its
+    /// events (`limited`, and not going on from what the room's cache holds),
+    /// and returns how many the room has had.
+    ///
+    /// The room's own cache puts no gap before an answer that is not limited
+    /// once it holds events: the answer goes on from the one before. A thread
+    /// put the room's previous-batch token before every answer with events of
+    /// it, so that a thread said in over many answers was a run of gaps, each
+    /// paged back to the root again before the start counted as reached: as
+    /// many pages as answers, and after a restart twice as many (a gap and a
+    /// chunk from the store each). But a thread hears only of the answers with
+    /// events of its own, and one that is limited can leave a hole in it that
+    /// it never hears of. So a thread goes without the gap only when it had
+    /// every such answer since it last had events
+    /// ([`thread::ThreadEventCache::had_every_answer`]).
+    fn count_hole(&self, may_leave_a_hole: bool) -> u64 {
+        if may_leave_a_hole {
+            self.holes.fetch_add(1, Ordering::SeqCst) + 1
+        } else {
+            self.holes.load(Ordering::SeqCst)
+        }
     }
 
     /// Get or create a [`ThreadEventCache`].
@@ -321,7 +355,7 @@ impl Caches {
 
     /// Update all the event caches with a [`JoinedRoomUpdate`].
     pub(super) async fn handle_joined_room_update(&self, updates: JoinedRoomUpdate) -> Result<()> {
-        let Self { room, threads: _, pinned_events, event_focused, internals } = &self;
+        let Self { room, threads: _, pinned_events, event_focused, internals, holes: _ } = &self;
 
         // This method will compute a `JoinedRoomUpdate` for each cache. The
         // game is to avoid cloning useless data or to clone as few data as
@@ -378,6 +412,8 @@ impl Caches {
 
         // Threads.
         {
+            let holes = self.count_hole(original_timeline.limited && !goes_on);
+
             let timeline_and_read_receipts_for_threads = {
                 // To aggregate the timelines for threads, we need to lookup in
                 // the room cache and the thread caches. We acquire a read lock
@@ -419,7 +455,15 @@ impl Caches {
                 }
 
                 let thread = self.thread(thread_id).await?;
-                thread.handle_joined_room_update(timeline, read_receipts).await?;
+                // (smaltino) See `count_hole`.
+                let goes_on_for_thread =
+                    has_new_timeline_events && !timeline.limited && thread.had_every_answer(holes);
+                thread
+                    .handle_joined_room_update_going_on(timeline, read_receipts, goes_on_for_thread)
+                    .await?;
+                if has_new_timeline_events {
+                    thread.had_events(holes);
+                }
 
                 if has_new_timeline_events {
                     let new_thread_summary = thread.update_thread_summary().await?;
@@ -468,7 +512,7 @@ impl Caches {
 
     /// Update all the event caches with a [`LeftRoomUpdate`].
     pub(super) async fn handle_left_room_update(&self, updates: LeftRoomUpdate) -> Result<()> {
-        let Self { room, threads: _, pinned_events, event_focused, internals } = &self;
+        let Self { room, threads: _, pinned_events, event_focused, internals, holes: _ } = &self;
 
         // This method will compute a `JoinedRoomUpdate` for each cache. The
         // game is to avoid cloning useless data or to clone as few data as
@@ -492,6 +536,8 @@ impl Caches {
 
         // Threads.
         {
+            let holes = self.count_hole(original_timeline.limited && !goes_on);
+
             let timeline_and_read_receipts_for_threads = {
                 // To aggregate the timelines for threads, we need to lookup in
                 // the room cache and the thread caches. We acquire a read lock
@@ -520,7 +566,14 @@ impl Caches {
                 timeline.limited &= !goes_on;
 
                 let thread = self.thread(thread_id).await?;
-                thread.handle_left_room_update(timeline).await?;
+                // (smaltino) See `count_hole`.
+                let has_new_timeline_events = !timeline.events.is_empty();
+                let goes_on_for_thread =
+                    has_new_timeline_events && !timeline.limited && thread.had_every_answer(holes);
+                thread.handle_left_room_update(timeline, goes_on_for_thread).await?;
+                if has_new_timeline_events {
+                    thread.had_events(holes);
+                }
             }
         }
 

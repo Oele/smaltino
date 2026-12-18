@@ -11,15 +11,21 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-18: the start of a thread is reached only with its root.
+// A first chunk of events from the store is the start only if it begins with the root, a page
+// of events the cache holds does not end back-pagination while the cache lacks the root, and a
+// page asked for from the thread's end goes where it belongs among what the cache holds. See
+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
-use std::{fmt, iter::empty, sync::Arc};
+use std::{collections::HashSet, fmt, iter::empty, sync::Arc};
 
 use eyeball::SharedObservable;
 use matrix_sdk_base::{
     event_cache::{Event, Gap},
     linked_chunk::{ChunkContent, LinkedChunkId, Update},
 };
-use ruma::api::Direction;
+use ruma::{EventId, OwnedEventId, api::Direction};
 use tracing::{error, trace};
 
 use super::{
@@ -207,6 +213,16 @@ impl PaginatedCache for ThreadEventCacheWrapper {
             }
 
             ChunkContent::Items(events) => {
+                // (smaltino) Only where it begins with the thread's root: the
+                // answers that came by sync without a previous-batch token were
+                // stored with no gap before them, and the store's first chunk
+                // was taken for the start without the root and what came before
+                // them (matrix-org/matrix-rust-sdk#7625). Without it, the next
+                // back-pagination goes on from the end of the thread.
+                let reached_start = reached_start
+                    && events.first().and_then(|event| event.event_id())
+                        == Some(self.cache.thread_id.as_ref());
+
                 trace!(?reached_start, "reloaded chunk from disk ({} items)", events.len());
 
                 // Run the post-processing: no event, no receipt event, but a
@@ -353,6 +369,92 @@ impl PaginatedCache for ThreadEventCacheWrapper {
         )
         .await?;
 
+        // (smaltino) A page of events the cache holds says that there is
+        // nothing to learn before them only where the cache holds the thread's
+        // root, or the server gave no token: without the root, what it holds
+        // can be a stretch of the thread with no gap before it (answers that
+        // came by sync without a previous-batch token), and the server's token
+        // leads on to the root. Such a page was taken for the start, and the
+        // thread was read without its root and what came before that stretch
+        // (matrix-org/matrix-rust-sdk#7625).
+        let known_page = all_duplicates
+            && new_token.is_some()
+            && state
+                .store
+                .filter_duplicated_events(
+                    LinkedChunkId::Thread(&state.room_id, &state.thread_id),
+                    vec![self.cache.thread_id.clone()],
+                )
+                .await?
+                .is_empty();
+        let all_duplicates = all_duplicates && !known_page;
+
+        // (smaltino) Asked for from the end of the thread while the cache holds
+        // a part of it (it has no gap and lacks the root), the page is the
+        // thread's newest part. It went before all that the cache held, out of
+        // order. Of known events alone, it now stays where it is, with the
+        // server's token before it as a gap.
+        let from_the_end =
+            prev_gap_id.is_none() && state.thread_linked_chunk().events().next().is_some();
+        if from_the_end && known_page {
+            let oldest = events.last().and_then(|event| event.event_id()).and_then(|id| {
+                state.thread_linked_chunk().find_event(&id).map(|(position, _)| position)
+            });
+            if let Some(oldest) = oldest {
+                let new_gap = new_token.map(|prev_token| Gap { token: prev_token });
+                state.thread_linked_chunk_mut().insert_events_before(Some(oldest), new_gap, &[]);
+                state.state.propagate_changes(&state.store).await?;
+                let timeline_event_diffs =
+                    state.thread_linked_chunk_mut().updates_as_vector_diffs();
+                if !timeline_event_diffs.is_empty() {
+                    state.update_sender.send(
+                        ThreadEventCacheUpdate::UpdateTimelineEvents(TimelineVectorDiffs {
+                            diffs: timeline_event_diffs,
+                            origin: EventsOrigin::Pagination,
+                        }),
+                        Some(RoomEventCacheGenericUpdate { room_id: state.room_id.clone() }),
+                    );
+                }
+                return Ok(Some(BackPaginationOutcome {
+                    reached_start: false,
+                    events: Vec::new(),
+                }));
+            }
+        }
+
+        // (smaltino) Else, where the page's newest answer is held, the page goes
+        // where it stood, before what came by sync meanwhile, and what the cache
+        // holds that is older stays before it; with none of it held, at the end
+        // (there can be a hole between, which its token fills), unless it
+        // reaches the root: then before all that is held, as it went.
+        // `Some(None)`: at the end; `None`: as it went.
+        let place_before: Option<Option<OwnedEventId>> = if from_the_end && !all_duplicates {
+            let in_page: HashSet<&EventId> = events.iter().filter_map(|e| e.event_id()).collect();
+            let thread_id: &EventId = &self.cache.thread_id;
+            let newest_answer = events
+                .iter()
+                .filter_map(|event| event.event_id())
+                .find(|id| *id != thread_id)
+                .filter(|id| {
+                    state.thread_linked_chunk().events().any(|(_, e)| e.event_id() == Some(*id))
+                });
+            match newest_answer {
+                Some(newest) => Some(
+                    state
+                        .thread_linked_chunk()
+                        .events()
+                        .skip_while(|(_, event)| event.event_id() != Some(newest))
+                        .filter_map(|(_, event)| event.event_id())
+                        .find(|id| !in_page.contains(id))
+                        .map(ToOwned::to_owned),
+                ),
+                None if new_token.is_none() => None,
+                None => Some(None),
+            }
+        } else {
+            None
+        };
+
         // If not all the events have been back-paginated, we need to remove the
         // previous ones, otherwise we can end up with misordered events.
         //
@@ -385,11 +487,22 @@ impl PaginatedCache for ThreadEventCacheWrapper {
         let topo_ordered_events = events.iter().rev().cloned().collect::<Vec<_>>();
 
         let new_gap = new_token.map(|prev_token| Gap { token: prev_token });
-        let reached_start = state.thread_linked_chunk_mut().push_backwards_pagination_events(
-            prev_gap_id,
-            new_gap,
-            &topo_ordered_events,
-        );
+        let reached_start = if let Some(before) = place_before {
+            // (smaltino) See `place_before`.
+            let before = before.and_then(|id| {
+                state.thread_linked_chunk().find_event(&id).map(|(position, _)| position)
+            });
+            let linked_chunk = state.thread_linked_chunk_mut();
+            linked_chunk.insert_events_before(before, new_gap, &topo_ordered_events);
+            !linked_chunk.chunks().any(|chunk| chunk.is_gap())
+                && linked_chunk.first_chunk().is_definitive_head()
+        } else {
+            state.thread_linked_chunk_mut().push_backwards_pagination_events(
+                prev_gap_id,
+                new_gap,
+                &topo_ordered_events,
+            )
+        };
 
         // Update the store.
         state.state.propagate_changes(&state.store).await?;

@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-18: an answer of the sync that goes on from what the thread
+// holds puts no gap before its events. See vendor/README.md and vendor/matrix-sdk.patch in the
+// smaltino repository.
 
 use std::iter::empty;
 
@@ -394,12 +398,26 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
         Ok((self.thread_linked_chunk_mut().updates_as_vector_diffs(), thread_summary))
     }
 
+    ///
+    /// (smaltino) `goes_on`: the answer is not limited, and the thread had
+    /// every answer that may have left a hole since its own last one
+    /// (`ThreadEventCache::had_every_answer`).
     #[must_use = "Propagate `VectorDiff` updates via `TimelineVectorDiffs`"]
     pub async fn handle_sync(
         &mut self,
-        timeline: Timeline,
+        mut timeline: Timeline,
         read_receipts: &MaybeReceiptEventContent,
+        goes_on: bool,
     ) -> Result<(bool, Vec<VectorDiff<Event>>)> {
+        // (smaltino) An answer that goes on from what the thread holds leaves
+        // no hole before its events, as the room's cache has it for an answer
+        // that is not limited: a gap there would be paged back to the root
+        // again, one page for every answer.
+        if goes_on && !timeline.limited && self.state.thread_linked_chunk.events().next().is_some()
+        {
+            timeline.prev_batch = None;
+        }
+
         let prev_batch_token = &timeline.prev_batch;
 
         let DeduplicationOutcome {
