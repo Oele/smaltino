@@ -403,7 +403,9 @@ GHSA-45gv-27rj-p9hg is not it: it ignores a second beginning in a request that i
 kept, once the comparison has gone past its start, and leaves `machine.rs` as it was.
 
 The crate's own unit tests build again with this change since 2026-12-18: the
-`VerificationMachine` that the tests in `machine.rs` make by hand has the new field too.
+`VerificationMachine` that the tests in `machine.rs` make by hand has the new field too. Run
+from the SDK's `matrix-sdk-crypto-0.21.0` tag with all of `matrix-sdk-crypto.patch` applied
+(`cargo test -p matrix-sdk-crypto --lib`), its 484 unit tests passed then, one ignored.
 
 ## matrix-sdk-crypto 0.21.0 + a backed up key whose forwarding chain is null
 
@@ -411,7 +413,8 @@ Ours, added on 2026-12-18: one line in `src/types/mod.rs` (`deserialize_curve_ke
 unit tests in `src/olm/group_sessions/mod.rs` (each says so at its top). Not upstream: reported
 by someone else as [matrix-org/matrix-rust-sdk#7629](https://github.com/matrix-org/matrix-rust-sdk/issues/7629)
 (open since 2026-12-12, no answer, no pull request); 0.21.0 and `main` at 9d1a09c (2026-12-18)
-read the chain as before.
+read the chain as before. Facts for the owner's own notes on it:
+`docs/upstream/sdk-null-forwarding-chain-and-wedged-sender.md`.
 
 Why it is needed: the spec has `forwarding_curve25519_key_chain` as a list, but mautrix-go
 (behind Beeper and gomuks) wrote `null` for a key that was never forwarded, until its fix of
@@ -441,7 +444,8 @@ and unit tests in `src/machine/tests/olm_encryption.rs` (each says so at its top
 upstream: reported by someone else as
 [matrix-org/matrix-rust-sdk#7631](https://github.com/matrix-org/matrix-rust-sdk/issues/7631)
 (open since 2026-12-13, no answer, no pull request), who had not shown it in a test; `main` at
-9d1a09c (2026-12-18) has the same line.
+9d1a09c (2026-12-18) has the same line. Facts for the owner's own notes on it:
+`docs/upstream/sdk-null-forwarding-chain-and-wedged-sender.md`.
 
 Why it is needed: when a pre-key message belongs to an Olm session this device has but does
 not decrypt with it, `OlmError::SessionWedged` carried our own user ID instead of the
