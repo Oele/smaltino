@@ -17645,6 +17645,117 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
 });
 
 /**
+ * The ways homeservers have had of naming the SFU of calls (MatrixRTC, MSC4143), newest first.
+ * The core finds it through vermiculatum, which asks the route Matrix 1.20 specifies first,
+ * then the proposal's, and reads the well-known last; the routes it asked, and how they
+ * answered, are listed for each.
+ */
+const SFU_NAMED = [
+  // `GET /_matrix/client/v1/rtc/transports` alone, the list under `transports`, the SFU an
+  // `m.livekit` transport with its `url`; nothing in the well-known.
+  { how: "at the route Matrix specifies", asked: ["v1 200"], fromTheHomeserver: true },
+  // Only the proposal's route from before it was merged, the list under `rtc_transports`.
+  { how: "at the route of the proposal", asked: ["v1 404", "unstable 200"], fromTheHomeserver: true },
+  // Neither route, nor tokens at the homeserver: a token service, named in the well-known.
+  { how: "in the well-known of a homeserver without a route", asked: ["v1 404", "unstable 404"], fromTheHomeserver: false },
+] as const;
+
+// A call between two people on a homeserver that names its SFU in each of those ways (the
+// lab server made one by answering for it in the browser): each finds the SFU where that
+// homeserver has it, gets into it (with a token from the homeserver, or from the token
+// service for an OpenID token of the homeserver's), and hears the other through it.
+for (const [n, named] of SFU_NAMED.entries()) {
+  test(`a call finds its SFU ${named.how}, and two people talk through it`, async ({ browser, browserName }) => {
+    test.setTimeout(120_000);
+    const known = await (await fetch(`${LAB}/.well-known/matrix/client`)).json();
+    const foci = (known["org.matrix.msc4143.rtc_foci"] ?? []) as { url?: string; livekit_service_url?: string }[];
+    const sfu = foci.find((focus) => focus.url && focus.livekit_service_url);
+    test.skip(!sfu, "this homeserver offers no calls");
+    const cors = { "access-control-allow-origin": "*" };
+    const unknown = { status: 404, headers: cors, json: { errcode: "M_UNRECOGNIZED", error: "Unrecognized request" } };
+    const stable = [{ type: "m.livekit", url: sfu!.url }];
+    const legacy = [{ type: "livekit", livekit_service_url: sfu!.livekit_service_url }];
+    /** Makes the lab server such a homeserver for the page's profile, before it signs in. */
+    const asOf = async (page: Page) => {
+      const asked: string[] = [];
+      const tokens = { fromTheHomeserver: 0, openId: 0 };
+      const context = page.context();
+      const answer = (route: Route, name: string, offered?: Record<string, unknown>) => {
+        asked.push(`${name} ${offered ? 200 : 404}`);
+        return offered ? route.fulfill({ headers: cors, json: offered }) : route.fulfill(unknown);
+      };
+      await context.route(/\/_matrix\/client\/v1\/rtc\/transports/, (route) => answer(route, "v1", n === 0 ? { transports: stable } : undefined));
+      await context.route(/\/_matrix\/client\/unstable\/org\.matrix\.msc4143\/rtc\/transports/, (route) =>
+        answer(route, "unstable", n === 1 ? { rtc_transports: stable } : undefined),
+      );
+      await context.route(/\/\.well-known\/matrix\/client$/, async (route) => {
+        if (n === 2) return route.fulfill({ headers: cors, json: { "m.homeserver": { base_url: LAB }, "org.matrix.msc4143.rtc_foci": legacy } });
+        // (The server's name, where the SDK may look first, is no address: as it is.)
+        const response = await route.fetch().catch(() => undefined);
+        if (!response) return route.abort();
+        const body = await response.json();
+        delete body["org.matrix.msc4143.rtc_foci"];
+        return route.fulfill({ response, json: body });
+      });
+      await context.route(/\/rtc\/livekit\/get_token/, (route) => (n === 2 ? route.fulfill(unknown) : route.continue()));
+      context.on("requestfinished", async (request) => {
+        const status = (await request.response())?.status();
+        if (request.method() !== "POST" || status !== 200) return;
+        if (/\/rtc\/livekit\/get_token/.test(request.url())) tokens.fromTheHomeserver += 1;
+        if (/\/openid\/request_token/.test(request.url())) tokens.openId += 1;
+      });
+      return { asked, tokens };
+    };
+
+    const run = runId();
+    const ann = await register(`sfuann${n}${run}`);
+    const ben = await register(`sfuben${n}${run}`);
+    const a = await openPage(browser);
+    const b = await openPage(browser);
+    const atAnn = await asOf(a);
+    const atBen = await asOf(b);
+    await signIn(a, ann);
+    test.skip(browserName === "webkit" && (await keysStayInPage(a)), KEYS_STAY_IN_PAGE);
+    await signIn(b, ben);
+    await startNew(a, "Chat with someone");
+    await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
+    await a.getByRole("button", { name: ben.userId }).click();
+    await expandSection(b, "Invites");
+    await row(b, /Invitation from/).click();
+    await b.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
+
+    // Ann calls, and Ben answers.
+    await a.getByRole("button", { name: "Start a call" }).click();
+    const hers = a.locator(".in-call-bar");
+    await expect(hers).toContainText("Nobody else is yet", { timeout: 30_000 });
+    expect(atAnn.asked, "the routes Ann's call asked").toEqual(named.asked);
+    const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
+    await expect(ringing).toBeVisible({ timeout: 30_000 });
+    await ringing.getByRole("button", { name: "Answer" }).click();
+    const his = b.locator(".in-call-bar");
+    await expect(his).toContainText(`In the call with ${ann.name}.`, { timeout: 30_000 });
+    await expect(hers).toContainText(`In the call with ${ben.name}.`);
+    expect(atBen.asked, "the routes Ben's call asked").toEqual(named.asked);
+
+    // Each hears the other: both got into the SFU, and the sound came through it.
+    await expect(hers).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
+    await expect(his).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
+    for (const [who, at] of [
+      ["Ann", atAnn],
+      ["Ben", atBen],
+    ] as const) {
+      const { fromTheHomeserver, openId } = at.tokens;
+      expect(named.fromTheHomeserver ? fromTheHomeserver > 0 && openId === 0 : fromTheHomeserver === 0 && openId > 0, `${who}'s way into the SFU: ${JSON.stringify(at.tokens)}`).toBe(true);
+    }
+
+    await his.getByRole("button", { name: "Leave the call" }).click();
+    await expect(b.locator(".in-call-bar")).toHaveCount(0);
+    await expect(hers).toHaveCount(0, { timeout: 30_000 });
+  });
+}
+
+/**
  * How many are in the call of "people in a call": SMALTINO_CALL_PEOPLE, three to six; five by
  * default, with whom each gets more sounds and pictures than LiveKit's browser library makes
  * room for at first (three of each).
