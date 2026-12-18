@@ -2036,8 +2036,7 @@ async fn asked_back_to_verify_without_the_history() {
     })
     .await;
     // He reads what she says before he goes, so that his device has caught up with his
-    // joining. (Where he left at once, his list had the chat as joined again by the end and
-    // the invitation back never showed, against both servers: 2026-12-18.)
+    // joining.
     let (on_items, mut vera_items) = channel::<Vec<TimelineItem>>();
     let vera_timeline = vera.open_timeline(&dm, on_items).await.unwrap();
     vera_timeline.send_text("before you go").await.unwrap();
@@ -2100,9 +2099,9 @@ async fn asked_back_to_verify_without_the_history() {
                 .then_some(())
         })
         .await;
-    // His device hears of the invitation. (His list is not waited for: there, where he had
-    // been in the chat before, it went on showing him joined, against both servers, on
-    // 0.20.0 as on 0.20.1: 2026-12-18.)
+    // His device hears of the invitation. (His list is not waited for: he joined through
+    // this device less than two minutes before, so the list goes on showing him joined
+    // (`accepted_lately` in src/rooms.rs) until something else happens in the chat.)
     let dm_id = <&matrix_sdk::ruma::RoomId>::try_from(dm.as_str()).unwrap();
     let started = tokio::time::Instant::now();
     while wout.client().get_room(dm_id).map(|r| r.state()) != Some(matrix_sdk::RoomState::Invited) {

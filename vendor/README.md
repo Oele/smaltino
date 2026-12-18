@@ -147,12 +147,16 @@ What it changes for Smaltino, each with a test that fails on 0.20.0
   identity's keys did not come with it, since the SDK no longer trusts the identity then
   and says nothing of it (`a_recovery_key_without_its_identity_proves_nothing`).
 - A second beginning in a comparison under way is ignored
-  (`a_second_beginning_does_not_replace_a_comparison_under_way`).
+  (`a_second_beginning_does_not_replace_a_comparison_under_way`; on 0.20.0 the comparison
+  never came to an end).
 - A new encrypted room is encrypted here whatever the server says of it
   (`a_new_room_is_encrypted_when_the_server_keeps_its_encryption_back`); the core's own
-  wait for the room's encryption (`confirm_encrypted`) now returns at once.
+  wait for the room's encryption (`confirm_encrypted`) now returns at once. Smaltino sent
+  nothing unencrypted on 0.20.0 either: that wait refused the message after ten seconds
+  with `Error::EncryptionUnconfirmed`, where 0.20.1 sends it encrypted.
 - Asking someone who left the direct chat to verify asks them back without the chat's
-  history (`asked_back_to_verify_without_the_history`).
+  history (`asked_back_to_verify_without_the_history`; on 0.20.0 the room's keys were
+  uploaded with the invitation).
 
 Smaltino verifies by emoji only, so the QR fix does not reach it; the fix for a master key
 with more than one key works inside the SDK's handling of identities, with nothing of
