@@ -405,6 +405,35 @@ kept, once the comparison has gone past its start, and leaves `machine.rs` as it
 The crate's own unit tests build again with this change since 2026-12-18: the
 `VerificationMachine` that the tests in `machine.rs` make by hand has the new field too.
 
+## matrix-sdk-crypto 0.21.0 + a backed up key whose forwarding chain is null
+
+Ours, added on 2026-12-18: one line in `src/types/mod.rs` (`deserialize_curve_key_vec`), and
+unit tests in `src/olm/group_sessions/mod.rs` (each says so at its top). Not upstream: reported
+by someone else as [matrix-org/matrix-rust-sdk#7629](https://github.com/matrix-org/matrix-rust-sdk/issues/7629)
+(open since 2026-12-12, no answer, no pull request); 0.21.0 and `main` at 9d1a09c (2026-12-18)
+read the chain as before.
+
+Why it is needed: the spec has `forwarding_curve25519_key_chain` as a list, but mautrix-go
+(behind Beeper and gomuks) wrote `null` for a key that was never forwarded, until its fix of
+May 2025, and nothing rewrites the keys it put in people's backups then. The SDK refused such a
+key ("invalid type: null, expected a sequence"), the download from the backup skipped it with
+a warning (`matrix-sdk/src/encryption/backups/mod.rs`), and its messages stayed unreadable on a
+device that recovered. A chain left out was already taken (`#[serde(default)]`); now a null one
+is too, as an empty list, as the issue proposes. What a chain holds is still checked: something
+that is not a Curve25519 key, a null inside the list, or a chain that is not a list is refused
+as before. The same function reads the chain of key export files (`ExportedRoomKey`) and of
+`m.forwarded_room_key` contents, which take a null chain now too; a key always goes out with a
+list. `test_deserialize_backed_up_key_with_each_kind_of_chain` (left out, null, empty, two keys)
+and `test_deserialize_exported_key_with_a_null_chain` fail without the change;
+`test_deserialize_backed_up_key_refuses_a_chain_that_is_not_keys` passes with and without it.
+`keys_that_other_apps_backed_up_are_read_after_recovery` in `crates/smaltino-core/tests/faults.rs`
+puts a key with each kind of chain into an account's backup through the API, as another app
+would, and recovers a new device from it: without the change the message whose key has a null
+chain stayed unreadable, on both lab servers.
+
+When it can go: when a release of matrix-sdk-crypto takes a null forwarding chain (#7629 fixed,
+and the two unit tests pass without the change).
+
 ## matrix-sdk-crypto 0.21.0 + a wedged Olm session with another account's device is mended
 
 Ours, added on 2026-12-18: one line in `src/olm/account.rs` (`Account::decrypt_olm_message`),

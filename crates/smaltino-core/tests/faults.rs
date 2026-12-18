@@ -13,6 +13,7 @@ use matrix_sdk::{
     encryption::vodozemac::{
         self, Curve25519PublicKey, Curve25519SecretKey, Ed25519PublicKey, Ed25519SecretKey,
         megolm::{GroupSession, SessionConfig, SessionKey},
+        pk_encryption::PkEncryption,
     },
     ruma::{UserId, events::room::message::RoomMessageEventContent},
 };
@@ -6821,6 +6822,42 @@ impl Unshared {
         let backup_key = MegolmV1BackupKey::from_base64(backup_key).unwrap();
         serde_json::to_value(backup_key.encrypt(session).await.unwrap()).unwrap()
     }
+
+    /// The key as another app may put it into the backup whose public key is `backup_key`,
+    /// written out by hand rather than by the SDK: with `chain` as its forwarding chain, or
+    /// without one where `chain` is `None`.
+    fn backed_up_with_chain(
+        &self,
+        backup_key: &str,
+        chain: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let exported =
+            vodozemac::megolm::InboundGroupSession::new(&self.first, SessionConfig::version_1())
+                .export_at_first_known_index();
+        let mut key = json!({
+            "algorithm": "m.megolm.v1.aes-sha2",
+            "sender_key": self.sender_key.to_base64(),
+            "session_key": exported.to_base64(),
+            "sender_claimed_keys": { "ed25519": self.signing_key.to_base64() },
+        });
+        if let Some(chain) = chain {
+            key["forwarding_curve25519_key_chain"] = chain;
+        }
+        let backup_key = Curve25519PublicKey::from_base64(backup_key).unwrap();
+        let sealed = PkEncryption::from_key(backup_key)
+            .encrypt(key.to_string().as_bytes())
+            .unwrap();
+        json!({
+            "first_message_index": 0,
+            "forwarded_count": 0,
+            "is_verified": false,
+            "session_data": {
+                "ephemeral": sealed.ephemeral_key.to_base64(),
+                "ciphertext": vodozemac::base64_encode(&sealed.ciphertext),
+                "mac": vodozemac::base64_encode(&sealed.mac),
+            },
+        })
+    }
 }
 
 /// Writes `content` into `room` as an encrypted event, through the raw API.
@@ -7141,6 +7178,180 @@ async fn a_key_put_in_the_backup_later_is_still_found() {
         passed.last().and_then(|p| p.status),
         Some(200),
         "the key, found: {passed:#?}"
+    );
+}
+
+/// Backups hold keys that other apps wrote, not always as the spec has them: mautrix-go
+/// (Beeper, gomuks) wrote `null` for the forwarding chain of a key that was never forwarded,
+/// and the SDK refused such a key, so that what it opened stayed unreadable on a device that
+/// recovered (matrix-org/matrix-rust-sdk#7629; our change to the SDK is in vendor/README.md).
+/// A new device recovers from a backup with a key of each kind of chain, left out, null,
+/// empty and with a key, and reads each message; a key whose chain holds something that is
+/// not a key is still refused.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn keys_that_other_apps_backed_up_are_read_after_recovery() {
+    // The kinds of chain, and whether a key with it is taken.
+    let a_key = Curve25519PublicKey::from(&Curve25519SecretKey::new()).to_base64();
+    let chains = [
+        ("left out", None, true),
+        ("null", Some(serde_json::Value::Null), true),
+        ("empty", Some(json!([])), true),
+        ("with a key", Some(json!([a_key])), true),
+        ("with a word", Some(json!(["not a key"])), false),
+    ];
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (name, writer_name) = (format!("roos{run}"), format!("bram{run}"));
+    let password = "backup-forms-1";
+    register(&lab, &name, password).await;
+    let writer_id = register(&lab, &writer_name, password).await;
+    let writer_token = api_login(&lab, &writer_name, password).await;
+
+    // Roos's first device, with recovery on, in an encrypted room where Bram writes through
+    // the raw API with keys shared with no one.
+    let (first, _first_sub, mut first_rooms) = syncing(&store, &lab, &name, password).await;
+    let (_first_security_sub, mut first_security) = security(&first);
+    wait_for(&mut first_security, "the first device verified", |s| {
+        s.filter(|s| s.device == DeviceTrust::Verified).map(|_| ())
+    })
+    .await;
+    let recovery_key = first.new_recovery_key().await.unwrap();
+    wait_for(
+        &mut first_security,
+        "recovery on and keys being backed up",
+        |s| {
+            s.filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
+                .map(|_| ())
+        },
+    )
+    .await;
+    let room = first
+        .create_room(Some("Elsewhere"), &[writer_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut first_rooms, "the room, encrypted", |rooms| {
+        find(rooms, &room).filter(|r| r.is_encrypted).map(|_| ())
+    })
+    .await;
+    let http = reqwest::Client::new();
+    let joined = http
+        .post(format!("{lab}/_matrix/client/v3/join/{room}"))
+        .bearer_auth(&writer_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(
+        joined.status().is_success(),
+        "the writer joins: {}",
+        joined.status()
+    );
+
+    // A message for each kind of chain, its key put in the backup as another app wrote it.
+    let backup: serde_json::Value = http
+        .get(format!("{lab}/_matrix/client/v3/room_keys/version"))
+        .bearer_auth(token(&first))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response");
+    let version = backup["version"].as_str().expect("a backup version");
+    let public_key = backup["auth_data"]["public_key"]
+        .as_str()
+        .expect("the backup's public key");
+    for (n, (kind, chain, _)) in chains.iter().enumerate() {
+        let mut unshared = Unshared::new();
+        let content = unshared.encrypt(&room, &format!("chain {kind}"));
+        send_encrypted(&lab, &writer_token, &room, &format!("chain{n}"), &content).await;
+        let put = http
+            .put(format!(
+                "{lab}/_matrix/client/v3/room_keys/keys/{room}/{}?version={version}",
+                unshared.id().replace('+', "%2B").replace('/', "%2F")
+            ))
+            .bearer_auth(token(&first))
+            .json(&unshared.backed_up_with_chain(public_key, chain.clone()))
+            .send()
+            .await
+            .expect("lab server reachable");
+        assert!(
+            put.status().is_success(),
+            "the key with a chain {kind}, put in the backup: {}",
+            put.status()
+        );
+    }
+
+    // A new device of Roos's recovers with the key, and opens the room.
+    let (second, _second_sub, mut second_rooms) = syncing(&store, &lab, &name, password).await;
+    let (_second_security_sub, mut second_security) = security(&second);
+    wait_for(
+        &mut second_security,
+        "the new device unverified, recovery incomplete",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+    second.recover(&recovery_key).await.unwrap();
+    wait_for(
+        &mut second_security,
+        "the new device verified and backing up",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Verified
+                    && s.recovery == RecoveryStatus::Enabled
+                    && s.backing_up
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+    wait_for(&mut second_rooms, "the room on the new device", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = second.open_timeline(&room, on_items).await.unwrap();
+    while !timeline.paginate_backwards(20).await.unwrap() {}
+    let taken: Vec<String> = chains
+        .iter()
+        .filter(|(_, _, taken)| *taken)
+        .map(|(kind, _, _)| format!("chain {kind}"))
+        .collect();
+    wait_for(
+        &mut items,
+        "each message whose key the backup holds with a chain the SDK takes",
+        |items| {
+            taken
+                .iter()
+                .all(|text| has_text(items, text).is_some())
+                .then_some(())
+        },
+    )
+    .await;
+    // The key with a word in its chain is refused: its message stays unreadable. (It was
+    // asked for with the others, at the same moment; a little longer for its answer.)
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let items = items.borrow().clone();
+    for (kind, _, taken) in &chains {
+        let text = format!("chain {kind}");
+        assert_eq!(
+            has_text(&items, &text).is_some(),
+            *taken,
+            "the message whose key has a chain {kind}, readable"
+        );
+    }
+    assert_eq!(
+        unreadable(&items),
+        chains.iter().filter(|(_, _, taken)| !taken).count(),
+        "messages that cannot be read"
     );
 }
 

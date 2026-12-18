@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-18: a forwarding chain that is null is read
+// as an empty one. See vendor/README.md and vendor/matrix-sdk-crypto.patch in
+// the smaltino repository.
 
 //! Module containing customized types modeling Matrix keys and events.
 //!
@@ -316,7 +320,10 @@ pub(crate) fn deserialize_curve_key_vec<'de, D>(de: D) -> Result<Vec<Curve25519P
 where
     D: Deserializer<'de>,
 {
-    let keys: Vec<String> = Deserialize::deserialize(de)?;
+    // mautrix-go wrote `null` for a chain that was never forwarded, and key
+    // backups still hold such keys (matrix-org/matrix-rust-sdk#7629): a null
+    // chain is an empty one. What a chain holds is still checked.
+    let keys: Vec<String> = Option::<Vec<String>>::deserialize(de)?.unwrap_or_default();
     let keys: Result<Vec<Curve25519PublicKey>, KeyError> =
         keys.iter().map(|k| Curve25519PublicKey::from_base64(k)).collect();
 

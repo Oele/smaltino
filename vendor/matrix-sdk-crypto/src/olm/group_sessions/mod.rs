@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-18: tests for backed up and exported keys
+// whose forwarding chain is null. See vendor/README.md and
+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 use ruma::{DeviceKeyAlgorithm, OwnedRoomId};
 use serde::{Deserialize, Serialize};
@@ -337,9 +341,9 @@ impl TryFrom<ForwardedRoomKeyContent> for ExportedRoomKey {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    use super::BackedUpRoomKey;
+    use super::{BackedUpRoomKey, ExportedRoomKey};
 
     #[test]
     fn test_deserialize_backed_up_key() {
@@ -362,5 +366,92 @@ mod tests {
             2,
             "The number of forwarding Curve25519 chains should be two."
         );
+    }
+
+    // Ours (smaltino): backed up and exported keys with a null forwarding chain.
+
+    /// A backed up room key, with `chain` as its forwarding chain, or without
+    /// one where `chain` is `None`.
+    fn backed_up_key_with_chain(chain: Option<Value>) -> Value {
+        let mut data = json!({
+            "algorithm": "m.megolm.v1.aes-sha2",
+            "sender_key": "FOvlmz18LLI3k/llCpqRoKT90+gFF8YhuL+v1YBXHlw",
+            "session_key": "AQAAAAAclzWVMeWBKH+B/WMowa3rb4ma3jEl6n5W4GCs9ue65CruzD3ihX+85pZ9hsV9Bf6fvhjp76WNRajoJYX0UIt7aosjmu0i+H+07hEQ0zqTKpVoSH0ykJ6stAMhdr6Q4uW5crBmdTTBIsqmoWsNJZKKoE2+ldYrZ1lrFeaJbjBIY/9ivle++74qQsT2dIKWPanKc9Q2Gl8LjESLtFBD9Fmt",
+            "sender_claimed_keys": {
+                "ed25519": "F4P7f1Z0RjbiZMgHk1xBCG3KC4/Ng9PmxLJ4hQ13sHA"
+            },
+        });
+        if let Some(chain) = chain {
+            data["forwarding_curve25519_key_chain"] = chain;
+        }
+        data
+    }
+
+    /// The spec has the chain as a list, but mautrix-go wrote `null` for a key
+    /// that was never forwarded, and such entries are still in key backups
+    /// (matrix-org/matrix-rust-sdk#7629). A chain that is left out, null,
+    /// empty or holds keys is taken, and goes out again as a list.
+    #[test]
+    fn test_deserialize_backed_up_key_with_each_kind_of_chain() {
+        let chains = [
+            ("left out", None, 0),
+            ("null", Some(Value::Null), 0),
+            ("empty", Some(json!([])), 0),
+            (
+                "with two keys",
+                Some(json!([
+                    "DBPC2zr6c9qimo9YRFK3RVr0Two/I6ODb9mbsToZN3Q",
+                    "bBc/qzZFOOKshMMT+i4gjS/gWPDoKfGmETs9yfw9430"
+                ])),
+                2,
+            ),
+        ];
+
+        for (kind, chain, length) in chains {
+            let key: BackedUpRoomKey = serde_json::from_value(backed_up_key_with_chain(chain))
+                .unwrap_or_else(|e| panic!("a backed up key with a chain {kind}: {e}"));
+            assert_eq!(key.forwarding_curve25519_key_chain.len(), length, "a chain {kind}");
+
+            let serialized = serde_json::to_value(&key).unwrap();
+            assert_eq!(
+                serialized["forwarding_curve25519_key_chain"].as_array().map(Vec::len),
+                Some(length),
+                "a chain {kind}, serialized again"
+            );
+        }
+    }
+
+    /// What is in a chain is still checked: a chain with something that is not
+    /// a Curve25519 key, or that is not a list, is refused.
+    #[test]
+    fn test_deserialize_backed_up_key_refuses_a_chain_that_is_not_keys() {
+        let chains = [
+            ("with a word", json!(["DBPC2zr6c9qimo9YRFK3RVr0Two/I6ODb9mbsToZN3Q", "not a key"])),
+            ("with a short key", json!(["AAAA"])),
+            ("with a null in it", json!([null])),
+            ("with a number", json!([3])),
+            ("of one key, not in a list", json!("DBPC2zr6c9qimo9YRFK3RVr0Two/I6ODb9mbsToZN3Q")),
+            ("of an object", json!({})),
+        ];
+
+        for (kind, chain) in chains {
+            assert!(
+                serde_json::from_value::<BackedUpRoomKey>(backed_up_key_with_chain(Some(chain)))
+                    .is_err(),
+                "a backed up key with a chain {kind} was taken"
+            );
+        }
+    }
+
+    /// Key export files from the same apps share the field, and its reading.
+    #[test]
+    fn test_deserialize_exported_key_with_a_null_chain() {
+        let mut data = backed_up_key_with_chain(Some(Value::Null));
+        data["room_id"] = json!("!room:id");
+        data["session_id"] = json!("/2K+V777vipCxPZ0gpY9qcpz1DYaXwuMRIu0UEP0Wa0");
+
+        let key: ExportedRoomKey = serde_json::from_value(data)
+            .expect("an exported key with a null chain should be taken");
+        assert!(key.forwarding_curve25519_key_chain.is_empty());
     }
 }
