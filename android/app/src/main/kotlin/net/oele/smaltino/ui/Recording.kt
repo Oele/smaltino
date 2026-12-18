@@ -52,7 +52,8 @@ class Recording private constructor(
         } finally {
             recorder.release()
         }
-        val bytes = file.readBytes()
+        // (Without whatever Android wrote into it besides the sound: its version, in an MP4.)
+        val bytes = MediaMetadata.withoutMetadata(file.readBytes())
         file.delete()
         return Attachment(
             "Voice message.${file.extension}",

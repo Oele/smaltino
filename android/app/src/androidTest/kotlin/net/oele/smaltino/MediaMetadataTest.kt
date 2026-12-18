@@ -1,0 +1,154 @@
+package net.oele.smaltino
+
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
+import android.media.MediaExtractor
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import kotlin.math.abs
+import net.oele.smaltino.ui.MediaMetadata
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Pictures, sounds and videos go without what they say of where, when and by whom they were
+ * made ([MediaMetadata]), and without anything else of them changing. The samples, with such
+ * metadata in them and nobody named, are tests/fixtures/metadata (made by make.py there, which
+ * says in expected.json what each is and what it must lose); the web app's and iOS's tests
+ * strip the same ones. No server is needed: FilesTest sends some through the lab.
+ */
+@RunWith(AndroidJUnit4::class)
+class MediaMetadataTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val expected = JSONObject(sample("expected.json").toString(Charsets.UTF_8))
+
+    private fun sample(name: String) = instrumentation.context.assets.open(name).use { it.readBytes() }
+
+    private fun holds(bytes: ByteArray, text: String): Boolean {
+        val sought = text.toByteArray(Charsets.ISO_8859_1)
+        return (0..bytes.size - sought.size).any { at -> sought.indices.all { bytes[at + it] == sought[it] } }
+    }
+
+    private fun strings(about: JSONObject, key: String) = about.getJSONArray(key).let { list -> List(list.length()) { list.getString(it) } }
+
+    /** How many frames a GIF, WebP or PNG has, by the blocks that begin them (stripping leaves those alone). */
+    private fun frames(bytes: ByteArray, mime: String): Int {
+        fun count(text: String): Int {
+            val sought = text.toByteArray(Charsets.ISO_8859_1)
+            return (0..bytes.size - sought.size).count { at -> sought.indices.all { bytes[at + it] == sought[it] } }
+        }
+        return when (mime) {
+            "image/gif" -> count("\u0021\u00f9\u0004")
+            "image/webp" -> count("ANMF").coerceAtLeast(1)
+            "image/png" -> count("fcTL").coerceAtLeast(1)
+            else -> 1
+        }
+    }
+
+    /** What Android draws of a picture: its size, turned as its EXIF note says, and its pixels; nothing if it cannot. */
+    private fun drawn(bytes: ByteArray): Triple<Int, Int, IntArray>? {
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val turned = runCatching {
+            ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
+        }.getOrDefault(1) in 5..8
+        val pixels = IntArray(bitmap.width * bitmap.height).also { bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height) }
+        return if (turned) Triple(bitmap.height, bitmap.width, pixels) else Triple(bitmap.width, bitmap.height, pixels)
+    }
+
+    private fun file(name: String, bytes: ByteArray) = File(instrumentation.targetContext.cacheDir, name).apply { writeBytes(bytes) }
+
+    /** Android's reading of a sound or a video: its length, its pictures' size, and a checksum of every track's samples. */
+    private fun played(file: File): Triple<Long, Pair<Int, Int>?, String> {
+        val reader = MediaMetadataRetriever()
+        val (length, size) = try {
+            reader.setDataSource(file.path)
+            val width = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+            val height = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+            (reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: -1L) to
+                (if (width != null && height != null) width to height else null)
+        } finally {
+            reader.release()
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.path)
+            val buffer = ByteBuffer.allocate(1 shl 20)
+            for (track in 0 until extractor.trackCount) {
+                extractor.selectTrack(track)
+                while (true) {
+                    buffer.clear()
+                    val read = extractor.readSampleData(buffer, 0)
+                    if (read < 0) break
+                    digest.update(buffer.array(), 0, read)
+                    digest.update(extractor.sampleTime.toString().toByteArray())
+                    extractor.advance()
+                }
+                extractor.unselectTrack(track)
+                extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+        } finally {
+            extractor.release()
+        }
+        return Triple(length, size, digest.digest().joinToString("") { "%02x".format(it) })
+    }
+
+    @Test
+    fun everySampleLosesItsMetadataAndKeepsItsPicturesFramesAndSound() {
+        val names = expected.keys().asSequence().toList()
+        assertTrue("all the samples: $names", names.size >= 19)
+        for (name in names) {
+            val about = expected.getJSONObject(name)
+            val mime = about.getString("mime")
+            val original = sample(name)
+            val stripped = MediaMetadata.withoutMetadata(sample(name))
+            for (gone in strings(about, "forbidden")) assertFalse("$name without \"$gone\"", holds(stripped, gone))
+            for (kept in strings(about, "kept")) assertTrue("$name still with \"$kept\"", holds(stripped, kept))
+            assertTrue("$name stripped twice", MediaMetadata.withoutMetadata(stripped.copyOf()).contentEquals(stripped))
+            assertEquals("$name's orientation", about.optInt("orientation", 1), MediaMetadata.orientationOf(stripped))
+
+            if (mime.startsWith("image/")) {
+                assertEquals("$name's frames", about.getInt("frames"), frames(stripped, mime))
+                assertEquals("$name's frames as before", frames(original, mime), frames(stripped, mime))
+                val before = drawn(original)
+                val after = drawn(stripped)
+                // (HEIC from Android 9, AVIF from Android 12: before, neither is drawn at all.)
+                val readable = when (mime) {
+                    "image/heic" -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    "image/avif" -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    else -> true
+                }
+                if (!readable) {
+                    assertEquals("$name drawn neither before nor after", before == null, after == null)
+                    continue
+                }
+                assertTrue("$name drawn", before != null && after != null)
+                assertEquals("$name's size", about.getInt("width") to about.getInt("height"), after!!.first to after.second)
+                assertEquals("$name's size as before", before!!.first to before.second, after.first to after.second)
+                assertTrue("$name's pixels as before", before.third.contentEquals(after.third))
+            } else {
+                val (lengthBefore, sizeBefore, samplesBefore) = played(file("before-$name", original))
+                val (length, size, samples) = played(file("after-$name", stripped))
+                val wanted = about.getLong("durationMs")
+                assertEquals("$name's length as before", lengthBefore, length)
+                // (Android counts an MP3's encoder padding as sound: 648 ms for 500.)
+                if (name != "tags.mp3") assertTrue("$name's length: $length ms", abs(length - wanted) <= 60)
+                if (about.has("width")) assertEquals("$name's pictures", about.getInt("width") to about.getInt("height"), size)
+                assertEquals("$name's pictures as before", sizeBefore, size)
+                // The same samples, at the same times. (An MP3 with an ID3v1 tag at its end
+                // is not compared: a decoder may read that tag as a little more sound.)
+                if (name != "tags.mp3") assertEquals("$name's samples", samplesBefore, samples)
+            }
+        }
+    }
+}

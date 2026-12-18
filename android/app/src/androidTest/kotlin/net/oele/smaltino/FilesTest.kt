@@ -76,6 +76,7 @@ import android.content.Context
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.test.platform.app.InstrumentationRegistry
 import net.oele.smaltino.ui.LaidReadyKept
+import net.oele.smaltino.ui.MediaMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import kotlinx.coroutines.runBlocking
@@ -408,6 +409,79 @@ class FilesTest : AppTest() {
         // As it was before this test.
         net.oele.smaltino.ui.Sending.choose(instrumentation.targetContext, true)
         leas.close()
+    }
+
+    /**
+     * What is sent says nothing of where, when and by whom it was made ([MediaMetadata]): samples
+     * from tests/fixtures/metadata, picked as files, as the server keeps them. A photo made
+     * smaller is made anew; with pictures going as they are, each goes as it was but for its
+     * metadata, and a turned photo upright. A sound and a video go as they are, but for their
+     * tags, place and dates. (MediaMetadataTest strips every sample, without a server.)
+     */
+    @Test
+    fun whatIsSentSaysNothingOfWhereWhenAndByWhomItWasMade() {
+        val kai = register("kai$run", "kai-secret-1")
+        register("lea$run", "lea-secret-1")
+        val lea = peer("lea$run", "lea-secret-1")
+        signIn("kai$run", "kai-secret-1")
+        waitFor("an empty room list", hasText("No conversations yet."))
+        val room = runBlocking { lea.createRoom("Samples", listOf(kai), true, null) }
+        waitFor("the invitation in the list", hasText("Samples"))
+        app.onNodeWithText("Samples").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val seen = AtomicReference<List<TimelineItem>>(emptyList())
+        val leas = runBlocking {
+            lea.openTimeline(
+                room,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                },
+            )
+        }
+        val samples = instrumentation.context.assets
+        val expected = JSONObject(samples.open("expected.json").use { it.readBytes() }.toString(Charsets.UTF_8))
+        fun sample(name: String) = samples.open(name).use { it.readBytes() }
+        fun holds(bytes: ByteArray, text: String): Boolean {
+            val sought = text.toByteArray(Charsets.ISO_8859_1)
+            return (0..bytes.size - sought.size).any { at -> sought.indices.all { bytes[at + it] == sought[it] } }
+        }
+        fun files() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
+        /** Sends the sample `name` as the file `named`, and gives it as it reached Lea, with its message. */
+        fun sent(name: String, named: String): Pair<EventBody.Media, ByteArray> {
+            answer(Intent.ACTION_GET_CONTENT, atHand(named, sample(name)))
+            app.onNode(hasContentDescription("Attach")).performClick()
+            app.onNodeWithTag("attach-files").performClick()
+            waitFor("the picked $named", hasText(named, substring = true))
+            send()
+            waitUntil("$named at lea") { files().any { it.filename == named } }
+            val file = files().first { it.filename == named }
+            val bytes = runBlocking { lea.media(file.source) }
+            val forbidden = expected.getJSONObject(name).getJSONArray("forbidden")
+            for (index in 0 until forbidden.length()) {
+                assertFalse("$named as sent, without \"${forbidden.getString(index)}\"", holds(bytes, forbidden.getString(index)))
+            }
+            return file to bytes
+        }
+        try {
+            // Made smaller: a new JPEG, which has nothing of the camera's notes.
+            sent("exif.jpg", "smaller.jpg")
+            net.oele.smaltino.ui.Sending.choose(instrumentation.targetContext, false)
+            for (name in listOf("exif.jpg", "text.png", "comment.gif", "moving.webp", "tags.wav", "tags.ogg", "located.mp4")) {
+                val (_, bytes) = sent(name, name)
+                assertTrue("$name as sent: as it was, but for its metadata", bytes.contentEquals(MediaMetadata.withoutMetadata(sample(name))))
+            }
+            // A turned photo goes upright, as it is shown, without even its orientation note.
+            val (turned, bytes) = sent("turned.jpg", "turned.jpg")
+            assertEquals(1, MediaMetadata.orientationOf(bytes))
+            assertFalse("no EXIF left", holds(bytes, "Exif\u0000\u0000"))
+            assertEquals(48u to 64u, turned.width to turned.height)
+        } finally {
+            // As it was before this test.
+            net.oele.smaltino.ui.Sending.choose(instrumentation.targetContext, true)
+            leas.close()
+        }
     }
 
     /**

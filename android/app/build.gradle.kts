@@ -149,6 +149,10 @@ android {
             // And the words of the other languages: nl.json, es.json.
             assets.directories += "../../web/src/i18n"
         }
+        getByName("androidTest") {
+            // The sample files that every app strips of their metadata (MediaMetadataTest).
+            assets.directories += "../../tests/fixtures/metadata"
+        }
     }
 }
 

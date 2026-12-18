@@ -169,7 +169,8 @@ fun givenByAnotherApp(uri: Uri): Boolean = uri.scheme == ContentResolver.SCHEME_
 /**
  * Reads the file the user picked, to send it: its name, its kind and its bytes, and for a
  * picture its size and a small version to show before the whole is fetched; a photo made
- * smaller where pictures go smaller ([Sending]).
+ * smaller where pictures go smaller ([Sending]); a picture, a sound or a video without its
+ * private metadata either way ([MediaMetadata]).
  */
 @Throws(IOException::class)
 suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dispatchers.IO) {
@@ -247,6 +248,12 @@ suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dis
                 thumbnail = smaller(bytes, THUMBNAIL_SIDE)?.let { (jpeg, w, h) -> Thumbnail("image/jpeg", jpeg, w.toUInt(), h.toUInt()) }
             }
         }
+    }
+    // Whatever goes as it is, or was made here, goes without what it says of where, when and
+    // by whom it was made ([MediaMetadata]): a picture's EXIF, XMP and comments, a sound's tags, a
+    // video's place and dates. Without anything of the picture or the sound being coded again.
+    if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) {
+        bytes = MediaMetadata.withoutMetadata(bytes)
     }
     Attachment(name, mime, bytes, width, height, duration, null, thumbnail, null)
 }

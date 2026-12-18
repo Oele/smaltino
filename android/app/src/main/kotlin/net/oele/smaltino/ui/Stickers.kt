@@ -492,7 +492,8 @@ private fun ColumnScope.Gifs(client: Client, giphy: String, onPicked: (Attachmen
                                         problem = null
                                         scope.launch {
                                             try {
-                                                val bytes = client.gifBytes(gif.url)
+                                                // (Without what a program wrote into it, as every picture sent.)
+                                                val bytes = MediaMetadata.withoutMetadata(client.gifBytes(gif.url))
                                                 // Named after what it shows, as far as that makes a file name.
                                                 val name = gif.title.filter { it.isLetterOrDigit() || it in " _-" }.trim().ifEmpty { "giphy" } + ".gif"
                                                 // Handed over as a file, to be sent like one: with words, or taken back.
