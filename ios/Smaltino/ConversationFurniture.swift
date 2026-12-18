@@ -134,7 +134,8 @@ extension EnvironmentValues {
 final class Furniture {
     /// Whether the line above what is new has been on screen: what is under it was seen then.
     private(set) var seenLine = false
-    @ObservationIgnored private var lineInSight = false
+    /// Whether the line above what is new is on screen now, half of it at least.
+    private(set) var lineInSight = false
     /// Whether the conversation has been laid out, at its latest message: before that, what
     /// is said to be in sight may be what stood there for a moment as it was laid out.
     private(set) var settled = false
@@ -153,8 +154,8 @@ final class Furniture {
     var away = false
 
     func sight(ofLine inSight: Bool) {
-        lineInSight = inSight
-        if settled && inSight { seenLine = true }
+        if lineInSight != inSight { lineInSight = inSight }
+        if settled && inSight && !seenLine { seenLine = true }
     }
 
     func settle() {
@@ -471,41 +472,75 @@ private struct UnreadAbove: View {
         furniture.settled && !furniture.seenLine && (notLoaded || lineAbove)
     }
 
+    /// Whether the button was offered, and stays until the line has been seen.
+    ///
+    /// The button stands above the messages and takes their room, so the scroll view grows
+    /// and shrinks as it comes and goes. It came and went by `lineAbove`, which reads the
+    /// items iOS says are in sight by a twentieth of them; the line counts as seen by half
+    /// of it. On the way up after a touch, a twentieth of the line in sight took the button
+    /// away, the scroll view grew, held places and lazily laid out messages moved, the line
+    /// fell out of sight, and the button came back, within one pass of layout: iOS stopped
+    /// the app for the loop (UnreadAwayTests, 18 December 2026). Offered, the button now
+    /// goes only when the line has been seen (half of it in sight, `seenLine`, kept), when
+    /// half of it is in sight, or when there is no line or place to lead to: none of which a
+    /// change of the scroll view's size undoes. So it comes and goes once each at most,
+    /// between two looks at the line.
+    @State private var offered = false
+
+    /// Whether there is something to lead up to, wherever it is.
+    private var somewhere: Bool { notLoaded || conversation.newLine != nil }
+
     var body: some View {
-        if unreadAbove {
-            // (A drawing of an arrow before the words, as on Android and the web: no glyph.)
-            let words = t("Jump to first unread")
-            let label = Label(words, systemImage: "arrow.up")
-            Button(action: go) {
-                // Wrap the words where they fit, with the whole name for VoiceOver and a
-                // long press. One view at every size, not a ViewThatFits: that can keep
-                // choosing again by its own size, and the audit finds swapped words cut off
-                // (LargeText.swift).
-                label
-                    .lineLimit(nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .font(.labelLarge)
-                    .foregroundStyle(Theme.primary)
-                    .padding(.horizontal, Space.l)
-                    .padding(.vertical, fullWidth ? 0 : Space.s)
-                    .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: fullWidth ? Touch.least : nil)
-                    .touchArea()
+        // (A stack, which stands while it is empty: the changes below are heard while the
+        // button is away too, which modifiers on an empty Group would not be.)
+        VStack(spacing: 0) {
+            if offered && somewhere && furniture.settled && !furniture.seenLine && !furniture.lineInSight {
+                button
             }
-            .buttonStyle(.pressed)
-            .background {
-                if fullWidth {
-                    InChat.surface.overlay(alignment: .bottom) { Divider() }
-                } else {
-                    Capsule().fill(.regularMaterial).elevation(.raised)
-                }
-            }
-            .accessibilityLabel(words)
-            .accessibilityShowsLargeContentViewer { label }
-            .accessibilityIdentifier("jump-unread")
-            // Leave room on both sides for the touch beyond the chip's drawing.
-            .padding(.vertical, fullWidth ? 0 : Space.s)
-            .transition(.identity)
         }
+        .onChange(of: unreadAbove, initial: true) { _, wanted in
+            if wanted { offered = true }
+        }
+        .onChange(of: furniture.seenLine) { _, seen in
+            if seen { offered = false }
+        }
+        // (A line of its own somewhere else, as when the conversation was left again: asked anew.)
+        .onChange(of: conversation.newLine) { offered = unreadAbove }
+    }
+
+    @ViewBuilder private var button: some View {
+        // (A drawing of an arrow before the words, as on Android and the web: no glyph.)
+        let words = t("Jump to first unread")
+        let label = Label(words, systemImage: "arrow.up")
+        Button(action: go) {
+            // Wrap the words where they fit, with the whole name for VoiceOver and a
+            // long press. One view at every size, not a ViewThatFits: that can keep
+            // choosing again by its own size, and the audit finds swapped words cut off
+            // (LargeText.swift).
+            label
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .font(.labelLarge)
+                .foregroundStyle(Theme.primary)
+                .padding(.horizontal, Space.l)
+                .padding(.vertical, fullWidth ? 0 : Space.s)
+                .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: fullWidth ? Touch.least : nil)
+                .touchArea()
+        }
+        .buttonStyle(.pressed)
+        .background {
+            if fullWidth {
+                InChat.surface.overlay(alignment: .bottom) { Divider() }
+            } else {
+                Capsule().fill(.regularMaterial).elevation(.raised)
+            }
+        }
+        .accessibilityLabel(words)
+        .accessibilityShowsLargeContentViewer { label }
+        .accessibilityIdentifier("jump-unread")
+        // Leave room on both sides for the touch beyond the chip's drawing.
+        .padding(.vertical, fullWidth ? 0 : Space.s)
+        .transition(.identity)
     }
 }
 
