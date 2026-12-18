@@ -1,6 +1,6 @@
 [package]
 name = "smaltino-push"
-description = "The push gateway of smaltino: takes a homeserver's notifications and hands them to Firebase Cloud Messaging (Android), to Apple's push service (iOS) or to a browser's push service (Web Push)"
+description = "The push gateway of Smaltino: takes a homeserver's notifications and hands them to Firebase Cloud Messaging (Android), to Apple's push service (iOS) or to a browser's push service (Web Push)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

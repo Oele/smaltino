@@ -1,5 +1,5 @@
-smaltino
-Copyright 2026 The smaltino authors
+Smaltino
+Copyright 2026 The Smaltino authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE), except
 for the material listed below, which comes from others and keeps its own terms.
@@ -9,11 +9,11 @@ vendor/matrix-sdk-crypto, vendor/matrix-sdk-indexeddb, vendor/matrix-sdk-sqlite,
 vendor/matrix-sdk-store-encryption, vendor/matrix-sdk-ui
   Copies of crates of the Matrix Rust SDK (https://github.com/matrix-org/matrix-rust-sdk),
   Copyright The Matrix.org Foundation C.I.C., under the Apache License, Version 2.0.
-  What smaltino changed in them is told in vendor/README.md.
+  What Smaltino changed in them is told in vendor/README.md.
 
 vendor/ruma-client-api
   A copy of the ruma-client-api crate of Ruma (https://github.com/ruma/ruma), by the Ruma
-  contributors, under the MIT license, below. What smaltino changed in it is told in
+  contributors, under the MIT license, below. What Smaltino changed in it is told in
   vendor/README.md.
 
 web/public/bundled/stickers/openmoji

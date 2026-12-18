@@ -1,6 +1,6 @@
 [package]
 name = "smaltino-core"
-description = "The platform-neutral application core of smaltino: everything between the Matrix SDK and a user interface."
+description = "The platform-neutral application core of Smaltino: everything between the Matrix SDK and a user interface."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

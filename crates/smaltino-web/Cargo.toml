@@ -1,6 +1,6 @@
 [package]
 name = "smaltino-web"
-description = "WebAssembly bindings of the smaltino core for the browser."
+description = "WebAssembly bindings of the Smaltino core for the browser."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

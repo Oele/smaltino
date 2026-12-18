@@ -21,7 +21,7 @@
 ## Why this shape
 
 - **Encryption and sync are not rewritten.** matrix-rust-sdk is the engine of Element X; its
-  cryptography (vodozemac) is audited. smaltino uses it the way asaroton uses ruma: as the
+  cryptography (vodozemac) is audited. Smaltino uses it the way Asaroton uses ruma: as the
   protocol layer under code of its own.
 - **One core, tested without a user interface.** `crates/smaltino-core/tests/lab.rs` drives the
   core against a real homeserver in under a second. Behaviour is fixed there once instead of

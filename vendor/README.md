@@ -1,6 +1,6 @@
 # Vendored dependencies
 
-Nearly all of smaltino's Matrix work comes from the Matrix Rust SDK, which its makers
+Nearly all of Smaltino's Matrix work comes from the Matrix Rust SDK, which its makers
 maintain at their pace and which takes no pull requests written by an AI. So since
 2026-11-22 the whole SDK is here, at a pinned version: every
 matrix-rust-sdk crate the workspace builds, and the ruma-client-api it uses. Each is the
@@ -128,7 +128,7 @@ lines in `matrix-sdk-ui.patch`. Not upstream: 0.20.0 restarts the same way (it o
 longer, a second, between failed `/versions` requests, #7484, and no longer goes offline on
 an access token that was revoked, #7425, which this change leaves as it is).
 
-Why it is needed: in offline mode, which smaltino uses, the sync service's supervisor stops
+Why it is needed: in offline mode, which Smaltino uses, the sync service's supervisor stops
 both syncs (the room list's and the encryption sync) when one fails, waits for `/versions`
 to answer, and starts both again. After a network failure that is right: the sync's
 requests were retried with a growing wait before the failure came through. But a failure
@@ -226,7 +226,7 @@ Why it is needed: the other half of the entry above. When the other device's MAC
 ours while our MAC is still on its way, the crypto machine queues our
 `m.key.verification.done` with its outgoing requests, and a sync sends those beside the MAC
 that `SasVerification::confirm` sends by itself, so the done can reach the other device
-first. The entry above has smaltino take such a done; other apps on matrix-sdk-crypto,
+first. The entry above has Smaltino take such a done; other apps on matrix-sdk-crypto,
 Element X among them, drop it, and then wait for good at "waiting for the other device".
 Now `SasVerification::confirm` asks the SAS to keep what comes due for the other side
 (`Sas::hold_until_mac_sent`); while it does, the crypto machine puts our done (or a
@@ -262,7 +262,7 @@ kind MSC3122 deprecated) and a SAS was made of it. That SAS counted as a verific
 on with the user: when the start in the new request came in the same sync response, as it
 does when the other device accepts and starts at once, `VerificationCache::insert` cancelled
 both, and the new request was over before it began ("Both devices began comparing at the
-same moment" in smaltino; the core cancels such a stray SAS itself, `drop_stray_start`, but
+same moment" in Smaltino; the core cancels such a stray SAS itself, `drop_stray_start`, but
 only after the SDK is through the whole response). Now the machine remembers the flow IDs of
 the last 64 requests it removed as done or cancelled, and ignores a start in one of them as
 `receive_start` would. A start for a flow it never knew is still taken as before.
@@ -349,7 +349,7 @@ Which form was answered: `Client::sliding_sync_is_v4()` (in `src/client/mod.rs`)
 2026-12-11, when it stopped differing between the two (below); nothing asks it now, and it
 can go when this patch is next made anew.
 
-Unread counts: smaltino's room list shows the SDK's own counts (`Room::read_receipts()`),
+Unread counts: Smaltino's room list shows the SDK's own counts (`Room::read_receipts()`),
 which the SDK works out from the events and receipts it holds and from the push rules. Where
 the device does not hold the event the user's read receipt is on (a fresh sign-in, which
 brings each room's newest event alone; a limited answer after a while away), the filling of
@@ -459,11 +459,11 @@ the lease, and takes the lock with a lease of no length, as that task does when 
 holders left), and `Client::pause` calls it for the crypto store's lock before it closes the
 stores. About fifty lines, in `matrix-sdk-common.patch` and `matrix-sdk.patch`.
 
-Why it is needed: smaltino pauses an app that leaves the screen (`crates/smaltino-core/src/pause.rs`),
+Why it is needed: Smaltino pauses an app that leaves the screen (`crates/smaltino-core/src/pause.rs`),
 and the process woken for a notification takes the key store's lock while the app sleeps.
 In 0.19.1 and 0.20.0 a lease goes back only at its renewal task's next round, 50 ms and two
 writes after the last guard went; a store closed before that keeps the lease, and the woken
-process out, until it runs out (half a second). smaltino waited 100 ms for it by the clock, and the
+process out, until it runs out (half a second). Smaltino waited 100 ms for it by the clock, and the
 soak of 26 November, on a busy machine, closed the stores before the lease went back
 (`pausing_and_resuming_twice_and_out_of_order`: "a paused app holds the lock on its keys").
 With that wait taken out, the test failed in 8 of 48 runs without the change and in none of
@@ -550,7 +550,7 @@ has 40, the 32 waiting changes applied a second time; on 0.20.0 41) and passes w
 Why it is needed: the cache tells a timeline what changed by position ("insert at 0",
 "remove 41", "set 41"). Applied a second time on top of the events they are already in,
 those changes show events twice or hit the wrong item. An event shown twice makes
-smaltino's core build that timeline again (`open_timeline_checked`), which then shows only
+Smaltino's core build that timeline again (`open_timeline_checked`), which then shows only
 its latest items; a "remove 41" or "set 41" landing on the wrong item leaves no event twice,
 and the core cannot see it. The harm is the one #7468 (in 0.20.0) mends, reached another way. A
 timeline lags when more than 32 changes come before its task gets to them, which takes a
@@ -1239,7 +1239,7 @@ indicative, not to be merged as it is. Added on 2026-12-08, in
 twenty lines in `matrix-sdk.patch`. For [#7590](https://github.com/matrix-org/matrix-rust-sdk/issues/7590),
 open; `docs/upstream/sdk-own-thread-receipts-slow-sync.md` has the numbers.
 
-Why it is needed: the first answer of every sliding sync connection, which smaltino begins at
+Why it is needed: the first answer of every sliding sync connection, which Smaltino begins at
 every sign-in and every start of the app, carries the account's own read receipt in every
 thread it has read. The event cache gave each of those threads an empty timeline that took the
 room's `limited` and `prev_batch`, and so each thread put a gap holding the room's token in its

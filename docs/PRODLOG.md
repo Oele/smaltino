@@ -49,7 +49,7 @@ Every request of the core on a device names the app, its build and the system it
 (`crates/smaltino-core/src/http.rs`), and the apps send the same with their own requests
 outside the core (push gateway, updates, map tiles, a call's connection on Android). The apps
 say their build and the system as they start (`name_the_app`). So a server's log tells
-smaltino from the other apps built on matrix-rust-sdk, the Android app from the iOS one, and
+Smaltino from the other apps built on matrix-rust-sdk, the Android app from the iOS one, and
 one build or system version from another:
 
 | From | User-Agent |
@@ -140,7 +140,7 @@ error line when available. The digest highlights the following conditions.
 - a log that was not read or ends hours ago;
 - every loop over the threshold;
 - a 5xx that is new or at least doubled (3 or more);
-- for the kinds that are or may be smaltino, a 4xx that is new or at least doubled (20 or
+- for the kinds that are or may be Smaltino, a 4xx that is new or at least doubled (20 or
   more);
 
 or `nothing stands out`. Counts are scaled to a day when windows differ. `--dry-run` keeps

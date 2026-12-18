@@ -10,7 +10,7 @@ matrix-rust-sdk's CONTRIBUTING (AI policy) forbids issues and comments generated
 for Sander to write up in his own words, should he want to add them to #7590.
 
 The first answer of every sliding sync connection carries the account's own read receipt in
-every thread it has read, and smaltino begins a new connection at every sign-in and every start
+every thread it has read, and Smaltino begins a new connection at every sign-in and every start
 of the app. The event cache handles them one thread at a time before the sync takes its next
 answer, so the rooms of the first answer show late with their last messages, and the rest of
 the list after them.

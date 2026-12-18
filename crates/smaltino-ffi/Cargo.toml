@@ -1,6 +1,6 @@
 [package]
 name = "smaltino-ffi"
-description = "Kotlin and Swift bindings of the smaltino core, generated with UniFFI."
+description = "Kotlin and Swift bindings of the Smaltino core, generated with UniFFI."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 # The watch job
 
-Once a week it gathers what changed around smaltino, has the selected analyst check it against the code,
+Once a week it gathers what changed around Smaltino, has the selected analyst check it against the code,
 and saves a digest for the maintainer. The job only reads the sources and writes a local report.
 
 ## What it reads
