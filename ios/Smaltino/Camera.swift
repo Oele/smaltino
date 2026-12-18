@@ -69,8 +69,15 @@ enum Camera {
     #if DEBUG
     /// What a camera would have taken, made here for a test: a photo lying on its side with
     /// a note that says to turn it a quarter (64 by 48, to be shown 48 by 64), or a second of
-    /// video at 1920 by 1080.
+    /// video at 1920 by 1080; or, where the test names one (`--camera-video PATH`), a copy of
+    /// that video (one with the place in it, as an iPhone records it).
     static func standIn(_ take: CameraTake) async -> URL? {
+        let arguments = ProcessInfo.processInfo.arguments
+        if take == .video, let named = arguments.firstIndex(of: "--camera-video"), named + 1 < arguments.count {
+            let given = URL(fileURLWithPath: arguments[named + 1])
+            let file = file(.video, given.pathExtension)
+            return (try? FileManager.default.copyItem(at: given, to: file)) != nil ? file : nil
+        }
         switch take {
         case .photo:
             let format = UIGraphicsImageRendererFormat()

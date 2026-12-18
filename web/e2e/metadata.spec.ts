@@ -19,6 +19,8 @@ interface Sample {
   frames?: number;
   durationMs?: number;
   orientation?: number;
+  /** How many tracks of timed metadata a video has: they stay, their samples blanked. */
+  timed?: number;
   /** What must be gone after stripping (in Latin-1). */
   forbidden: string[];
   /** What must still be there: what showing or playing it needs. */
@@ -46,9 +48,23 @@ function probed(path: string): { durationMs: number; width?: number; height?: nu
 
 /** The sound and the pictures of a file, decoded by ffmpeg, as a checksum. */
 function decoded(path: string): string {
-  const result = spawnSync("ffmpeg", ["-v", "error", "-i", path, "-map", "0", "-f", "md5", "-"], { encoding: "utf8" });
+  const result = spawnSync("ffmpeg", ["-v", "error", "-i", path, "-map", "0:v?", "-map", "0:a?", "-f", "md5", "-"], { encoding: "utf8" });
   if (result.status !== 0) throw new Error(`ffmpeg failed on ${path}: ${result.stderr}`);
   return result.stdout.trim();
+}
+
+/** A file's streams, as ffprobe sees them: their kind and four-letter code ("data,mebx"). */
+function streams(path: string): string[] {
+  const result = spawnSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_tag_string", "-of", "csv=p=0", path], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`ffprobe failed on ${path}: ${result.stderr}`);
+  return result.stdout.trim().split("\n");
+}
+
+/** The samples of a file's data stream `index` (timed metadata), one after another as they are. */
+function dataSamples(path: string, index: number): Buffer {
+  const result = spawnSync("ffmpeg", ["-v", "error", "-i", path, "-map", `0:d:${index}`, "-c", "copy", "-f", "data", "-"], { maxBuffer: 1 << 24 });
+  if (result.status !== 0) throw new Error(`ffmpeg failed on ${path}: ${result.stderr}`);
+  return result.stdout;
 }
 
 type Facts = { width: number; height: number; frames: number; durationMs: number } | "unreadable";
@@ -92,7 +108,7 @@ function pictureFacts(page: Page, bytes: Uint8Array, mime: string): Promise<Fact
 
 test("every sample loses its metadata, and keeps its pictures, frames and sound", async ({ page }, testInfo) => {
   await page.goto("/");
-  expect(Object.keys(expected).length).toBeGreaterThanOrEqual(19);
+  expect(Object.keys(expected).length).toBeGreaterThanOrEqual(21);
   for (const [name, about] of Object.entries(expected)) {
     const original = sample(name);
     const stripped = withoutMetadata(sample(name));
@@ -125,6 +141,21 @@ test("every sample loses its metadata, and keeps its pictures, frames and sound"
       // The same sound and pictures, sample for sample. (An MP3 with an ID3v1 tag at its end
       // is not compared: ffmpeg decodes that tag as a few more samples of sound.)
       if (name !== "tags.mp3") expect(decoded(after), `${name} decoded`).toBe(decoded(before));
+      if (about.timed) {
+        // Its tracks of timed metadata stay, each with as many bytes of samples, all zeros;
+        // before, the place was among them.
+        expect(streams(after), `${name}'s streams`).toEqual(streams(before));
+        expect(streams(after).filter((kind) => kind.startsWith("data,")), `${name}'s timed tracks`).toHaveLength(about.timed);
+        let placed = 0;
+        for (let index = 0; index < about.timed; index++) {
+          const [was, is] = [dataSamples(before, index), dataSamples(after, index)];
+          expect(was.some((value) => value !== 0), `${name}'s timed track ${index}, before`).toBe(true);
+          expect(is.length, `${name}'s timed track ${index}, as long`).toBe(was.length);
+          expect(is.every((value) => value === 0), `${name}'s timed track ${index}, blanked`).toBe(true);
+          if (was.includes("+12.3456+065.4321")) placed++;
+        }
+        expect(placed, `${name}: the place, in its timed metadata before`).toBeGreaterThan(0);
+      }
     }
   }
 });
@@ -144,9 +175,10 @@ async function signIn(page: Page, user: User) {
 // What the app sends, picked as files: as the server keeps it, without the samples' metadata,
 // with "Send pictures smaller" on (a photo made smaller) and off (pictures as they are, but
 // for their metadata, and a turned photo upright). A sound and a video go as they are, but
-// for their tags, place and dates.
+// for their tags, place and dates, and a video's timed metadata (where it was, moment by
+// moment, as an iPhone records it, and in fragments).
 test("what is sent says nothing of where, when and by whom it was made", async ({ page }) => {
-  test.setTimeout(150_000);
+  test.setTimeout(180_000);
   const run = runId();
   const nia = await register(`nia${run}`);
   const token = await apiToken(nia);
@@ -182,7 +214,7 @@ test("what is sent says nothing of where, when and by whom it was made", async (
   clean((await arrived("smaller.jpg")).bytes, "exif.jpg");
 
   await page.evaluate(() => localStorage.setItem("smaltino.send-smaller", "off"));
-  for (const name of ["exif.jpg", "text.png", "comment.gif", "moving.webp", "tags.wav", "tags.mp3", "located.mp4"]) {
+  for (const name of ["exif.jpg", "text.png", "comment.gif", "moving.webp", "tags.wav", "tags.mp3", "located.mp4", "timed.mov", "timed.mp4"]) {
     await send(name, name);
     const { bytes } = await arrived(name);
     clean(bytes, name);

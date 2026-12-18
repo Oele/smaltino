@@ -36,7 +36,7 @@ final class MediaMetadataTests: XCTestCase {
     func testEverySampleLosesItsMetadataAndKeepsItsPicturesFramesAndSound() async throws {
         try MediaSamples.here()
         let expected = try MediaSamples.expected()
-        XCTAssertGreaterThanOrEqual(expected.count, 19, "all the samples: \(expected.keys.sorted())")
+        XCTAssertGreaterThanOrEqual(expected.count, 21, "all the samples: \(expected.keys.sorted())")
         for name in expected.keys.sorted() {
             let about = expected[name]!
             let mime = about["mime"] as! String
@@ -87,9 +87,17 @@ final class MediaMetadataTests: XCTestCase {
                     XCTAssertEqual(played.size, CGSize(width: width, height: height), "\(name)'s pictures")
                 }
                 XCTAssertEqual(played.size, before.size, "\(name)'s pictures as before")
-                // The same samples, at the same times. (An MP3 with an ID3v1 tag at its end is
-                // not compared: a decoder may read that tag as a little more sound.)
+                // The same tracks, and the same samples of the pictures and the sound, at the same
+                // times. (An MP3 with an ID3v1 tag at its end is not compared: a decoder may read
+                // that tag as a little more sound.)
                 if name != "tags.mp3" { XCTAssertEqual(played.samples, before.samples, "\(name)'s samples") }
+                // Its timed metadata keeps its groups, at the same times, but the place that
+                // AVFoundation read in them before is gone, as is all else they held.
+                XCTAssertEqual(played.groups, before.groups, "\(name)'s timed groups as before")
+                XCTAssertEqual(played.items, [], "\(name): nothing left in its timed metadata")
+                if about["timed"] != nil {
+                    XCTAssertTrue(before.items.contains { $0.hasPrefix("+12.3456+065.4321") }, "\(name): the place, read before: \(before.items)")
+                }
             }
         }
     }
@@ -126,9 +134,12 @@ final class MediaMetadataTests: XCTestCase {
         return (turned ? height : width, turned ? width : height, frames, delays, pixels)
     }
 
-    /// What AVFoundation reads of a sound or a video: its length, its pictures' size, and a
-    /// checksum of every track's samples with their times; nothing where it cannot (Ogg, WebM).
-    private func played(_ name: String, _ data: Data) async throws -> (milliseconds: Double, size: CGSize?, samples: String)? {
+    /// What AVFoundation reads of a sound or a video: its length, its pictures' size, a checksum
+    /// of every track's kind and of the samples of its pictures and its sound, with their times,
+    /// and of its timed metadata how many groups there are and what their items say; nothing
+    /// where it cannot (Ogg, WebM).
+    private func played(_ name: String, _ data: Data) async throws
+        -> (milliseconds: Double, size: CGSize?, samples: String, groups: Int, items: [String])? {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name)")
         try data.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -138,10 +149,25 @@ final class MediaMetadataTests: XCTestCase {
         let tracks = try await asset.load(.tracks)
         var size: CGSize?
         var hash = SHA256()
+        var groups = 0
+        var items: [String] = []
         for track in tracks {
+            hash.update(data: Data(track.mediaType.rawValue.utf8))
             if track.mediaType == .video { size = try await track.load(.naturalSize) }
             let reader = try AVAssetReader(asset: asset)
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            if track.mediaType == .metadata {
+                let timed = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: output)
+                guard reader.canAdd(output) else { continue }
+                reader.add(output)
+                guard reader.startReading() else { continue }
+                while let group = timed.nextTimedMetadataGroup() {
+                    groups += 1
+                    for item in group.items { items.append(try await item.load(.stringValue) ?? "?") }
+                }
+                continue
+            }
+            guard track.mediaType == .audio || track.mediaType == .video else { continue }
             guard reader.canAdd(output) else { continue }
             reader.add(output)
             guard reader.startReading() else { continue }
@@ -155,6 +181,6 @@ final class MediaMetadataTests: XCTestCase {
             }
         }
         let samples = hash.finalize().map { String(format: "%02x", $0) }.joined()
-        return (duration.seconds * 1000, size, samples)
+        return (duration.seconds * 1000, size, samples, groups, items)
     }
 }

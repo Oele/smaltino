@@ -238,6 +238,51 @@
   "mime": "image/png",
   "width": 64
  },
+ "timed.mov": {
+  "durationMs": 500,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "+12.3456+065.4321",
+   "com.apple.quicktime",
+   "\u0007[\u00ca\u0000'\u0000%h",
+   "Lavf"
+  ],
+  "height": 48,
+  "kept": [
+   "moov",
+   "mdat",
+   "avcC",
+   "mebx",
+   "keys",
+   "co64",
+   "gpmd"
+  ],
+  "mime": "video/quicktime",
+  "timed": 2,
+  "width": 64
+ },
+ "timed.mp4": {
+  "durationMs": 600,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "+12.3456+065.4321",
+   "com.apple.quicktime",
+   "\u00c5\u00fe\u00b2{\u00f2\u00b0(@\u0081&\u00c2\u0086\u00a7[P@",
+   "Lavf"
+  ],
+  "height": 48,
+  "kept": [
+   "moof",
+   "trun",
+   "mebx",
+   "keys",
+   "camm",
+   "avcC"
+  ],
+  "mime": "video/mp4",
+  "timed": 2,
+  "width": 64
+ },
  "turned.jpg": {
   "forbidden": [
    "PRIVATE-MARKER",

@@ -486,10 +486,11 @@ final class ComposerTests: RoomTest {
     }
 
     /// What is sent says nothing of where, when and by whom it was made (MediaMetadata):
-    /// samples from tests/fixtures/metadata, pasted, as the server keeps them. A photo made
-    /// smaller is made anew; with pictures going as they are, each goes as it was but for its
-    /// metadata, and a turned photo upright. (MediaMetadataTests strips every sample, without
-    /// a server.)
+    /// samples from tests/fixtures/metadata, pasted (a video taken: the camera's stand-in gives
+    /// the sample), as the server keeps them. A photo made smaller is made anew; with pictures
+    /// going as they are, each goes as it was but for its metadata, and a turned photo upright.
+    /// So does a video as an iPhone records one, with the place moment by moment in a track of
+    /// its own. (MediaMetadataTests strips every sample, without a server.)
     func testWhatIsSentSaysNothingOfWhereWhenAndByWhomItWasMade() async throws {
         try MediaSamples.here()
         let expected = try MediaSamples.expected()
@@ -503,12 +504,19 @@ final class ComposerTests: RoomTest {
         try await mine.join(roomId)
         try await lena.send("any samples?", to: roomId)
 
+        app.launchArguments += ["--camera-stand-in", "--camera-video", MediaSamples.folder.appendingPathComponent("timed.mov").path]
         signIn(lab, me, "kai-secret-1")
         var sent = 0
-        /// Pastes the sample `name` and sends it; gives it as it reached Lena, with its message's info.
+        /// Pastes the sample `name` (or, for a video, takes it with the camera) and sends it;
+        /// gives it as it reached Lena, with its message's info.
         func send(_ name: String, _ type: UTType) async throws -> (info: [String: Any], bytes: Data) {
-            UIPasteboard.general.setData(try MediaSamples.data(name), forPasteboardType: type.identifier)
-            paste()
+            if type.conforms(to: .movie) {
+                tap(element("attach"), until: element("attach-video"), "the panel behind the plus")
+                element("attach-video").tap()
+            } else {
+                UIPasteboard.general.setData(try MediaSamples.data(name), forPasteboardType: type.identifier)
+                paste()
+            }
             XCTAssertTrue(element("picked").waitForExistence(timeout: 30), "\(name), ready above the box")
             app.buttons["send"].tap()
             sent += 1
@@ -538,7 +546,7 @@ final class ComposerTests: RoomTest {
         XCTAssertFalse(isOn(toggle("send-smaller")), "pictures go as they are")
         closeAccount()
         tap(row, until: message("any samples?"), "Lena's message")
-        for (name, type) in [("exif.jpg", UTType.jpeg), ("comment.gif", .gif)] {
+        for (name, type) in [("exif.jpg", UTType.jpeg), ("comment.gif", .gif), ("timed.mov", .quickTimeMovie)] {
             let (_, bytes) = try await send(name, type)
             XCTAssertEqual(bytes, MediaMetadata.withoutMetadata(try MediaSamples.data(name)), "\(name) as sent: as it was, but for its metadata")
         }

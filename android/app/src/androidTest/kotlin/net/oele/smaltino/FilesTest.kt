@@ -416,7 +416,9 @@ class FilesTest : AppTest() {
      * from tests/fixtures/metadata, picked as files, as the server keeps them. A photo made
      * smaller is made anew; with pictures going as they are, each goes as it was but for its
      * metadata, and a turned photo upright. A sound and a video go as they are, but for their
-     * tags, place and dates. (MediaMetadataTest strips every sample, without a server.)
+     * tags, place and dates, and a video's timed metadata (where it was, moment by moment, as
+     * an iPhone records it, and in fragments). (MediaMetadataTest strips every sample, without
+     * a server.)
      */
     @Test
     fun whatIsSentSaysNothingOfWhereWhenAndByWhomItWasMade() {
@@ -468,7 +470,7 @@ class FilesTest : AppTest() {
             // Made smaller: a new JPEG, which has nothing of the camera's notes.
             sent("exif.jpg", "smaller.jpg")
             net.oele.smaltino.ui.Sending.choose(instrumentation.targetContext, false)
-            for (name in listOf("exif.jpg", "text.png", "comment.gif", "moving.webp", "tags.wav", "tags.ogg", "located.mp4")) {
+            for (name in listOf("exif.jpg", "text.png", "comment.gif", "moving.webp", "tags.wav", "tags.ogg", "located.mp4", "timed.mov", "timed.mp4")) {
                 val (_, bytes) = sent(name, name)
                 assertTrue("$name as sent: as it was, but for its metadata", bytes.contentEquals(MediaMetadata.withoutMetadata(sample(name))))
             }

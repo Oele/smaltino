@@ -3,11 +3,13 @@ package net.oele.smaltino
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
@@ -67,8 +69,12 @@ class MediaMetadataTest {
 
     private fun file(name: String, bytes: ByteArray) = File(instrumentation.targetContext.cacheDir, name).apply { writeBytes(bytes) }
 
-    /** Android's reading of a sound or a video: its length, its pictures' size, and a checksum of every track's samples. */
-    private fun played(file: File): Triple<Long, Pair<Int, Int>?, String> {
+    /**
+     * Android's reading of a sound or a video: its length, its pictures' size, a checksum of
+     * every track's kind and of the samples of its pictures and its sound, and the samples of
+     * each other track it reads (timed metadata, which stripping blanks), one after another.
+     */
+    private fun played(file: File): Played {
         val reader = MediaMetadataRetriever()
         val (length, size) = try {
             reader.setDataSource(file.path)
@@ -80,33 +86,45 @@ class MediaMetadataTest {
             reader.release()
         }
         val digest = MessageDigest.getInstance("SHA-256")
+        val others = mutableListOf<ByteArray>()
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(file.path)
             val buffer = ByteBuffer.allocate(1 shl 20)
             for (track in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(track).getString(MediaFormat.KEY_MIME).orEmpty()
+                digest.update(mime.toByteArray())
+                val pictureOrSound = mime.startsWith("video/") || mime.startsWith("audio/")
+                val other = ByteArrayOutputStream()
                 extractor.selectTrack(track)
                 while (true) {
                     buffer.clear()
                     val read = extractor.readSampleData(buffer, 0)
                     if (read < 0) break
-                    digest.update(buffer.array(), 0, read)
-                    digest.update(extractor.sampleTime.toString().toByteArray())
+                    if (pictureOrSound) {
+                        digest.update(buffer.array(), 0, read)
+                        digest.update(extractor.sampleTime.toString().toByteArray())
+                    } else {
+                        other.write(buffer.array(), 0, read)
+                    }
                     extractor.advance()
                 }
+                if (!pictureOrSound) others += other.toByteArray()
                 extractor.unselectTrack(track)
                 extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             }
         } finally {
             extractor.release()
         }
-        return Triple(length, size, digest.digest().joinToString("") { "%02x".format(it) })
+        return Played(length, size, digest.digest().joinToString("") { "%02x".format(it) }, others)
     }
+
+    private class Played(val length: Long, val size: Pair<Int, Int>?, val samples: String, val others: List<ByteArray>)
 
     @Test
     fun everySampleLosesItsMetadataAndKeepsItsPicturesFramesAndSound() {
         val names = expected.keys().asSequence().toList()
-        assertTrue("all the samples: $names", names.size >= 19)
+        assertTrue("all the samples: $names", names.size >= 21)
         for (name in names) {
             val about = expected.getJSONObject(name)
             val mime = about.getString("mime")
@@ -137,17 +155,24 @@ class MediaMetadataTest {
                 assertEquals("$name's size as before", before!!.first to before.second, after.first to after.second)
                 assertTrue("$name's pixels as before", before.third.contentEquals(after.third))
             } else {
-                val (lengthBefore, sizeBefore, samplesBefore) = played(file("before-$name", original))
-                val (length, size, samples) = played(file("after-$name", stripped))
+                val before = played(file("before-$name", original))
+                val after = played(file("after-$name", stripped))
+                val length = after.length
                 val wanted = about.getLong("durationMs")
-                assertEquals("$name's length as before", lengthBefore, length)
-                // (Android counts an MP3's encoder padding as sound: 648 ms for 500.)
-                if (name != "tags.mp3") assertTrue("$name's length: $length ms", abs(length - wanted) <= 60)
-                if (about.has("width")) assertEquals("$name's pictures", about.getInt("width") to about.getInt("height"), size)
-                assertEquals("$name's pictures as before", sizeBefore, size)
-                // The same samples, at the same times. (An MP3 with an ID3v1 tag at its end
-                // is not compared: a decoder may read that tag as a little more sound.)
-                if (name != "tags.mp3") assertEquals("$name's samples", samplesBefore, samples)
+                assertEquals("$name's length as before", before.length, length)
+                // (Android counts an MP3's encoder padding as sound: 648 ms for 500. Of a movie
+                // in fragments whose moov says no length, as a recording written as it goes
+                // has none yet, it reads 0, before as after.)
+                if (name != "tags.mp3" && name != "timed.mp4") assertTrue("$name's length: $length ms", abs(length - wanted) <= 60)
+                if (about.has("width")) assertEquals("$name's pictures", about.getInt("width") to about.getInt("height"), after.size)
+                assertEquals("$name's pictures as before", before.size, after.size)
+                // The same tracks, and the same samples of the pictures and the sound, at the
+                // same times. (An MP3 with an ID3v1 tag at its end is not compared: a decoder
+                // may read that tag as a little more sound.)
+                if (name != "tags.mp3") assertEquals("$name's samples", before.samples, after.samples)
+                // Whatever Android reads of a track of timed metadata: as long, and zeros.
+                assertEquals("$name's other tracks", before.others.map { it.size }, after.others.map { it.size })
+                for (other in after.others) assertTrue("$name's timed metadata blanked", other.all { it.toInt() == 0 })
             }
         }
     }

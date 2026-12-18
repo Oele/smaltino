@@ -291,17 +291,326 @@ def videos(expected: dict) -> None:
     expected["tags.webm"] = {"mime": "video/webm", "width": W, "height": H, "durationMs": 500, "forbidden": [MARK], "kept": ["webm"]}
 
 
+# ---- Timed metadata: a track of samples beside the pictures and the sound ------------------------
+#
+# ffmpeg writes no such track, so it is added here by hand to what ffmpeg made, laid out as
+# ISO/IEC 14496-12 and the QuickTime File Format describe it (and, for the boxed one, as
+# AVFoundation writes it when an iPhone records where it is).
+
+CONTAINERS = {b"moov", b"trak", b"mdia", b"minf", b"stbl", b"dinf", b"edts", b"mvex", b"moof", b"traf"}
+
+
+def boxes(data: bytes) -> list:
+    """The boxes of a movie that ffmpeg made, as [kind, contents]; a container's contents a list of its own."""
+    found, at = [], 0
+    while at + 8 <= len(data):
+        size, kind = struct.unpack(">I4s", data[at : at + 8])
+        assert size >= 8, kind  # (ffmpeg writes no 64-bit or open-ended sizes into files this small)
+        body = data[at + 8 : at + size]
+        found.append([kind, boxes(body) if kind in CONTAINERS else body])
+        at += size
+    return found
+
+
+def box(kind: bytes, contents) -> bytes:
+    body = contents if isinstance(contents, bytes) else b"".join(box(k, c) for k, c in contents)
+    return struct.pack(">I", 8 + len(body)) + kind + body
+
+
+def inside(tree: list, *kinds: bytes) -> list:
+    """The contents of the first box of each kind in turn, one inside the other."""
+    for kind in kinds:
+        tree = next(c for k, c in tree if k == kind)
+    return tree
+
+
+def table(entries: list, form: str = ">I") -> bytes:
+    """A full box's body (version and flags 0) of counted entries."""
+    return struct.pack(">II", 0, len(entries)) + b"".join(struct.pack(form, *(e if isinstance(e, tuple) else (e,))) for e in entries)
+
+
+def bumped(moov: list, track: int) -> None:
+    """The movie's next track ID made one past `track` (in mvhd, version 0)."""
+    mvhd = bytearray(inside(moov, b"mvhd"))
+    assert mvhd[0] == 0
+    mvhd[96:100] = struct.pack(">I", track + 1)
+    next(entry for entry in moov if entry[0] == b"mvhd")[1] = bytes(mvhd)
+
+
+def timed_trak(track: int, handler: bytes, entry: bytes, durations: list[int], sizes: list[int] | int, chunks: list[tuple[int, int]],
+               offsets: list[int], quicktime: bool, wide: bool = False) -> list:
+    """A track of timed metadata, as [kind, contents], with one sample description `entry`: its
+    samples' durations (at 1000 a second) and sizes (or the one size of all), its chunks as
+    (first chunk, samples in each) runs and where each chunk starts (in 64 bits if `wide`:
+    co64). Referring to the pictures, track 1 (cdsc). Empty tables where all is in fragments."""
+    duration = sum(durations)
+    identity = struct.pack(">9I", 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000)
+    tkhd = struct.pack(">IIIIII8xhhh2x", 0x0F if quicktime else 0x03, 0, 0, track, 0, duration, 0, 0, 0) + identity + struct.pack(">II", 0, 0)
+    mdhd = struct.pack(">IIIIIHH", 0, 0, 0, 1000, duration, 0x55C4, 0)
+    if quicktime:
+        hdlr = struct.pack(">I4s4s4sII", 0, b"mhlr", handler, b"appl", 1, 0) + b"\x0eTimed metadata"
+        header = [b"gmhd", [[b"gmin", struct.pack(">IHHHHHH", 0, 0x40, 0x8000, 0x8000, 0x8000, 0, 0)]]]
+        data = [[b"hdlr", struct.pack(">I4s4s4sII", 0, b"dhlr", b"alis", b"appl", 0, 0) + b"\0"],
+                [b"dinf", [[b"dref", struct.pack(">II", 0, 1) + box(b"alis", struct.pack(">I", 1))]]]]
+    else:
+        hdlr = struct.pack(">I4s4s12x", 0, b"\0\0\0\0", handler) + b"Timed metadata\0"
+        header = [b"nmhd", struct.pack(">I", 0)]
+        data = [[b"dinf", [[b"dref", struct.pack(">II", 0, 1) + box(b"url ", struct.pack(">I", 1))]]]]
+    runs: list[tuple[int, int]] = []  # (samples, duration)
+    for d in durations:
+        if runs and runs[-1][1] == d:
+            runs[-1] = (runs[-1][0] + 1, d)
+        else:
+            runs.append((1, d))
+    if isinstance(sizes, int):
+        stsz = struct.pack(">III", 0, sizes, len(durations))
+    else:
+        stsz = struct.pack(">III", 0, 0, len(sizes)) + b"".join(struct.pack(">I", s) for s in sizes)
+    stbl = [
+        [b"stsd", struct.pack(">II", 0, 1) + entry],
+        [b"stts", table(runs, ">II")],
+        [b"stsc", table([(first, count, 1) for first, count in chunks], ">III")],
+        [b"stsz", stsz],
+        [b"co64", table(offsets, ">Q")] if wide else [b"stco", table(offsets)],
+    ]
+    return [b"trak", [
+        [b"tkhd", tkhd],
+        [b"tref", [[b"cdsc", struct.pack(">I", 1)]]],
+        [b"mdia", [[b"mdhd", mdhd], [b"hdlr", hdlr], [b"minf", [header, *data, [b"stbl", stbl]]]]],
+    ]]
+
+
+LOCATION_KEY = "com.apple.quicktime.location.ISO6709"
+
+
+def mebx_entry() -> bytes:
+    """A boxed metadata sample description (mebx) as AVFoundation writes one for an iPhone's
+    place: its keys 1, the place (a type of its own, which is UTF-8 text), and 2, a description."""
+    place = box(b"keyd", b"mdta" + LOCATION_KEY.encode()) + box(b"dtyp", struct.pack(">I", 1) + LOCATION_KEY.encode())
+    place += box(b"ctps", box(b"dtyp", struct.pack(">II", 0, 1)))
+    words = box(b"keyd", b"mdta" + b"com.apple.quicktime.description") + box(b"dtyp", struct.pack(">II", 0, 1))
+    return box(b"mebx", bytes(6) + struct.pack(">H", 1) + box(b"keys", box(struct.pack(">I", 1), place) + box(struct.pack(">I", 2), words)))
+
+
+def mebx_samples() -> list[bytes]:
+    """Five samples of boxed metadata, a tenth of a second each: the place, moving a little,
+    and every other time a description. A sample is a box per item, of its key's number."""
+    def item(key: int, value: str) -> bytes:
+        return struct.pack(">II", 8 + len(value.encode()), key) + value.encode()
+    return [item(1, f"+12.3456+065.4321+007.{n}00/") + (item(2, f"{MARK} Description {n}") if n % 2 == 0 else b"") for n in range(5)]
+
+
+# GoPro's GPMF: (lat, lon) in 1/10,000,000 degree, a GPS5 entry's first two numbers.
+GPMF_PLACE = struct.pack(">ii", 123456000, 654321000)
+
+
+def gpmf_sample(n: int) -> bytes:
+    """A sample of GoPro's metadata (gpmd): keys, types and sizes (KLV), every one as long."""
+    def klv(key: bytes, kind: bytes, size: int, values: bytes) -> bytes:
+        count = len(values) // size
+        return key + kind + struct.pack(">BH", size, count) + values + bytes(-len(values) % 4)
+    name = klv(b"STNM", b"c", 1, f"{MARK} GPS {n}".encode())
+    gps = klv(b"GPS5", b"l", 20, GPMF_PLACE + struct.pack(">iii", 7000 + n, 0, 0))
+    return klv(b"DEVC", b"\0", 1, klv(b"STRM", b"\0", 1, name + gps))
+
+
+def timed_mov(expected: dict, picture: list[str], tone: list[str]) -> None:
+    """A QuickTime movie as an iPhone records one where it may know its place: beside the
+    pictures and the sound, a track of boxed metadata (mebx) that says where it was, moment by
+    moment, among other things; and, as a GoPro writes, a track of its GPS (gpmd). Their
+    samples lie in chunks between those of the pictures and the sound: the boxed ones found by
+    64-bit offsets (co64) in runs of two, one and two samples, each of its own size; the GPS
+    ones by 32-bit offsets (stco), two in each chunk, all of the same size."""
+    mov = HERE / "timed.mov"
+    ffmpeg(*picture, *tone, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "16k", "-ac", "1",
+           "-f", "mov", str(mov))
+    top = boxes(mov.read_bytes())
+    assert [k for k, _ in top][-2:] == [b"mdat", b"moov"], [k for k, _ in top]
+    start = sum(len(box(k, c)) for k, c in top[:-2]) + 8
+    mdat, moov = top[-2][1], top[-1][1]
+    traks = [c for k, c in moov if k == b"trak"]
+    # The mdat cut where each chunk of the pictures and the sound starts.
+    stcos = [inside(t, b"mdia", b"minf", b"stbl", b"stco") for t in traks]
+    starts = sorted({o for stco in stcos for o in struct.unpack(f">{len(stco) // 4 - 2}I", stco[8:])})
+    assert starts[0] == start and len(starts) >= 6, starts
+    pieces = [mdat[a - start : b - start] for a, b in zip(starts, starts[1:] + [start + len(mdat)])]
+
+    boxed = mebx_samples()
+    gps = [gpmf_sample(n) for n in range(4)]
+    assert len({len(s) for s in gps}) == 1
+    # After so many pieces, which chunk of which track.
+    after = {1: [(4, gps[0:2])], 2: [(3, boxed[0:2])], 4: [(3, boxed[2:3])], 5: [(4, gps[2:4])], 6: [(3, boxed[3:5])]}
+    body, moved, offsets = b"", {}, {3: [], 4: []}
+    for index, piece in enumerate(pieces):
+        moved[starts[index]] = start + len(body)
+        body += piece
+        for track, chunk in after.get(index + 1, []):
+            offsets[track].append(start + len(body))
+            body += b"".join(chunk)
+    for trak in traks:
+        stbl = inside(trak, b"mdia", b"minf", b"stbl")
+        old = inside(stbl, b"stco")
+        values = struct.unpack(f">{len(old) // 4 - 2}I", old[8:])
+        next(entry for entry in stbl if entry[0] == b"stco")[1] = table([moved[v] for v in values])
+    gpmd = box(b"gpmd", bytes(6) + struct.pack(">H", 1))
+    last = max(i for i, (k, _) in enumerate(moov) if k == b"trak")
+    moov[last + 1 : last + 1] = [
+        timed_trak(3, b"meta", mebx_entry(), [100] * 5, [len(s) for s in boxed], [(1, 2), (2, 1), (3, 2)], offsets[3], True, wide=True),
+        timed_trak(4, b"meta", gpmd, [125] * 4, len(gps[0]), [(1, 2)], offsets[4], True),
+    ]
+    bumped(moov, 4)
+    mov.write_bytes(b"".join(box(k, c) for k, c in top[:-2]) + box(b"mdat", body) + box(b"moov", moov))
+    expected["timed.mov"] = {
+        "mime": "video/quicktime", "width": W, "height": H, "durationMs": 500, "timed": 2,
+        "forbidden": [MARK, "+12.3456+065.4321", "com.apple.quicktime", GPMF_PLACE.decode("latin-1"), "Lavf"],
+        "kept": ["moov", "mdat", "avcC", "mebx", "keys", "co64", "gpmd"],
+    }
+
+
+# Google's camera motion metadata (camm), type 5: GPS, as little-endian doubles.
+CAMM_PLACE = struct.pack("<dd", 12.3456, 65.4321)
+
+
+def run_sizes(tfhd: bytes, trun: bytes) -> int:
+    """How many bytes the samples of a track run (trun) hold together, their sizes listed or all
+    as large as the track fragment's header (tfhd) says."""
+    flags, count = struct.unpack(">II", trun[:8])
+    at = 8 + (4 if flags & 0x1 else 0) + (4 if flags & 0x4 else 0)
+    each = 4 * bin(flags & 0xF00).count("1")
+    before = 4 if flags & 0x100 else 0
+    if flags & 0x200:
+        return sum(struct.unpack(">I", trun[at + i * each + before : at + i * each + before + 4])[0] for i in range(count))
+    header = struct.unpack(">I", tfhd[:4])[0]
+    assert header & 0x10, hex(header)
+    field = 8 + (8 if header & 0x1 else 0) + (4 if header & 0x2 else 0) + (4 if header & 0x8 else 0)
+    return count * struct.unpack(">I", tfhd[field : field + 4])[0]
+
+
+# How each fragment's track fragments of the metadata say where their samples are, (boxed,
+# camera motion): from the moof's start (default-base-is-moof) or from where the file says
+# (base-data-offset), with the run's data offset; and their sizes: listed in the run, all as
+# the track fragment's header says, or as the movie's defaults (trex) say. (The boxed samples'
+# sizes differ: listed.) Left out, though the stripper knows them, as one of the three readers
+# the tests ask does not find such samples where they are: a track fragment with no start of
+# its own (where the one before it ended), after which AVFoundation reads no further; a run
+# without a data offset at the base the header says, which Android does not read there; and a
+# second run in a track fragment, going on where the first ended, which ffmpeg reads from the
+# base again.
+TIMED_MP4_WAYS = [(("moof", "run"), ("file", "run")), (("moof", "run"), ("moof", "header")), (("moof", "run"), ("file", "movie"))]
+
+
+def timed_mp4(expected: dict, picture: list[str], tone: list[str]) -> None:
+    """A fragmented MP4, as a device that writes as it goes does (moof, traf, trun): beside the
+    pictures and the sound, a track of boxed metadata (mebx, of ISO's 'meta' handler) with the
+    place, and a camera motion track (camm, as 360° cameras write one) with GPS positions, in
+    every fragment after the pictures and the sound, found in each of the ways TIMED_MP4_WAYS
+    says."""
+    mp4 = HERE / "timed.mp4"
+    ffmpeg(*picture, *tone, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "2", "-c:a", "aac", "-b:a", "16k",
+           "-ac", "1", "-movflags", "frag_keyframe+empty_moov+default_base_moof", str(mp4))
+    top = [entry for entry in boxes(mp4.read_bytes()) if entry[0] != b"mfra"]  # (whose offsets would move)
+    moov = inside(top, b"moov")
+    boxed = mebx_samples()
+    motion = [struct.pack("<HH", 0, 5) + CAMM_PLACE + struct.pack("<d", 7.0 + n / 10) for n in range(5)]
+    assert len({len(m) for m in motion}) == 1
+    camm = box(b"camm", bytes(6) + struct.pack(">H", 1))
+    last = max(i for i, (k, _) in enumerate(moov) if k == b"trak")
+    moov[last + 1 : last + 1] = [
+        timed_trak(3, b"meta", mebx_entry(), [], [], [], [], quicktime=False),
+        timed_trak(4, b"camm", camm, [], [], [], [], quicktime=False),
+    ]
+    bumped(moov, 4)
+    inside(moov, b"mvex").extend([[b"trex", struct.pack(">IIIIII", 0, 3, 1, 100, 0, 0)],
+                                  [b"trex", struct.pack(">IIIIII", 0, 4, 1, 100, len(motion[0]), 0)]])
+
+    fragments = [i for i, (k, _) in enumerate(top) if k == b"moof"]
+    assert len(fragments) == 3 and all(top[i + 1][0] == b"mdat" for i in fragments), [k for k, _ in top]
+    spans = [(0, 2), (2, 4), (4, 5)]  # the samples of each fragment: 0.2 s, 0.2 s, 0.1 s
+    starts = []  # (moof, its track fragment, how it says where its samples start, where in the mdat they do)
+    for index, (first, end), ways in zip(fragments, spans, TIMED_MP4_WAYS):
+        moof, mdat = top[index][1], top[index + 1][1]
+        old = len(box(b"moof", moof))
+        # The pictures' and the sound's runs fill the mdat, in that order, from the moof's start.
+        ends = []
+        for kind, traf in moof:
+            if kind == b"traf":
+                flags = struct.unpack(">I", inside(traf, b"tfhd")[:4])[0]
+                assert flags & 0x020000 and not flags & 1, hex(flags)
+                run = inside(traf, b"trun")
+                ends.append(struct.unpack(">i", run[8:12])[0] + run_sizes(inside(traf, b"tfhd"), run))
+        assert max(ends) == ends[-1] == old + 8 + len(mdat), (ends, old, len(mdat))
+        added = []
+        within = len(mdat)
+        for track, samples, (start, sizes) in zip((3, 4), (boxed[first:end], motion[first:end]), ways):
+            assert sizes == "run" or len({len(s) for s in samples}) == 1
+            header = {"moof": 0x020000, "file": 0x1}[start] | (0x10 if sizes == "header" else 0)
+            tfhd = struct.pack(">II", header, track) + (bytes(8) if start == "file" else b"")
+            tfhd += struct.pack(">I", len(samples[0])) if sizes == "header" else b""
+            trun = struct.pack(">III", 0x100 | (0x200 if sizes == "run" else 0) | 0x1, len(samples), 0)
+            trun += b"".join(struct.pack(">II", 100, len(s)) if sizes == "run" else struct.pack(">I", 100) for s in samples)
+            traf = [[b"tfhd", tfhd], [b"tfdt", struct.pack(">IQ", 1 << 24, first * 100)], [b"trun", trun]]
+            added.append([b"traf", traf])
+            starts.append((index, traf, start, within))
+            mdat += b"".join(samples)
+            within += sum(len(s) for s in samples)
+        grown = sum(len(box(*traf)) for traf in added)
+        for kind, traf in moof:
+            if kind == b"traf":
+                for entry in traf:
+                    if entry[0] == b"trun":
+                        run = bytearray(entry[1])
+                        run[8:12] = struct.pack(">i", struct.unpack(">i", run[8:12])[0] + grown)
+                        entry[1] = bytes(run)
+        moof.extend(added)
+        top[index + 1][1] = mdat
+    # Where the metadata's samples start, now that the file is laid out: the first run's data
+    # offset from the moof's start, or the file's own offset in the track fragment's header
+    # (and the run's data offset 0).
+    for index, traf, start, within in starts:
+        moof_size = len(box(b"moof", top[index][1]))
+        if start == "moof":
+            traf[2][1] = traf[2][1][:8] + struct.pack(">i", moof_size + 8 + within) + traf[2][1][12:]
+        else:
+            at = sum(len(box(k, c)) for k, c in top[: index + 1]) + 8 + within
+            traf[0][1] = traf[0][1][:8] + struct.pack(">Q", at) + traf[0][1][16:]
+    mp4.write_bytes(b"".join(box(k, c) for k, c in top))
+    expected["timed.mp4"] = {
+        "mime": "video/mp4", "width": W, "height": H, "durationMs": 600, "timed": 2,
+        "forbidden": [MARK, "+12.3456+065.4321", "com.apple.quicktime", CAMM_PLACE.decode("latin-1"), "Lavf"],
+        "kept": ["moof", "trun", "mebx", "keys", "camm", "avcC"],
+    }
+
+
+def timed(expected: dict) -> None:
+    picture = ["-f", "lavfi", "-i", f"testsrc2=size={W}x{H}:rate=10:duration=0.5"]
+    tone = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=22050:duration=0.5"]
+    timed_mov(expected, picture, tone)
+    timed_mp4(expected, picture, tone)
+
+
+GROUPS = {"jpegs": None, "pngs": None, "gif": gif, "webps": None, "heifs": heifs, "bmps": bmps, "sounds": sounds, "videos": videos,
+          "timed": timed}
+
+
 def main() -> None:
     os.chdir(HERE)
     expected: dict = {}
-    tiff, xmp = jpegs(expected)
-    pngs(expected, tiff, xmp)
-    gif(expected)
-    webps(expected, tiff, xmp)
-    heifs(expected)
-    bmps(expected)
-    sounds(expected)
-    videos(expected)
+    if len(sys.argv) > 1:
+        # Only the groups named (those that need nothing of the others), the rest as they are.
+        expected = json.loads((HERE / "expected.json").read_text())
+        for group in sys.argv[1:]:
+            assert GROUPS.get(group), f"{group}: one of {[g for g, made in GROUPS.items() if made]}"
+            GROUPS[group](expected)
+    else:
+        tiff, xmp = jpegs(expected)
+        pngs(expected, tiff, xmp)
+        gif(expected)
+        webps(expected, tiff, xmp)
+        heifs(expected)
+        bmps(expected)
+        sounds(expected)
+        videos(expected)
+        timed(expected)
     # Every sample has what it is to lose: checked here, so that a test never passes on a
     # sample that had nothing to strip.
     for name, about in expected.items():
