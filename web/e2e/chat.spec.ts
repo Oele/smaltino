@@ -8835,6 +8835,129 @@ test("the picker opens tall, and keeps the height its handle drags it to", async
   expect((await resting()).height).toBeCloseTo(higher.height, -0.5);
 });
 
+// Even at the highest stop of the picker under the box, a strip of the messages stays in sight
+// below the way up to what is new, which floats over their top, with room for the latest
+// message and the line under it of who has read it (as on Android and iOS: before, the strip
+// was measured from under the room's bar, and the way up covered all of it); dragged up from
+// where it opens, the picker keeps the latest in sight above the box; put away, the latest is
+// back where it was.
+test("the tallest picker leaves the latest message in sight below the way up to what is new", async ({ browser }) => {
+  const run = runId();
+  const tes = await register(`tes${run}`);
+  const lio = await register(`lio${run}`);
+  const token = await apiToken(tes);
+  const server = tes.userId.split(":").slice(1).join(":");
+  const name = `Tiles ${run}`;
+  const roomId = await createPublicRoom(token, name, `tiles-${run}`, "Tiles and colours");
+  const l = await openPage(browser);
+  await signIn(l, lio);
+  // She is looking at the page throughout: where she stops reading is only noted while she is.
+  await attention(l, true);
+  await startNew(l, "Join a room");
+  await l.getByLabel("Room name or address").fill(`#tiles-${run}:${server}`);
+  await l.getByRole("button", { name: `Join #tiles-${run}:${server}` }).click();
+  await expect(l.locator(".room > header").getByRole("heading", { name })).toBeVisible();
+  await say(l, "read up to here");
+  await expect(messages(l).getByText("read up to here")).toBeVisible();
+  // She looks at another room while forty messages come in.
+  await startNew(l, "New room");
+  await l.getByLabel("Room name").fill(`Aside ${run}`);
+  await l.getByRole("button", { name: "Create room" }).click();
+  await expect(l.locator(".room > header").getByRole("heading", { name: `Aside ${run}` })).toBeVisible();
+  for (let n = 1; n <= 40; n++) await sendRaw(token, roomId, { msgtype: "m.text", body: `Tile ${n} is blue` });
+  await expect(row(l, name)).toContainText("Tile 40 is blue");
+  await openRow(l, name);
+
+  // On a window as narrow as a device's, the picker standing under the box: at the latest,
+  // with the way up to what is new over the top of the messages.
+  await l.setViewportSize({ width: 400, height: 800 });
+  const latest = messages(l).locator("li.message").filter({ hasText: "Tile 40 is blue" });
+  const jump = l.getByRole("button", { name: /Jump to first unread/ });
+  await expect(latest).toBeInViewport({ ratio: 1 });
+  await expect(jump).toBeVisible();
+  const emoji = l.getByRole("button", { name: "Emoji", exact: true });
+  const picker = l.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  const handle = picker.getByRole("separator", { name: "Resize" });
+
+  // Where they all stand now, at once: the way up, the messages, the latest (with the line
+  // under it), the box and the picker.
+  type Edges = { top: number; bottom: number } | null;
+  const measure = () =>
+    l.evaluate(() => {
+      const edges = (el: Element | null | undefined) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom };
+      };
+      const view = document.querySelector(".room-main .messages");
+      const rows = [...(view?.querySelectorAll("li.message") ?? [])];
+      return {
+        jump: edges(view?.querySelector(".jump-unread button")),
+        view: edges(view),
+        latest: edges(rows.findLast((one) => one.textContent?.includes("Tile 40 is blue"))),
+        box: edges(document.querySelector(".room-main form.composer")),
+        picker: edges(document.querySelector(".emoji-picker.docked")),
+      };
+    });
+  // The latest wholly in sight: under the way up (and the 48 pixels a touch on it takes),
+  // over the box, within the messages.
+  const inSight = (what: string, at: Record<string, Edges>) => {
+    const { jump, view, latest, box } = at;
+    expect(jump, `${what}: the way up still there`).not.toBeNull();
+    expect(view && latest && box, `${what}: ${JSON.stringify(at)}`).toBeTruthy();
+    const edge = jump!.bottom + Math.max(0, 48 - (jump!.bottom - jump!.top)) / 2;
+    expect(latest!.top, `${what}: the latest under the way up, ${JSON.stringify(at)}`).toBeGreaterThanOrEqual(edge - 1);
+    expect(latest!.bottom, `${what}: the latest over the box, ${JSON.stringify(at)}`).toBeLessThanOrEqual(box!.top + 1);
+    expect(latest!.bottom, `${what}: the latest within the messages, ${JSON.stringify(at)}`).toBeLessThanOrEqual(view!.bottom + 1);
+    return edge;
+  };
+  const resting = async () => {
+    let was = await measure();
+    for (;;) {
+      await l.waitForTimeout(150);
+      const now = await measure();
+      if (JSON.stringify(now) === JSON.stringify(was)) return now;
+      was = now;
+    }
+  };
+  const before = await resting();
+  inSight("before the picker", before);
+
+  await emoji.click();
+  await expect(handle).toBeVisible();
+  const opened = await resting();
+  inSight("as it opens", opened);
+  // Dragged up by its handle, in steps, to its highest stop: the latest in sight at every step.
+  const at = (await handle.boundingBox())!;
+  await l.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+  await l.mouse.down();
+  for (let step = 1; step <= 12; step++) {
+    await l.mouse.move(at.x + at.width / 2, at.y + at.height / 2 - (step * 0.4 * 800) / 12);
+    await l.waitForTimeout(60);
+    inSight(`dragged, step ${step}`, await measure());
+  }
+  await l.waitForTimeout(200);
+  await l.mouse.up();
+  const high = await resting();
+  expect(opened.picker!.top - high.picker!.top, "dragged up from where it opened to the highest stop").toBeGreaterThan(80);
+  const edge = inSight("at the highest", high);
+  // A strip for the messages under the way up: as much as the picker keeps at its highest
+  // (48), with the line under the latest of who has read it (24) besides.
+  expect(high.box!.top - edge, `a strip for the messages: ${JSON.stringify(high)}`).toBeGreaterThanOrEqual(48 + 24);
+  // As high as it goes: the arrow up takes it no higher, and the latest is still in sight.
+  await handle.focus();
+  await l.keyboard.press("End");
+  inSight("at the highest by the keys", await resting());
+
+  // Put away: the latest back where it was, the box too.
+  await emoji.click();
+  await expect(picker).toHaveCount(0);
+  const back = await resting();
+  inSight("put away", back);
+  expect(Math.abs(back.latest!.top - before.latest!.top), `the latest back where it was: ${JSON.stringify(before)} ${JSON.stringify(back)}`).toBeLessThan(1.5);
+  expect(Math.abs(back.box!.top - before.box!.top)).toBeLessThan(0.5);
+});
+
 // A thread hangs under a message: what is said there is read there, and the message says
 // how many answers it has.
 test("a thread is started under a message, read beside the conversation and answered in", async ({ browser }) => {
